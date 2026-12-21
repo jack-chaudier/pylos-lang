@@ -2,7 +2,7 @@
 // captures every argument before acquiring the stream lock.
 import "expr"
 
-const intrinsics = ["print", "println", "assert", "panic", "len", "argc", "arg", "join", "free", "read_file", "write_file", "stdin", "parse_int", "format_int", "concat", "time", "sleep", "data", "view", "text"]
+const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "read_file", "write_file", "stdin", "parse_int", "format_int", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
 
 fn intrinsic(name str) -> bool {
     for item in intrinsics {
@@ -26,7 +26,7 @@ fn call_arity(b *Body, n *Node, want int) {
     if got != want {
         let m = b.mem
         let prefix = cat3(m, "'", n.name, "' expects ")
-        fail(b.src, n.at, cat4(m, prefix, number(m, want), " arguments, got ", number(m, got)))
+        reject(b.src, n.at, cat4(m, prefix, number(m, want), " arguments, got ", number(m, got)))
     }
 }
 
@@ -34,7 +34,7 @@ fn unknown_function(b *Body, n *Node) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
     if n.name == "exit" {
-        fail(b.src, n.at, cat(m, prefix, ". Return a status from fn main() -> int, or declare extern fn exit(status i32)"))
+        reject(b.src, n.at, cat(m, prefix, ". Return a status from fn main() -> int, or declare extern fn exit(status i32)"))
     }
     var g = guess(n.name)
     for name in intrinsics {
@@ -49,30 +49,25 @@ fn unknown_function(b *Body, n *Node) {
         }
         d = d.next
     }
-    fail(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
+    reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
-fn call_named(b *Body, n *Node) -> Value {
-    let d = global(b.p, n.name)
+fn call_named(b *Body, n *Node, hint *Type) -> Value {
+    var d = global(b.p, n.name)
     if d == null or d.n.kind != K.Fn {
         unknown_function(b, n)
     }
-    var count = 0
-    var param = d.params
-    while param != null {
-        count += 1
-        param = param.next
-    }
-    call_arity(b, n, count)
+    call_arity(b, n, expr_count(d.n.a))
+    d = instance(b, n, d, hint)
     var out = buffer(b.mem)
     if n.kind == K.Spawn {
         put(&out, "pyspawn_")
     } else {
         put(&out, "pyf_")
     }
-    put(&out, n.name)
+    put(&out, d.symbol)
     put(&out, "(")
-    param = d.params
+    var param = d.params
     var arg_node = n.a
     while param != null {
         let v = freeze(b, value(b, arg_node, param.ty))
@@ -86,7 +81,7 @@ fn call_named(b *Body, n *Node) -> Value {
     put(&out, ")")
     if n.kind == K.Spawn {
         if d.ty.kind != T.Void {
-            fail(b.src, n.at, "spawn expects a function returning void")
+            reject(b.src, n.at, "spawn expects a function returning void")
         }
         d.spawned = true
         return temp(b, b.p.thread_ty, content(&out))
@@ -103,54 +98,58 @@ fn call_print(b *Body, n *Node) -> Value {
         args[i] = freeze(b, value(b, x, null))
         x = x.next
     }
-    line(b, "flockfile(stdout);")
+    let out = fresh(b)
+    var file = "stdout"
+    if n.name[0] == 'e' {
+        // Keep the two streams in order when they share a terminal or log.
+        line(b, "fflush(stdout);")
+        file = "stderr"
+    }
+    line(b, cat3(m, "py_out ", out, ";"))
+    line(b, cat4(m, out, ".file = ", file, ";"))
+    line(b, cat4(m, out, ".len = 0;\n", out, ".locked = false;"))
     for v in args {
         let k = v.ty.kind
-        var start = ""
-        var end = "));"
+        var kind = ""
+        var end = ");"
         if k == T.Str {
-            start = "py_out_str("
-            end = ");"
+            kind = "str"
         } else if k == T.Bool {
-            start = "fputs("
-            end = " ? \"true\" : \"false\", stdout);"
+            kind = "bool"
         } else if k == T.Float {
-            start = "py_out_float("
+            kind = "float"
             end = ", false);"
             if v.ty.bits == 32 {
                 end = ", true);"
             }
         } else if k == T.Unsigned {
-            start = "py_out_digits("
+            kind = "digits"
             end = ", false);"
-        } else if k == T.Signed {
-            start = "py_out_int("
-            end = ");"
+        } else if k == T.Signed or k == T.Enum {
+            kind = "int"
         } else if k == T.Ptr {
-            start = "printf(\"%p\", (void *)("
-        } else if k == T.Enum {
-            start = "printf(\"%d\", (int)("
+            kind = "ptr"
         } else {
-            fail(b.src, n.at, cat(m, "cannot print ", v.ty.name))
+            reject(b.src, n.at, cat(m, "cannot print ", v.ty.name))
         }
-        line(b, cat3(m, start, v.code, end))
+        line(b, cat3(m, cat5(m, "py_out_", kind, "(&", out, ", "), v.code, end))
     }
-    if n.name == "println" {
-        line(b, "putchar_unlocked('\\n');")
+    if n.name == "println" or n.name == "eprintln" {
+        line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
     }
-    line(b, "funlockfile(stdout);")
+    line(b, cat3(m, "py_out_end(&", out, ");"))
     return plain(b.p.void_ty, "")
 }
 
-fn expr_call(b *Body, n *Node) -> Value {
+fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     let name = n.name
     if not intrinsic(name) {
-        return call_named(b, n)
+        return call_named(b, n, hint)
     }
     if n.kind == K.Spawn {
-        fail(b.src, n.at, "spawn expects a named function")
+        reject(b.src, n.at, "spawn expects a named function")
     }
-    if name == "print" or name == "println" {
+    if name == "print" or name == "println" or name == "eprint" or name == "eprintln" {
         return call_print(b, n)
     }
     let p = b.p
@@ -209,7 +208,7 @@ fn expr_call(b *Body, n *Node) -> Value {
         c = freeze(b, value(b, n.a.next, second)).code
     }
     if name == "free" and input.origin != Origin.Unknown {
-        fail(b.src, n.a.at, "cannot free borrowed storage, free the original allocation")
+        reject(b.src, n.a.at, "cannot free borrowed storage, free the original allocation")
     }
     var ret = p.void_ty
     var code = ""
@@ -238,17 +237,31 @@ fn expr_call(b *Body, n *Node) -> Value {
     } else if name == "len" and (ty.kind == T.Str or ty.kind == T.Slice) {
         ret = p.int_ty
         code = cat3(m, "(", a, ").len")
+    } else if name == "hash_of" {
+        ret = p.uint_ty
+        if ty.kind == T.Str {
+            code = cat3(m, "py_hash_str(", a, ")")
+        } else if integer(ty) or ty.kind == T.Bool or ty.kind == T.Enum {
+            code = cat3(m, "py_hash_int((uint64_t)(", a, "))")
+        } else {
+            reject(b.src, n.a.at, cat(m, "hash_of expects a string, integer, bool or enum, found ", ty.name))
+        }
     } else if name == "free" and ty.kind == T.Ptr {
         code = cat3(m, "free(", a, ")")
     } else if name == "free" and (ty.kind == T.Str or ty.kind == T.Slice) {
         code = cat3(m, "free((void *)(", a, ").data)")
     } else if name == "data" {
-        if ty.kind != T.Slice {
-            fail(b.src, n.at, "data expects a slice")
-        }
-        ret = pointer(p, ty.inner)
         origin = input.origin
         code = cat3(m, "(", a, ").data")
+        if ty.kind == T.Slice {
+            ret = pointer(p, ty.inner)
+        } else if ty.kind == T.Str {
+            // Read-only by convention, for passing text to C.
+            ret = pointer(p, p.byte_ty)
+            code = cat3(m, "(uint8_t *)(", a, ").data")
+        } else {
+            reject(b.src, n.at, cat(m, "data expects a slice or str, found ", ty.name))
+        }
     } else if name == "view" or name == "text" {
         origin = Origin.View
         if input.origin == Origin.Local {
@@ -259,7 +272,7 @@ fn expr_call(b *Body, n *Node) -> Value {
             code = cat5(m, "(py_str){(", a, ").data, (", a, ").len}")
         } else {
             if ty.kind != T.Ptr {
-                fail(b.src, n.at, "view expects a pointer and a length")
+                reject(b.src, n.at, "view expects a pointer and a length")
             }
             ret = slice_type(p, ty.inner)
             let test_code = cat5(m, "if (", c, " < 0 || (", c, " && !(")
@@ -267,7 +280,7 @@ fn expr_call(b *Body, n *Node) -> Value {
             code = cat5(m, cat3(m, "(", ret.c, "){"), a, ", ", c, "}")
         }
     } else {
-        fail(b.src, n.at, cat4(m, "cannot apply '", name, "' to ", ty.name))
+        reject(b.src, n.at, cat4(m, "cannot apply '", name, "' to ", ty.name))
     }
     var result = call_invoke(b, ret, code)
     result.origin = origin

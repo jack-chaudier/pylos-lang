@@ -3,7 +3,7 @@
 B := target/bootstrap
 MAIN := compiler/main.pylos
 SOURCES := $(wildcard compiler/*.pylos)
-ASSETS := runtime/pylos.h runtime/backend.h std/math.pylos std/strings.pylos docs/guide.md
+ASSETS := runtime/pylos.h runtime/backend.h $(wildcard std/*.pylos) docs/guide.md
 SEED := target/release/pylos
 
 all: $(B)/stage2
@@ -45,6 +45,8 @@ check: selfhost
 	$(B)/stage2 test examples/hello.pylos
 	$(B)/stage2 test examples/words.pylos
 	$(B)/stage2 test std/math.pylos
+	$(B)/stage2 test --sanitize tests/std.pylos
+	$(B)/stage2 test --release tests/std.pylos
 	$(B)/stage2 test --release $(MAIN)
 	$(B)/stage2 test --debug tests/semantics.pylos
 	$(B)/stage2 test --release tests/semantics.pylos

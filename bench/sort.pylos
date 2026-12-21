@@ -1,0 +1,18 @@
+// Sort pseudorandom integers and fold them in order.
+import "std/list"
+import "std/sort"
+
+let n = parse_int(arg(0))
+var x = 42
+var xs List[int] = list()
+defer list_free(&xs)
+for i in 0..n {
+    x = x * 48271 % 2147483647
+    list_push(&xs, x)
+}
+sort(list_view(&xs))
+var sum = 0
+for item in list_view(&xs) {
+    sum = sum * 31 + item
+}
+println(sum)

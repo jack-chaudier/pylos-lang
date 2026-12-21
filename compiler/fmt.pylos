@@ -52,7 +52,7 @@ fn dot_operator(s str) -> bool => s == "." or s == ".." or s == "..="
 
 fn needs_space(prev Previous, s str) -> bool {
     let left = prev.spelling
-    if s == "," or s == ";" or s == ":" or s == ")" or s == "]" or s == "?" or left == "(" or left == "[" {
+    if s == "," or s == ";" or s == ":" or s == ")" or s == "]" or left == "(" or left == "[" {
         return false
     }
     if s == "}" {
@@ -74,6 +74,7 @@ fn operand_word(s str) -> bool {
         "return" => false,
         "defer" => false,
         "if" => false,
+        "else" => false,
         "while" => false,
         "for" => false,
         "in" => false,
@@ -89,6 +90,10 @@ fn operand_word(s str) -> bool {
 }
 
 fn next_group(frame *Frame, left str, s str, ty bool) -> Group {
+    if left == "else" and s != "{" and s != "if" {
+        // A default value follows else in a binding. No block does.
+        frame.header = Group.Root
+    }
     if s == "struct" {
         frame.header = Group.Struct
     } else if s == "enum" {
@@ -204,13 +209,13 @@ fn format_source(src *Source) -> str {
         let field = group == Group.Params or group == Group.ExternParams or group == Group.Struct
         let typed = name and (left == "let" or left == "var" or left == "const" or
             (field and (left == "(" or left == "{" or left == "," or left == ";" or fresh)))
-        let prefix = s == "!" or s == "~" or s == "@" or
+        let prefix = s == "!" or s == "~" or s == "@" or s == "?" or
         ((s == "-" or s == "+" or s == "&" or s == "*") and (fresh or not prev.operand or prev.ty))
         let type_end = s == "]" and group == Group.ArrayType
         let operand = (name and operand_word(s)) or tok.kind == TK.Int or tok.kind == TK.Float or
-        tok.kind == TK.Str or s == ")" or s == "]" or s == "}" or s == "?"
+        tok.kind == TK.Str or s == ")" or s == "]" or s == "}"
         let ty = typed or type_end or s == "->" or s == "as" or s == ":" or
-        (s == "(" and (left == "alloc" or left == "sizeof")) or (s == "*" and prev.ty)
+        (s == "(" and (left == "alloc" or left == "sizeof")) or ((s == "*" or s == "?") and prev.ty)
         prev = Previous { spelling: s, operand: operand, prefix: prefix or type_end, ty: ty }
     }
     if depth != 0 {

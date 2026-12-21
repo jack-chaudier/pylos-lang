@@ -38,28 +38,98 @@ static inline void *py_alloc(size_t size, int64_t count) {
 static inline bool py_str_eq(py_str a, py_str b) {
     return a.len == b.len && (!a.len || memcmp(a.data, b.data, (size_t)a.len) == 0);
 }
-static inline void py_out_str(py_str s) {
-    if (s.len) fwrite(s.data, 1, (size_t)s.len, stdout);
+static inline uint64_t py_hash_int(uint64_t x) {
+    x = (x ^ (x >> 32)) * UINT64_C(0xd6e8feb86659fd93);
+    x = (x ^ (x >> 32)) * UINT64_C(0xd6e8feb86659fd93);
+    return x ^ (x >> 32);
 }
-static inline void py_out_digits(uint64_t n, bool neg) {
+static inline uint64_t py_hash_str(py_str s) {
+    uint64_t h = (uint64_t)s.len * UINT64_C(0x9e3779b97f4a7c15);
+    int64_t i = 0;
+    for (; i + 8 <= s.len; i += 8) {
+        uint64_t word;
+        memcpy(&word, s.data + i, 8);
+        h = py_hash_int(h ^ word);
+    }
+    uint64_t tail = 0;
+    if (i < s.len) memcpy(&tail, s.data + i, (size_t)(s.len - i));
+    return py_hash_int(h ^ tail);
+}
+static inline int py_str_cmp(py_str a, py_str b) {
+    size_t shared = (size_t)(a.len < b.len ? a.len : b.len);
+    int order = shared ? memcmp(a.data, b.data, shared) : 0;
+    return order ? order : (a.len > b.len) - (a.len < b.len);
+}
+/* One print call collects its text here and reaches the stream as a single
+ * write, which keeps lines from different threads whole. Text that does not
+ * fit holds the stream lock until the call ends. */
+typedef struct {
+    FILE *file;
+    size_t len;
+    bool locked;
+    char text[256];
+} py_out;
+static inline py_out *py_out_room(py_out *out, size_t need) {
+    if (sizeof(out->text) - out->len < need) {
+        if (!out->locked) flockfile(out->file);
+        out->locked = true;
+        fwrite(out->text, 1, out->len, out->file);
+        out->len = 0;
+    }
+    return out;
+}
+static inline void py_out_str(py_out *out, py_str s) {
+    if (!s.len) return;
+    size_t size = (size_t)s.len;
+    py_out_room(out, size);
+    if (size > sizeof(out->text)) {
+        fwrite(s.data, 1, size, out->file);
+    } else {
+        memcpy(out->text + out->len, s.data, size);
+        out->len += size;
+    }
+}
+static inline void py_out_byte(py_out *out, char c) {
+    py_out_room(out, 1)->text[out->len] = c;
+    ++out->len;
+}
+static inline void py_out_end(py_out *out) {
+    if (out->len) fwrite(out->text, 1, out->len, out->file);
+    if (out->locked) funlockfile(out->file);
+}
+static inline void py_out_digits(py_out *out, uint64_t n, bool neg) {
     char buf[21];
     size_t i = sizeof(buf);
     do buf[--i] = (char)('0' + n % 10); while (n /= 10);
     if (neg) buf[--i] = '-';
-    fwrite(buf + i, 1, sizeof(buf) - i, stdout);
+    size_t size = sizeof(buf) - i;
+    py_out_room(out, size);
+    memcpy(out->text + out->len, buf + i, size);
+    out->len += size;
 }
-static inline void py_out_int(int64_t n) {
-    py_out_digits(n < 0 ? 0 - (uint64_t)n : (uint64_t)n, n < 0);
+static inline void py_out_int(py_out *out, int64_t n) {
+    py_out_digits(out, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, n < 0);
+}
+static inline void py_out_bool(py_out *out, bool b) {
+    py_out_str(out, b ? (py_str){(const uint8_t *)"true", 4} : (py_str){(const uint8_t *)"false", 5});
+}
+static inline void py_out_ptr(py_out *out, const void *p) {
+    char buf[32];
+    int size = snprintf(buf, sizeof(buf), "%p", p);
+    py_out_str(out, (py_str){(const uint8_t *)buf, size});
 }
 // Add digits until the text reads back as the same value at its own width.
-static inline void py_out_float(double x, bool narrow) {
+static inline void py_out_float(py_out *out, double x, bool narrow) {
     char buf[32];
-    int last = narrow ? 9 : 17;
+    int size = 0, last = narrow ? 9 : 17;
     for (int digits = narrow ? 6 : 15; digits <= last; ++digits) {
-        snprintf(buf, sizeof(buf), "%.*g", digits, x);
+        size = snprintf(buf, sizeof(buf), "%.*g", digits, x);
         if (narrow ? strtof(buf, NULL) == (float)x : strtod(buf, NULL) == x) break;
     }
-    fputs(buf, stdout);
+    py_out_str(out, (py_str){(const uint8_t *)buf, size});
+}
+static inline void py_test_label(py_str s) {
+    fwrite(s.data, 1, (size_t)s.len, stdout);
 }
 // A short fwrite can set the error flag before the final flush. A small
 // buffered write can instead fail only at exit. Check both before success.
@@ -129,9 +199,11 @@ static inline FILE *py_open(py_str path, const char *mode, const char *file, int
     char *name = py_alloc(1, path.len + 1);
     memcpy(name, path.data, (size_t)path.len);
     FILE *fp = fopen(name, mode);
-    int error = errno;
+    if (!fp) {
+        fprintf(stderr, "%s:%d: runtime error: cannot open '%s': %s\n", file, line, name, strerror(errno));
+        exit(1);
+    }
     free(name);
-    if (!fp) py_fail(file, line, strerror(error));
     return fp;
 }
 static inline py_str py_read_file(py_str path, const char *file, int line) {

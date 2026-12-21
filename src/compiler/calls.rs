@@ -85,29 +85,29 @@ impl Body<'_, '_> {
                 let v = self.value(arg, None)?;
                 values.push(self.freeze(v));
             }
-            self.line("flockfile(stdout);");
+            self.line("{\npy_out out;\nout.file = stdout;\nout.len = 0;\nout.locked = false;");
             for v in values {
                 let code = v.code;
                 let output = match v.ty {
-                    t if t.is("str") => format!("py_out_str({code});"),
-                    t if t.is("bool") => format!("fputs({code} ? \"true\" : \"false\", stdout);"),
-                    t if t.float() => format!("py_out_float({code}, {});", t.is("f32")),
+                    t if t.is("str") => format!("py_out_str(&out, {code});"),
+                    t if t.is("bool") => format!("py_out_bool(&out, {code});"),
+                    t if t.float() => format!("py_out_float(&out, {code}, {});", t.is("f32")),
                     t if t.int().is_some_and(|(s, _)| !s) => {
-                        format!("py_out_digits({code}, false);")
+                        format!("py_out_digits(&out, {code}, false);")
                     }
-                    t if t.int().is_some() => format!("py_out_int({code});"),
-                    Ty::Ptr(_) => format!("printf(\"%p\", (void *)({code}));"),
+                    t if t.int().is_some() => format!("py_out_int(&out, {code});"),
+                    Ty::Ptr(_) => format!("py_out_ptr(&out, {code});"),
                     Ty::Named(ref n) if self.prog.enums.contains_key(n) => {
-                        format!("printf(\"%d\", (int)({code}));")
+                        format!("py_out_int(&out, {code});")
                     }
                     t => return Err(Error::new(at, format!("cannot print {t}"))),
                 };
                 self.line(output);
             }
             if name == "println" {
-                self.line("putchar_unlocked('\\n');")
+                self.line("py_out_byte(&out, '\\n');")
             }
-            self.line("funlockfile(stdout);");
+            self.line("py_out_end(&out);\n}");
             return Ok(Value::new(void, ""));
         }
         let expected = match name {

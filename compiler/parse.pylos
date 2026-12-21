@@ -180,14 +180,41 @@ fn parse_type(p *Parser) -> *Node {
             expect(p, "]")
         }
         n.a = parse_type(p)
+    } else if eat(p, "?") {
+        n.kind = K.OptionType
+        n.a = parse_type(p)
     } else {
         if p.tokens[p.i].kind != TK.Ident {
             parse_error(p, "expected a type")
         }
         n.name = parse_name(p)
+        if eat(p, "[") {
+            n.a = parse_types(p)
+        }
     }
     p.depth -= 1
     return n
+}
+
+fn parse_types(p *Parser) -> *Node {
+    var xs = NodeList { first: null, last: null }
+    append_node(&xs, parse_type(p))
+    while eat(p, ",") {
+        append_node(&xs, parse_type(p))
+    }
+    expect(p, "]")
+    return xs.first
+}
+
+fn parse_parameters(p *Parser) -> *Node {
+    if not eat(p, "[") {
+        return null
+    }
+    let first = parse_list(p, "]", K.Variant)
+    if first == null {
+        parse_error(p, "expected a type parameter")
+    }
+    return first
 }
 
 fn parse_item(p *Parser, kind K) -> *Node {
@@ -233,7 +260,7 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
 
 fn parse_binding(p *Parser, n *Node) {
     n.name = parse_name(p)
-    if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" {
+    if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" or parse_word(p) == "?" {
         n.a = parse_type(p)
     }
     expect(p, "=")
@@ -255,6 +282,9 @@ fn parse(src *Source) -> *Node {
         } else if eat(p, "struct") or eat(p, "enum") {
             n = node(src, K.Struct, at)
             n.name = parse_name(p)
+            if word == "struct" {
+                n.d = parse_parameters(p)
+            }
             parse_lines(p)
             expect(p, "{")
             if word == "enum" {
@@ -286,6 +316,9 @@ fn parse_function(p *Parser) -> *Node {
     n.flag = eat(p, "extern")
     expect(p, "fn")
     n.name = parse_name(p)
+    if not n.flag {
+        n.d = parse_parameters(p)
+    }
     expect(p, "(")
     n.a = parse_list(p, ")", K.Param)
     if eat(p, "->") {
@@ -328,6 +361,13 @@ fn parse_assignment(op str) -> bool =>
 op == "=" or op == "+=" or op == "-=" or op == "*=" or op == "/=" or op == "%=" or
 op == "&=" or op == "|=" or op == "^=" or op == "<<=" or op == ">>="
 
+fn parse_unwrap(p *Parser, n *Node) {
+    if eat(p, "let") {
+        n.name = parse_name(p)
+        expect(p, "=")
+    }
+}
+
 fn parse_statement(p *Parser) -> *Node {
     parse_enter(p)
     let t = p.tokens[p.i]
@@ -338,6 +378,14 @@ fn parse_statement(p *Parser) -> *Node {
             n.kind = K.Var
         }
         parse_binding(p, n)
+        if eat(p, "else") {
+            n.flag = parse_word(p) == "{"
+            if n.flag {
+                n.c = parse_block(p)
+            } else {
+                n.d = parse_expr(p)
+            }
+        }
     } else if t.kind == TK.Ident and p.tokens[p.i + 1].kind == TK.Symbol and p.tokens[p.i + 1].value == ":=" {
         n.kind = K.Var
         n.name = parse_name(p)
@@ -357,10 +405,12 @@ fn parse_statement(p *Parser) -> *Node {
         n.kind = K.Continue
     } else if eat(p, "while") {
         n.kind = K.While
+        parse_unwrap(p, n)
         n.a = parse_header(p)
         n.b = parse_block(p)
     } else if eat(p, "if") {
         n.kind = K.If
+        parse_unwrap(p, n)
         n.a = parse_header(p)
         n.b = parse_block(p)
         let checkpoint = p.i
@@ -533,6 +583,8 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         n.a = pratt(p, 12, records)
     } else if t.kind != TK.Ident {
         parse_error(p, "expected an expression")
+    } else if s == "if" {
+        parse_error(p, "if is a statement, not a value. Use match cond { true => a, false => b }")
     } else if eat(p, "true") or eat(p, "false") {
         n.kind = K.Bool
         n.flag = s == "true"

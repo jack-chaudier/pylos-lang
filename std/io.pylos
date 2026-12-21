@@ -1,0 +1,87 @@
+// File and environment access that reports failure instead of stopping.
+extern fn fopen(path *byte, mode *byte) -> *byte
+extern fn fclose(file *byte) -> i32
+extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint
+extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
+extern fn ferror(file *byte) -> i32
+extern fn getenv(name *byte) -> *byte
+extern fn strlen(s *byte) -> uint
+
+// C strings end at the first zero byte, so a name containing one is invalid.
+fn io_name(s str) -> ?[]byte {
+    for c in s {
+        if c == 0 {
+            return none
+        }
+    }
+    let name = alloc(byte, len(s) + 1)
+    for i in 0..len(s) {
+        name[i] = s[i]
+    }
+    return name
+}
+
+fn io_open(path str, mode byte) -> ?*byte {
+    let name = io_name(path) else {
+        return none
+    }
+    defer free(name)
+    var flags = [mode, 'b', 0]
+    let file = fopen(data(name), data(flags[..]))
+    if file == null {
+        return none
+    }
+    return file
+}
+
+// The whole file, or none when it cannot be read. Free the result.
+fn io_read(path str) -> ?str {
+    let file = io_open(path, 'r') else {
+        return none
+    }
+    defer fclose(file)
+    var bytes = alloc(byte, 4096)
+    var count = 0
+    while true {
+        let space = len(bytes) - count
+        let got = fread(&bytes[count], 1, space as uint, file) as int
+        count += got
+        if got < space {
+            break
+        }
+        let bigger = alloc(byte, 2 * len(bytes))
+        for i in 0..count {
+            bigger[i] = bytes[i]
+        }
+        free(bytes)
+        bytes = bigger
+    }
+    if ferror(file) != 0 {
+        free(bytes)
+        return none
+    }
+    return text(bytes[..count])
+}
+
+// Replace a file. False means it may be missing or incomplete.
+fn io_write(path str, s str) -> bool {
+    let file = io_open(path, 'w') else {
+        return false
+    }
+    let count = len(s) as uint
+    let wrote = count == 0 or fwrite(data(s), 1, count, file) == count
+    return fclose(file) == 0 and wrote
+}
+
+// An environment variable, borrowed from the process.
+fn io_env(name str) -> ?str {
+    let key = io_name(name) else {
+        return none
+    }
+    defer free(key)
+    let found = getenv(data(key))
+    if found == null {
+        return none
+    }
+    return text(view(found, strlen(found) as int))
+}

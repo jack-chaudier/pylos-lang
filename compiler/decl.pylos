@@ -5,6 +5,23 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
     let d = take(p.mem, sizeof(Decl)) as *Decl
     d.src = src
     d.n = n
+    d.symbol = n.name
+    var param = n.d
+    if n.kind == K.Fn or n.kind == K.Struct {
+        while param != null {
+            var other = param.next
+            while other != null {
+                if other.name == param.name {
+                    reject(src, other.at, cat3(p.mem, "duplicate type parameter '", other.name, "'"))
+                }
+                other = other.next
+            }
+            if builtin_type(p, param.name) != null {
+                reject(src, param.at, cat3(p.mem, "'", param.name, "' is a built-in name"))
+            }
+            param = param.next
+        }
+    }
     if p.first == null {
         p.first = d
     } else {
@@ -13,10 +30,16 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
     p.last = d
     if n.kind != K.Test {
         if builtin_type(p, n.name) != null or intrinsic(n.name) {
-            fail(src, n.at, cat3(p.mem, "'", n.name, "' is a built-in name"))
+            reject(src, n.at, cat3(p.mem, "'", n.name, "' is a built-in name"))
         }
-        if global(p, n.name) != null {
-            fail(src, n.at, cat3(p.mem, "duplicate declaration '", n.name, "'"))
+        let other = global(p, n.name)
+        if other != null and other.n.kind == K.Fn and other.n.flag and n.kind == K.Fn and n.flag {
+            // Files may declare the same C function. Compare the types later.
+            d.instances = other
+            return d
+        }
+        if other != null {
+            reject(src, n.at, cat3(p.mem, "duplicate declaration '", n.name, "'"))
         }
         let slot = bucket(n.name, len(p.names))
         d.chain = p.names[slot]
@@ -34,17 +57,17 @@ fn collect(p *Program, files *Source) {
             let k = n.kind
             if k == K.Fn or k == K.Struct or k == K.Enum or k == K.Test or k == K.Const {
                 let d = declaration(p, src, n)
-                if k == K.Struct {
+                if k == K.Struct and n.d == null {
                     d.ty = aggregate(p, T.Record, n.name, null)
                     d.ty.src = src
                     d.ty.at = n.at
                 } else if k == K.Enum {
                     if n.a == null {
-                        fail(src, n.at, "an enum needs at least one variant")
+                        reject(src, n.at, "an enum needs at least one variant")
                     }
                     d.ty = new_type(p, T.Enum, n.name, "int32_t", 4)
-                } else if k == K.Fn and n.name == "main" and (n.flag or src != files) {
-                    fail(src, n.at, "main must be defined in the entry file")
+                } else if k == K.Fn and n.name == "main" and (n.flag or n.d != null or src != files) {
+                    reject(src, n.at, "main must be an ordinary function defined in the entry file")
                 }
             } else if k != K.Import {
                 // Script statements may be interleaved with declarations.
@@ -75,9 +98,9 @@ fn members(p *Program, d *Decl) -> *Member {
                     label = "duplicate parameter '"
                 }
                 if k == K.Enum {
-                    fail(d.src, d.n.at, cat3(p.mem, "duplicate variant '", item.name, "'"))
+                    reject(d.src, d.n.at, cat3(p.mem, "duplicate variant '", item.name, "'"))
                 }
-                fail(d.src, item.at, cat3(p.mem, label, item.name, "'"))
+                reject(d.src, item.at, cat3(p.mem, label, item.name, "'"))
             }
             prev = prev.next
         }
@@ -133,7 +156,19 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     d.params = members(p, d)
     d.ty = result_type(p, d.src, n.b, n.at)
     if n.name == "main" and (d.params != null or (d.ty != p.void_ty and d.ty != p.int_ty and d.ty.name != "i32")) {
-        fail(d.src, n.at, "main takes no parameters and returns void, i32 or int")
+        reject(d.src, n.at, "main takes no parameters and returns void, i32 or int")
+    }
+    if n.flag and d.instances != null {
+        var a = d.params
+        var c = d.instances.params
+        while a != null and c != null and a.ty == c.ty {
+            a = a.next
+            c = c.next
+        }
+        if a != null or c != null or d.ty != d.instances.ty {
+            reject(d.src, n.at, cat3(p.mem, "'", n.name, "' is declared elsewhere with different types"))
+        }
+        return
     }
     if p.checking {
         return
@@ -146,7 +181,7 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     }
     put(&out, d.ty.c)
     put(&out, " pyf_")
-    put(&out, n.name)
+    put(&out, d.symbol)
     put(&out, "(")
     parameter_list(&out, d.params, false)
     put(&out, ")")
@@ -161,8 +196,14 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
 fn signatures(p *Program, files *Source, prototypes *Buf) {
     collect(p, files)
     var d = p.first
+    p.prototypes = prototypes
     while d != null {
         let k = d.n.kind
+        if (d.n.d != null and (k == K.Struct or k == K.Fn)) or d.args != null {
+            // Instances resolve their own members when they are created.
+            d = d.next
+            continue
+        }
         if k == K.Struct or k == K.Enum {
             d.ty.fields = members(p, d)
         } else if k == K.Fn {
@@ -174,7 +215,7 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
     }
     let entry = global(p, "main")
     if entry != null and entry.n.kind == K.Fn and p.script != null {
-        fail(files, p.script.at, "choose top-level statements or fn main(), not both")
+        reject(files, p.script.at, "choose top-level statements or fn main(), not both")
     }
 }
 
@@ -182,7 +223,7 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
 // before calling the user's function. Any pointees still belong to the caller.
 fn wrapper(d *Decl, out *Buf) {
     let m = out.mem
-    let name = d.n.name
+    let name = d.symbol
     let packet = cat(m, "pytask_", name)
     put(out, "typedef struct { ")
     parameter_list(out, d.params, true)

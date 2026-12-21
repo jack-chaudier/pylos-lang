@@ -9,7 +9,7 @@
 | `target/bootstrap/stage2` | Stage 1 | Compiler built by itself |
 | `target/bootstrap/stage3` | Stage 2 | Independent repeat of the build |
 
-The [embed tool](embed.pylos) converts the two runtime headers and two standard modules into string constants under `target/bootstrap/`. The generated executables can move without those files. No source tree is consulted when compiling an unrelated program with standard imports.
+The [embed tool](embed.pylos) converts the two runtime headers and the standard modules into string constants under `target/bootstrap/`. The generated executables can move without those files. No source tree is consulted when compiling an unrelated program with standard imports.
 
 The target compares all three stages' emitted C byte for byte. It also rebuilds the embed tool with stage 3 and checks its output against the seed's. Binary equality can depend on the platform linker. A fixed point alone cannot detect a bug shared by all stages. Run `make check` and `make sanitize` to exercise the compiler and the programs it produces.
 

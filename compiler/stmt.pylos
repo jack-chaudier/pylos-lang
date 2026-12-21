@@ -9,7 +9,7 @@ fn leave(b *Body) {
 // scope, in reverse order, so variables are read at cleanup time.
 fn defer_call(b *Body, n *Node) {
     if n.a.kind != K.Call {
-        fail(b.src, n.a.at, "defer expects a call")
+        reject(b.src, n.a.at, "defer expects a call")
     }
     let saved = b.out
     b.out = buffer(b.mem)
@@ -35,15 +35,72 @@ fn cleanup(b *Body, stop *Scope) {
     }
 }
 
+fn optional(b *Body, n *Node, hint *Type) -> Value {
+    let v = freeze(b, value(b, n, hint))
+    if v.ty.kind != T.Option {
+        reject(b.src, n.at, cat3(b.mem, "expected an optional value, found ", v.ty.name, ". Only optionals need unwrapping"))
+    }
+    return v
+}
+
+fn unwrapped(b *Body, v Value) -> Value {
+    var result = temp(b, v.ty.inner, cat3(b.mem, "(", v.code, ").f_value"))
+    result.origin = v.origin
+    return result
+}
+
+// let x = value else { leave } and let x = value else default.
+fn unwrap_or(b *Body, n *Node, hint *Type) -> Value {
+    let m = b.mem
+    var want *Type = null
+    if hint != null {
+        want = option_type(b.p, hint)
+    }
+    let v = optional(b, n.b, want)
+    if n.flag {
+        line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
+        enter(b, false)
+        let exits = statements(b, n.c)
+        leave(b)
+        if not exits {
+            reject(b.src, n.at, "this else block must return, break, continue or panic")
+        }
+        return unwrapped(b, v)
+    }
+    var result = unwrapped(b, v)
+    line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
+    let other = value(b, n.d, v.ty.inner)
+    line(b, cat4(m, result.code, " = ", other.code, ";"))
+    line(b, "}")
+    if other.origin != result.origin {
+        result.origin = Origin.Unknown
+        if other.origin == Origin.Local or v.origin == Origin.Local {
+            result.origin = Origin.Local
+        }
+    }
+    return result
+}
+
+fn bind_unwrapped(b *Body, n *Node, v Value) {
+    var item = unwrapped(b, v)
+    item.storage = Storage.Immutable
+    bind(b, n.name, item)
+}
+
 fn binding(b *Body, n *Node) {
     if local(b.scope, n.name) != null {
-        fail(b.src, n.at, cat3(b.mem, "duplicate local '", n.name, "'"))
+        reject(b.src, n.at, cat3(b.mem, "duplicate local '", n.name, "'"))
     }
     var hint *Type = null
     if n.a != null {
         hint = resolve_at(b.p, b.src, n.a, n.at)
     }
-    let v = value(b, n.b, hint)
+    var v = plain(null, "")
+    if n.flag or n.d != null {
+        v = unwrap_or(b, n, hint)
+    } else {
+        v = value(b, n.b, hint)
+    }
     var place = v
     if v.storage != Storage.Temporary {
         place = temp(b, v.ty, v.code)
@@ -62,7 +119,7 @@ fn binding(b *Body, n *Node) {
 fn assign(b *Body, n *Node) {
     let place = value(b, n.a, null)
     if not writable(place) {
-        fail(b.src, n.a.at, "assignment requires a mutable place, use var")
+        reject(b.src, n.a.at, "assignment requires a mutable place, use var")
     }
     var rhs = plain(null, "")
     if n.name == "=" {
@@ -86,11 +143,11 @@ fn return_value(b *Body, n *Node) {
         }
     } else {
         if n.a == null {
-            fail(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
+            reject(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
         }
         let v = value(b, n.a, b.ret)
         if v.origin == Origin.Local {
-            fail(b.src, n.a.at, "cannot return a reference to local storage")
+            reject(b.src, n.a.at, "cannot return a reference to local storage")
         }
         code = cat3(b.mem, "return ", freeze(b, v).code, ";")
     }
@@ -150,7 +207,7 @@ fn range_loop(b *Body, n *Node) {
     }
     let lo = freeze(b, value(b, n.a, hint))
     if not integer(lo.ty) {
-        fail(b.src, n.a.at, "range bounds must be integers")
+        reject(b.src, n.a.at, "range bounds must be integers")
     }
     let hi = freeze(b, value(b, n.b, lo.ty))
     let i = fresh(b)
@@ -199,7 +256,7 @@ fn each_loop(b *Body, n *Node) {
     } else if ty.kind == T.Array {
         size = number(m, ty.count)
     } else if ty.kind != T.Slice {
-        fail(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
+        reject(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
     }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
@@ -218,7 +275,7 @@ fn statements(b *Body, first *Node) -> bool {
     var exits = false
     while n != null {
         if exits {
-            fail(b.src, n.at, "unreachable statement")
+            reject(b.src, n.at, "unreachable statement")
         }
         let k = n.kind
         if k == K.Let or k == K.Var {
@@ -228,9 +285,12 @@ fn statements(b *Body, first *Node) -> bool {
         } else if k == K.Expr {
             if n.a.kind != K.Call and n.a.kind != K.Spawn {
                 if n.a.kind == K.Match {
-                    fail(b.src, n.a.at, "expected a call or assignment. A match produces a value, so bind or print it, or use if for effects")
+                    reject(b.src, n.a.at, "expected a call or assignment. A match produces a value, so bind or print it, or use if for effects")
                 }
-                fail(b.src, n.a.at, "expected a call or assignment")
+                if n.next == null and b.ret != b.p.void_ty {
+                    reject(b.src, n.a.at, "expected a call or assignment. Write return before a result")
+                }
+                reject(b.src, n.a.at, "expected a call or assignment")
             }
             expr(b, n.a, null)
             exits = n.a.kind == K.Call and n.a.name == "panic"
@@ -240,9 +300,16 @@ fn statements(b *Body, first *Node) -> bool {
             return_value(b, n)
             exits = true
         } else if k == K.If {
-            let cond = value(b, n.a, b.p.bool_ty)
-            line(b, cat3(b.mem, "if (", cond.code, ") {"))
-            enter(b, false)
+            if n.name == "" {
+                let cond = value(b, n.a, b.p.bool_ty)
+                line(b, cat3(b.mem, "if (", cond.code, ") {"))
+                enter(b, false)
+            } else {
+                let v = optional(b, n.a, null)
+                line(b, cat3(b.mem, "if ((", v.code, ").f_some) {"))
+                enter(b, false)
+                bind_unwrapped(b, n, v)
+            }
             let left = statements(b, n.b)
             leave(b)
             if n.c != null {
@@ -255,8 +322,14 @@ fn statements(b *Body, first *Node) -> bool {
         } else if k == K.While {
             line(b, "for (;;) {")
             enter(b, true)
-            let cond = value(b, n.a, b.p.bool_ty)
-            line(b, cat3(b.mem, "if (!(", cond.code, ")) break;"))
+            if n.name == "" {
+                let cond = value(b, n.a, b.p.bool_ty)
+                line(b, cat3(b.mem, "if (!(", cond.code, ")) break;"))
+            } else {
+                let v = optional(b, n.a, null)
+                line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
+                bind_unwrapped(b, n, v)
+            }
             statements(b, n.b)
             leave(b)
         } else if k == K.Range {
@@ -269,7 +342,7 @@ fn statements(b *Body, first *Node) -> bool {
                 s = s.prev
             }
             if s == null {
-                fail(b.src, n.at, "loop control outside a loop")
+                reject(b.src, n.at, "loop control outside a loop")
             }
             cleanup(b, s.prev)
             if k == K.Break {

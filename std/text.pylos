@@ -1,0 +1,150 @@
+// Parse numbers, walk through text and build strings.
+extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
+extern fn strtod(s *byte, end **byte) -> float
+
+// A signed decimal integer with no surrounding space, or none.
+fn to_int(s str) -> ?int {
+    if len(s) == 0 {
+        return none
+    }
+    let negative = s[0] == '-'
+    var start = 0
+    if negative or s[0] == '+' {
+        start = 1
+    }
+    if start == len(s) {
+        return none
+    }
+    // Count down, because the negative range is one larger.
+    let low = -9223372036854775808
+    var n = 0
+    for c in s[start..] {
+        if c < '0' or c > '9' {
+            return none
+        }
+        let digit = (c - '0') as int
+        if n < (low + digit) / 10 {
+            return none
+        }
+        n = n * 10 - digit
+    }
+    if negative {
+        return n
+    }
+    if n == low {
+        return none
+    }
+    return -n
+}
+
+// A decimal number such as -2.5 or 1e9 with no surrounding space, or none.
+fn to_float(s str) -> ?float {
+    var digits = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= '0' and c <= '9' {
+            digits += 1
+        } else if c != '.' and c != '-' and c != '+' and c != 'e' and c != 'E' {
+            return none
+        }
+    }
+    if digits == 0 {
+        return none
+    }
+    let copy = alloc(byte, len(s) + 1)
+    defer free(copy)
+    memcpy(data(copy), data(s), len(s) as uint)
+    var end = data(copy)
+    let value = strtod(data(copy), &end)
+    if end != &copy[len(s)] {
+        return none
+    }
+    return value
+}
+
+struct Split {
+    rest str
+    separator byte
+    done bool
+}
+
+// Pieces borrow the input. An empty string has one empty piece.
+fn split(s str, separator byte) -> Split => Split { rest: s, separator: separator, done: false }
+
+fn split_next(it *Split) -> ?str {
+    if it.done {
+        return none
+    }
+    for i in 0..len(it.rest) {
+        if it.rest[i] == it.separator {
+            let piece = it.rest[..i]
+            it.rest = it.rest[i + 1..]
+            return piece
+        }
+    }
+    it.done = true
+    return it.rest
+}
+
+// Lines end at \n or \r\n. A final newline does not start another line.
+fn lines(s str) -> Split => Split { rest: s, separator: '\n', done: len(s) == 0 }
+
+fn lines_next(it *Split) -> ?str {
+    let line = split_next(it) else {
+        return none
+    }
+    it.done = it.done or len(it.rest) == 0
+    if len(line) > 0 and line[len(line) - 1] == '\r' {
+        return line[..len(line) - 1]
+    }
+    return line
+}
+
+// A growable string. It owns its storage. Release it with builder_free.
+struct Builder {
+    bytes []byte
+    count int
+}
+
+fn builder() -> Builder {
+    let empty *byte = null
+    return Builder { bytes: view(empty, 0), count: 0 }
+}
+
+fn builder_reserve(b *Builder, extra int) {
+    if extra <= len(b.bytes) - b.count {
+        return
+    }
+    let bigger = alloc(byte, 2 * len(b.bytes) + extra + 32)
+    memcpy(data(bigger), data(b.bytes), b.count as uint)
+    free(b.bytes)
+    b.bytes = bigger
+}
+
+fn builder_add(b *Builder, s str) {
+    if len(s) > 0 {
+        builder_reserve(b, len(s))
+        memcpy(&b.bytes[b.count], data(s), len(s) as uint)
+        b.count += len(s)
+    }
+}
+
+fn builder_add_byte(b *Builder, c byte) {
+    builder_reserve(b, 1)
+    b.bytes[b.count] = c
+    b.count += 1
+}
+
+fn builder_add_int(b *Builder, n int) {
+    let digits = format_int(n)
+    defer free(digits)
+    builder_add(b, digits)
+}
+
+// Borrow the text. Adding more can move it.
+fn builder_view(b *Builder) -> str => text(b.bytes[..b.count])
+
+fn builder_free(b *Builder) {
+    free(b.bytes)
+    *b = builder()
+}

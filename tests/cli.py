@@ -311,6 +311,60 @@ println(low, " ", high, " ", small, " ", 0, " ", 'a')''',
                     b"0.30000000000000004 0.3333333333333333 0.1 2.5 4 1e+300 -0\n"
                     b"-9223372036854775808 18446744073709551615 -128 0 97\n")
 
+    def test_check_reports_every_broken_declaration(self):
+        self.source.write_text("""fn a() -> int => missing
+fn b[T](x T) -> T => other
+fn c() { b(1); b("x") }
+fn fine() -> int => 1
+test "t" { assert(1) }
+let x = fine()
+println(y)""")
+        result = self.invoke("check", "--json", "main.pylos", status=1)
+        found = [(d["line"], d["message"]) for d in json.loads(result.stdout)["diagnostics"]]
+        self.assertEqual(sorted(found), [(1, "unknown name 'missing'"), (2, "unknown name 'other'"),
+                                 (5, "expected bool, found i64"), (7, "unknown name 'y'")])
+        human = self.invoke("check", "main.pylos", status=1).stderr.decode()
+        self.assertEqual(human.count(": error: "), 4)
+        self.source.write_text("\n".join(f"fn f{i}_() -> int => bad" for i in range(50)))
+        result = self.invoke("check", "--json", "main.pylos", status=1)
+        self.assertEqual(len(json.loads(result.stdout)["diagnostics"]), 20)
+
+    def test_optionals_and_generics_reject_misuse(self):
+        pre = "fn get(n int) -> ?int => n\nstruct Box[T] { item T }\nfn make[T]() -> ?T => none\n"
+        cases = [
+            ("let x = get(1) else { println(1) }", "must return"),
+            ("let x = 1 else 2", "expected an optional value"),
+            ("if let x = 3 { println(x) }", "expected an optional value"),
+            ("let x = get(1) else true", "expected i64"),
+            ("let x = none", "optional type"),
+            ("println(3 == none)", "only an optional"),
+            ("let x = get(1) + 1", "not defined for ?i64"),
+            ("println(get(1))", "cannot print ?i64"),
+            ("var x ??int = none", "another optional"),
+            ("struct R { next ?R }", "recursive"),
+            ("if let x = get(1) { println(1) } else { println(x) }", "unknown name"),
+            ("let x = make()", "cannot infer"),
+            ("var b Box = Box { item: 1 }", "type arguments"),
+            ("var b Box[int, int] = Box { item: 1 }", "wrong number"),
+            ("var b Box[int] = Box { item: true }", "expected i64"),
+            ("var b get[int] = 1", "not a generic struct"),
+            ("fn f[T, T](x T) {}", "duplicate type parameter"),
+            ("fn grow[T](x T) { grow(Box { item: x }) }\ngrow(1)", "larger generic types"),
+            ("extern fn abs(x i32) -> i32\nextern fn abs(x int) -> int", "different types"),
+            ("fn leak() -> ?[]int { var a = [1]; return a[..] }", "local storage"),
+        ]
+        for code, reason in cases:
+            with self.subTest(code=code):
+                self.check(pre + code, reason)
+        self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32\nlet none = 4\nprintln(none + 1)")
+
+    def test_errors_go_to_stderr(self):
+        self.source.write_text('print("out")\neprintln("bad ", 1, " ", 0.5, " ", true)\neprint("x")\nprintln("!")')
+        result = self.invoke("main.pylos")
+        self.assertEqual((result.stdout, result.stderr), (b"out!\n", b"bad 1 0.5 true\nx"))
+        self.source.write_text('read_file("absent.txt")')
+        self.assertIn(b"cannot open 'absent.txt'", self.invoke("main.pylos", status=1).stderr)
+
     def test_diagnostics_suggest_a_repair(self):
         cases = [
             ("let count = 1\nprintln(coutn)", "did you mean 'count'?"),
@@ -324,6 +378,10 @@ println(low, " ", high, " ", small, " ", 0, " ", 'a')''',
             ("fn f() {}\nlet g = f", "functions are not values"),
             ("exit(3)", "fn main() -> int"),
             ("match 1 { _ => println(1) }", "produces a value"),
+            ("fn f() -> int { 3 }", "return before"),
+            ("let x = if true { 1 } else { 2 }", "match cond"),
+            ("fn f() -> ?int => 1\nlet x int = f()", "Unwrap it"),
+            ("struct P { x int }\nfn f() -> ?P => none\nprintln(f().x)", "may be none"),
         ]
         for code, hint in cases:
             with self.subTest(code=code):
@@ -501,9 +559,18 @@ print(payload)''')
         outputs = []
         for code in re.findall(r"```pylos\n(.*?)```", guide.decode(), re.S):
             self.source.write_text(code)
-            outputs.append(self.invoke("run", "--sanitize", "main.pylos").stdout)
+            words = "import \"std/io\"\nimport \"std/map\"" in code
+            (self.root / "words.txt").write_text("b a\nc b\n")
+            args = ["words.txt"] if words else []
+            outputs.append(self.invoke("run", "--sanitize", "main.pylos", *args).stdout)
+            if words:
+                self.assertEqual(outputs[-1], b"b 2\na 1\nc 1\n")
+                self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             self.invoke("test", "main.pylos")
-        self.assertEqual(outputs, [b"0 lines, 0 with text\n", b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n", b"100 9801\n"])
+        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 true\n", b"one 1\n"])
+        for folder in ("bench", "bench/agents", "examples", "std"):
+            for file in (ROOT / folder).glob("*.pylos"):
+                self.invoke("check", file)
         for doc in ("README.md", "docs/language.md"):
             for code in re.findall(r"```pylos\n(.*?)```", (ROOT / doc).read_text(), re.S):
                 self.check(code)
