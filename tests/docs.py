@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYLOS = ROOT / "target/bootstrap/stage2"
 PAGES = [p for p in ROOT.rglob("*.md") if not {"target", "node_modules", "build"} & set(p.relative_to(ROOT).parts)]
 SITE = ROOT / "site/index.html"
+MEASURED = [ROOT / "bench/README.md", ROOT / "README.md", SITE]
 LABELS = {
     "mix": "Integer mix", "sieve": "Sieve", "stride": "Sieve, stepped range", "pointer": "Sieve, raw pointer",
     "orbit": "Floating point", "words": "Count words", "sort": "Sort 2M integers", "print": "Print 3M lines",
@@ -39,8 +40,15 @@ def table(other):
     return "\n".join(rows)
 
 
-def with_tables(text):
-    return re.sub(r"(<!-- table:(\w+) -->\n).*?(<!-- end -->)", lambda m: f"{m[1]}{table(m[2])}\n{m[3]}", text, flags=re.S)
+def rendered(page):
+    """Return a page's text with every measurement taken from the samples."""
+    text = page.read_text()
+    text = re.sub(r"(<!-- table:(\w+) -->\n).*?(<!-- end -->)", lambda m: f"{m[1]}{table(m[2])}\n{m[3]}", text, flags=re.S)
+    rust = list(results("rust"))
+    ratios = sorted((row[3] for row in rust), key=float)
+    text = re.sub(r"between [\d.]+ and [\d.]+ times", f"between {ratios[0]} and {ratios[-1]} times", text)
+    rows = "".join(f"<tr><th>{LABELS[name]}</th><td>{a}</td><td>{b}</td><td>{ratio}×</td></tr>\n" for name, a, b, ratio, *_ in rust)
+    return re.sub(r"(<tbody>\n).*?(</tbody>)", lambda m: m[1] + rows + m[2], text, flags=re.S)
 
 
 def prose(text):
@@ -84,14 +92,8 @@ class Docs(unittest.TestCase):
         self.assertEqual(shown, [("code", code), ("output", output)])
 
     def test_measurements_come_from_the_samples(self):
-        page = ROOT / "bench/README.md"
-        self.assertEqual(page.read_text(), with_tables(page.read_text()), "run python3 tests/docs.py --write")
-        rust = list(results("rust"))
-        ratios = [row[3] for row in rust]
-        low, high = min(ratios, key=float), max(ratios, key=float)
-        self.assertIn(f"between {low} and {high} times", (ROOT / "README.md").read_text())
-        cells = re.findall(r"<tr><th>(.*?)</th><td>(.*?)</td><td>(.*?)</td><td>(.*?)×</td></tr>", SITE.read_text())
-        self.assertEqual(cells, [(LABELS[name], a, b, ratio) for name, a, b, ratio, *_ in rust])
+        for page in MEASURED:
+            self.assertEqual(page.read_text(), rendered(page), "run python3 tests/docs.py --write")
 
     def test_every_command_is_listed(self):
         text = subprocess.run([PYLOS, "--help"], check=True, capture_output=True, text=True).stdout
@@ -133,9 +135,9 @@ INTERNAL = {
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write", action="store_true", help="update the generated tables instead of checking")
+    parser.add_argument("--write", action="store_true", help="update measurements instead of checking")
     if parser.parse_args().write:
-        page = ROOT / "bench/README.md"
-        page.write_text(with_tables(page.read_text()))
+        for page in MEASURED:
+            page.write_text(rendered(page))
     else:
         unittest.main(argv=["docs"])
