@@ -136,7 +136,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)` | Print arguments without automatic separators. The latter appends a newline. Floats use the fewest digits that read back as the same value. |
+| `print(...)`, `println(...)` | Print arguments without automatic separators. The latter appends a newline. Floats use as many digits as it takes to read back the same value. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. |
 | `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. |
 | `write_file(path, s)` | Create or truncate the named file and write all bytes. |

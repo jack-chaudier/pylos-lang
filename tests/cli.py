@@ -224,8 +224,14 @@ println(gcd(answer(), 21))'''
         (entry / "key").write_bytes(b"another program")
         self.assertEqual(self.invoke("main.pylos").stdout, b"1 0\n")
         self.assertNotEqual((entry / "program").stat().st_ino, built)
-        (entry / "program").unlink()
-        self.assertEqual(self.invoke("main.pylos").stdout, b"1 0\n")
+        whole = (entry / "program").read_bytes()
+        for damage in (None, b"", b"echo wrong", whole[:-100], b"#" * len(whole)):
+            (entry / "program").unlink()
+            if damage is not None:
+                (entry / "program").write_bytes(damage)
+                (entry / "program").chmod(0o755)
+            self.assertEqual(self.invoke("main.pylos").stdout, b"1 0\n")
+            self.assertEqual((entry / "program").stat().st_size, len(whole))
         # The cache is optional.
         blocked = self.root / "file"
         blocked.write_text("")
@@ -237,23 +243,33 @@ println(gcd(answer(), 21))'''
     def test_pruning_only_touches_old_entries_it_named(self):
         self.cache.mkdir()
         old = [self.cache / name for name in ("run-0123456789abcdef", ".pylos-abcdef")]
-        keep = [self.cache / name for name in ("run-fedcba9876543210", "photos", "run-notes")]
+        keep = [self.cache / name for name in ("run-fedcba9876543210", "photos", "run-2024-01-01-batch", "run-0000000000000000")]
         for path in old + keep:
             path.mkdir()
+        (old[0] / "key").touch()
         for path in old + keep[1:]:
             os.utime(path, (0, 0))
         self.source.write_text("println(1)")
         self.invoke("main.pylos")
-        self.assertEqual([p.exists() for p in old + keep], [False, False, True, True, True])
+        self.assertEqual([p.exists() for p in old + keep], [False, False, True, True, True, True])
 
     def test_concurrent_first_runs_share_one_entry(self):
         self.source.write_text("println(arg(0))")
         env = {**os.environ, "PYLOS_CACHE": str(self.cache)}
         runs = [subprocess.Popen([PYLOS, "main.pylos", str(i)], cwd=self.root, env=env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(12)]
-        for i, run in enumerate(runs):
-            self.assertEqual((*run.communicate(timeout=45), run.returncode), (f"{i}\n".encode(), b"", 0))
-        self.assertEqual(len(list(self.cache.iterdir())), 1)
+        def finish():
+            for i, run in enumerate(runs):
+                self.assertEqual((*run.communicate(timeout=45), run.returncode), (f"{i}\n".encode(), b"", 0))
+            self.assertEqual(len(list(self.cache.iterdir())), 1)
+        finish()
+        # Repairing a damaged entry must not disturb a run that just started it.
+        for name in ("key", "program", "key"):
+            entry, = self.cache.iterdir()
+            (entry / name).unlink()
+            runs = [subprocess.Popen([PYLOS, "main.pylos", str(i)], cwd=self.root, env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(12)]
+            finish()
 
     def test_stopping_a_script_stops_its_program(self):
         self.source.write_text('write_file("ready", "")\nsleep(3.0)\nwrite_file("survived", "")')
@@ -282,6 +298,7 @@ println(low, " ", high, " ", small, " ", 0, " ", 'a')''',
         cases = [
             ("let count = 1\nprintln(coutn)", "did you mean 'count'?"),
             ("struct P { width int }\nlet p = P { width: 1 }\nprintln(p.widht)", "did you mean 'width'?"),
+            ("let a = aloc(int, 2)", "did you mean 'alloc'?"),
             ("pritnln(1)", "did you mean 'println'?"),
             ("fn total() -> int => 1\nprintln(totl())", "did you mean 'total'?"),
             ('println("a" + "b")', "concat(a, b)"),

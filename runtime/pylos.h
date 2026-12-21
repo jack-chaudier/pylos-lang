@@ -51,7 +51,7 @@ static inline void py_out_digits(uint64_t n, bool neg) {
 static inline void py_out_int(int64_t n) {
     py_out_digits(n < 0 ? 0 - (uint64_t)n : (uint64_t)n, n < 0);
 }
-// Print the fewest digits that read back as the same value at its own width.
+// Add digits until the text reads back as the same value at its own width.
 static inline void py_out_float(double x, bool narrow) {
     char buf[32];
     int last = narrow ? 9 : 17;

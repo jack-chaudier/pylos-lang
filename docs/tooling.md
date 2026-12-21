@@ -36,10 +36,10 @@ Try `echo 'let x = name' | ./pylos check --json -`. The process exits with statu
 
 ## The run cache
 
-`pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. The driver compares the complete key on each use.
+`pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. The driver compares the complete key and the program's size on each use.
 
 - Entries live in `$XDG_CACHE_HOME/pylos` or `~/.cache/pylos`. Set `PYLOS_CACHE` to another directory or to `off`. An unwritable location disables the cache.
-- A build removes entries more than a week old. It is always safe to delete the directory.
+- A build removes entries unused for a week. Delete the directory whenever no script is starting.
 - Upgrading the C compiler under the same command does not rebuild existing entries. Clear the cache when you want that.
 - `build`, `emit-c` and `--sanitize` never use the cache.
 

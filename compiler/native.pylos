@@ -14,6 +14,13 @@ extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn perror(prefix *byte)
 extern fn fork() -> i32
 extern fn execvp(file *byte, args **byte) -> i32
+extern fn execv(path *byte, args **byte) -> i32
+extern fn open(path *byte, flags i32) -> i32
+extern fn close(fd i32) -> i32
+extern fn flock(fd i32, operation i32) -> i32
+extern fn fseek(file *byte, offset int, whence i32) -> i32
+extern fn ftell(file *byte) -> int
+extern fn utimes(path *byte, times *byte) -> i32
 extern fn waitpid(child i32, status *i32, options i32) -> i32
 extern fn _exit(code i32)
 
@@ -159,9 +166,10 @@ fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
 // Debug builds on macOS leave a nested .dSYM bundle. Remove only absolute
 // directories the driver named itself, never a caller-supplied path.
 fn native_remove(mem *Arena, dir str) {
-    var job = native_job(mem, 3)
-    native_arg(&job, "/bin/rm")
-    native_arg(&job, "-rf")
+    var job = native_job(mem, 4)
+    native_arg(&job, "/bin/sh")
+    native_arg(&job, "-c")
+    native_arg(&job, "rm -rf \"$0\" 2>/dev/null")
     native_arg(&job, dir)
     native_launch(&job, "cannot clean temporary directory")
 }
@@ -202,18 +210,42 @@ fn native_cache(mem *Arena) -> str {
     if root == "" {
         return ""
     }
-    let dir = cstr(mem, root)
-    if access(dir, 7) != 0 {
-        mkdir(cstr(mem, parent_dir(root)), 0o700)
-        mkdir(dir, 0o700)
+    // Create what is missing. Failure only means running without the cache.
+    for i in 1..=len(root) {
+        if i == len(root) or root[i] == '/' {
+            mkdir(cstr(mem, root[..i]), 0o700)
+        }
     }
     return canonical(mem, root)
+}
+
+// The file a bare command name runs, so a PATH change is not a cache hit.
+fn native_which(mem *Arena, name str) -> str {
+    let path = from_c(getenv(cstr(mem, "PATH")))
+    for c in name {
+        if c == '/' {
+            return canonical(mem, name)
+        }
+    }
+    var start = 0
+    for i in 0..=len(path) {
+        if i == len(path) or path[i] == ':' {
+            let file = join_path(mem, path[start..i], name)
+            if access(cstr(mem, file), 1) == 0 {
+                return canonical(mem, file)
+            }
+            start = i + 1
+        }
+    }
+    return ""
 }
 
 // The generated C already contains every import and the runtime.
 fn native_key(mem *Arena, compiler *Job, code str) -> str {
     var key = buffer(mem)
     reserve(&key, len(code) + 1024)
+    put(&key, native_which(mem, from_c(compiler.argv[0])))
+    push_byte(&key, 0)
     for i in 0..compiler.count {
         put(&key, from_c(compiler.argv[i]))
         push_byte(&key, 0)
@@ -244,37 +276,82 @@ fn native_hash(mem *Arena, key str) -> str {
     return content(&out)
 }
 
+// Put the program's size beside its key, so a truncated program is a miss.
+fn native_record(mem *Arena, dir str, key str) -> str {
+    let path = cstr(mem, join_path(mem, dir, "program"))
+    if access(path, 1) != 0 {
+        return ""
+    }
+    let file = fopen(path, cstr(mem, "rb"))
+    if file == null {
+        return ""
+    }
+    var size = -1
+    if fseek(file, 0, 2) == 0 {
+        size = ftell(file)
+    }
+    fclose(file)
+    if size <= 0 {
+        return ""
+    }
+    return cat3(mem, number(mem, size), "\n", key)
+}
+
 // The hash only names a directory. Comparing the whole key means a collision
-// or a damaged entry can cost a rebuild but cannot run the wrong program.
+// can cost a rebuild but cannot run the wrong program.
 fn native_cached(mem *Arena, entry str, key str) -> bool {
-    if access(cstr(mem, join_path(mem, entry, "program")), 1) != 0 {
+    let record = native_record(mem, entry, key)
+    if record == "" {
         return false
     }
     let file = fopen(cstr(mem, join_path(mem, entry, "key")), cstr(mem, "rb"))
     if file == null {
         return false
     }
-    let size = len(key) + 1
+    let size = len(record) + 1
     let saved = view(take(mem, size), size)
     let count = fread(data(saved), 1, size as uint, file) as int
     fclose(file)
-    return text(saved[..count]) == key
+    return text(saved[..count]) == record
 }
 
-// Forget week-old entries and the stages of interrupted builds. The name
-// patterns keep a shared or mistyped cache directory safe.
+// Forget entries unused for a week and the stages of interrupted builds. An
+// entry has a hexadecimal name and a key, which keeps a mistyped cache
+// directory safe.
 fn native_prune(mem *Arena, root str) {
     var job = native_job(mem, 4)
     native_arg(&job, "/bin/sh")
     native_arg(&job, "-c")
-    native_arg(&job, "find \"$0\" -mindepth 1 -maxdepth 1 -type d \\( -name 'run-????????????????' -o -name '.pylos-??????' \\) -mtime +7 -exec rm -rf {} + 2>/dev/null")
+    native_arg(&job, "{ find \"$0\" -mindepth 1 -maxdepth 1 -type d -name 'run-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null")
     native_arg(&job, root)
     native_launch(&job, "cannot prune the cache")
 }
 
+// Move a finished build into place. Hold a lock on the cache directory so
+// no run removes an entry that another has just repaired and started.
+fn native_publish(mem *Arena, root str, stage str, entry str, key str, broken bool) {
+    let lock = open(cstr(mem, root), 0)
+    if lock < 0 {
+        return
+    }
+    defer close(lock)
+    if flock(lock, 2) != 0 {
+        return
+    }
+    native_prune(mem, root)
+    if native_cached(mem, entry, key) and not broken {
+        return
+    }
+    if rename(cstr(mem, stage), cstr(mem, entry)) != 0 {
+        native_remove(mem, entry)
+        rename(cstr(mem, stage), cstr(mem, entry))
+    }
+}
+
 // Replace the driver with the program. Signals, exit status and terminal
 // control then reach the script directly, and nothing is left to clean up.
-// Return only when the script has to run without the cache.
+// execv never falls back to a shell. Return only when the script has to run
+// without the cache.
 fn native_script(mem *Arena, code str, release bool, start int) -> int {
     let root = native_cache(mem)
     if root == "" {
@@ -286,8 +363,10 @@ fn native_script(mem *Arena, code str, release bool, start int) -> int {
     let key = native_key(mem, &compiler, code)
     let entry = join_path(mem, root, cat(mem, "run-", native_hash(mem, key)))
     var job = native_program(mem, join_path(mem, entry, "program"), start)
-    if native_cached(mem, entry, key) {
-        execvp(job.argv[0], data(job.argv))
+    let found = native_cached(mem, entry, key)
+    if found {
+        utimes(cstr(mem, entry), null)
+        execv(job.argv[0], data(job.argv))
     }
     let stage = mkdtemp(cstr(mem, join_path(mem, root, ".pylos-XXXXXX")))
     if stage == null {
@@ -305,23 +384,14 @@ fn native_script(mem *Arena, code str, release bool, start int) -> int {
         return 1
     }
     unlink(cstr(mem, c))
-    if not native_write(mem, join_path(mem, dir, "key"), key) {
-        native_remove(mem, dir)
-        return -1
+    if native_write(mem, join_path(mem, dir, "key"), native_record(mem, dir, key)) {
+        native_publish(mem, root, dir, entry, key, found)
     }
-    native_prune(mem, root)
-    // A concurrent run may have published the same program first.
-    if rename(stage, cstr(mem, entry)) != 0 {
-        if not native_cached(mem, entry, key) {
-            native_remove(mem, entry)
-            rename(stage, cstr(mem, entry))
-        }
-        if access(stage, 0) == 0 {
-            native_remove(mem, dir)
-        }
+    if access(stage, 0) == 0 {
+        native_remove(mem, dir)
     }
     if native_cached(mem, entry, key) {
-        execvp(job.argv[0], data(job.argv))
+        execv(job.argv[0], data(job.argv))
     }
     return -1
 }

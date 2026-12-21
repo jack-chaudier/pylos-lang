@@ -82,7 +82,7 @@ println(size)
 ```
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
-- Widths never mix. Convert with `as`. Literals adapt to the type beside them. Integer arithmetic wraps. Division by zero fails.
+- Widths never mix. Convert with `as`. A literal takes the width beside it, but `1` is never a float. Write `1.0`. `+ - *` wrap. Integer division by zero, division overflow and shifts out of range stop the program.
 - `'a'` is a byte. `"a"` is a string. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - `match` is an expression and must cover every case or end with `_`. Arms are expressions. `if` is a statement.
 - `fn f(x int) -> int => x * 2` is a one-expression function. Parameters are immutable. Functions are not values.

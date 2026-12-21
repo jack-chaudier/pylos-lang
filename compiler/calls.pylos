@@ -40,6 +40,8 @@ fn unknown_function(b *Body, n *Node) {
     for name in intrinsics {
         consider(&g, name)
     }
+    consider(&g, "alloc")
+    consider(&g, "sizeof")
     var d = b.p.first
     while d != null {
         if d.n.kind == K.Fn {
