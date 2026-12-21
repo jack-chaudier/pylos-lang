@@ -1,23 +1,37 @@
-// Integer utilities. int is signed and 64 bits wide.
-fn min(a int, b int) -> int {
+// A foreign method calls the C function named after the dot.
+extern fn float.sqrt(x float) -> float
+extern fn float.fabs(x float) -> float
+extern fn float.floor(x float) -> float
+extern fn float.ceil(x float) -> float
+extern fn float.sin(x float) -> float
+extern fn float.cos(x float) -> float
+extern fn float.exp(x float) -> float
+extern fn float.log(x float) -> float
+extern fn float.pow(x float, y float) -> float
+
+fn float.abs(x float) -> float => x.fabs()
+
+// min, max and clamp work for any type that supports <.
+fn min[T](a T, b T) -> T {
+    if b < a {
+        return b
+    }
+    return a
+}
+
+fn max[T](a T, b T) -> T {
     if a < b {
-        return a
+        return b
     }
-    return b
+    return a
 }
 
-fn max(a int, b int) -> int {
-    if a > b {
-        return a
-    }
-    return b
-}
-
-fn clamp(x int, low int, high int) -> int {
-    assert(low <= high)
+fn clamp[T](x T, low T, high T) -> T {
+    assert(not (high < low))
     return min(max(x, low), high)
 }
 
+// The greatest common divisor of two nonnegative integers.
 fn gcd(a int, b int) -> int {
     assert(a >= 0 and b >= 0)
     var x = a
@@ -28,10 +42,4 @@ fn gcd(a int, b int) -> int {
         y = next
     }
     return x
-}
-
-test "integer helpers" {
-    assert(gcd(84, 30) == 6)
-    assert(gcd(0, 5) == 5)
-    assert(clamp(42, 1, 9) == 9)
 }

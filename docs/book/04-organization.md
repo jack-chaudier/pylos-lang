@@ -39,6 +39,32 @@ Thu goal reached
 
 A match produces a value. All arms must agree on its type. Cover every variant here so a new enum variant forces you to decide what it means. A final `_ => ...` covers any remaining cases when the same fallback makes sense for all of them.
 
+## Give a type its own functions
+
+A function named after a type can be called on its values. A method that changes the value takes a pointer, and the call passes the address for you.
+
+```pylos
+struct Counter { steps int, days int }
+
+fn Counter.add(c *Counter, steps int) {
+    c.steps += steps
+    c.days += 1
+}
+
+fn Counter.average(c Counter) -> int => c.steps / c.days
+
+var week = Counter { steps: 0, days: 0 }
+week.add(4200)
+week.add(5800)
+println(week.average())
+```
+
+```text
+5000
+```
+
+`week` is a `var` because `add` changes it.
+
 ## Split the file
 
 Move `Reading`, `Goal`, `classify` and its test to a neighboring file called `goals.pylos`. Leave the statements beginning with `let today` through `println` in `try.pylos` and put `import "goals"` at the top.
@@ -64,6 +90,6 @@ println(18 / divisor, "/", 12 / divisor)
 3/2
 ```
 
-You can read [std/math](../../std/math.pylos) in a single sitting. Both standard modules are embedded in the compiler, so an import needs no network or package installation.
+You can read [std/math](../../std/math.pylos) in a single sitting. The standard modules are embedded in the compiler, so an import needs no network or package installation.
 
 [← Text](03-text.md) · [Book](README.md) · [Next · Copies, views and owners →](05-memory.md)

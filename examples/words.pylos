@@ -1,12 +1,12 @@
 #!/usr/bin/env pylos
 // Count words from a file or a pipeline.
-import "std/strings"
+import "std/text"
 
 fn words(s str) -> int {
     var count = 0
     var inside = false
     for b in s {
-        let space = is_space(b)
+        let space = b.is_space()
         if not inside and not space {
             count += 1
         }

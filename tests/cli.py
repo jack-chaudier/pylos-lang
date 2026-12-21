@@ -150,7 +150,7 @@ println(gcd(answer(), 21))'''
         self.script(code, b"21\n")
         out = self.invoke("test", "main.pylos").stdout
         self.assertIn(b"test imported ... ok", out)
-        self.assertTrue(out.endswith(b"3 passed\n"))
+        self.assertTrue(out.endswith(b"2 passed\n"))
         self.assertNotIn(b"21\n", out)
         (self.root / "lib.pyl").write_text("const answer = 5")
         self.check('import "lib"', "ambiguous import")
@@ -354,6 +354,7 @@ fn d() -> int => missing""")
             ("let x = get(1) else true", "expected i64"),
             ("let x = none", "optional type"),
             ("println(3 == none)", "only an optional"),
+            ("println(get(1) == true)", "expected i64"),
             ("let x = get(1) + 1", "not defined for ?i64"),
             ("println(get(1))", "cannot print ?i64"),
             ("var x ??int = none", "another optional"),
@@ -373,6 +374,21 @@ fn d() -> int => missing""")
             with self.subTest(code=code):
                 self.check(pre + code, reason)
         self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32\nlet none = 4\nprintln(none + 1)")
+
+    def test_assertions_show_both_sides(self):
+        cases = [("assert(1 + 1 == 3)", "2 == 3"), ('let s = "a"\nassert(s != "a")', "a != a"),
+                 ("let x f32 = 0.5\nassert(x > 2)" .replace("2)", "2.0)"), "0.5 > 2"), ("assert(1 > 2 or false)", None)]
+        for code, shown in cases:
+            self.source.write_text(code)
+            err = self.invoke("main.pylos", status=1).stderr.decode().strip()
+            self.assertTrue(err.endswith("assertion failed" + (f": {shown}" if shown else "")), err)
+        self.script("""var n = 0
+fn next(n *int) -> int { *n += 1; return *n }
+assert(next(&n) == 1 and next(&n) < next(&n))
+assert(next(&n) == 4)
+fn maybe(n int) -> ?int => n
+let none_yet ?int = none
+println(n, maybe(3) == 3, 3 == maybe(4), maybe(3) != 3, none_yet == 0, none_yet != 0)""", b"4truefalsefalsefalsetrue\n")
 
     def test_inference_prefers_context_and_stays_linear(self):
         self.script("""fn id[T](x T) -> T => x
@@ -398,6 +414,36 @@ println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 
         depth = 14
         self.check("struct P[A, B] { a A, b B }\nlet x = " + "P { a: 1, b: " * depth + "2" + " }" * depth)
 
+    def test_methods_resolve_by_type(self):
+        self.script("""struct Box[T] { item T }
+struct Plain { item int }
+enum Color { Red, Green }
+fn Box.of[T](item T) -> Box[T] => Box { item: item }
+fn Box.set[T](b *Box[T], item T) { b.item = item }
+fn Box.get[T](b Box[T]) -> T => b.item
+fn Plain.get(p *Plain) -> int => -p.item
+fn int.double(n int) -> int => n * 2
+fn i64.half(n int) -> int => n / 2
+fn Color.is_red(c Color) -> bool => c == Color.Red
+fn read[T](x *T) -> int => x.get()
+fn next(n *int) -> *int { *n += 1; return n }
+var b = Box.of(4)
+b.set(b.get().double() + 1)
+var p = Plain { item: 7 }
+let at = &b
+let words Box[str] = Box.of("w")
+var calls = 0
+println(b.get(), at.get(), words.get(), " ", read(&b), " ", read(&p), " ", Color.Green.is_red())
+println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", calls)
+{ }""".replace("\n{ }", ""), b"99w 9 -7 false\n2 8 6 1\n")
+        for code, reason in (
+            ("fn Missing.f(x int) {}", "unknown type 'Missing'"),
+            ("fn void.f() {}", "unknown type 'void'"),
+            ("fn int.f(x int) {}\nfn i64.f(x int) {}", "duplicate declaration"),
+            ("struct P { x int }\nfn P.f(p P) {}\nlet P = 3\nP.f()", "has no method"),
+        ):
+            self.check(code, reason)
+
     def test_errors_go_to_stderr(self):
         self.source.write_text('print("out")\neprintln("bad ", 1, " ", 0.5, " ", true)\neprint("x")\nprintln("!")')
         result = self.invoke("main.pylos")
@@ -420,7 +466,20 @@ println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 
             ("match 1 { _ => println(1) }", "produces a value"),
             ("fn f() -> int { 3 }", "return before"),
             ("let x = if true { 1 } else { 2 }", "match cond"),
-            ("let x = 1\nx.push(2)", "no methods"),
+            ("let x = 1\nx.push(2)", "i64 has no method 'push'"),
+            ('println("a".trim())', 'Add import "std/text"'),
+            ("let xs = [1]\nprintln(xs.len())", "as len(value)"),
+            ('println("a".len())', "as len(value)"),
+            ('println("a".sizes())', "str has no method 'sizes'"),
+            ("println(min(1, 2))", 'Add import "std/math"'),
+            ("println((2.0).sqrt())", 'Add import "std/math"'),
+            ("var xs List[int] = List.new()", 'Add import "std/list"'),
+            ("let b = Builder.new()", 'Add import "std/text"'),
+            ("import \"std/list\"\nvar x List[int] = new()", "Call it as List.new(...)"),
+            ("struct P { x int }\nprintln(P { x: 1 })", "Print its parts"),
+            ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\np.shfit()", "did you mean 'shift'"),
+            ("struct P { x int }\nfn P.shift(p *P) {}\nlet p = P { x: 1 }\np.shift()", "Declare it with var"),
+            ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\nshift(&p)", "method of P"),
             ('println(f"x")', "interpolation"),
             ("fn f() -> ?int => 1\nprintln(f() + 1)", "Unwrap it"),
             ("let a i32 = 1\nlet b int = a", "as i64"),
@@ -616,7 +675,7 @@ print(payload)''')
                 self.assertEqual(outputs[-1], b"b 2\na 1\nc 1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             self.invoke("test", "main.pylos")
-        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n"])
+        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])
         for folder in ("bench", "bench/agents", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)

@@ -12,7 +12,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / "bench"
-FLAGS = ["-std=c11", "-pthread", "-fno-strict-aliasing", "-ffp-contract=off", "-O3"]
+FLAGS = ["-std=c11", "-pthread", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno", "-O3"]
 CASES = {"mix": 40_000_000, "sieve": 12_000_000, "stride": 12_000_000, "pointer": 12_000_000, "orbit": 1000, "words": 8 * 1024 * 1024}
 
 

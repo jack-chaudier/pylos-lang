@@ -117,16 +117,16 @@ fn quarter(n int) -> ?int {
 if let q = quarter(12) {
     println(q)
 }
-let n = to_int("oops") else 0
+let n = "oops".to_int() else 0
 assert(n == 0 and quarter(6) == none)
 ```
 
 `?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
 
 - `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark.
-- `value else other` is the value inside, or `other`, which is evaluated only for `none`. It works in any expression and binds more loosely than every operator, so use parentheses inside a larger one, as in `(to_int(s) else 0) + 1`.
+- `value else other` is the value inside, or `other`, which is evaluated only for `none`. It works in any expression and binds more loosely than every operator, so use parentheses inside a larger one, as in `(s.to_int() else 0) + 1`.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
-- `==` and `!=` compare an optional with `none` only. Optionals cannot be printed or compared with each other. Zeroed storage is `none`.
+- `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
 
 ## Generic declarations
 
@@ -146,6 +146,28 @@ assert(peek(&s) == none)
 ```
 
 A struct or function lists type parameters in brackets. The compiler makes one copy for each distinct set of types. Types are written out, as in `Stack[int]`. Calls and record literals infer them, first from arguments with a known type, then from the expected type and last from the defaults of literals. A body is checked for each set of types that is used, so an unused generic function is not checked. Any operation valid for the actual types is allowed. `main` and extern functions cannot be generic.
+
+## Methods
+
+```pylos
+struct Point { x int, y int }
+
+fn Point.origin() -> Point => Point { x: 0, y: 0 }
+fn Point.shift(p *Point, dx int) { p.x += dx }
+fn Point.sum(p Point) -> int => p.x + p.y
+
+var p = Point.origin()
+p.shift(3)
+assert(p.sum() == 3 and Point.sum(p) == 3)
+```
+
+A function whose name starts with a type and a dot belongs to that type. The type can be a struct, an enum or a built-in scalar such as `str`, and any file may add to it. Aliases share methods, so `int.half` is `i64.half`.
+
+- `value.name(args)` calls the function with value as its first argument. If the method takes a pointer, the call passes the value's address, so the value must be a mutable place. If the value is a pointer and the method takes the record itself, the call dereferences it.
+- `Type.name(args)` calls the function with exactly the arguments shown. A variable with the same name as the type hides it.
+- Methods are resolved during compilation from the static type. They can be generic, with type parameters after the full name. A field and a method may share a name, because functions are never stored in fields.
+- `extern fn float.sqrt(x float) -> float` declares a foreign method. It calls the C function `sqrt` without taking the name from the program.
+- A quoted character such as `'7'` uses the methods of `byte`.
 
 ## Storage and ownership
 
@@ -201,9 +223,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 `import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
 
-- [std/io](../std/io.pylos), [std/text](../std/text.pylos), [std/list](../std/list.pylos), [std/map](../std/map.pylos) and [std/sort](../std/sort.pylos) are summarized in the [guide](guide.md#standard-modules). Their sources are short and state who owns each result.
-- [std/math](../std/math.pylos) supplies `min`, `max`, `clamp` and nonnegative `gcd` on integers.
-- [std/strings](../std/strings.pylos) supplies `starts_with`, `ends_with`, `find` (−1 on failure), `contains`, `is_space` and `trim`. Whitespace is ASCII. Trim returns a borrowed view.
+The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
 ## Threads, C and tests
 
@@ -215,7 +235,7 @@ join(t)
 assert(result == 42)
 ```
 
-Spawn calls a named void function on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. See [parallel.pylos](../examples/parallel.pylos).
+Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. See [parallel.pylos](../examples/parallel.pylos).
 
 ```pylos
 extern fn sqrt(x float) -> float
@@ -224,6 +244,6 @@ test "foreign call" {
 }
 ```
 
-Extern declarations use the host C ABI. The programmer must match the symbol's actual signature. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
+Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
 `pylos test file.pylos` checks the whole graph and runs test blocks in source traversal order. A failed assertion stops the run. Running the program normally skips the tests.

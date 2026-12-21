@@ -129,6 +129,7 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
     native_arg(&job, "-pthread")
     native_arg(&job, "-fno-strict-aliasing")
     native_arg(&job, "-ffp-contract=off")
+    native_arg(&job, "-fno-math-errno")
     if release {
         native_arg(&job, "-O3")
     } else {

@@ -10,7 +10,8 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-CASES = {"mix": 40_000_000, "sieve": 12_000_000, "orbit": 1000, "sort": 2_000_000, "print": 3_000_000, "wordfreq": 1_500_000}
+CASES = {"mix": 40_000_000, "sieve": 12_000_000, "orbit": 1000, "sort": 2_000_000, "print": 3_000_000, "wordfreq": 1_500_000,
+         "nbody": 1_000_000, "matrix": 500, "tree": 300_000}
 
 
 def timed(cmd):

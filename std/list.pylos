@@ -1,15 +1,15 @@
-// A growable array. The list owns its storage. Release it with list_free.
+// A growable array. The list owns its storage. Release it with free.
 struct List[T] {
     items []T
     count int
 }
 
-fn list[T]() -> List[T] {
+fn List.new[T]() -> List[T] {
     let empty *T = null
     return List { items: view(empty, 0), count: 0 }
 }
 
-fn list_reserve[T](xs *List[T], capacity int) {
+fn List.reserve[T](xs *List[T], capacity int) {
     if capacity <= len(xs.items) {
         return
     }
@@ -21,15 +21,15 @@ fn list_reserve[T](xs *List[T], capacity int) {
     xs.items = bigger
 }
 
-fn list_push[T](xs *List[T], item T) {
+fn List.push[T](xs *List[T], item T) {
     if xs.count == len(xs.items) {
-        list_reserve(xs, 2 * xs.count + 8)
+        xs.reserve(2 * xs.count + 8)
     }
     xs.items[xs.count] = item
     xs.count += 1
 }
 
-fn list_pop[T](xs *List[T]) -> ?T {
+fn List.pop[T](xs *List[T]) -> ?T {
     if xs.count == 0 {
         return none
     }
@@ -37,10 +37,31 @@ fn list_pop[T](xs *List[T]) -> ?T {
     return xs.items[xs.count]
 }
 
-// Borrow the elements. Adding to the list can move them.
-fn list_view[T](xs *List[T]) -> []T => xs.items[..xs.count]
+// Put an item before position at, or at the end when at equals count.
+fn List.insert[T](xs *List[T], at int, item T) {
+    assert(at >= 0 and at <= xs.count)
+    xs.push(item)
+    for i in xs.count - 1..at by -1 {
+        xs.items[i] = xs.items[i - 1]
+    }
+    xs.items[at] = item
+}
 
-fn list_free[T](xs *List[T]) {
+// Take out the item at a position and close the gap.
+fn List.remove[T](xs *List[T], at int) -> T {
+    assert(at >= 0 and at < xs.count)
+    let item = xs.items[at]
+    for i in at..xs.count - 1 {
+        xs.items[i] = xs.items[i + 1]
+    }
+    xs.count -= 1
+    return item
+}
+
+// Borrow the elements. Adding to the list can move them.
+fn List.view[T](xs *List[T]) -> []T => xs.items[..xs.count]
+
+fn List.free[T](xs *List[T]) {
     free(xs.items)
-    *xs = list()
+    *xs = List.new()
 }

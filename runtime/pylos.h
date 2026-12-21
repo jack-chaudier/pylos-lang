@@ -12,11 +12,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 typedef struct { const uint8_t *data; int64_t len; } py_str;
 typedef pthread_t py_thread;
 static int py_argc;
 static char **py_argv;
+
+static void py_start(int argc, char **argv) {
+    static char buffer[1 << 16];
+    py_argc = argc;
+    py_argv = argv;
+    // A terminal keeps its line buffering, and stdbuf has made its own choice.
+    if (!isatty(1) && !getenv("_STDBUF_O")) setvbuf(stdout, buffer, _IOFBF, sizeof(buffer));
+}
 
 static _Noreturn void py_fail(const char *file, int line, const char *message) {
     fflush(stdout);
@@ -37,25 +46,50 @@ static inline void *py_alloc(size_t size, int64_t count) {
     if (!p) py_fail("alloc", 0, "out of memory");
     return p;
 }
+static inline uint64_t py_load64(const uint8_t *p) {
+    uint64_t x;
+    memcpy(&x, p, 8);
+    return x;
+}
+static inline uint32_t py_load32(const uint8_t *p) {
+    uint32_t x;
+    memcpy(&x, p, 4);
+    return x;
+}
+/* Short strings are compared and hashed through two loads that may overlap. */
 static inline bool py_str_eq(py_str a, py_str b) {
-    return a.len == b.len && (!a.len || memcmp(a.data, b.data, (size_t)a.len) == 0);
+    int64_t n = a.len;
+    if (n != b.len) return false;
+    const uint8_t *p = a.data, *q = b.data;
+    if (n > 16) return memcmp(p, q, (size_t)n) == 0;
+    if (n >= 8) return ((py_load64(p) ^ py_load64(q)) | (py_load64(p + n - 8) ^ py_load64(q + n - 8))) == 0;
+    if (n >= 4) return ((py_load32(p) ^ py_load32(q)) | (py_load32(p + n - 4) ^ py_load32(q + n - 4))) == 0;
+    return !n || (p[0] == q[0] && p[n / 2] == q[n / 2] && p[n - 1] == q[n - 1]);
+}
+/* Fold a full product so that every input bit reaches the low bits. */
+static inline uint64_t py_mix(uint64_t a, uint64_t b) {
+    unsigned __int128 product = (unsigned __int128)a * b;
+    return (uint64_t)product ^ (uint64_t)(product >> 64);
 }
 static inline uint64_t py_hash_int(uint64_t x) {
-    x = (x ^ (x >> 32)) * UINT64_C(0xd6e8feb86659fd93);
-    x = (x ^ (x >> 32)) * UINT64_C(0xd6e8feb86659fd93);
-    return x ^ (x >> 32);
+    return py_mix(x ^ UINT64_C(0x2d358dccaa6c78a5), UINT64_C(0x8bb84b93962eacc9));
 }
 static inline uint64_t py_hash_str(py_str s) {
-    uint64_t h = (uint64_t)s.len * UINT64_C(0x9e3779b97f4a7c15);
-    int64_t i = 0;
-    for (; i + 8 <= s.len; i += 8) {
-        uint64_t word;
-        memcpy(&word, s.data + i, 8);
-        h = py_hash_int(h ^ word);
+    const uint8_t *p = s.data;
+    int64_t n = s.len;
+    uint64_t h = (uint64_t)n ^ UINT64_C(0x4b33a62ed433d4a3), first = 0, last = 0;
+    for (; n > 16; p += 16, n -= 16)
+        h = py_mix(py_load64(p) ^ h, py_load64(p + 8) ^ UINT64_C(0x2d358dccaa6c78a5));
+    if (n >= 8) {
+        first = py_load64(p);
+        last = py_load64(p + n - 8);
+    } else if (n >= 4) {
+        first = py_load32(p);
+        last = py_load32(p + n - 4);
+    } else if (n > 0) {
+        first = (uint64_t)p[0] << 16 | (uint64_t)p[n / 2] << 8 | p[n - 1];
     }
-    uint64_t tail = 0;
-    if (i < s.len) memcpy(&tail, s.data + i, (size_t)(s.len - i));
-    return py_hash_int(h ^ tail);
+    return py_mix(py_mix(first ^ h, last ^ UINT64_C(0x8bb84b93962eacc9)), UINT64_C(0x2d358dccaa6c78a5));
 }
 static inline int py_str_cmp(py_str a, py_str b) {
     size_t shared = (size_t)(a.len < b.len ? a.len : b.len);
@@ -99,9 +133,24 @@ static inline void py_out_end(py_out *out) {
     if (out->locked) funlockfile(out->file);
 }
 static inline void py_out_digits(py_out *out, uint64_t n, bool neg) {
+    static const char pairs[] =
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
     char buf[21];
     size_t i = sizeof(buf);
-    do buf[--i] = (char)('0' + n % 10); while (n /= 10);
+    for (; n >= 100; n /= 100) {
+        i -= 2;
+        memcpy(buf + i, pairs + n % 100 * 2, 2);
+    }
+    if (n >= 10) {
+        i -= 2;
+        memcpy(buf + i, pairs + n * 2, 2);
+    } else {
+        buf[--i] = (char)('0' + n);
+    }
     if (neg) buf[--i] = '-';
     size_t size = sizeof(buf) - i;
     py_out_room(out, size);
@@ -113,6 +162,12 @@ static inline void py_out_int(py_out *out, int64_t n) {
 }
 static inline void py_out_bool(py_out *out, bool b) {
     py_out_str(out, b ? (py_str){(const uint8_t *)"true", 4} : (py_str){(const uint8_t *)"false", 5});
+}
+static inline void py_out_place(py_out *out, const char *file, int line) {
+    char buf[64];
+    int size = snprintf(buf, sizeof(buf), ":%d: runtime error: assertion failed: ", line);
+    py_out_str(out, (py_str){(const uint8_t *)file, (int64_t)strlen(file)});
+    py_out_str(out, (py_str){(const uint8_t *)buf, size});
 }
 static inline void py_out_ptr(py_out *out, const void *p) {
     char buf[32];

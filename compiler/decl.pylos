@@ -1,11 +1,42 @@
 // Collect all names before resolving signatures, including those in imports.
 import "stmt"
 
+// A method is a function named after its type. Give it the type's own name,
+// so int.half and i64.half are the same method, and a symbol C can spell.
+fn method_name(p *Program, d *Decl) {
+    let n = d.n
+    let dot = method_dot(n.name)
+    if dot < 0 {
+        return
+    }
+    let scalar_ty = builtin_type(p, n.name[..dot])
+    if scalar_ty != null {
+        n.name = cat3(p.mem, scalar_ty.name, ".", n.name[dot + 1..])
+    }
+    p.type_id += 1
+    d.symbol = c_symbol(p, n.name, p.type_id)
+}
+
+fn method_owner(p *Program, d *Decl) {
+    let dot = method_dot(d.n.name)
+    if dot < 0 {
+        return
+    }
+    let owner = d.n.name[..dot]
+    let ty = global(p, owner)
+    if owner == "void" or builtin_type(p, owner) == null and (ty == null or (ty.n.kind != K.Struct and ty.n.kind != K.Enum)) {
+        reject(d.src, d.n.at, cat3(p.mem, "unknown type '", owner, "'"))
+    }
+}
+
 fn declaration(p *Program, src *Source, n *Node) -> *Decl {
     let d = take(p.mem, sizeof(Decl)) as *Decl
     d.src = src
     d.n = n
     d.symbol = n.name
+    if n.kind == K.Fn {
+        method_name(p, d)
+    }
     var param = n.d
     if n.kind == K.Fn or n.kind == K.Struct {
         while param != null {
@@ -151,6 +182,21 @@ fn parameter_list(out *Buf, params *Member, fields bool) {
     }
 }
 
+// Functions that common processors can compute without a library call.
+const math_builtins = ["sqrt", "fabs", "floor", "ceil", "trunc"]
+
+fn math_builtin(p *Program, d *Decl) -> bool {
+    if d.ty != p.float_ty or d.params == null or d.params.ty != p.float_ty or d.params.next != null {
+        return false
+    }
+    for name in math_builtins {
+        if name == d.n.name[method_dot(d.n.name) + 1..] {
+            return true
+        }
+    }
+    return false
+}
+
 fn signature(p *Program, d *Decl, prototypes *Buf) {
     let n = d.n
     d.params = members(p, d)
@@ -186,9 +232,14 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     parameter_list(&out, d.params, false)
     put(&out, ")")
     d.signature = content(&out)
+    if n.flag and math_builtin(p, d) {
+        // Let the host compiler replace the call with an instruction.
+        put(prototypes, cat5(p.mem, "static inline double pyf_", d.symbol, "(double x) { return __builtin_", n.name[method_dot(n.name) + 1..], "(x); }\n"))
+        return
+    }
     put(prototypes, d.signature)
     if n.flag {
-        put(prototypes, cat3(p.mem, " __asm__(PY_SYMBOL \"", n.name, "\")"))
+        put(prototypes, cat3(p.mem, " __asm__(PY_SYMBOL \"", n.name[method_dot(n.name) + 1..], "\")"))
     }
     put(prototypes, ";\n")
 }
@@ -199,6 +250,9 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
     p.prototypes = prototypes
     while d != null {
         let k = d.n.kind
+        if k == K.Fn {
+            method_owner(p, d)
+        }
         if (d.n.d != null and (k == K.Struct or k == K.Fn)) or d.args != null {
             // Instances resolve their own members when they are created.
             d = d.next

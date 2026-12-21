@@ -8,9 +8,9 @@ import "std/text"
 fn average(line str) -> ?float {
     var total = 0
     var count = 0
-    var cells = split(line, ',')
-    while let cell = split_next(&cells) {
-        let n = to_int(cell) else {
+    var cells = line.split(',')
+    while let cell = cells.next() {
+        let n = cell.to_int() else {
             return none
         }
         total += n
@@ -34,7 +34,7 @@ for line in ["3,4,8", "3,x,8"] {
 ```
 
 - **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 140 ms.
-- **Fast when built.** Six small programs run between 0.86 and 1.42 times the time of their Rust versions. [See the measurements](bench/README.md).
+- **Fast when built.** Nine small programs run between 0.87 and 1.41 times the time of their Rust versions. [See the measurements](bench/README.md).
 - **Failure is a value.** A function that can fail returns an optional such as `?int`, and the compiler makes you unwrap it.
 - **Errors that help.** `pylos check --json` reports every broken function in a few milliseconds and often suggests the fix.
 - **Self-hosted.** The compiler is written in Pylos and emits C11. There is no VM or garbage collector.

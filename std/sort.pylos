@@ -1,7 +1,7 @@
-// Stable merge sorts in ascending order for any type that supports <.
+// Stable sorting in ascending order for any type that supports <.
 fn sort[T](xs []T) {
     let nothing *int = null
-    sort_merge(xs, view(nothing, 0))
+    sort_start(xs, view(nothing, 0))
 }
 
 // Reorder both slices so that the keys ascend. Equal keys keep their order.
@@ -11,33 +11,48 @@ fn sort_by[K, V](keys []K, values []V) {
     assert(count == len(values))
     let order = alloc(int, count)
     defer free(order)
-    for i in 0..count {
-        order[i] = i
-    }
-    sort_merge(keys, order)
     let old = alloc(V, count)
     defer free(old)
     for i in 0..count {
+        order[i] = i
         old[i] = values[i]
     }
+    sort_start(keys, order)
     for i in 0..count {
         values[i] = old[order[i]]
     }
 }
 
-fn sort_end(end int, count int) -> int {
-    if end < count {
-        return end
+// Turn ascending order into descending, or the reverse.
+fn reverse[T](xs []T) {
+    let count = len(xs)
+    for i in 0..count / 2 {
+        let item = xs[i]
+        xs[i] = xs[count - 1 - i]
+        xs[count - 1 - i] = item
     }
-    return count
 }
 
-// Sort keys and, unless it is empty, move order along with them. The loops
-// use raw pointers. Every index stays within the length checked here.
-fn sort_merge[K](keys []K, order []int) {
+// The keys being sorted, scratch space of the same size and, for sort_by, the
+// original position of each key. The loops below use raw pointers. Their
+// indexes stay under the count that sort_start checked.
+struct SortSpan[K] {
+    keys *K
+    spare *K
+    order *int
+    spare_order *int
+    paired bool
+}
+
+fn SortSpan.skip[K](s SortSpan[K], count int) -> SortSpan[K] {
+    if not s.paired {
+        return SortSpan { keys: &s.keys[count], spare: s.spare, order: s.order, spare_order: s.order, paired: false }
+    }
+    return SortSpan { keys: &s.keys[count], spare: s.spare, order: &s.order[count], spare_order: s.spare_order, paired: true }
+}
+
+fn sort_start[K](keys []K, order []int) {
     let count = len(keys)
-    let paired = len(order) != 0
-    assert(not paired or len(order) == count)
     var sorted = true
     for i in 1..count {
         if keys[i] < keys[i - 1] {
@@ -48,107 +63,191 @@ fn sort_merge[K](keys []K, order []int) {
     if sorted {
         return
     }
-    let run = 12
-    var from = data(keys)
-    var ids = data(order)
-    for start in 0..count by run {
-        for i in start + 1..sort_end(start + run, count) {
-            let key = from[i]
-            var j = i
-            while j > start and key < from[j - 1] {
-                from[j] = from[j - 1]
-                j -= 1
-            }
-            from[j] = key
-            if paired {
-                let id = ids[i]
-                for k in i..j by -1 {
-                    ids[k] = ids[k - 1]
-                }
-                ids[j] = id
-            }
-        }
-    }
     let spare = alloc(K, count)
     defer free(spare)
-    let spare_ids = alloc(int, len(order))
-    defer free(spare_ids)
-    var to = data(spare)
-    var to_ids = data(spare_ids)
-    var width = run
+    let spare_order = alloc(int, len(order))
+    defer free(spare_order)
+    var limit = 0
+    var size = count
+    while size > 0 {
+        limit += 2
+        size /= 2
+    }
+    let span = SortSpan { keys: data(keys), spare: data(spare), order: data(order), spare_order: data(spare_order), paired: len(order) > 0 }
+    span.quick(count, limit)
+}
+
+// Partition around a pivot until a span is short. Repeated bad pivots use up
+// the limit and hand the span to a merge sort, which has no bad case.
+fn SortSpan.quick[K](whole SortSpan[K], total int, depth int) {
+    var s = whole
+    var count = total
+    var limit = depth
+    while count > 20 {
+        if limit == 0 {
+            s.merge(count)
+            return
+        }
+        limit -= 1
+        let pivot = s.pivot(count)
+        var left = s.partition(count, pivot)
+        if left == 0 {
+            left = s.partition_equal(count, pivot)
+        } else {
+            s.quick(left, limit)
+        }
+        s = s.skip(left)
+        count -= left
+    }
+    s.insert(count)
+}
+
+fn sort_middle[K](a K, b K, c K) -> K {
+    if a < b {
+        if b < c {
+            return b
+        }
+        if a < c {
+            return c
+        }
+        return a
+    }
+    if a < c {
+        return a
+    }
+    if b < c {
+        return c
+    }
+    return b
+}
+
+fn SortSpan.pivot[K](s SortSpan[K], count int) -> K {
+    let k = s.keys
+    let step = count / 8
+    if count < 200 {
+        return sort_middle(k[step], k[4 * step], k[7 * step])
+    }
+    let low = sort_middle(k[0], k[step], k[2 * step])
+    let middle = sort_middle(k[3 * step], k[4 * step], k[5 * step])
+    let high = sort_middle(k[6 * step], k[7 * step], k[count - 1])
+    return sort_middle(low, middle, high)
+}
+
+// Move the keys below the pivot to the front, in order, and return their
+// count. Writing every key to both places avoids a branch per key.
+fn SortSpan.partition[K](s SortSpan[K], count int, pivot K) -> int {
+    let keys = s.keys
+    let spare = s.spare
+    var left = 0
+    if s.paired {
+        let order = s.order
+        let spare_order = s.spare_order
+        for i in 0..count {
+            let key = keys[i]
+            let id = order[i]
+            keys[left] = key
+            spare[i - left] = key
+            order[left] = id
+            spare_order[i - left] = id
+            left += (key < pivot) as int
+        }
+        for i in 0..count - left {
+            order[left + i] = spare_order[i]
+        }
+    } else {
+        for i in 0..count {
+            let key = keys[i]
+            keys[left] = key
+            spare[i - left] = key
+            left += (key < pivot) as int
+        }
+    }
+    for i in 0..count - left {
+        keys[left + i] = spare[i]
+    }
+    return left
+}
+
+// When no key is below the pivot, move the equal ones to the front.
+fn SortSpan.partition_equal[K](s SortSpan[K], count int, pivot K) -> int {
+    var left = 0
+    for i in 0..count {
+        let key = s.keys[i]
+        s.keys[left] = key
+        s.spare[i - left] = key
+        if s.paired {
+            let id = s.order[i]
+            s.order[left] = id
+            s.spare_order[i - left] = id
+        }
+        if not (pivot < key) {
+            left += 1
+        }
+    }
+    for i in 0..count - left {
+        s.keys[left + i] = s.spare[i]
+        if s.paired {
+            s.order[left + i] = s.spare_order[i]
+        }
+    }
+    return left
+}
+
+fn SortSpan.insert[K](s SortSpan[K], count int) {
+    let keys = s.keys
+    for i in 1..count {
+        let key = keys[i]
+        var j = i
+        while j > 0 and key < keys[j - 1] {
+            keys[j] = keys[j - 1]
+            j -= 1
+        }
+        keys[j] = key
+        if s.paired {
+            let id = s.order[i]
+            for k in i..j by -1 {
+                s.order[k] = s.order[k - 1]
+            }
+            s.order[j] = id
+        }
+    }
+}
+
+fn SortSpan.merge[K](s SortSpan[K], count int) {
+    var width = 1
     while width < count {
         for start in 0..count by 2 * width {
-            let middle = sort_end(start + width, count)
-            let end = sort_end(start + 2 * width, count)
+            let middle = sort_least(start + width, count)
+            let end = sort_least(start + 2 * width, count)
             var a = start
             var b = middle
-            var out = start
-            if end - middle == width {
-                // Fill equal halves from both ends at once. Neither side can
-                // run out before each end has placed width items.
-                var x = middle - 1
-                var y = end - 1
-                for i in 0..width {
-                    let right = (from[b] < from[a]) as int
-                    let low = a + (b - a) * right
-                    to[start + i] = from[low]
-                    a += 1 - right
-                    b += right
-                    let left = (from[y] < from[x]) as int
-                    let high = y + (x - y) * left
-                    to[end - 1 - i] = from[high]
-                    x -= left
-                    y -= 1 - left
-                    if paired {
-                        to_ids[start + i] = ids[low]
-                        to_ids[end - 1 - i] = ids[high]
-                    }
+            for out in start..end {
+                var pick = a
+                if a == middle or (b < end and s.keys[b] < s.keys[a]) {
+                    pick = b
+                    b += 1
+                } else {
+                    a += 1
                 }
-                // Keys that < cannot order, such as NaN, can make the ends
-                // disagree. Merging again from one end never loses an item.
-                if a == x + 1 and b == y + 1 {
-                    continue
-                }
-                a = start
-                b = middle
-            }
-            while a < middle and b < end {
-                // Computing the choice avoids an unpredictable branch.
-                let right = (from[b] < from[a]) as int
-                let pick = a + (b - a) * right
-                to[out] = from[pick]
-                if paired {
-                    to_ids[out] = ids[pick]
-                }
-                a += 1 - right
-                b += right
-                out += 1
-            }
-            // One side is finished. Whatever remains is already in order.
-            if a == middle {
-                a = b
-            }
-            for i in out..end {
-                to[i] = from[a + i - out]
-                if paired {
-                    to_ids[i] = ids[a + i - out]
+                s.spare[out] = s.keys[pick]
+                if s.paired {
+                    s.spare_order[out] = s.order[pick]
                 }
             }
         }
-        let keys_swap = from
-        from = to
-        to = keys_swap
-        let ids_swap = ids
-        ids = to_ids
-        to_ids = ids_swap
+        for i in 0..count {
+            s.keys[i] = s.spare[i]
+            if s.paired {
+                s.order[i] = s.spare_order[i]
+            }
+        }
         width *= 2
     }
-    if from != data(keys) {
-        for i in 0..count {
-            keys[i] = from[i]
-            if paired {
-                order[i] = ids[i]
-            }
-        }
+}
+
+fn sort_least(a int, b int) -> int {
+    if a < b {
+        return a
     }
+    return b
 }

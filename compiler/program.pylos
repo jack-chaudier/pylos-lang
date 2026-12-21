@@ -230,7 +230,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
         d = d.next
     }
     put(&out, content(&bodies))
-    put(&out, "int main(int argc, char **argv) {\npy_argc = argc;\npy_argv = argv;\n")
+    put(&out, "int main(int argc, char **argv) {\npy_start(argc, argv);\n")
     put(&out, content(&init))
     put(&out, content(&entry))
     put(&out, "return py_finish(0);\n}\n")

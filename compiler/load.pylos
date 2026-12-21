@@ -192,6 +192,20 @@ fn load_path(src *Source, item *Node) -> str {
     return found
 }
 
+const standard_modules = ["std/io", "std/list", "std/map", "std/math", "std/sort", "std/text"]
+
+fn standard_source(name str) -> str {
+    return match name {
+        "std/io" => std_io,
+        "std/list" => std_list,
+        "std/map" => std_map,
+        "std/math" => std_math,
+        "std/sort" => std_sort,
+        "std/text" => std_text,
+        _ => ""
+    }
+}
+
 struct Loader {
     first *Source,
     last *Source
@@ -208,22 +222,9 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
     var code = ""
     let builtin = len(name) >= 4 and name[..4] == "std/"
     if builtin {
-        if name == "std/math" {
-            code = std_math
-        } else if name == "std/strings" {
-            code = std_strings
-        } else if name == "std/list" {
-            code = std_list
-        } else if name == "std/map" {
-            code = std_map
-        } else if name == "std/sort" {
-            code = std_sort
-        } else if name == "std/text" {
-            code = std_text
-        } else if name == "std/io" {
-            code = std_io
-        } else {
-            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/list, std/map, std/math, std/sort, std/strings and std/text"))
+        code = standard_source(name)
+        if code == "" {
+            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/list, std/map, std/math, std/sort and std/text"))
         }
         path = cat3(mem, "<", name, ">")
         id = path

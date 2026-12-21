@@ -57,6 +57,7 @@ enum K {
     Unary,
     Binary,
     Call,
+    Method,
     Field,
     Index,
     Slice,
@@ -94,6 +95,9 @@ struct Node {
     probe *byte
     probe_body int
     probe_firm bool
+    // The ordinary call a method call stands for in one body.
+    call *Node
+    call_body int
 }
 
 struct Source {

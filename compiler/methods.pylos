@@ -1,0 +1,179 @@
+// value.method(args) stands for Type.method(value, args), and
+// Type.function(args) for a function that belongs to the type.
+import "expr"
+
+fn owner_name(ty *Type) -> str {
+    if ty.generic != null {
+        return ty.generic.n.name
+    }
+    return ty.name
+}
+
+// The type a name refers to when no variable has that name.
+fn named_type(b *Body, n *Node) -> str {
+    if n.kind != K.Name or lookup(b, n.name).ty != null {
+        return ""
+    }
+    let bound = type_argument(b.p.args, n.name)
+    if bound != null {
+        return owner_name(bound.ty)
+    }
+    let builtin = builtin_type(b.p, n.name)
+    if builtin != null {
+        return builtin.name
+    }
+    let d = global(b.p, n.name)
+    if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
+        return n.name
+    }
+    return ""
+}
+
+fn wrap(b *Body, op str, inner *Node) -> *Node {
+    let n = node(b.src, K.Unary, inner.at)
+    n.name = op
+    n.a = inner
+    n.next = inner.next
+    return n
+}
+
+// Find the call once per body, because a receiver's type can differ between
+// instances of a generic function. Null means there is no such method.
+fn method_call(b *Body, n *Node) -> *Node {
+    if n.call_body != b.id {
+        n.call = find_method(b, n)
+        n.call_body = b.id
+    }
+    return n.call
+}
+
+fn find_method(b *Body, n *Node) -> *Node {
+    let receiver = n.a
+    let call = node(b.src, K.Call, n.at)
+    let owner = named_type(b, receiver)
+    if owner != "" {
+        call.name = cat3(b.src.mem, owner, ".", n.name)
+        call.a = receiver.next
+        if global(b.p, call.name) == null {
+            return null
+        }
+        return call
+    }
+    var ty = probe(b, receiver).ty
+    if receiver.kind == K.Int and b.src.text[receiver.at] == '\'' {
+        // A quoted character asks for byte methods, though it adapts elsewhere.
+        ty = b.p.byte_ty
+    }
+    if ty == null {
+        return null
+    }
+    let pointed = ty.kind == T.Ptr
+    if pointed {
+        ty = ty.inner
+    }
+    call.name = cat3(b.src.mem, owner_name(ty), ".", n.name)
+    let d = global(b.p, call.name)
+    if d == null {
+        return null
+    }
+    call.a = receiver
+    let first = d.n.a
+    if first != null {
+        // Pass an address or a value, whichever the method declares.
+        let wants = first.a.kind == K.Ptr
+        if wants and not pointed {
+            call.a = wrap(b, "&", receiver)
+        } else if pointed and not wants {
+            call.a = wrap(b, "*", receiver)
+        }
+    }
+    return call
+}
+
+// Find the standard module that declares something, unless it is imported.
+fn module_with(b *Body, declaration str) -> str {
+    for module in standard_modules {
+        if declares(standard_source(module), declaration) and not imported(b.p, module) {
+            return module
+        }
+    }
+    return ""
+}
+
+fn imported(p *Program, module str) -> bool {
+    var src = p.files
+    while src != null {
+        if len(src.id) == len(module) + 2 and src.id[1..len(src.id) - 1] == module {
+            return true
+        }
+        src = src.next
+    }
+    return false
+}
+
+fn declares(code str, declaration str) -> bool {
+    let size = len(declaration)
+    for i in 0..len(code) - size {
+        if code[i] == declaration[0] and code[i..i + size] == declaration {
+            let next = code[i + size]
+            if next == '(' or next == '[' or next == ' ' {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn unknown_type(p *Program, src *Source, n *Node, at int) {
+    let msg = cat3(p.mem, "unknown type '", n.name, "'")
+    for module in standard_modules {
+        if declares(standard_source(module), cat(p.mem, "struct ", n.name)) and not imported(p, module) {
+            reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
+        }
+    }
+    reject(src, at, msg)
+}
+
+fn unknown_method(b *Body, n *Node) {
+    let m = b.mem
+    var owner = named_type(b, n.a)
+    var label = owner
+    if owner == "" {
+        // Report a mistake in the receiver itself first.
+        var ty = value(b, n.a, null).ty
+        if ty.kind == T.Ptr {
+            ty = ty.inner
+        }
+        owner = owner_name(ty)
+        label = ty.name
+        if ty.kind == T.Option {
+            reject(b.src, n.at, cat(m, label, " may be none. Unwrap it first, as in if let x = value { ... }"))
+        }
+    }
+    let msg = cat4(m, label, " has no method '", n.name, "'")
+    // Standard sources spell byte and float by those names.
+    var spelling = owner
+    if owner == "u8" {
+        spelling = "byte"
+    } else if owner == "f64" {
+        spelling = "float"
+    }
+    let module = module_with(b, cat4(m, "fn ", spelling, ".", n.name))
+    if module != "" {
+        reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
+    }
+    let free_fn = global(b.p, n.name)
+    if intrinsic(n.name) or (free_fn != null and free_fn.n.kind == K.Fn) {
+        reject(b.src, n.at, cat4(m, msg, ". Call the function as ", n.name, "(value)"))
+    }
+    var g = guess(n.name)
+    var d = b.p.first
+    while d != null {
+        let dot = method_dot(d.n.name)
+        if d.n.kind == K.Fn and dot >= 0 and d.n.name[..dot] == owner {
+            consider(&g, d.n.name[dot + 1..])
+        }
+        d = d.next
+    }
+    reject(b.src, n.at, cat(m, msg, did_you_mean(m, &g)))
+}

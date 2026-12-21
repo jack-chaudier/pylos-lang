@@ -8,7 +8,7 @@ fn leave(b *Body) {
 // Bind names at the defer site. Emit the call at each way out of its
 // scope, in reverse order, so variables are read at cleanup time.
 fn defer_call(b *Body, n *Node) {
-    if n.a.kind != K.Call {
+    if n.a.kind != K.Call and n.a.kind != K.Method {
         reject(b.src, n.a.at, "defer expects a call")
     }
     let saved = b.out
@@ -258,7 +258,7 @@ fn statements(b *Body, first *Node) -> bool {
         } else if k == K.Assign {
             assign(b, n)
         } else if k == K.Expr {
-            if n.a.kind != K.Call and n.a.kind != K.Spawn {
+            if n.a.kind != K.Call and n.a.kind != K.Method and n.a.kind != K.Spawn {
                 if n.a.kind == K.Match {
                     reject(b.src, n.a.at, "expected a call or assignment. A match produces a value, so bind or print it, or use if for effects")
                 }

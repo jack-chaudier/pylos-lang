@@ -197,33 +197,22 @@ impl Loader {
             if self.active.len() >= 128 {
                 return Err(fail("import nesting exceeds 128 files".into()));
             }
-            let (key, display, builtin) = if name.starts_with("std/") {
-                let code = match name.as_str() {
-                    "std/math" => include_str!("../std/math.pylos"),
-                    "std/strings" => include_str!("../std/strings.pylos"),
-                    _ => return Err(fail(format!("unknown standard module '{name}'"))),
-                };
-                let p = PathBuf::from(format!("<{name}>"));
-                (p.clone(), p, Some(code))
-            } else {
-                let p =
-                    import_path(path.parent().unwrap_or(Path::new(".")), &name).map_err(fail)?;
-                let canonical = p
-                    .canonicalize()
-                    .map_err(|e| fail(format!("cannot import '{}': {e}", p.display())))?;
-                (canonical, p, None)
-            };
+            if name.starts_with("std/") {
+                return Err(fail("the seed has no standard modules".into()));
+            }
+            let display =
+                import_path(path.parent().unwrap_or(Path::new(".")), &name).map_err(fail)?;
+            let key = display
+                .canonicalize()
+                .map_err(|e| fail(format!("cannot import '{}': {e}", display.display())))?;
             if self.active.contains(&key) {
                 return Err(fail(format!("import cycle through '{name}'")));
             }
             if self.loaded.contains(&key) {
                 continue;
             }
-            let code = match builtin {
-                Some(code) => code.to_owned(),
-                None => fs::read_to_string(&key)
-                    .map_err(|e| fail(format!("cannot read '{}': {e}", display.display())))?,
-            };
+            let code = fs::read_to_string(&key)
+                .map_err(|e| fail(format!("cannot read '{}': {e}", display.display())))?;
             self.visit(key, display, code)?;
         }
         self.active.remove(&id);

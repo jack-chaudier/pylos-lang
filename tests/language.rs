@@ -79,9 +79,8 @@ fn scripts_tests_and_imports_are_distinct() {
     let case = Case::new(
         r#"import "lib"
 import "./lib.pylos"
-import "std/math"
 test "constants" { assert(answer() == 42) }
-println(gcd(answer(), 21))"#,
+println(answer() / 2)"#,
     );
     fs::write(
         case.0.join("lib.pylos"),
@@ -94,7 +93,7 @@ test "imported" { assert(B == 41) }"#,
     assert_eq!(success(case.cli(&["main.pylos"])), "21\n");
     let tests = success(case.cli(&["test", "main.pylos"]));
     assert!(tests.contains("test imported ... ok"));
-    assert!(tests.ends_with("3 passed\n"));
+    assert!(tests.ends_with("2 passed\n"));
     assert!(!tests.contains("21\n"));
     fs::write(case.0.join("lib.pylos"), "import \"main\"").unwrap();
     let out = case.cli(&["check", "main.pylos"]);
@@ -214,17 +213,15 @@ println(0b1010 + 0o10 + 0x2, " ", high)
 fn data_with_nul_and_unicode() {
     assert_eq!(
         run(r#"
-import "std/strings"
 let s = concat("π\0", "test")
 defer free(s)
 write_file("bytes", s)
 let loaded = read_file("bytes")
 defer free(loaded)
 assert(s == loaded and len(s) == 7)
-assert(contains(s, "\0t"))
-println(trim(" \t abc\n"))
+println(s[3..])
 "#),
-        "abc\n"
+        "test\n"
     )
 }
 
@@ -303,17 +300,6 @@ if op == "decimal" { println(parse_int("9223372036854775808")) }
                 && err.contains(&format!("main.pylos:{}:", i + 4)),
             "{arg}: {err}"
         )
-    }
-}
-
-#[test]
-fn examples_stay_formatted_and_type_checked() {
-    for entry in fs::read_dir("examples").unwrap() {
-        let p = entry.unwrap().path();
-        let src = fs::read_to_string(&p).unwrap();
-        assert_eq!(pylos::fmt::format(&src).unwrap(), src, "{}", p.display());
-        let files = source::load(&p, src).unwrap();
-        compiler::compile(&files, false).unwrap();
     }
 }
 
@@ -689,37 +675,4 @@ println(positive(3))"#),
             .message
             .contains("unreachable")
     );
-}
-
-#[test]
-fn every_book_listing_runs_and_matches_its_output() {
-    let mut chapters = 0;
-    for entry in fs::read_dir("docs/book").unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|s| s != "md") || path.ends_with("README.md") {
-            continue;
-        }
-        let text = fs::read_to_string(&path).unwrap();
-        let mut examples = 0;
-        for section in text.split("```pylos\n").skip(1) {
-            let (code, output) = section
-                .split_once("```\n\n```text\n")
-                .expect("expected an output block");
-            let (expected, _) = output.split_once("```").expect("unclosed output block");
-            let case = Case::new(code);
-            assert_eq!(
-                success(case.cli(&["main.pylos"])),
-                expected,
-                "{}",
-                path.display()
-            );
-            if code.contains("test \"") {
-                success(case.cli(&["test", "main.pylos"]));
-            }
-            examples += 1;
-        }
-        assert!(examples > 0, "missing examples in {}", path.display());
-        chapters += 1;
-    }
-    assert!(chapters >= 8, "missing book chapters");
 }

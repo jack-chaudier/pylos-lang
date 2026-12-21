@@ -1,0 +1,48 @@
+// Build and walk an unbalanced binary search tree of small allocations.
+struct Node {
+    key int
+    left *Node
+    right *Node
+}
+
+fn insert(root **Node, key int) {
+    var at = root
+    while *at != null {
+        let n = *at
+        if key == n.key {
+            return
+        }
+        at = match key < n.key {
+            true => &n.left,
+            false => &n.right
+        }
+    }
+    let n = data(alloc(Node, 1))
+    n.key = key
+    *at = n
+}
+
+fn sum(n *Node, depth int) -> int {
+    if n == null {
+        return 0
+    }
+    return n.key * depth + sum(n.left, depth + 1) + sum(n.right, depth + 1)
+}
+
+fn release(n *Node) {
+    if n != null {
+        release(n.left)
+        release(n.right)
+        free(n)
+    }
+}
+
+let count = parse_int(arg(0))
+var root *Node = null
+var x = 42
+for i in 0..count {
+    x = x * 48271 % 2147483647
+    insert(&root, x)
+}
+println(sum(root, 1))
+release(root)
