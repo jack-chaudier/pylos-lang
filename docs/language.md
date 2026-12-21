@@ -1,6 +1,6 @@
 # Writing Pylos
 
-For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.2.0.
+For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.3.0.
 
 ## From script to program
 

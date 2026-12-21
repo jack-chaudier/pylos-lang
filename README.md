@@ -43,16 +43,17 @@ Pylos is experimental. Indexing is checked, but memory is managed by hand and th
 
 ## Install
 
-You need Rust 1.91 or newer to build the first compiler, Make and a C11 compiler on 64-bit macOS or Linux.
+Download the latest release for `macos-arm64`, `linux-x86_64` or `linux-arm64`. It is one file.
 
 ```sh
-git clone https://github.com/jack-chaudier/pylos-lang
-cd pylos-lang
-make
-./pylos examples/hello.pylos Jack
+curl -L https://github.com/jack-chaudier/pylos-lang/releases/latest/download/pylos-macos-arm64.tar.gz | tar xz
+sudo mv pylos-macos-arm64/pylos /usr/local/bin/
+pylos guide
 ```
 
-To install it, copy `target/bootstrap/stage2` to a directory on your PATH as `pylos`. It has no other files.
+Running and building programs also needs a C11 compiler, such as Xcode's command line tools or GCC.
+
+To build from source you need only Make and that C compiler. Run `make` in a checkout and use `./pylos`.
 
 ## Use
 

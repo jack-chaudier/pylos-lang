@@ -1,24 +1,20 @@
-# Bootstrapping Pylos
+# How Pylos builds itself
 
-`make selfhost` builds the compiler from [its Pylos entry point](../compiler/main.pylos). Each stage reads the same sources. A host C11 toolchain assembles and links the generated C.
+The compiler is written in Pylos, so building it takes a Pylos compiler. [pylos.c](pylos.c) is that first one: an earlier version of the compiler, translated to C by itself. `make` needs only a C compiler.
 
-| Compiler | Built by | Role |
+| Program in `target/bootstrap/` | Built by | From |
 | --- | --- | --- |
-| Seed | Cargo, or an existing Pylos executable supplied with `SEED=/path/to/pylos` | Reads the first version of the source |
-| `target/bootstrap/stage1` | Seed | First Pylos implementation |
-| `target/bootstrap/stage2` | Stage 1 | Compiler built by itself |
-| `target/bootstrap/stage3` | Stage 2 | Independent repeat of the build |
+| `stage0` | The C compiler | `bootstrap/pylos.c` |
+| `stage1` | `stage0` | The current sources |
+| `stage2` | `stage1` | The current sources. This is the compiler you use. |
+| `stage3` | `stage2` | The current sources, as a check |
 
-The [embed tool](embed.pylos) converts the two runtime headers and the standard modules into string constants under `target/bootstrap/`. The generated executables can move without those files. No source tree is consulted when compiling an unrelated program with standard imports.
+`make selfhost` compares the C that the last three produce, byte for byte. A stable result can still contain a bug that every stage shares, so `make check` and `make sanitize` test behavior.
 
-The target compares all three stages' emitted C byte for byte. It also rebuilds the embed tool with stage 3 and checks its output against the seed's. Binary equality can depend on the platform linker. A fixed point alone cannot detect a bug shared by all stages. Run `make check` and `make sanitize` to exercise the compiler and the programs it produces.
+[embed.pylos](embed.pylos) turns the runtime, standard modules and guide into string constants, so the finished compiler is a single file.
 
-```sh
-make selfhost
-target/bootstrap/stage2 check compiler/main.pylos
-target/bootstrap/stage2 examples/hello.pylos Jack
-target/bootstrap/stage2 build compiler/main.pylos -o build/my-pylos
-build/my-pylos test --release tests/semantics.pylos
-```
+## Replacing the first compiler
 
-The [scanner test driver](lexer.pylos) prints token kinds and byte offsets for a file or standard input. `cargo test --test bootstrap` checks token spans, formatting and syntax diagnostics against the Rust seed.
+`pylos.c` only has to be able to build the current sources. It does not follow every change. When the compiler's own code should use a newer feature, add the feature first, run `make seed` as the last step of that pull request and commit the new file. Use the feature in a later change.
+
+The file is generated and has no comments worth reviewing. Do not review it by eye. Pull requests are squashed, so at the commit on `main` that last changed it, `make seed` must reproduce it exactly. CI checks this on every pull request that changes the file.

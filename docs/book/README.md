@@ -2,7 +2,7 @@
 
 Start with a one-line script. By the end you will have written a small command-line tool, tested it, and divided work between two native threads.
 
-Build the compiler once from the repository root with `make`. You need Rust 1.91 or newer, Make and a 64-bit C11 toolchain with POSIX threads. Each Pylos listing is a complete file. Save it as `try.pylos`, run `./pylos try.pylos`, then compare your output with the block below it. The repository tests run these same listings.
+Build the compiler once from the repository root with `make`. You need Make and a 64-bit C11 toolchain with POSIX threads. Each Pylos listing is a complete file. Save it as `try.pylos`, run `./pylos try.pylos`, then compare your output with the block below it. The repository tests run these same listings.
 
 | Chapter | What you will do |
 | --- | --- |

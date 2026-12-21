@@ -1,16 +1,28 @@
-.PHONY: all selfhost check bench sanitize
+.PHONY: all selfhost seed check bench sanitize
 .DELETE_ON_ERROR:
 B := target/bootstrap
 MAIN := compiler/main.pylos
 SOURCES := $(wildcard compiler/*.pylos)
-ASSETS := runtime/pylos.h runtime/backend.h $(wildcard std/*.pylos) docs/guide.md
-SEED := target/release/pylos
+ASSETS := runtime/pylos.h $(wildcard std/*.pylos) docs/guide.md
+SEED := $(B)/stage0
+
+# Build the first compiler from C. Apple's tools need a matching SDK.
+SEED_CC := "$(CC)"
+ifeq ($(shell uname),Darwin)
+ifeq ($(origin CC)$(SDKROOT),default)
+SEED_CC := xcrun --sdk macosx cc
+ifneq ($(wildcard /Library/Developer/CommandLineTools/usr/bin/clang),)
+export DEVELOPER_DIR ?= /Library/Developer/CommandLineTools
+endif
+endif
+endif
 
 all: $(B)/stage2
 	@ln -sf $(B)/stage2 pylos
 
-target/release/pylos: $(wildcard src/*.rs src/compiler/*.rs) Cargo.toml Cargo.lock $(ASSETS)
-	cargo build --release --locked
+$(SEED): bootstrap/pylos.c
+	@mkdir -p $(B)
+	$(SEED_CC) -std=c11 -pthread -fno-strict-aliasing -ffp-contract=off -O1 $< -lm -o $@
 
 $(B)/embed: bootstrap/embed.pylos $(SEED)
 	"$(SEED)" build $< -o $@
@@ -37,11 +49,12 @@ selfhost: $(B)/stage3
 	$(B)/stage3 bootstrap/embed.pylos > $(B)/roundtrip.pylos
 	cmp $(B)/embedded.pylos $(B)/roundtrip.pylos
 
+# Replace the seed once compiler/ needs something the current one lacks.
+seed: selfhost
+	cp $(B)/stage3.c bootstrap/pylos.c
+
 check: selfhost
-	cargo fmt --check
-	cargo clippy --locked --all-targets -- -D warnings
-	cargo test --locked
-	$(B)/stage2 fmt --check examples/*.pylos std/*.pylos bench/*.pylos bench/agents/*.pylos bootstrap/*.pylos tests/*.pylos $(SOURCES)
+	$(B)/stage2 fmt --check examples/*.pylos std/*.pylos bench/*.pylos bootstrap/*.pylos tests/*.pylos $(SOURCES)
 	$(B)/stage2 test examples/hello.pylos
 	$(B)/stage2 test examples/words.pylos
 	$(B)/stage2 test --sanitize tests/std.pylos
@@ -51,7 +64,6 @@ check: selfhost
 	$(B)/stage2 test --release tests/semantics.pylos
 	python3 tests/cli.py $(B)/stage2
 	python3 tests/docs.py
-	python3 tests/cli.py $(SEED) Compiler.test_output_failures_are_command_failures Compiler.test_output_failure_keeps_a_failing_status Compiler.test_numbers_print_exactly Compiler.test_import_resolution_does_not_fall_back_after_a_bad_link
 
 bench: all
 	python3 bench/run.py --runs 21 --builds 7 --json bench/native-results.json

@@ -213,11 +213,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
         definitions(p, &out)
         return ""
     }
-    let headers = len(runtime_header) + len(backend_header) + 2
+    let headers = len(runtime_header) + 1
     reserve(&out, headers + bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
     put(&out, runtime_header)
-    push_byte(&out, '\n')
-    put(&out, backend_header)
     push_byte(&out, '\n')
     definitions(p, &out)
     put(&out, content(&globals))
