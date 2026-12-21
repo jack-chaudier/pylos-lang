@@ -54,7 +54,7 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
             reject(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
         }
         if hint.kind == T.Slice and array_literal(n) {
-            reject(b.src, n.at, cat4(b.mem, "expected ", hint.name, ", found an array. Only a function argument converts by itself.", " Store the array in a var and slice it with [..]"))
+            reject(b.src, n.at, cat4(b.mem, "expected ", hint.name, ", found an array. Only an argument to a declared function converts by itself.", " Store the array in a var and slice it with [..]"))
         }
         mismatch(b.src, n.at, hint, v.ty)
     }
@@ -1046,10 +1046,14 @@ fn array_count(n *Node) -> uint {
     return n.number
 }
 
+fn store_element(b *Body, name str, i int, code str) {
+    line(b, cat5(b.mem, name, ".data[", number(b.mem, i), "] = ", cat(b.mem, code, ";")))
+}
+
 fn expr_array(b *Body, n *Node, hint *Type) -> Value => fill_array(b, n, hint, "")
 
-// Evaluate every element before storing any, because an element can read the
-// storage it is about to replace. An empty place declares a new array.
+// Fill a new array, or the given place. An element can read the storage it is
+// about to replace, so evaluate all of them before storing any in a place.
 fn fill_array(b *Body, n *Node, hint *Type, place str) -> Value {
     let m = b.mem
     if n.a == null {
@@ -1066,28 +1070,43 @@ fn fill_array(b *Body, n *Node, hint *Type, place str) -> Value {
             x = x.next
         }
     }
-    let first = freeze(b, value(b, n.a, want))
+    var first = value(b, n.a, want)
     let ty = array_type(b.p, b.src, n.at, array_count(n), first.ty)
-    var codes []str = view(take(m, expr_count(n.a) * sizeof(str)) as *str, expr_count(n.a))
-    codes[0] = first.code
-    var x = n.a.next
-    for i in 1..len(codes) {
-        codes[i] = freeze(b, value(b, x, first.ty)).code
-        x = x.next
-    }
     var name = place
     if name == "" {
         name = fresh(b)
         line(b, cat4(m, ty.c, " ", name, ";"))
+    } else {
+        first = freeze(b, first)
     }
     if n.kind == K.Repeat {
         let i = fresh(b)
         let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
         let step = cat5(m, decimal(m, n.number), "; ++", i, ") ", name)
         line(b, cat5(m, head, step, ".data[", i, cat3(m, "] = ", first.code, ";")))
-    } else {
-        for i in 0..len(codes) {
-            line(b, cat5(m, name, ".data[", number(m, i), "] = ", cat(m, codes[i], ";")))
+        return temporary(ty, name)
+    }
+    let count = expr_count(n.a)
+    let codes = view(take(m, count * sizeof(str)) as *str, count)
+    var x = n.a
+    for i in 0..count {
+        if i == 0 {
+            codes[i] = first.code
+        } else {
+            let v = value(b, x, first.ty)
+            codes[i] = v.code
+            if place != "" {
+                codes[i] = freeze(b, v).code
+            }
+        }
+        x = x.next
+        if place == "" {
+            store_element(b, name, i, codes[i])
+        }
+    }
+    if place != "" {
+        for i in 0..count {
+            store_element(b, name, i, codes[i])
         }
     }
     return temporary(ty, name)
