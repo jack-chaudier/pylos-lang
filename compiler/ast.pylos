@@ -232,7 +232,7 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
 fn fail(src *Source, at int, msg str) {
     let report = diagnostic(src, at, msg)
     if src.json {
-        println(report)
+        stdout(cat(src.mem, report, "\n"))
     } else {
         stderr(report)
         stderr("\n")

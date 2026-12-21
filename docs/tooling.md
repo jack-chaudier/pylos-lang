@@ -21,7 +21,7 @@ A successful check exits with status 0. With `--json` it writes one JSON object 
 {"ok":true,"diagnostics":[]}
 ```
 
-Try `echo 'let x = name' | ./pylos check --json -`. The process exits with status 1. Read stdout on failures too.
+Try `echo 'let x = name' | ./pylos check --json -`. The process exits with status 1. Read stdout on failures too. If writing stdout fails, the driver exits unsuccessfully and reports the output error on stderr. Discard partial data in that case.
 
 ```json
 {"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}]}

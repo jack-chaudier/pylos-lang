@@ -122,17 +122,30 @@ fn import_path(base: &Path, name: &str) -> Result<PathBuf, String> {
     let mut found = None;
     for ext in ["pylos", "pls", "pyl"] {
         let candidate = path.with_extension(ext);
-        if candidate
-            .try_exists()
-            .map_err(|e| format!("cannot import '{}': {e}", candidate.display()))?
-        {
-            if found.is_some() {
-                return Err(format!(
-                    "ambiguous import '{name}', include the file extension"
-                ));
+        let meta = match candidate.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
             }
-            found = Some(candidate);
+            Err(e) => return Err(format!("cannot import '{}': {e}", candidate.display())),
+        };
+        if meta.is_symlink() && candidate.metadata().is_err() {
+            return Err(format!(
+                "cannot import '{}': unresolved symbolic link",
+                candidate.display()
+            ));
         }
+        if found.is_some() {
+            return Err(format!(
+                "ambiguous import '{name}', include the file extension"
+            ));
+        }
+        found = Some(candidate);
     }
     found.ok_or_else(|| format!("cannot import '{name}' (tried .pylos, .pls and .pyl)"))
 }

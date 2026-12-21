@@ -376,7 +376,7 @@ fn lower(files: &[Source], tests: bool, checking: bool) -> Result<String, Diagno
         if main.ret.is("void") {
             entry.push_str("    pyf_main();\n")
         } else {
-            entry.push_str("    return (int)pyf_main();\n")
+            entry.push_str("    return py_finish((int)pyf_main());\n")
         }
     } else if !script.is_empty() {
         entry.push_str("    py_script();\n")
@@ -384,7 +384,7 @@ fn lower(files: &[Source], tests: bool, checking: bool) -> Result<String, Diagno
     let wrappers = p.wrappers();
     let types = p.definitions()?;
     Ok(format!(
-        "{}\n{}\n{types}\n{globals}\n{protos}\n{wrappers}\n{bodies}\nint main(int argc, char **argv) {{\n    py_argc = argc;\n    py_argv = argv;\n{init}{entry}    return 0;\n}}\n",
+        "{}\n{}\n{types}\n{globals}\n{protos}\n{wrappers}\n{bodies}\nint main(int argc, char **argv) {{\n    py_argc = argc;\n    py_argv = argv;\n{init}{entry}    return py_finish(0);\n}}\n",
         include_str!("../../runtime/pylos.h"),
         include_str!("../../runtime/backend.h")
     ))

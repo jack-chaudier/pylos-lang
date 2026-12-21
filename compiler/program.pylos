@@ -67,10 +67,11 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     if p.tests {
         put(entry, cat3(p.mem, "puts(\"", number(p.mem, test_id), " passed\");\n"))
     } else if main_fn != null and main_fn.n.kind == K.Fn {
-        if main_fn.ty != p.void_ty {
-            put(entry, "return (int)")
+        if main_fn.ty == p.void_ty {
+            put(entry, "pyf_main();\n")
+        } else {
+            put(entry, "return py_finish((int)pyf_main());\n")
         }
-        put(entry, "pyf_main();\n")
     } else if p.script != null {
         put(entry, "py_script();\n")
     }
@@ -118,6 +119,6 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
     put(&out, "int main(int argc, char **argv) {\npy_argc = argc;\npy_argv = argv;\n")
     put(&out, content(&init))
     put(&out, content(&entry))
-    put(&out, "return 0;\n}\n")
+    put(&out, "return py_finish(0);\n}\n")
     return content(&out)
 }

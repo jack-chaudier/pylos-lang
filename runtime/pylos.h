@@ -41,6 +41,15 @@ static inline bool py_str_eq(py_str a, py_str b) {
 static inline void py_out_str(py_str s) {
     if (s.len) fwrite(s.data, 1, (size_t)s.len, stdout);
 }
+// A short fwrite can set the error flag before the final flush. A small
+// buffered write can instead fail only at exit. Check both before success.
+static inline int py_finish(int status) {
+    if (fflush(stdout) == EOF || ferror(stdout)) {
+        fputs("cannot write standard output\n", stderr);
+        return 1;
+    }
+    return status;
+}
 static inline py_str py_arg(int64_t i, const char *file, int line) {
     if (i < 0 || i >= py_argc - 1) py_fail(file, line, "argument index out of bounds");
     const char *s = py_argv[i + 1];

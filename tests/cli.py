@@ -188,6 +188,31 @@ println(gcd(answer(), 21))'''
             self.assertIn(b"refusing to overwrite", failed.stderr)
         self.assertFalse(list(self.root.rglob(".pylos-*")))
 
+    def test_output_failures_are_command_failures(self):
+        # An unwritable descriptor is portable. Linux /dev/full also accepts
+        # open() and fails with ENOSPC when the buffered data is flushed.
+        destinations = [(os.devnull, "rb")]
+        if Path("/dev/full").is_char_device():
+            destinations.append(("/dev/full", "wb"))
+        self.source.write_text('fn main() -> int { print(arg(0)); return 0 }')
+        self.invoke("build", "main.pylos")
+        program = self.root / "build/main"
+        commands = [
+            [PYLOS, "check", "--json", "-"],
+            [PYLOS, "fmt", "-"],
+            [PYLOS, "emit-c", ROOT / "compiler/main.pylos"],
+            [program, "a"],
+            [program, "x" * 32000],
+        ]
+        for name, mode in destinations:
+            with open(name, mode) as sink:
+                for cmd in commands:
+                    with self.subTest(command=cmd[:2], sink=name):
+                        out = subprocess.run(cmd, input=b"let x = 1", stdout=sink, stderr=subprocess.PIPE,
+                                             cwd=self.root, timeout=30)
+                        self.assertEqual(out.returncode, 1, out.stderr)
+                        self.assertIn(b"cannot write standard output", out.stderr)
+
     def test_flags_and_formatting(self):
         for cmd in ("run", "check", "build", "test", "fmt", "emit-c"):
             self.assertEqual(self.invoke(cmd, "--help").stdout, self.invoke("help", cmd).stdout)
