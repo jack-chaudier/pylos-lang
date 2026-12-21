@@ -39,7 +39,7 @@ A dependency queue replaces repeated scans of unresolved constants. Work for ord
 
 On the M1 Pro, the reverse-order 2,000-constant check went from **83.02 ms to 8.58 ms**. With the same declarations already ordered, it went from 9.98 ms to 8.97 ms. The generated 1,000-function case emitted 16.5% fewer C bytes. Small scripts remained around 4 ms to check. The [raw samples and controls](../bench/README.md) show where the optimization matters.
 
-Native execution was close to C on four of six rows. Two sieve variants were about 13% slower. Native compilation and linking took 78–88 ms for the six Pylos programs, with an observable premium over direct C builds. Building once is still the best option for repeated launches. There is no persistent compilation cache.
+Native execution was close to C on four of six rows. Two sieve variants were about 13% slower. Native compilation and linking took 78–88 ms for the six Pylos programs, with an observable premium over direct C builds. Building once is still the best option for repeated launches. That release had no persistent compilation cache. The [run cache](tooling.md#the-run-cache) came later.
 
 ## Self-hosting
 

@@ -56,6 +56,7 @@ struct Body {
     out Buf
     emit bool
     constant bool
+    script bool
     serial int
     path str
 }
@@ -156,6 +157,108 @@ fn lookup(b *Body, name str) -> Value {
         return v
     }
     return plain(null, "")
+}
+
+// Edit distance with adjacent swaps. Names past the limit are never suggested.
+fn name_distance(a str, c str) -> int {
+    let limit = 32
+    if len(a) >= limit or len(c) >= limit {
+        return limit
+    }
+    var before = [0; 32]
+    var above = [0; 32]
+    var row = [0; 32]
+    for j in 0..=len(c) {
+        above[j] = j
+    }
+    for i in 1..=len(a) {
+        row[0] = i
+        for j in 1..=len(c) {
+            var best = above[j - 1]
+            if a[i - 1] != c[j - 1] {
+                best += 1
+            }
+            if above[j] + 1 < best {
+                best = above[j] + 1
+            }
+            if row[j - 1] + 1 < best {
+                best = row[j - 1] + 1
+            }
+            if i > 1 and j > 1 and a[i - 1] == c[j - 2] and a[i - 2] == c[j - 1] and before[j - 2] + 1 < best {
+                best = before[j - 2] + 1
+            }
+            row[j] = best
+        }
+        before = above
+        above = row
+    }
+    return above[len(c)]
+}
+
+struct Guess {
+    name str
+    best str
+    distance int
+}
+
+fn guess(name str) -> Guess {
+    // Short names are all close to each other. Require more agreement.
+    let distance = match len(name) < 4 {
+        true => 1,
+        false => 2
+    }
+    return Guess { name: name, best: "", distance: distance }
+}
+
+fn consider(g *Guess, name str) {
+    let distance = name_distance(g.name, name)
+    if distance <= g.distance and distance < len(g.name) and (g.best == "" or distance < g.distance) {
+        g.best = name
+        g.distance = distance
+    }
+}
+
+fn did_you_mean(mem *Arena, g *Guess) -> str {
+    if g.best == "" {
+        return ""
+    }
+    return cat3(mem, ", did you mean '", g.best, "'?")
+}
+
+fn unknown_name(b *Body, n *Node) {
+    let m = b.mem
+    let prefix = cat3(m, "unknown name '", n.name, "'")
+    var item = b.p.script
+    while item != null and not b.script {
+        if (item.kind == K.Let or item.kind == K.Var) and item.name == n.name {
+            fail(b.src, n.at, cat(m, prefix, ", a top-level variable is only visible to top-level statements. Pass it as an argument or declare a const"))
+        }
+        item = item.next
+    }
+    let d = global(b.p, n.name)
+    if d != null and d.n.kind == K.Fn {
+        fail(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
+    }
+    var g = guess(n.name)
+    var s = b.scope
+    while s != null {
+        for head in s.bindings {
+            var binding = head
+            while binding != null {
+                consider(&g, binding.name)
+                binding = binding.next
+            }
+        }
+        s = s.prev
+    }
+    var other = b.p.first
+    while other != null {
+        if other.n.kind == K.Const or other.n.kind == K.Enum {
+            consider(&g, other.n.name)
+        }
+        other = other.next
+    }
+    fail(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
 fn fresh(b *Body) -> str {

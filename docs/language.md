@@ -1,6 +1,6 @@
 # Writing Pylos
 
-For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.1.1.
+For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.2.0.
 
 ## From script to program
 
@@ -136,7 +136,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)` | Print arguments without automatic separators. The latter appends a newline. |
+| `print(...)`, `println(...)` | Print arguments without automatic separators. The latter appends a newline. Floats use the fewest digits that read back as the same value. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. |
 | `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. |
 | `write_file(path, s)` | Create or truncate the named file and write all bytes. |

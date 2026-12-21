@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-COMPILER = HERE.parents[1] / "target/release/pylos"
+COMPILER = HERE.parents[1] / "target/bootstrap/stage2"
 
 
 def text_cases(rng):

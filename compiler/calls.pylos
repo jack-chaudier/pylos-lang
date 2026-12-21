@@ -2,12 +2,16 @@
 // captures every argument before acquiring the stream lock.
 import "expr"
 
-fn intrinsic(name str) -> bool =>
-name == "print" or name == "println" or name == "assert" or name == "panic" or
-name == "len" or name == "argc" or name == "arg" or name == "join" or
-name == "free" or name == "read_file" or name == "write_file" or name == "stdin" or
-name == "parse_int" or name == "format_int" or name == "concat" or name == "time" or
-name == "sleep" or name == "data" or name == "view" or name == "text"
+const intrinsics = ["print", "println", "assert", "panic", "len", "argc", "arg", "join", "free", "read_file", "write_file", "stdin", "parse_int", "format_int", "concat", "time", "sleep", "data", "view", "text"]
+
+fn intrinsic(name str) -> bool {
+    for item in intrinsics {
+        if item == name {
+            return true
+        }
+    }
+    return false
+}
 
 fn call_invoke(b *Body, ty *Type, code str) -> Value {
     if ty.kind != T.Void {
@@ -26,10 +30,30 @@ fn call_arity(b *Body, n *Node, want int) {
     }
 }
 
+fn unknown_function(b *Body, n *Node) {
+    let m = b.mem
+    let prefix = cat3(m, "unknown function '", n.name, "'")
+    if n.name == "exit" {
+        fail(b.src, n.at, cat(m, prefix, ". Return a status from fn main() -> int, or declare extern fn exit(status i32)"))
+    }
+    var g = guess(n.name)
+    for name in intrinsics {
+        consider(&g, name)
+    }
+    var d = b.p.first
+    while d != null {
+        if d.n.kind == K.Fn {
+            consider(&g, d.n.name)
+        }
+        d = d.next
+    }
+    fail(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
+}
+
 fn call_named(b *Body, n *Node) -> Value {
     let d = global(b.p, n.name)
     if d == null or d.n.kind != K.Fn {
-        fail(b.src, n.at, cat3(b.mem, "unknown function '", n.name, "'"))
+        unknown_function(b, n)
     }
     var count = 0
     var param = d.params
@@ -89,11 +113,17 @@ fn call_print(b *Body, n *Node) -> Value {
             start = "fputs("
             end = " ? \"true\" : \"false\", stdout);"
         } else if k == T.Float {
-            start = "printf(\"%.15g\", (double)("
+            start = "py_out_float("
+            end = ", false);"
+            if v.ty.bits == 32 {
+                end = ", true);"
+            }
         } else if k == T.Unsigned {
-            start = "printf(\"%\" PRIu64, (uint64_t)("
+            start = "py_out_digits("
+            end = ", false);"
         } else if k == T.Signed {
-            start = "printf(\"%\" PRId64, (int64_t)("
+            start = "py_out_int("
+            end = ");"
         } else if k == T.Ptr {
             start = "printf(\"%p\", (void *)("
         } else if k == T.Enum {
@@ -104,7 +134,7 @@ fn call_print(b *Body, n *Node) -> Value {
         line(b, cat3(m, start, v.code, end))
     }
     if n.name == "println" {
-        line(b, "putchar('\\n');")
+        line(b, "putchar_unlocked('\\n');")
     }
     line(b, "funlockfile(stdout);")
     return plain(b.p.void_ty, "")

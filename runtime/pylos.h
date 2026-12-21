@@ -41,12 +41,33 @@ static inline bool py_str_eq(py_str a, py_str b) {
 static inline void py_out_str(py_str s) {
     if (s.len) fwrite(s.data, 1, (size_t)s.len, stdout);
 }
+static inline void py_out_digits(uint64_t n, bool neg) {
+    char buf[21];
+    size_t i = sizeof(buf);
+    do buf[--i] = (char)('0' + n % 10); while (n /= 10);
+    if (neg) buf[--i] = '-';
+    fwrite(buf + i, 1, sizeof(buf) - i, stdout);
+}
+static inline void py_out_int(int64_t n) {
+    py_out_digits(n < 0 ? 0 - (uint64_t)n : (uint64_t)n, n < 0);
+}
+// Print the fewest digits that read back as the same value at its own width.
+static inline void py_out_float(double x, bool narrow) {
+    char buf[32];
+    int last = narrow ? 9 : 17;
+    for (int digits = narrow ? 6 : 15; digits <= last; ++digits) {
+        snprintf(buf, sizeof(buf), "%.*g", digits, x);
+        if (narrow ? strtof(buf, NULL) == (float)x : strtod(buf, NULL) == x) break;
+    }
+    fputs(buf, stdout);
+}
 // A short fwrite can set the error flag before the final flush. A small
 // buffered write can instead fail only at exit. Check both before success.
 static inline int py_finish(int status) {
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fputs("cannot write standard output\n", stderr);
-        return 1;
+        // Callers see the low eight bits. Keep a failure the program chose.
+        return (status & 0xff) ? status : 1;
     }
     return status;
 }

@@ -1,12 +1,13 @@
 .PHONY: all selfhost check bench sanitize
+.DELETE_ON_ERROR:
 B := target/bootstrap
 MAIN := compiler/main.pylos
 SOURCES := $(wildcard compiler/*.pylos)
-ASSETS := runtime/pylos.h runtime/backend.h std/math.pylos std/strings.pylos
+ASSETS := runtime/pylos.h runtime/backend.h std/math.pylos std/strings.pylos docs/guide.md
 SEED := target/release/pylos
 
-all: $(SEED)
-	@test -e pylos || ln -s target/release/pylos pylos
+all: $(B)/stage2
+	@ln -sf $(B)/stage2 pylos
 
 target/release/pylos: $(wildcard src/*.rs src/compiler/*.rs) Cargo.toml Cargo.lock $(ASSETS)
 	cargo build --release --locked
@@ -48,7 +49,7 @@ check: selfhost
 	$(B)/stage2 test --debug tests/semantics.pylos
 	$(B)/stage2 test --release tests/semantics.pylos
 	python3 tests/cli.py $(B)/stage2
-	python3 tests/cli.py $(SEED) Compiler.test_output_failures_are_command_failures Compiler.test_import_resolution_does_not_fall_back_after_a_bad_link
+	python3 tests/cli.py $(SEED) Compiler.test_output_failures_are_command_failures Compiler.test_output_failure_keeps_a_failing_status Compiler.test_numbers_print_exactly Compiler.test_import_resolution_does_not_fall_back_after_a_bad_link
 
 bench: all
 	python3 bench/run.py --runs 21 --builds 7

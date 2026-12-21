@@ -79,7 +79,7 @@ def measure(name, size, args, directory):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--compiler", type=Path, default=ROOT / "target/release/pylos")
+    p.add_argument("--compiler", type=Path, default=ROOT / "target/bootstrap/stage2")
     p.add_argument("--runs", type=int, default=11)
     p.add_argument("--builds", type=int, default=5)
     p.add_argument("--json", type=Path)
@@ -88,7 +88,7 @@ def main():
         p.error("runs and builds must be positive")
     args.compiler = args.compiler.resolve()
     if not args.compiler.is_file():
-        p.error("build the compiler first with cargo build --release")
+        p.error("build the compiler first with make")
     info = {
         "system": platform.system(), "release": platform.release(), "arch": platform.machine(),
         "cc": subprocess.check_output(native_cc() + ["--version"], text=True).splitlines()[0],

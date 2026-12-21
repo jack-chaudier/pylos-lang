@@ -17,6 +17,9 @@ extern fn execvp(file *byte, args **byte) -> i32
 extern fn waitpid(child i32, status *i32, options i32) -> i32
 extern fn _exit(code i32)
 
+// Everything outside the generated C that can change how it is compiled.
+const native_settings = ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "CCC_OVERRIDE_OPTIONS"]
+
 fn native_write(mem *Arena, path str, contents str) -> bool {
     let name = cstr(mem, path)
     let file = fopen(name, cstr(mem, "wb"))
@@ -53,13 +56,14 @@ fn native_mkdir(mem *Arena, path str) -> bool {
 struct Job {
     mem *Arena,
     argv []*byte,
-    count int
+    count int,
+    tools bool
 }
 
 fn native_job(mem *Arena, capacity int) -> Job {
     // The arena is zeroed, including the final null argv entry.
     let argv = view(take(mem, (capacity + 1) * sizeof(*byte)) as **byte, capacity + 1)
-    return Job { mem: mem, argv: argv, count: 0 }
+    return Job { mem: mem, argv: argv, count: 0, tools: false }
 }
 
 fn native_arg(job *Job, s str) {
@@ -69,7 +73,7 @@ fn native_arg(job *Job, s str) {
 
 // Return a normal exit code or a negative signal number. Keep the two
 // distinct until the caller decides how to report a failed compilation.
-fn native_launch(job *Job, tools bool, failure str) -> int {
+fn native_launch(job *Job, failure str) -> int {
     let msg = cstr(job.mem, failure)
     let pid = fork()
     if pid < 0 {
@@ -77,7 +81,7 @@ fn native_launch(job *Job, tools bool, failure str) -> int {
         return 1
     }
     if pid == 0 {
-        if tools {
+        if job.tools {
             setenv(cstr(job.mem, "DEVELOPER_DIR"), cstr(job.mem, "/Library/Developer/CommandLineTools"), 0)
         }
         execvp(job.argv[0], data(job.argv))
@@ -96,18 +100,17 @@ fn native_launch(job *Job, tools bool, failure str) -> int {
     return ((status as int) >> 8) & 255
 }
 
-fn native_compile(mem *Arena, source_path str, exe str, release bool, sanitize bool) -> bool {
+fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job {
     let cc = getenv(cstr(mem, "CC"))
     var compiler = "cc"
     if cc != null {
         compiler = from_c(cc)
     }
     var job = native_job(mem, 20)
-    var tools = false
     // The first utsname field is sysname on both supported platforms.
     let info = take(mem, 4096)
     if cc == null and getenv(cstr(mem, "SDKROOT")) == null and uname(info) == 0 and from_c(info) == "Darwin" {
-        tools = getenv(cstr(mem, "DEVELOPER_DIR")) == null and
+        job.tools = getenv(cstr(mem, "DEVELOPER_DIR")) == null and
         access(cstr(mem, "/Library/Developer/CommandLineTools/usr/bin/clang"), 1) == 0
         native_arg(&job, "xcrun")
         native_arg(&job, "--sdk")
@@ -122,19 +125,26 @@ fn native_compile(mem *Arena, source_path str, exe str, release bool, sanitize b
         native_arg(&job, "-O3")
     } else {
         native_arg(&job, "-O0")
-        native_arg(&job, "-g")
+        if symbols {
+            native_arg(&job, "-g")
+        }
     }
     if sanitize {
         native_arg(&job, "-fsanitize=address,undefined")
         native_arg(&job, "-fno-sanitize-recover=all")
         native_arg(&job, "-fno-omit-frame-pointer")
     }
+    return job
+}
+
+fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
+    var job = compiler
     native_arg(&job, source_path)
     native_arg(&job, "-lm")
     native_arg(&job, "-o")
     native_arg(&job, exe)
-    let msg = cat3(mem, "could not run \"", compiler, "\". Install a C11 compiler or set CC")
-    let status = native_launch(&job, tools, msg)
+    let msg = cat3(mem, "could not run \"", from_c(job.argv[0]), "\". Install a C11 compiler or set CC")
+    let status = native_launch(&job, msg)
     if status == 0 {
         return true
     }
@@ -146,22 +156,184 @@ fn native_compile(mem *Arena, source_path str, exe str, release bool, sanitize b
     return false
 }
 
+// Debug builds on macOS leave a nested .dSYM bundle. Remove only absolute
+// directories the driver named itself, never a caller-supplied path.
+fn native_remove(mem *Arena, dir str) {
+    var job = native_job(mem, 3)
+    native_arg(&job, "/bin/rm")
+    native_arg(&job, "-rf")
+    native_arg(&job, dir)
+    native_launch(&job, "cannot clean temporary directory")
+}
+
 fn native_cleanup(mem *Arena, dir str, c str, exe str) {
     unlink(cstr(mem, c))
     unlink(cstr(mem, exe))
     if rmdir(cstr(mem, dir)) != 0 {
-        // Debug builds on macOS leave a nested .dSYM bundle. Clean only the
-        // private, absolute mkdtemp directory, never a caller-supplied path.
-        var job = native_job(mem, 3)
-        native_arg(&job, "/bin/rm")
-        native_arg(&job, "-rf")
-        native_arg(&job, dir)
-        native_launch(&job, false, "cannot clean temporary directory")
+        native_remove(mem, dir)
     }
+}
+
+fn native_program(mem *Arena, exe str, start int) -> Job {
+    var job = native_job(mem, argc() - start + 1)
+    native_arg(&job, exe)
+    for i in start..argc() {
+        native_arg(&job, arg(i))
+    }
+    return job
+}
+
+// An empty result means scripts run from a temporary directory instead.
+fn native_cache(mem *Arena) -> str {
+    var root = ""
+    let custom = getenv(cstr(mem, "PYLOS_CACHE"))
+    let shared = getenv(cstr(mem, "XDG_CACHE_HOME"))
+    let home = getenv(cstr(mem, "HOME"))
+    if custom != null {
+        root = from_c(custom)
+        if root == "off" {
+            return ""
+        }
+    } else if shared != null and from_c(shared) != "" {
+        root = join_path(mem, from_c(shared), "pylos")
+    } else if home != null and from_c(home) != "" {
+        root = join_path(mem, from_c(home), ".cache/pylos")
+    }
+    if root == "" {
+        return ""
+    }
+    let dir = cstr(mem, root)
+    if access(dir, 7) != 0 {
+        mkdir(cstr(mem, parent_dir(root)), 0o700)
+        mkdir(dir, 0o700)
+    }
+    return canonical(mem, root)
+}
+
+// The generated C already contains every import and the runtime.
+fn native_key(mem *Arena, compiler *Job, code str) -> str {
+    var key = buffer(mem)
+    reserve(&key, len(code) + 1024)
+    for i in 0..compiler.count {
+        put(&key, from_c(compiler.argv[i]))
+        push_byte(&key, 0)
+    }
+    for name in native_settings {
+        let setting = getenv(cstr(mem, name))
+        if setting != null {
+            put(&key, name)
+            push_byte(&key, '=')
+            put(&key, from_c(setting))
+        }
+        push_byte(&key, 0)
+    }
+    put(&key, code)
+    return content(&key)
+}
+
+fn native_hash(mem *Arena, key str) -> str {
+    var hash uint = 14695981039346656037
+    for c in key {
+        hash = (hash ^ (c as uint)) * 1099511628211
+    }
+    let hex = "0123456789abcdef"
+    var out = buffer(mem)
+    for shift in 60..=0 by -4 {
+        push_byte(&out, hex[((hash >> (shift as uint)) & 15) as int])
+    }
+    return content(&out)
+}
+
+// The hash only names a directory. Comparing the whole key means a collision
+// or a damaged entry can cost a rebuild but cannot run the wrong program.
+fn native_cached(mem *Arena, entry str, key str) -> bool {
+    if access(cstr(mem, join_path(mem, entry, "program")), 1) != 0 {
+        return false
+    }
+    let file = fopen(cstr(mem, join_path(mem, entry, "key")), cstr(mem, "rb"))
+    if file == null {
+        return false
+    }
+    let size = len(key) + 1
+    let saved = view(take(mem, size), size)
+    let count = fread(data(saved), 1, size as uint, file) as int
+    fclose(file)
+    return text(saved[..count]) == key
+}
+
+// Forget week-old entries and the stages of interrupted builds. The name
+// patterns keep a shared or mistyped cache directory safe.
+fn native_prune(mem *Arena, root str) {
+    var job = native_job(mem, 4)
+    native_arg(&job, "/bin/sh")
+    native_arg(&job, "-c")
+    native_arg(&job, "find \"$0\" -mindepth 1 -maxdepth 1 -type d \\( -name 'run-????????????????' -o -name '.pylos-??????' \\) -mtime +7 -exec rm -rf {} + 2>/dev/null")
+    native_arg(&job, root)
+    native_launch(&job, "cannot prune the cache")
+}
+
+// Replace the driver with the program. Signals, exit status and terminal
+// control then reach the script directly, and nothing is left to clean up.
+// Return only when the script has to run without the cache.
+fn native_script(mem *Arena, code str, release bool, start int) -> int {
+    let root = native_cache(mem)
+    if root == "" {
+        return -1
+    }
+    // Nobody can point a debugger at a cached program, and symbols cost
+    // time on every edit.
+    var compiler = native_compiler(mem, release, false, false)
+    let key = native_key(mem, &compiler, code)
+    let entry = join_path(mem, root, cat(mem, "run-", native_hash(mem, key)))
+    var job = native_program(mem, join_path(mem, entry, "program"), start)
+    if native_cached(mem, entry, key) {
+        execvp(job.argv[0], data(job.argv))
+    }
+    let stage = mkdtemp(cstr(mem, join_path(mem, root, ".pylos-XXXXXX")))
+    if stage == null {
+        return -1
+    }
+    let dir = from_c(stage)
+    let c = join_path(mem, dir, "program.c")
+    let exe = join_path(mem, dir, "program")
+    if not native_write(mem, c, code) {
+        native_cleanup(mem, dir, c, exe)
+        return -1
+    }
+    if not native_compile(mem, compiler, c, exe) {
+        native_cleanup(mem, dir, c, exe)
+        return 1
+    }
+    unlink(cstr(mem, c))
+    if not native_write(mem, join_path(mem, dir, "key"), key) {
+        native_remove(mem, dir)
+        return -1
+    }
+    native_prune(mem, root)
+    // A concurrent run may have published the same program first.
+    if rename(stage, cstr(mem, entry)) != 0 {
+        if not native_cached(mem, entry, key) {
+            native_remove(mem, entry)
+            rename(stage, cstr(mem, entry))
+        }
+        if access(stage, 0) == 0 {
+            native_remove(mem, dir)
+        }
+    }
+    if native_cached(mem, entry, key) {
+        execvp(job.argv[0], data(job.argv))
+    }
+    return -1
 }
 
 fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, sanitize bool,
     publish bool, output str, start int) -> int {
+    if not publish and not sanitize {
+        let status = native_script(mem, code, release, start)
+        if status >= 0 {
+            return status
+        }
+    }
     var parent = "/tmp"
     if publish {
         // Creating a missing parent can make paths such as new/../src
@@ -205,7 +377,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
     if not native_write(mem, c, code) {
         return 1
     }
-    if not emit_c and not native_compile(mem, c, exe, release, sanitize) {
+    if not emit_c and not native_compile(mem, native_compiler(mem, release, sanitize, true), c, exe) {
         return 1
     }
     if publish {
@@ -220,12 +392,8 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         }
         return 0
     }
-    var job = native_job(mem, argc() - start + 1)
-    native_arg(&job, exe)
-    for i in start..argc() {
-        native_arg(&job, arg(i))
-    }
-    let status = native_launch(&job, false, "cannot run program")
+    var job = native_program(mem, exe, start)
+    let status = native_launch(&job, "cannot run program")
     if status < 0 {
         return 128 - status
     }

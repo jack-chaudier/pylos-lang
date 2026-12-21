@@ -69,7 +69,7 @@ def measure(drivers, name, source, args, runs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
-    parser.add_argument("--compiler", type=Path, default=ROOT / "target/release/pylos")
+    parser.add_argument("--compiler", type=Path, default=ROOT / "target/bootstrap/stage2")
     parser.add_argument("--runs", type=int, default=15)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()

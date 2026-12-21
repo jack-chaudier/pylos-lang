@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,10 +20,11 @@ class Compiler(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.source = self.root / "main.pylos"
+        self.cache = self.root / "cache"
 
     def invoke(self, *args, data=b"", status=0, exe=PYLOS, **env):
         result = subprocess.run([exe, *args], input=data, cwd=self.root, capture_output=True,
-                                env={**os.environ, **env}, timeout=45)
+                                env={**os.environ, "PYLOS_CACHE": str(self.cache), **env}, timeout=45)
         self.assertEqual(result.returncode, status, (args, result.stdout, result.stderr))
         return result
 
@@ -188,6 +191,112 @@ println(gcd(answer(), 21))'''
             self.assertIn(b"refusing to overwrite", failed.stderr)
         self.assertFalse(list(self.root.rglob(".pylos-*")))
 
+    def test_output_failure_keeps_a_failing_status(self):
+        self.source.write_text("fn main() -> int { println(1); return parse_int(arg(0)) }")
+        self.invoke("build", "main.pylos")
+        for status, expected in ((0, 1), (2, 2), (256, 1), (37, 37)):
+            with open(os.devnull, "rb") as sink:
+                out = subprocess.run([self.root / "build/main", str(status)], stdout=sink, stderr=subprocess.PIPE)
+            self.assertEqual(out.returncode, expected)
+            self.assertIn(b"cannot write standard output", out.stderr)
+
+    def test_cached_runs_follow_every_input(self):
+        def entries():
+            return sorted(self.cache.glob("run-*"))
+        lib = self.root / "lib.pylos"
+        lib.write_text("fn answer() -> int => 1")
+        self.source.write_text('import "lib"\nprintln(answer(), " ", argc())')
+        self.assertEqual(self.invoke("main.pylos").stdout, b"1 0\n")
+        entry, = entries()
+        built = (entry / "program").stat().st_ino
+        # A hit must not need a compiler, and arguments are not part of the key.
+        self.assertEqual(self.invoke("main.pylos", "x", "--y").stdout, b"1 2\n")
+        self.assertEqual((entry / "program").stat().st_ino, built)
+        self.assertEqual(len(entries()), 1)
+        lib.write_text("fn answer() -> int => 2")
+        self.assertEqual(self.invoke("main.pylos").stdout, b"2 0\n")
+        self.assertEqual(self.invoke("run", "--release", "main.pylos").stdout, b"2 0\n")
+        self.assertEqual(len(entries()), 3)
+        self.invoke("main.pylos", CC="missing-pylos-cc", status=1)
+        self.assertEqual(len(entries()), 3)
+        # A colliding, truncated or incomplete entry is rebuilt, never trusted.
+        lib.write_text("fn answer() -> int => 1")
+        (entry / "key").write_bytes(b"another program")
+        self.assertEqual(self.invoke("main.pylos").stdout, b"1 0\n")
+        self.assertNotEqual((entry / "program").stat().st_ino, built)
+        (entry / "program").unlink()
+        self.assertEqual(self.invoke("main.pylos").stdout, b"1 0\n")
+        # The cache is optional.
+        blocked = self.root / "file"
+        blocked.write_text("")
+        for place in ("off", str(blocked), str(blocked / "nested")):
+            self.assertEqual(self.invoke("main.pylos", PYLOS_CACHE=place).stdout, b"1 0\n")
+        self.assertEqual(len(entries()), 3)
+        self.assertFalse(list(self.cache.glob(".pylos-*")))
+
+    def test_pruning_only_touches_old_entries_it_named(self):
+        self.cache.mkdir()
+        old = [self.cache / name for name in ("run-0123456789abcdef", ".pylos-abcdef")]
+        keep = [self.cache / name for name in ("run-fedcba9876543210", "photos", "run-notes")]
+        for path in old + keep:
+            path.mkdir()
+        for path in old + keep[1:]:
+            os.utime(path, (0, 0))
+        self.source.write_text("println(1)")
+        self.invoke("main.pylos")
+        self.assertEqual([p.exists() for p in old + keep], [False, False, True, True, True])
+
+    def test_concurrent_first_runs_share_one_entry(self):
+        self.source.write_text("println(arg(0))")
+        env = {**os.environ, "PYLOS_CACHE": str(self.cache)}
+        runs = [subprocess.Popen([PYLOS, "main.pylos", str(i)], cwd=self.root, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(12)]
+        for i, run in enumerate(runs):
+            self.assertEqual((*run.communicate(timeout=45), run.returncode), (f"{i}\n".encode(), b"", 0))
+        self.assertEqual(len(list(self.cache.iterdir())), 1)
+
+    def test_stopping_a_script_stops_its_program(self):
+        self.source.write_text('write_file("ready", "")\nsleep(3.0)\nwrite_file("survived", "")')
+        env = {**os.environ, "PYLOS_CACHE": str(self.cache)}
+        run = subprocess.Popen([PYLOS, "main.pylos"], cwd=self.root, env=env)
+        deadline = time.monotonic() + 30
+        while not (self.root / "ready").exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        run.terminate()
+        self.assertEqual(run.wait(timeout=5), -signal.SIGTERM)
+        time.sleep(3.2)
+        self.assertFalse((self.root / "survived").exists())
+
+    def test_numbers_print_exactly(self):
+        self.script('''let narrow f32 = 0.1
+let low = -9223372036854775808
+let high uint = 18446744073709551615
+let small i8 = -128
+println(0.1 + 0.2, " ", 1.0 / 3.0, " ", narrow, " ", 2.5, " ", 4.0, " ", 1e300, " ", -0.0)
+println(low, " ", high, " ", small, " ", 0, " ", 'a')''',
+                    b"0.30000000000000004 0.3333333333333333 0.1 2.5 4 1e+300 -0\n"
+                    b"-9223372036854775808 18446744073709551615 -128 0 97\n")
+
+    def test_diagnostics_suggest_a_repair(self):
+        cases = [
+            ("let count = 1\nprintln(coutn)", "did you mean 'count'?"),
+            ("struct P { width int }\nlet p = P { width: 1 }\nprintln(p.widht)", "did you mean 'width'?"),
+            ("pritnln(1)", "did you mean 'println'?"),
+            ("fn total() -> int => 1\nprintln(totl())", "did you mean 'total'?"),
+            ('println("a" + "b")', "concat(a, b)"),
+            ("println(\"a\" == 'a')", "double quotes"),
+            ("var total = 0\nfn f() { total += 1 }", "top-level variable"),
+            ("fn f() {}\nlet g = f", "functions are not values"),
+            ("exit(3)", "fn main() -> int"),
+            ("match 1 { _ => println(1) }", "produces a value"),
+        ]
+        for code, hint in cases:
+            with self.subTest(code=code):
+                self.check(code, hint)
+        for code in ("println(zebra)", "let a = b\nlet b = 1", "println(" + "x" * 500 + ")"):
+            self.assertNotIn("did you mean", self.check(code, "unknown name")["message"])
+
     def test_output_failures_are_command_failures(self):
         # An unwritable descriptor is portable. Linux /dev/full also accepts
         # open() and fails with ENOSPC when the buffered data is flushed.
@@ -214,7 +323,7 @@ println(gcd(answer(), 21))'''
                         self.assertIn(b"cannot write standard output", out.stderr)
 
     def test_flags_and_formatting(self):
-        for cmd in ("run", "check", "build", "test", "fmt", "emit-c"):
+        for cmd in ("run", "check", "build", "test", "fmt", "emit-c", "guide"):
             self.assertEqual(self.invoke(cmd, "--help").stdout, self.invoke("help", cmd).stdout)
         for flags in ("run --debug --release", "build -o a -o b", "check --release", "fmt --unknown"):
             self.invoke(*flags.split(), "main.pylos", status=1)
@@ -353,6 +462,14 @@ print(payload)''')
                     self.invoke("test", "main.pylos")
                 count += 1
         self.assertGreaterEqual(count, 19)
+        guide = self.invoke("guide").stdout
+        self.assertEqual(guide, (ROOT / "docs/guide.md").read_bytes())
+        outputs = []
+        for code in re.findall(r"```pylos\n(.*?)```", guide.decode(), re.S):
+            self.source.write_text(code)
+            outputs.append(self.invoke("run", "--sanitize", "main.pylos").stdout)
+            self.invoke("test", "main.pylos")
+        self.assertEqual(outputs, [b"0 lines, 0 with text\n", b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n", b"100 9801\n"])
         for doc in ("README.md", "docs/language.md"):
             for code in re.findall(r"```pylos\n(.*?)```", (ROOT / doc).read_text(), re.S):
                 self.check(code)

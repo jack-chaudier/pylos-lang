@@ -55,6 +55,7 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     if p.script != null {
         var mem = arena()
         let b = new_body(&mem, p, files, p.void_ty)
+        b.script = true
         b.emit = b.emit and not p.tests
         statements(b, p.script)
         emit_body(bodies, "static void py_script(void)", b)
