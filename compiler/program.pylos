@@ -7,6 +7,7 @@ fn emit_body(out *Buf, header str, b *Body) {
     if b.emit {
         put(out, header)
         put(out, " {\n")
+        put(out, content(&b.storage))
         put(out, content(&b.out))
         put(out, "}\n\n")
     }

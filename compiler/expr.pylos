@@ -350,7 +350,11 @@ fn infer(b *Body, n *Node, d *Decl, hint *Type) -> Inference {
             }
             let found = probe(b, given)
             if field != null and (found.firm or pass == 1) {
-                args = unify(b, d, args, field.a, found.ty)
+                if n.kind == K.Call and field.a.kind == K.SliceType and array_literal(given) and found.ty != null {
+                    args = unify(b, d, args, field.a.a, found.ty.inner)
+                } else {
+                    args = unify(b, d, args, field.a, found.ty)
+                }
             }
             param = param.next
             item = item.next
@@ -1012,6 +1016,25 @@ fn expr_sequence(b *Body, n *Node) -> Value {
         result.origin = Origin.Local
     }
     return result
+}
+
+fn array_literal(n *Node) -> bool => n.kind == K.Array or n.kind == K.Repeat
+
+// An array literal passed as a slice needs storage. It lasts until the caller
+// returns, so a slice of it can leave the block that made the call.
+fn argument(b *Body, n *Node, ty *Type) -> Value {
+    if ty.kind != T.Slice or not array_literal(n) or n.a == null {
+        return freeze(b, value(b, n, ty))
+    }
+    var count = n.number
+    if n.kind == K.Array {
+        count = expr_count(n.a) as uint
+    }
+    let items = value(b, n, array_type(b.p, b.src, n.at, count, ty.inner))
+    let place = fresh(b)
+    put(&b.storage, cat4(b.mem, items.ty.c, " ", place, ";\n"))
+    line(b, cat4(b.mem, place, " = ", items.code, ";"))
+    return temp(b, ty, cat5(b.mem, "(", ty.c, "){", place, cat3(b.mem, ".data, ", number(b.mem, items.ty.count), "}")))
 }
 
 fn expr_array(b *Body, n *Node, hint *Type) -> Value {

@@ -188,7 +188,7 @@ defer free(buf)
 buf[0] = p.x
 ```
 
-Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals. `[x; n]` evaluates x once. Use a slice to share storage.
+Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, gets storage that lasts until the calling function returns. The same call reuses that storage when it runs again.
 
 | Form | Meaning |
 | --- | --- |

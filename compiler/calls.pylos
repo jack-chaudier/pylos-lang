@@ -99,7 +99,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var param = d.params
     var arg_node = n.a
     while param != null {
-        let v = freeze(b, value(b, arg_node, param.ty))
+        let v = argument(b, arg_node, param.ty)
         if param != d.params {
             put(&out, ", ")
         }

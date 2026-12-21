@@ -174,3 +174,27 @@ test "7,488 stepped ranges agree with scalar iteration" {
         }
     }
 }
+
+fn sum_of(xs []int) -> int {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+fn tail_of[T](xs []T) -> []T => xs[1..]
+
+test "array literals pass as slices and outlive the block that made them" {
+    assert(sum_of([1, 2, 3]) + sum_of([5; 4]) == 26)
+    assert(sum_of([1, sum_of([2, 3])]) == 6)
+    for i in 0..2 {
+        let tail = match i {
+            0 => tail_of([1, 7, 8]),
+            _ => tail_of([2, i])
+        }
+        assert(sum_of(tail) == 15 - 14 * i)
+    }
+    let words = tail_of(["a", "b"])
+    assert(words[0] == "b")
+}
