@@ -37,6 +37,27 @@ fn List.pop[T](xs *List[T]) -> ?T {
     return xs.items[xs.count]
 }
 
+// Put an item before position at, or at the end when at equals count.
+fn List.insert[T](xs *List[T], at int, item T) {
+    assert(at >= 0 and at <= xs.count)
+    xs.push(item)
+    for i in xs.count - 1..at by -1 {
+        xs.items[i] = xs.items[i - 1]
+    }
+    xs.items[at] = item
+}
+
+// Take out the item at a position and close the gap.
+fn List.remove[T](xs *List[T], at int) -> T {
+    assert(at >= 0 and at < xs.count)
+    let item = xs.items[at]
+    for i in at..xs.count - 1 {
+        xs.items[i] = xs.items[i + 1]
+    }
+    xs.count -= 1
+    return item
+}
+
 // Borrow the elements. Adding to the list can move them.
 fn List.view[T](xs *List[T]) -> []T => xs.items[..xs.count]
 

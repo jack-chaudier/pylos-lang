@@ -134,6 +134,26 @@ fn Split.next(it *Split) -> ?str {
     return it.rest
 }
 
+struct Words {
+    rest str
+}
+
+// Runs of bytes that are not space. There are no empty words.
+fn str.words(s str) -> Words => Words { rest: s }
+
+fn Words.next(it *Words) -> ?str {
+    let s = it.rest.trim()
+    if len(s) == 0 {
+        return none
+    }
+    var end = 0
+    while end < len(s) and not s[end].is_space() {
+        end += 1
+    }
+    it.rest = s[end..]
+    return s[..end]
+}
+
 struct Lines {
     pieces Split
 }

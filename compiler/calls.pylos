@@ -30,6 +30,18 @@ fn call_arity(b *Body, n *Node, want int) {
     }
 }
 
+// Whether a method's first parameter is its own type or a pointer to it.
+fn takes_owner(n *Node, owner str) -> bool {
+    if n.a == null {
+        return false
+    }
+    var ty = n.a.a
+    if ty.kind == K.Ptr {
+        ty = ty.a
+    }
+    return ty.kind == K.Named and ty.name == owner
+}
+
 fn unknown_function(b *Body, n *Node) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
@@ -40,9 +52,18 @@ fn unknown_function(b *Body, n *Node) {
     while method != null {
         let dot = method_dot(method.n.name)
         if method.n.kind == K.Fn and dot >= 0 and method.n.name[dot + 1..] == n.name {
-            reject(b.src, n.at, cat5(m, prefix, ", it is a method of ", method.n.name[..dot], ". Call it as value.", cat(m, n.name, "(...)")))
+            let owner = method.n.name[..dot]
+            var receiver = owner
+            if takes_owner(method.n, owner) {
+                receiver = "value"
+            }
+            reject(b.src, n.at, cat5(m, prefix, ", it is a method of ", owner, ". Call it as ", cat4(m, receiver, ".", n.name, "(...)")))
         }
         method = method.next
+    }
+    let module = module_with(b, cat(m, "fn ", n.name))
+    if module != "" {
+        reject(b.src, n.at, cat5(m, prefix, ". Add import \"", module, "\"", ""))
     }
     var g = guess(n.name)
     for name in intrinsics {
@@ -97,6 +118,53 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     return call_invoke(b, d.ty, content(&out))
 }
 
+// The runtime function that writes a type, or an empty string.
+fn printer(ty *Type) -> str {
+    let k = ty.kind
+    if k == T.Str {
+        return "str"
+    }
+    if k == T.Bool {
+        return "bool"
+    }
+    if k == T.Float {
+        return "float"
+    }
+    if k == T.Unsigned {
+        return "digits"
+    }
+    if k == T.Signed or k == T.Enum {
+        return "int"
+    }
+    if k == T.Ptr {
+        return "ptr"
+    }
+    return ""
+}
+
+fn print_value(b *Body, out str, v Value) {
+    var end = ");"
+    if v.ty.kind == T.Unsigned or (v.ty.kind == T.Float and v.ty.bits == 64) {
+        end = ", false);"
+    } else if v.ty.kind == T.Float {
+        end = ", true);"
+    }
+    line(b, cat3(b.mem, cat5(b.mem, "py_out_", printer(v.ty), "(&", out, ", "), v.code, end))
+}
+
+fn print_start(b *Body, file str) -> str {
+    let m = b.mem
+    let out = fresh(b)
+    if file == "stderr" {
+        // Keep the two streams in order when they share a terminal or log.
+        line(b, "fflush(stdout);")
+    }
+    line(b, cat3(m, "py_out ", out, ";"))
+    line(b, cat4(m, out, ".file = ", file, ";"))
+    line(b, cat4(m, out, ".len = 0;\n", out, ".locked = false;"))
+    return out
+}
+
 fn call_print(b *Body, n *Node) -> Value {
     let m = b.mem
     let count = expr_count(n.a)
@@ -104,48 +172,51 @@ fn call_print(b *Body, n *Node) -> Value {
     var x = n.a
     for i in 0..count {
         args[i] = freeze(b, value(b, x, null))
+        if printer(args[i].ty) == "" {
+            reject(b.src, x.at, cat3(m, "cannot print ", args[i].ty.name, ". Print its parts"))
+        }
         x = x.next
     }
-    let out = fresh(b)
     var file = "stdout"
     if n.name[0] == 'e' {
-        // Keep the two streams in order when they share a terminal or log.
-        line(b, "fflush(stdout);")
         file = "stderr"
     }
-    line(b, cat3(m, "py_out ", out, ";"))
-    line(b, cat4(m, out, ".file = ", file, ";"))
-    line(b, cat4(m, out, ".len = 0;\n", out, ".locked = false;"))
+    let out = print_start(b, file)
     for v in args {
-        let k = v.ty.kind
-        var kind = ""
-        var end = ");"
-        if k == T.Str {
-            kind = "str"
-        } else if k == T.Bool {
-            kind = "bool"
-        } else if k == T.Float {
-            kind = "float"
-            end = ", false);"
-            if v.ty.bits == 32 {
-                end = ", true);"
-            }
-        } else if k == T.Unsigned {
-            kind = "digits"
-            end = ", false);"
-        } else if k == T.Signed or k == T.Enum {
-            kind = "int"
-        } else if k == T.Ptr {
-            kind = "ptr"
-        } else {
-            reject(b.src, n.at, cat(m, "cannot print ", v.ty.name))
-        }
-        line(b, cat3(m, cat5(m, "py_out_", kind, "(&", out, ", "), v.code, end))
+        print_value(b, out, v)
     }
     if n.name == "println" or n.name == "eprintln" {
         line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
     }
     line(b, cat3(m, "py_out_end(&", out, ");"))
+    return plain(b.p.void_ty, "")
+}
+
+// A failed comparison reports both sides, when both can be printed.
+fn call_assert(b *Body, n *Node) -> Value {
+    let m = b.mem
+    let where = loc(b, n.at)
+    let x = n.a
+    if x.kind == K.Binary and expr_compare(x.name) {
+        let left = probe(b, x.a).ty
+        let right = probe(b, x.b).ty
+        if left != null and right != null and printer(left) != "" and printer(right) != "" {
+            let sides = operands(b, x, null)
+            let actual = freeze(b, sides.right)
+            let holds = binary(b, x.at, x.name, sides.left, actual)
+            line(b, cat3(m, "if (!(", holds.code, ")) {"))
+            let out = print_start(b, "stderr")
+            line(b, cat5(m, "py_out_place(&", out, ", ", where, ");"))
+            print_value(b, out, sides.left)
+            line(b, cat5(m, "py_out_str(&", out, ", ", literal(m, cat3(m, " ", x.name, " ")), ");"))
+            print_value(b, out, actual)
+            line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
+            line(b, cat3(m, "py_out_end(&", out, ");\nexit(1);\n}"))
+            return plain(b.p.void_ty, "")
+        }
+    }
+    let holds = value(b, x, b.p.bool_ty)
+    line(b, cat5(m, "if (!(", holds.code, ")) py_fail(", where, ", \"assertion failed\");"))
     return plain(b.p.void_ty, "")
 }
 
@@ -159,6 +230,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     if name == "print" or name == "println" or name == "eprint" or name == "eprintln" {
         return call_print(b, n)
+    }
+    if name == "assert" {
+        call_arity(b, n, 1)
+        return call_assert(b, n)
     }
     let p = b.p
     let m = b.mem
@@ -184,9 +259,6 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "concat" or name == "write_file" {
         first = p.str_ty
         second = p.str_ty
-    }
-    if name == "assert" {
-        first = p.bool_ty
     }
     if name == "sleep" {
         first = p.float_ty
@@ -240,8 +312,6 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     } else if name == "format_int" {
         ret = p.str_ty
         code = cat3(m, "py_format_int(", a, ")")
-    } else if name == "assert" {
-        code = cat5(m, "if (!(", a, ")) py_fail(", where, ", \"assertion failed\")")
     } else if name == "len" and (ty.kind == T.Str or ty.kind == T.Slice) {
         ret = p.int_ty
         code = cat3(m, "(", a, ").len")

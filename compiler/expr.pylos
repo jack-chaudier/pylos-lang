@@ -491,6 +491,11 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
             if n.name == "none" {
                 reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
             }
+            for module in standard_modules {
+                if declares(standard_source(module), cat(m, "struct ", n.name)) and not imported(p, module) {
+                    reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
+                }
+            }
             unknown_name(b, n)
         }
         return v
@@ -501,6 +506,15 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
             unknown_method(b, n)
         }
         return expr_call(b, call, hint)
+    }
+    if k == K.Spawn and n.flag {
+        let call = method_call(b, n.a)
+        if call == null {
+            unknown_method(b, n.a)
+        }
+        var started = *call
+        started.kind = K.Spawn
+        return expr_call(b, &started, hint)
     }
     if k == K.Call or k == K.Spawn {
         return expr_call(b, n, hint)
@@ -737,16 +751,58 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
         }
         return temp(b, b.p.bool_ty, cat4(m, sign, "(", v.code, ").f_some"))
     }
+    if op == "==" or op == "!=" {
+        let left = probe(b, n.a).ty
+        let right = probe(b, n.b).ty
+        let optional_left = left != null and left.kind == T.Option
+        if optional_left != (right != null and right.kind == T.Option) {
+            return compare_optional(b, n, optional_left, right)
+        }
+    }
     var want = hint
     if expr_compare(op) {
         want = null
     }
+    let sides = operands(b, n, want)
+    return binary(b, n.at, op, sides.left, sides.right)
+}
+
+struct Operands {
+    left Value
+    right Value
+}
+
+// Lower both sides in order. A literal takes the width of the other side.
+fn operands(b *Body, n *Node, hint *Type) -> Operands {
+    var want = hint
     if want == null and known_type(b, n.a) == null {
         want = known_type(b, n.b)
     }
-    let lhs = freeze(b, value(b, n.a, want))
-    let rhs = value(b, n.b, lhs.ty)
-    return binary(b, n.at, op, lhs, rhs)
+    let left = freeze(b, value(b, n.a, want))
+    return Operands { left: left, right: value(b, n.b, left.ty) }
+}
+
+// An optional equals a plain value when it holds that value.
+fn compare_optional(b *Body, n *Node, optional_left bool, right *Type) -> Value {
+    let m = b.mem
+    var maybe = plain(null, "")
+    var other = plain(null, "")
+    if optional_left {
+        maybe = freeze(b, value(b, n.a, null))
+        other = freeze(b, value(b, n.b, maybe.ty.inner))
+    } else {
+        other = freeze(b, value(b, n.a, right.inner))
+        maybe = freeze(b, value(b, n.b, null))
+    }
+    let result = temp(b, b.p.bool_ty, cat3(m, "(", maybe.code, ").f_some"))
+    line(b, cat3(m, "if (", result.code, ") {"))
+    let same = binary(b, n.at, "==", plain(other.ty, cat3(m, "(", maybe.code, ").f_value")), other)
+    line(b, cat4(m, result.code, " = ", same.code, ";"))
+    line(b, "}")
+    if n.name == "!=" {
+        return temp(b, b.p.bool_ty, cat(m, "!", result.code))
+    }
+    return result
 }
 
 fn expr_unsupported(b *Body, at int, op str, ty *Type) {

@@ -406,6 +406,9 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
 
 fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
     let d = global(p, n.name)
+    if d == null and src != null {
+        unknown_type(p, src, n, at)
+    }
     if d == null or d.n.kind != K.Struct or d.n.d == null {
         if src != null {
             reject(src, at, cat3(p.mem, "'", n.name, "' is not a generic struct"))
@@ -493,7 +496,7 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
             } else if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
                 t = d.ty
             } else if src != null {
-                reject(src, at, cat3(p.mem, "unknown type '", n.name, "'"))
+                unknown_type(p, src, n, at)
             }
         }
         if t == p.void_ty {

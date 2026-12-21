@@ -11,15 +11,13 @@ fn sort_by[K, V](keys []K, values []V) {
     assert(count == len(values))
     let order = alloc(int, count)
     defer free(order)
-    for i in 0..count {
-        order[i] = i
-    }
-    sort_start(keys, order)
     let old = alloc(V, count)
     defer free(old)
     for i in 0..count {
+        order[i] = i
         old[i] = values[i]
     }
+    sort_start(keys, order)
     for i in 0..count {
         values[i] = old[order[i]]
     }

@@ -1,6 +1,8 @@
 // A hash map that keeps insertion order. Keys are strings, integers, bools or
 // enums. The map stores a string key's view, so the bytes must outlive it.
 // The hash is fast and unseeded. Do not fill a map with keys chosen by an attacker.
+extern fn byte.memset(p *byte, value i32, size uint) -> *byte
+
 struct Entry[K, V] {
     key K
     value V
@@ -85,7 +87,45 @@ fn Map.get[K, V](m *Map[K, V], key K) -> ?V {
     return m.entries[index - 1].value
 }
 
-fn Map.has[K, V](m *Map[K, V], key K) -> bool => m.get(key) != none
+fn Map.has[K, V](m *Map[K, V], key K) -> bool => m.count > 0 and m.slots[m.slot(key)] != 0
+
+// Remove a key and return its value. The last entry takes its place.
+fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
+    if m.count == 0 {
+        return none
+    }
+    let mask = (len(m.slots) - 1) as uint
+    var gap = m.slot(key) as uint
+    let index = m.slots[gap as int] - 1
+    if index < 0 {
+        return none
+    }
+    // Close the gap, so later searches still reach every key.
+    var slot = gap
+    while true {
+        slot = (slot + 1) & mask
+        let other = m.slots[slot as int]
+        if other == 0 {
+            break
+        }
+        let home = hash_of(m.entries[other - 1].key) & mask
+        if ((slot - home) & mask) >= ((slot - gap) & mask) {
+            m.slots[gap as int] = other
+            gap = slot
+        }
+    }
+    m.slots[gap as int] = 0
+    let value = m.entries[index].value
+    let last = m.count - 1
+    if index != last {
+        m.slots[m.slot(m.entries[last].key)] = index + 1
+        m.entries[index] = m.entries[last]
+    }
+    // A new key expects a zeroed value here.
+    byte.memset(&m.entries[last] as *byte, 0, sizeof(Entry[K, V]) as uint)
+    m.count = last
+    return value
+}
 
 // Borrow the entries in insertion order. Do not reorder them or change a key.
 fn Map.view[K, V](m *Map[K, V]) -> []Entry[K, V] => m.entries[..m.count]

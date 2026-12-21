@@ -126,7 +126,7 @@ assert(n == 0 and quarter(6) == none)
 - `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark.
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It works in any expression and binds more loosely than every operator, so use parentheses inside a larger one, as in `(s.to_int() else 0) + 1`.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
-- `==` and `!=` compare an optional with `none` only. Optionals cannot be printed or compared with each other. Zeroed storage is `none`.
+- `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
 
 ## Generic declarations
 
@@ -235,7 +235,7 @@ join(t)
 assert(result == 42)
 ```
 
-Spawn calls a named void function on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. See [parallel.pylos](../examples/parallel.pylos).
+Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. See [parallel.pylos](../examples/parallel.pylos).
 
 ```pylos
 extern fn sqrt(x float) -> float

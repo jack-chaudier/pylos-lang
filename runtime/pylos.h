@@ -163,6 +163,12 @@ static inline void py_out_int(py_out *out, int64_t n) {
 static inline void py_out_bool(py_out *out, bool b) {
     py_out_str(out, b ? (py_str){(const uint8_t *)"true", 4} : (py_str){(const uint8_t *)"false", 5});
 }
+static inline void py_out_place(py_out *out, const char *file, int line) {
+    char buf[64];
+    int size = snprintf(buf, sizeof(buf), ":%d: runtime error: assertion failed: ", line);
+    py_out_str(out, (py_str){(const uint8_t *)file, (int64_t)strlen(file)});
+    py_out_str(out, (py_str){(const uint8_t *)buf, size});
+}
 static inline void py_out_ptr(py_out *out, const void *p) {
     char buf[32];
     int size = snprintf(buf, sizeof(buf), "%p", p);

@@ -24,7 +24,7 @@ fn method_owner(p *Program, d *Decl) {
     }
     let owner = d.n.name[..dot]
     let ty = global(p, owner)
-    if builtin_type(p, owner) == null and (ty == null or (ty.n.kind != K.Struct and ty.n.kind != K.Enum)) {
+    if owner == "void" or builtin_type(p, owner) == null and (ty == null or (ty.n.kind != K.Struct and ty.n.kind != K.Enum)) {
         reject(d.src, d.n.at, cat3(p.mem, "unknown type '", owner, "'"))
     }
 }

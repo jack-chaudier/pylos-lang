@@ -90,34 +90,48 @@ fn find_method(b *Body, n *Node) -> *Node {
     return call
 }
 
-fn standard_module(name str) -> str {
-    if name == "List" {
-        return "std/list"
-    }
-    if name == "Map" {
-        return "std/map"
-    }
-    if name == "str" or name == "u8" or name == "Builder" {
-        return "std/text"
+// Find the standard module that declares something, unless it is imported.
+fn module_with(b *Body, declaration str) -> str {
+    for module in standard_modules {
+        if declares(standard_source(module), declaration) and not imported(b.p, module) {
+            return module
+        }
     }
     return ""
 }
 
-// Suggest an import only while its module is missing.
-fn import_hint(b *Body, name str) -> str {
-    let module = standard_module(name)
-    if module == "" {
-        return ""
-    }
-    let path = cat3(b.mem, "<", module, ">")
-    var src = b.p.files
+fn imported(p *Program, module str) -> bool {
+    var src = p.files
     while src != null {
-        if src.id == path {
-            return ""
+        if len(src.id) == len(module) + 2 and src.id[1..len(src.id) - 1] == module {
+            return true
         }
         src = src.next
     }
-    return cat3(b.mem, ". Add import \"", module, "\"")
+    return false
+}
+
+fn declares(code str, declaration str) -> bool {
+    let size = len(declaration)
+    for i in 0..len(code) - size {
+        if code[i] == declaration[0] and code[i..i + size] == declaration {
+            let next = code[i + size]
+            if next == '(' or next == '[' or next == ' ' {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn unknown_type(p *Program, src *Source, n *Node, at int) {
+    let msg = cat3(p.mem, "unknown type '", n.name, "'")
+    for module in standard_modules {
+        if declares(standard_source(module), cat(p.mem, "struct ", n.name)) and not imported(p, module) {
+            reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
+        }
+    }
+    reject(src, at, msg)
 }
 
 fn unknown_method(b *Body, n *Node) {
@@ -137,9 +151,16 @@ fn unknown_method(b *Body, n *Node) {
         }
     }
     let msg = cat4(m, label, " has no method '", n.name, "'")
-    let missing = import_hint(b, owner)
-    if missing != "" {
-        reject(b.src, n.at, cat(m, msg, missing))
+    // Standard sources spell byte and float by those names.
+    var spelling = owner
+    if owner == "u8" {
+        spelling = "byte"
+    } else if owner == "f64" {
+        spelling = "float"
+    }
+    let module = module_with(b, cat4(m, "fn ", spelling, ".", n.name))
+    if module != "" {
+        reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
     }
     let free_fn = global(b.p, n.name)
     if intrinsic(n.name) or (free_fn != null and free_fn.n.kind == K.Fn) {

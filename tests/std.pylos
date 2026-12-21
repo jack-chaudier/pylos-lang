@@ -232,9 +232,75 @@ test "sorting is ordered and stable at every length" {
             assert(xs[i - 1] <= xs[i])
         }
     }
+    var same = [3, 1, 2]
+    sort_by(same[..], same[..])
+    assert(same[0] == 1 and same[2] == 3)
     var names = ["pear", "fig", "apple"]
     sort(names[..])
     assert(names[0] == "apple" and names[2] == "pear")
+}
+
+struct Worker {
+    done int
+}
+
+fn Worker.run(w *Worker, n int) {
+    w.done = n
+}
+
+test "methods run on threads" {
+    var w = Worker { done: 0 }
+    let t = spawn w.run(3)
+    join(t)
+    assert(w.done == 3)
+}
+
+test "lists insert and remove anywhere" {
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i in 0..4 {
+        xs.insert(0, i)
+    }
+    xs.insert(4, 9)
+    xs.insert(2, 7)
+    assert(xs.remove(0) == 3 and xs.remove(4) == 9 and xs.count == 4)
+    let ys = xs.view()
+    assert(ys[0] == 2 and ys[1] == 7 and ys[2] == 1 and ys[3] == 0)
+}
+
+test "map removal agrees with a direct table" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    let direct = alloc(int, 64)
+    defer free(direct)
+    var x = 7
+    for i in 1..20000 {
+        x = x * 48271 % 2147483647
+        let key = x % 64
+        if x / 64 % 3 == 0 {
+            let old = m.remove(key) else 0
+            assert(old == direct[key] and not m.has(key))
+            direct[key] = 0
+        } else {
+            *m.at(key) += i
+            direct[key] += i
+        }
+        if i % 97 == 0 {
+            var live = 0
+            for k in 0..64 {
+                let found = m.get(k) else 0
+                assert(found == direct[k])
+                if direct[k] != 0 {
+                    live += 1
+                }
+            }
+            assert(live == m.count)
+        }
+    }
+    var maybe Map[str, ?int] = Map.new()
+    defer maybe.free()
+    maybe.set("a", none)
+    assert(maybe.has("a") and not maybe.has("b"))
 }
 
 test "math works on any ordered type" {
@@ -254,6 +320,8 @@ test "text answers questions about its bytes" {
     let at = "abcb".find("b") else -1
     assert(at == 1 and "abc".find("d") == none)
     assert(" \tπ\r\n".trim() == "π" and "  ".trim() == "" and "".trim() == "")
+    var found = "  one\ttwo \n".words()
+    assert(found.next() == "one" and found.next() == "two" and found.next() == none)
     assert('7'.is_digit() and not 'a'.is_digit() and 'Z'.is_letter() and not '['.is_letter())
     assert('Q'.to_lower() == 'q' and '['.to_lower() == '[')
 }

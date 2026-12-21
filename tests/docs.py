@@ -147,7 +147,7 @@ class Docs(unittest.TestCase):
 
 
 INTERNAL = {
-    "float.fabs",
+    "float.fabs", "byte.memset",
     "io_name", "io_open", "Map.slot", "Map.grow", "sort_start", "sort_middle", "sort_least",
     "SortSpan.skip", "SortSpan.quick", "SortSpan.pivot", "SortSpan.partition", "SortSpan.partition_equal",
     "SortSpan.insert", "SortSpan.merge",

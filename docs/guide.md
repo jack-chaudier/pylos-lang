@@ -92,7 +92,7 @@ var count i32 = 0                // mutable, the type follows the name
 count += 1
 let ratio = (fixed as float) / 2.0
 var grid [4]int = [0; 4]         // fixed array, copied on assignment
-let part = grid[1..3]            // []int slice, shares storage
+let part = grid[1..3]            // []int slice, shares storage, also [1..] and [..3]
 part[0] = 9
 if fixed > 5 and not (count == 0) {
     println("yes")
@@ -113,16 +113,17 @@ if name[0] == 'p' and name[1..3] == "yl" and name < "z" { println(len(name)) }
 - Widths never mix. Convert with `as`. A literal takes the width beside it, but `1` is never a float. Write `1.0`. `+ - *` wrap. Integer division by zero, division overflow and shifts out of range stop the program.
 - `'a'` is a byte. `"a"` is a string. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Operators: `+ - * / %`, `& | ^ ~ << >>`, `== != < <= > >=`, `and or not`. Strings compare by bytes. `break`, `continue` and `else if` work as usual.
-- `match` is an expression and must cover every case or end with `_`. Arms are expressions. `if` is a statement. A function needs `return`.
+- `match` is an expression and must cover every case or end with `_`. Each arm has one pattern and one expression. `if` is a statement. A function needs `return`.
 - `fn f(x int) -> int => x * 2` is a one-expression function. Parameters are immutable. Functions are not values.
-- `enum Color { Red, Green }` defines `Color.Red`. Enums and bytes print as numbers.
+- `enum Color { Red, Green }` defines `Color.Red`. Enums and bytes print as numbers, and `4.0` prints as `4`.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
+- A statement ends at the line break, except inside `(` or `[` and after an operator.
 - `defer call(...)` runs at the end of the block and evaluates its arguments then.
 - Conditions must be `bool`. There is no truthiness, `++`, ternary or implicit conversion.
 
 ## Optionals
 
-`?T` is a `T` or `none`. A `T` converts to `?T` by itself. Going back is always explicit.
+`?T` is a `T` or `none`. A `T` converts to `?T` by itself. Going back is always explicit. `maybe == 3` is true when it holds 3.
 
 ```pylos
 import "std/text"
@@ -167,8 +168,8 @@ Type arguments appear only in types. Calls and record literals infer them from t
 | `alloc(T, n)`, `free(x)` | A zeroed `[]T`. Free the original once, never a literal, argument or subslice. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | `[]byte` to `str`, slice or `str` to pointer, pointer to slice, size in bytes |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum |
-| `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr |
-| `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. Keep several in `alloc(thread, n)`. |
+| `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed comparison shows both sides. |
+| `spawn f(...)`, `join(t)` | Run a void function or method on a thread, then wait for it. Keep several in `alloc(thread, n)`. |
 | `time()`, `sleep(s)` | Seconds as `float` |
 
 ## Methods
@@ -191,9 +192,9 @@ A function named `Type.name` belongs to a type. `value.name(args)` passes the va
 
 | Import | Adds |
 | --- | --- |
-| `std/text` | On `str`: `s.trim()`, `s.starts_with(p)`, `s.ends_with(p)`, `s.contains(p)`, `s.find(p) -> ?int`, `s.to_int() -> ?int`, `s.to_float() -> ?float`, and `s.split(',')` and `s.lines()`, whose `it.next()` returns `?str`. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(s)`, `b.add_byte(c)`, `b.add_int(n)`, `b.view()`, `b.free()`. |
-| `std/list` | `List[T]`: `List.new()`, `xs.push(x)`, `xs.pop() -> ?T`, `xs.view() -> []T`, `xs.count`, `xs.reserve(n)`, `xs.free()` |
-| `std/map` | `Map[K, V]` in insertion order: `Map.new()`, `m.set(k, v)`, `m.get(k) -> ?V`, `m.has(k)`, `m.at(k) -> *V` (adds a zero), `m.count`, `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for a copy to sort (free it), `m.free()`. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/text` | On `str`: `s.trim()`, `s.starts_with(p)`, `s.ends_with(p)`, `s.contains(p)`, `s.find(p) -> ?int`, `s.to_int() -> ?int`, `s.to_float() -> ?float`, and `s.split(',')`, `s.lines()` and `s.words()`, whose `it.next()` returns `?str`. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(s)`, `b.add_byte(c)`, `b.add_int(n)`, `b.view()`, `b.free()`. |
+| `std/list` | `List[T]`: `List.new()`, `xs.push(x)`, `xs.pop() -> ?T`, `xs.insert(at, x)`, `xs.remove(at) -> T`, `xs.view() -> []T`, `xs.count`, `xs.reserve(n)`, `xs.free()` |
+| `std/map` | `Map[K, V]` in insertion order: `Map.new()`, `m.set(k, v)`, `m.get(k) -> ?V`, `m.has(k)`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.count`, `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for a copy to sort (free it), `m.free()`. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
 | `std/io` | `io_read(path) -> ?str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> ?str` |
 | `std/math` | `min(a, b)`, `max(a, b)`, `clamp(x, low, high)`, `gcd(a, b)`. On `float`: `x.sqrt()`, `x.abs()`, `x.floor()`, `x.ceil()`, `x.sin()`, `x.cos()`, `x.exp()`, `x.log()`, `x.pow(y)`. |
