@@ -13,6 +13,8 @@ pylos fmt FILE            # format in place, one field or statement per line
 pylos build FILE -o PATH  # optimized executable
 ```
 
+`check --json` prints `{"ok":true,"diagnostics":[]}` or up to 20 errors, each with `file`, `line`, `column` and `message`. Lines and columns start at 1. It reports one error per function, so fix them all and check again. Many messages name the fix.
+
 ## A complete program
 
 ```pylos
@@ -196,6 +198,6 @@ A function named `Type.name` belongs to a type. `value.name(args)` passes the va
 | `std/io` | `io_read(path) -> ?str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> ?str` |
 | `std/math` | `min(a, b)`, `max(a, b)`, `clamp(x, low, high)`, `gcd(a, b)`. On `float`: `x.sqrt()`, `x.abs()`, `x.floor()`, `x.ceil()`, `x.sin()`, `x.cos()`, `x.exp()`, `x.log()`, `x.pow(y)`. |
 
-`to_int` and `to_float` accept a whole number in range with no spaces. A result of `view` or `at` is invalid after the next addition. `import "helpers"` loads `helpers.pylos` beside the importer. All imports share one namespace.
+`to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. A result of `view` or `at` is invalid after the next addition. `import "helpers"` loads `helpers.pylos` beside the importer. All imports share one namespace.
 
 Declare C functions with `extern fn puts(s *byte) -> i32`. libc, libm and pthreads are linked. A `str` is a pointer and a length without a terminating zero. Pass `data(s)` and `len(s)` separately, or `data("literal\0")` where C expects a terminated string.
