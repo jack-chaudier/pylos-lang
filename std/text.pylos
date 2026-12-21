@@ -121,7 +121,9 @@ fn builder_add(b *Builder, s str) {
     let old = b.bytes
     if len(s) > len(old) - b.count {
         b.bytes = alloc(byte, 2 * len(old) + len(s) + 32)
-        memcpy(data(b.bytes), data(old), b.count as uint)
+        if b.count > 0 {
+            memcpy(data(b.bytes), data(old), b.count as uint)
+        }
     }
     memcpy(&b.bytes[b.count], data(s), len(s) as uint)
     b.count += len(s)

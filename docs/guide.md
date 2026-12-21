@@ -54,7 +54,8 @@ fn main() -> int {
     var counts Map[str, int] = map()
     defer map_free(&counts)
     count_words(s, &counts)
-    let entries = map_view(&counts)
+    let entries = map_entries(&counts)
+    defer free(entries)
     let order = alloc(int, len(entries))
     defer free(order)
     for i in 0..len(entries) {
@@ -175,7 +176,7 @@ Type arguments appear only in types. Calls and record literals infer them from t
 | `std/io` | `io_read(path) -> ?str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> ?str` |
 | `std/text` | `to_int(s) -> ?int`, `to_float(s) -> ?float` (the whole string must be a number in range, with no spaces), `split(s, byte)` with `split_next(&it) -> ?str`, `lines(s)` with `lines_next(&it) -> ?str`, and `Builder`: `builder()`, `builder_add(&b, s)`, `builder_add_byte`, `builder_add_int`, `builder_view(&b) -> str`, `builder_free(&b)` |
 | `std/list` | `List[T]`: `list()`, `list_push(&xs, x)`, `list_pop(&xs) -> ?T`, `list_view(&xs) -> []T`, `xs.count`, `list_free(&xs)` |
-| `std/map` | `Map[K, V]` in insertion order: `map()`, `map_set(&m, k, v)`, `map_get(&m, k) -> ?V`, `map_has`, `map_at(&m, k) -> *V` (adds a zero), `map_view(&m) -> []Entry[K, V]` with `key` and `value`, `m.count`, `map_free(&m)`. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/map` | `Map[K, V]` in insertion order: `map()`, `map_set(&m, k, v)`, `map_get(&m, k) -> ?V`, `map_has`, `map_at(&m, k) -> *V` (adds a zero), `map_view(&m) -> []Entry[K, V]` with `key` and `value` (read only), `map_entries(&m)` for a copy to sort (free it), `m.count`, `map_free(&m)`. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key. Both are stable. For descending numbers, use negated keys. For two orders, sort by the less important key first. |
 | `std/strings` | `starts_with ends_with find contains is_space trim` |
 | `std/math` | `min max clamp gcd` for `int` |

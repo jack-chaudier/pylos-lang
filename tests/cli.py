@@ -389,7 +389,11 @@ let f i32 = first([1, k])
 let n ?i32 = narrow(5)
 println(id(5) == k, " ", b, " ", p.a, " ", f, " ", n != none, " ", id(C.Green), " ", id(sizeof(int)))
 println((echo(none) else 4) + 1, " ", echo(none) else echo(7) else 2)
-println(id(match true { true => 1, false => 2 }))""", b"true 5 2 1 true 1 8\n5 7\n1\n")
+println(id(match true { true => 1, false => 2 }))
+fn same[T](a T, b T) -> bool => a == b
+var bytes = [7, 8]
+let at = &bytes[0]
+println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 7\n1\nfalse 8\n")
         self.check("fn id[T](x T) -> T => x\nprintln(" + "id(" * 40 + "1" + ")" * 40 + ")")
         depth = 14
         self.check("struct P[A, B] { a A, b B }\nlet x = " + "P { a: 1, b: " * depth + "2" + " }" * depth)

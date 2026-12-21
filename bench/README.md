@@ -47,12 +47,12 @@ The small differences on the mix, stepped sieve, floating-point and word workloa
 
 | Workload | Pylos run | Rust run | Pylos / Rust | Pylos build | Rust build |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Integer mix](mix.pylos) | 78.4 | 78.6 | 1.00× | 78 | 140 |
-| [Sieve](sieve.pylos) | 19.8 | 22.4 | 0.88× | 89 | 147 |
-| [Floating-point escape](orbit.pylos) | 75.3 | 87.2 | 0.86× | 82 | 142 |
-| [Sort 2M integers](sort.pylos) | 79.4 | 55.4 | 1.43× | 122 | 223 |
-| [Print 3M lines](print.pylos) | 141.5 | 135.9 | 1.04× | 82 | 168 |
-| [Word frequency, 1.5M words](wordfreq.pylos) | 55.5 | 47.0 | 1.18× | 240 | 325 |
+| [Integer mix](mix.pylos) | 78.2 | 78.4 | 1.00× | 77 | 135 |
+| [Sieve](sieve.pylos) | 18.7 | 21.7 | 0.86× | 85 | 140 |
+| [Floating-point escape](orbit.pylos) | 74.6 | 86.5 | 0.86× | 79 | 136 |
+| [Sort 2M integers](sort.pylos) | 77.2 | 54.2 | 1.42× | 120 | 218 |
+| [Print 3M lines](print.pylos) | 137.7 | 133.7 | 1.03× | 79 | 164 |
+| [Word frequency, 1.5M words](wordfreq.pylos) | 51.3 | 44.8 | 1.14× | 229 | 315 |
 
 Pylos is level or ahead on the first three and within 4% on printing. Rust is ahead on sorting, where its standard library has a more elaborate algorithm, and on word frequency, even though its default hash resists crafted keys and the Pylos hash does not. These are six small programs on one machine. Rust also proves memory safety, which Pylos does not.
 

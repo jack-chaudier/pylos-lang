@@ -144,8 +144,28 @@ test "maps agree with a direct table through collisions and growth" {
     }
     let entries = map_view(&words)
     assert(entries[0].key == "b" and entries[0].value == 3 and entries[2].key == "" and len(entries) == 3)
+    let sorted = map_entries(&words)
+    defer free(sorted)
+    let order = alloc(str, len(sorted))
+    defer free(order)
+    for i in 0..len(sorted) {
+        order[i] = sorted[i].key
+    }
+    sort_by(order, sorted)
+    assert(sorted[0].key == "" and map_view(&words)[0].key == "b")
     map_set(&words, "a", 9)
     assert(positive(map_get(&words, "a")) == 9)
+}
+
+test "updating a full map leaves its views alone" {
+    var m Map[int, int] = map()
+    defer map_free(&m)
+    for i in 0..8 {
+        map_set(&m, i, i)
+    }
+    let before = map_view(&m)
+    map_set(&m, 3, 30)
+    assert(before[3].value == 30 and data(before) == data(map_view(&m)))
 }
 
 test "sorting is ordered and stable at every length" {

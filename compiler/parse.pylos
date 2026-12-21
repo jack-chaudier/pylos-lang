@@ -188,13 +188,19 @@ fn parse_type(p *Parser) -> *Node {
             parse_error(p, "expected a type")
         }
         n.name = parse_name(p)
-        if eat(p, "[") {
+        // p as *byte[0] still indexes the result of the cast.
+        if not scalar_name(n.name) and eat(p, "[") {
             n.a = parse_types(p)
         }
     }
     p.depth -= 1
     return n
 }
+
+fn scalar_name(s str) -> bool =>
+s == "int" or s == "uint" or s == "byte" or s == "float" or s == "bool" or s == "str" or
+s == "thread" or s == "void" or s == "i8" or s == "i16" or s == "i32" or s == "i64" or
+s == "u8" or s == "u16" or s == "u32" or s == "u64" or s == "f32" or s == "f64"
 
 fn parse_types(p *Parser) -> *Node {
     var xs = NodeList { first: null, last: null }
