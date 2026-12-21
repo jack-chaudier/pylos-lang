@@ -244,6 +244,10 @@ struct Worker {
     done int
 }
 
+fn thread.wait(t thread) {
+    join(t)
+}
+
 fn Worker.run(w *Worker, n int) {
     w.done = n
 }
@@ -253,6 +257,8 @@ test "methods run on threads" {
     let t = spawn w.run(3)
     join(t)
     assert(w.done == 3)
+    (spawn w.run(4)).wait()
+    assert(w.done == 4)
 }
 
 test "lists insert and remove anywhere" {

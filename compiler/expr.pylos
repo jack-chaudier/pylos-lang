@@ -133,6 +133,9 @@ fn probe_node(b *Body, n *Node) -> Probe {
         }
         return firm(slice_type(p, inner))
     }
+    if k == K.Spawn {
+        return firm(p.thread_ty)
+    }
     if k == K.Method {
         return probe(b, method_call(b, n))
     }

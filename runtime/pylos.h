@@ -23,8 +23,8 @@ static void py_start(int argc, char **argv) {
     static char buffer[1 << 16];
     py_argc = argc;
     py_argv = argv;
-    // A terminal keeps its line buffering.
-    if (!isatty(1)) setvbuf(stdout, buffer, _IOFBF, sizeof(buffer));
+    // A terminal keeps its line buffering, and stdbuf has made its own choice.
+    if (!isatty(1) && !getenv("_STDBUF_O")) setvbuf(stdout, buffer, _IOFBF, sizeof(buffer));
 }
 
 static _Noreturn void py_fail(const char *file, int line, const char *message) {
