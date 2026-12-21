@@ -1,0 +1,403 @@
+// Each distinct type has a stable address for the duration of one compilation.
+// Named types are nominal. Array length, slice and pointer constructors are
+// cached on their element type, so equality is a single pointer comparison.
+import "parse"
+
+enum T {
+    Void,
+    Bool,
+    Str,
+    Thread,
+    Signed,
+    Unsigned,
+    Float,
+    Enum,
+    Record,
+    Ptr,
+    Slice,
+    Array
+}
+
+struct Type {
+    kind T
+    name str
+    c str
+    bits int
+    inner *Type
+    count int
+    fields *Member
+    depth int
+    ptr *Type
+    slice *Type
+    arrays *Type
+    sibling *Type
+    next *Type
+    size int
+    align int
+    visiting bool
+    src *Source
+    at int
+}
+
+struct Member {
+    name str
+    ty *Type
+    index int
+    next *Member
+}
+
+struct Edge {
+    user *Decl
+    next *Edge
+}
+
+struct Decl {
+    src *Source
+    n *Node
+    ty *Type
+    params *Member
+    spawned bool
+    signature str
+    next *Decl
+    chain *Decl
+    users *Edge
+    missing int
+    ready *Decl
+}
+
+struct Program {
+    mem *Arena
+    checking bool
+    tests bool
+    int_ty *Type
+    uint_ty *Type
+    byte_ty *Type
+    bool_ty *Type
+    str_ty *Type
+    thread_ty *Type
+    void_ty *Type
+    float_ty *Type
+    scalars *Type
+    aggregates *Type
+    type_id int
+    names []*Decl
+    first *Decl
+    last *Decl
+    script *Node
+}
+
+fn cat5(mem *Arena, a str, b str, c str, d str, e str) -> str {
+    let size = len(a) + len(b) + len(c) + len(d) + len(e)
+    var out = Buf { mem: mem, bytes: view(take(mem, size), size), size: 0 }
+    put(&out, a)
+    put(&out, b)
+    put(&out, c)
+    put(&out, d)
+    put(&out, e)
+    return content(&out)
+}
+
+fn cat4(mem *Arena, a str, b str, c str, d str) -> str => cat5(mem, a, b, c, d, "")
+
+fn bucket(name str, slots int) -> int {
+    var hash uint = 14695981039346656037
+    for c in name {
+        hash = (hash ^ (c as uint)) * 1099511628211
+    }
+    return (hash & ((slots - 1) as uint)) as int
+}
+
+fn global(p *Program, name str) -> *Decl {
+    var d = p.names[bucket(name, len(p.names))]
+    while d != null and d.n.name != name {
+        d = d.chain
+    }
+    return d
+}
+
+fn member(ty *Type, name str) -> *Member {
+    var f = ty.fields
+    while f != null and f.name != name {
+        f = f.next
+    }
+    return f
+}
+
+fn integer(ty *Type) -> bool => ty != null and (ty.kind == T.Signed or ty.kind == T.Unsigned)
+fn numeric(ty *Type) -> bool => integer(ty) or (ty != null and ty.kind == T.Float)
+
+fn new_type(p *Program, kind T, name str, c str, size int) -> *Type {
+    let t = take(p.mem, sizeof(Type)) as *Type
+    t.kind = kind
+    t.name = name
+    t.c = c
+    t.size = size
+    t.align = size
+    if size > 8 {
+        t.align = 8
+    }
+    t.bits = size * 8
+    return t
+}
+
+fn scalar(p *Program, kind T, name str, c str, size int) -> *Type {
+    let t = new_type(p, kind, name, c, size)
+    t.next = p.scalars
+    p.scalars = t
+    return t
+}
+
+fn new_program(mem *Arena, size int, tests bool, checking bool) -> *Program {
+    let p = take(mem, sizeof(Program)) as *Program
+    p.mem = mem
+    p.tests = tests
+    p.checking = checking
+    var slots = 16
+    while slots < size * 2 {
+        slots *= 2
+    }
+    p.names = view(take(mem, slots * sizeof(*Decl)) as **Decl, slots)
+    p.void_ty = scalar(p, T.Void, "void", "void", 0)
+    p.thread_ty = scalar(p, T.Thread, "thread", "py_thread", 8)
+    scalar(p, T.Signed, "i8", "int8_t", 1)
+    scalar(p, T.Signed, "i16", "int16_t", 2)
+    scalar(p, T.Signed, "i32", "int32_t", 4)
+    scalar(p, T.Unsigned, "u16", "uint16_t", 2)
+    scalar(p, T.Unsigned, "u32", "uint32_t", 4)
+    scalar(p, T.Float, "f32", "float", 4)
+    p.float_ty = scalar(p, T.Float, "f64", "double", 8)
+    p.uint_ty = scalar(p, T.Unsigned, "u64", "uint64_t", 8)
+    p.byte_ty = scalar(p, T.Unsigned, "u8", "uint8_t", 1)
+    p.bool_ty = scalar(p, T.Bool, "bool", "bool", 1)
+    p.str_ty = scalar(p, T.Str, "str", "py_str", 16)
+    p.int_ty = scalar(p, T.Signed, "i64", "int64_t", 8)
+    return p
+}
+
+fn builtin_type(p *Program, name str) -> *Type {
+    if name == "int" {
+        return p.int_ty
+    }
+    if name == "byte" {
+        return p.byte_ty
+    }
+    if name == "uint" {
+        return p.uint_ty
+    }
+    if name == "float" {
+        return p.float_ty
+    }
+    var t = p.scalars
+    while t != null and t.name != name {
+        t = t.next
+    }
+    return t
+}
+
+fn aggregate(p *Program, kind T, name str, inner *Type) -> *Type {
+    p.type_id += 1
+    let t = new_type(p, kind, name, cat(p.mem, "pyt_", number(p.mem, p.type_id)), 0)
+    t.next = p.aggregates
+    p.aggregates = t
+    t.inner = inner
+    if inner != null {
+        t.depth = inner.depth + 1
+    }
+    return t
+}
+
+fn pointer(p *Program, inner *Type) -> *Type {
+    if inner.ptr == null {
+        let t = new_type(p, T.Ptr, cat(p.mem, "*", inner.name), cat(p.mem, inner.c, " *"), 8)
+        t.inner = inner
+        t.depth = inner.depth + 1
+        inner.ptr = t
+    }
+    return inner.ptr
+}
+
+fn slice_type(p *Program, inner *Type) -> *Type {
+    if inner.slice == null {
+        inner.slice = aggregate(p, T.Slice, cat(p.mem, "[]", inner.name), inner)
+    }
+    return inner.slice
+}
+
+fn array_type(p *Program, src *Source, at int, count uint, inner *Type) -> *Type {
+    if count == 0 or count > 2147483647 {
+        if src != null {
+            fail(src, at, "array length must be in 1..=2147483647")
+        }
+        return null
+    }
+    var t = inner.arrays
+    while t != null {
+        if t.count == count as int {
+            if t.src == null and src != null {
+                t.src = src
+                t.at = at
+            }
+            return t
+        }
+        t = t.sibling
+    }
+    let name = cat4(p.mem, "[", decimal(p.mem, count), "]", inner.name)
+    t = aggregate(p, T.Array, name, inner)
+    t.src = src
+    t.at = at
+    t.count = count as int
+    t.sibling = inner.arrays
+    inner.arrays = t
+    return t
+}
+
+// A null source denotes a type probe. Return null for an ill-formed type so
+// the ordinary left-to-right check can diagnose the first real error.
+fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
+    if n.kind == K.Named {
+        var t = builtin_type(p, n.name)
+        if t == null {
+            let d = global(p, n.name)
+            if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
+                t = d.ty
+            } else if src != null {
+                fail(src, at, cat3(p.mem, "unknown type '", n.name, "'"))
+            }
+        }
+        if t == p.void_ty {
+            if src != null {
+                fail(src, at, "expected a value type, found void")
+            }
+            return null
+        }
+        return t
+    }
+    let inner = resolve_at(p, src, n.a, at)
+    if inner == null {
+        return null
+    }
+    if n.kind == K.Ptr {
+        return pointer(p, inner)
+    }
+    if n.kind == K.SliceType {
+        return slice_type(p, inner)
+    }
+    return array_type(p, src, at, n.number, inner)
+}
+
+fn try_resolve(p *Program, n *Node) -> *Type => resolve_at(p, null, n, n.at)
+fn resolve(p *Program, src *Source, n *Node) -> *Type => resolve_at(p, src, n, n.at)
+
+fn mismatch(src *Source, at int, expected *Type, got *Type) {
+    fail(src, at, cat4(src.mem, "expected ", expected.name, ", found ", got.name))
+}
+
+// A forward typedef permits pointer cycles. A by-value field requires the
+// complete layout of its type first. Follow only those dependencies.
+fn layout_error(p *Program, t *Type, msg str) {
+    if t.src != null {
+        fail(t.src, t.at, msg)
+    }
+    fatal(p.first != null and p.first.src.json, msg)
+}
+
+fn too_large(p *Program, t *Type) {
+    layout_error(p, t, cat3(p.mem, "type '", t.name, "' is too large for the 64-bit C backend"))
+}
+
+fn align_size(size int, alignment int) -> int => (size + alignment - 1) & -alignment
+
+fn layout(p *Program, t *Type, depth int, out *Buf) {
+    if t.size != 0 and not t.visiting {
+        return
+    }
+    if t.visiting or depth > 128 {
+        layout_error(p, t, cat3(p.mem, "recursive or excessively nested value type '", t.name, "', use a pointer to break cycles"))
+    }
+    t.visiting = true
+    let limit = 1 << 60
+    if t.kind == T.Array {
+        layout(p, t.inner, depth + 1, out)
+        if t.inner.size > (limit - 1) / t.count {
+            too_large(p, t)
+        }
+        t.size = t.count * t.inner.size
+        t.align = t.inner.align
+    } else if t.kind == T.Slice {
+        t.size = 16
+        t.align = 8
+    } else {
+        t.align = 1
+        var f = t.fields
+        if f == null {
+            t.size = 1
+        }
+        while f != null {
+            layout(p, f.ty, depth + 1, out)
+            let a = f.ty.align
+            if a > t.align {
+                t.align = a
+            }
+            t.size = align_size(t.size, a) + f.ty.size
+            if t.size >= limit {
+                too_large(p, t)
+            }
+            f = f.next
+        }
+        t.size = align_size(t.size, t.align)
+        if t.size >= limit {
+            too_large(p, t)
+        }
+    }
+    t.visiting = false
+    if p.checking {
+        return
+    }
+    put(out, cat3(p.mem, "struct ", t.c, " {\n"))
+    if t.kind == T.Array {
+        put(out, cat4(p.mem, t.inner.c, " data[", number(p.mem, t.count), "];\n"))
+    } else if t.kind == T.Slice {
+        put(out, cat(p.mem, t.inner.c, " *data;\nint64_t len;\n"))
+    } else {
+        var f = t.fields
+        if f == null {
+            put(out, "uint8_t empty;\n")
+        }
+        while f != null {
+            put(out, cat4(p.mem, f.ty.c, " f_", f.name, ";\n"))
+            f = f.next
+        }
+    }
+    put(out, "};\n")
+}
+
+fn definitions(p *Program, out *Buf) {
+    var t = p.aggregates
+    if not p.checking {
+        while t != null {
+            put(out, cat5(p.mem, "typedef struct ", t.c, " ", t.c, ";\n"))
+            t = t.next
+        }
+    }
+    t = p.aggregates
+    while t != null {
+        layout(p, t, 0, out)
+        t = t.next
+    }
+}
+
+test "type names are canonical and compound types are interned" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let p = new_program(&mem, 1, false, true)
+    let t = p.int_ty
+    assert(t == builtin_type(p, "int") and t == builtin_type(p, "i64"))
+    assert(pointer(p, t) == pointer(p, t))
+    assert(pointer(p, t) != pointer(p, p.uint_ty))
+    let a = array_type(p, null, 0, 3, slice_type(p, t))
+    assert(a == array_type(p, null, 0, 3, slice_type(p, t)))
+    assert(a.name == "[3][]i64")
+    var out = buffer(&mem)
+    definitions(p, &out)
+    assert(a.size == 48 and a.align == 8 and out.size == 0)
+}
