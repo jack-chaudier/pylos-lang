@@ -104,7 +104,13 @@ fn sort_merge[K](keys []K, order []int) {
                         to_ids[end - 1 - i] = ids[high]
                     }
                 }
-                continue
+                // Keys that < cannot order, such as NaN, can make the ends
+                // disagree. Merging again from one end never loses an item.
+                if a == x + 1 and b == y + 1 {
+                    continue
+                }
+                a = start
+                b = middle
             }
             while a < middle and b < end {
                 // Computing the choice avoids an unpredictable branch.

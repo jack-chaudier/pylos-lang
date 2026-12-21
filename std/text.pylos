@@ -56,7 +56,8 @@ fn to_float(s str) -> ?float {
     memcpy(data(copy), data(s), len(s) as uint)
     var end = data(copy)
     let value = strtod(data(copy), &end)
-    if end != &copy[len(s)] {
+    // Too large for a float is not a number the caller wrote.
+    if end != &copy[len(s)] or value - value != 0.0 {
         return none
     }
     return value
@@ -93,8 +94,9 @@ fn lines_next(it *Split) -> ?str {
     let line = split_next(it) else {
         return none
     }
+    let ended = not it.done
     it.done = it.done or len(it.rest) == 0
-    if len(line) > 0 and line[len(line) - 1] == '\r' {
+    if ended and len(line) > 0 and line[len(line) - 1] == '\r' {
         return line[..len(line) - 1]
     }
     return line
@@ -111,28 +113,26 @@ fn builder() -> Builder {
     return Builder { bytes: view(empty, 0), count: 0 }
 }
 
-fn builder_reserve(b *Builder, extra int) {
-    if extra <= len(b.bytes) - b.count {
+// s may be a view of this builder. Release the old storage after copying.
+fn builder_add(b *Builder, s str) {
+    if len(s) == 0 {
         return
     }
-    let bigger = alloc(byte, 2 * len(b.bytes) + extra + 32)
-    memcpy(data(bigger), data(b.bytes), b.count as uint)
-    free(b.bytes)
-    b.bytes = bigger
-}
-
-fn builder_add(b *Builder, s str) {
-    if len(s) > 0 {
-        builder_reserve(b, len(s))
-        memcpy(&b.bytes[b.count], data(s), len(s) as uint)
-        b.count += len(s)
+    let old = b.bytes
+    if len(s) > len(old) - b.count {
+        b.bytes = alloc(byte, 2 * len(old) + len(s) + 32)
+        memcpy(data(b.bytes), data(old), b.count as uint)
+    }
+    memcpy(&b.bytes[b.count], data(s), len(s) as uint)
+    b.count += len(s)
+    if data(old) != data(b.bytes) {
+        free(old)
     }
 }
 
 fn builder_add_byte(b *Builder, c byte) {
-    builder_reserve(b, 1)
-    b.bytes[b.count] = c
-    b.count += 1
+    var one = [c]
+    builder_add(b, text(one[..]))
 }
 
 fn builder_add_int(b *Builder, n int) {

@@ -165,6 +165,28 @@ test "sorting is ordered and stable at every length" {
             assert(keys[i - 1] < keys[i] or (keys[i - 1] == keys[i] and order[i - 1] < order[i]))
         }
     }
+    // NaN has no order. Every item must still survive.
+    let zero = 0.0
+    for count in 0..80 {
+        let floats = alloc(float, count)
+        defer free(floats)
+        let ids = alloc(int, count)
+        defer free(ids)
+        let seen = alloc(bool, count)
+        defer free(seen)
+        for i in 0..count {
+            ids[i] = i
+            floats[i] = (i * 7 % 11) as float
+            if i % 5 == 0 {
+                floats[i] = zero / zero
+            }
+        }
+        sort_by(floats, ids)
+        for id in ids {
+            assert(not seen[id])
+            seen[id] = true
+        }
+    }
     var names = ["pear", "fig", "apple"]
     sort(names[..])
     assert(names[0] == "apple" and names[2] == "pear")
@@ -179,7 +201,7 @@ test "numbers parse exactly or not at all" {
     assert(low == -9223372036854775808 and high == 9223372036854775807)
     let zero = to_int("-0") else 1
     assert(zero == 0)
-    for bad in ["", ".", "1.2.3", "nan", "inf", "0x10", "1e", "1 ", "e5"] {
+    for bad in ["", ".", "1.2.3", "nan", "inf", "0x10", "1e", "1 ", "e5", "1e999"] {
         assert(to_float(bad) == none)
     }
     let f = to_float("-2.5e-1") else 0.0
@@ -206,7 +228,16 @@ test "text splits, iterates and builds" {
     let last = lines_next(&tail) else ""
     assert(last == "b" and lines_next(&tail) == none)
     assert(builder_view(&joined) == "[a][][b][]101")
+    for i in 0..6 {
+        builder_add(&joined, builder_view(&joined))
+    }
+    assert(joined.count == 13 * 64 and ends_with_text(builder_view(&joined)))
+    var bare = lines("a\r")
+    let whole = lines_next(&bare) else ""
+    assert(whole == "a\r")
 }
+
+fn ends_with_text(s str) -> bool => s[len(s) - 13..] == "[a][][b][]101"
 
 test "failed file access is a value" {
     assert(io_read("/no/such/file") == none and io_read("a\0b") == none and io_read("/") == none)

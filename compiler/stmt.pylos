@@ -35,50 +35,23 @@ fn cleanup(b *Body, stop *Scope) {
     }
 }
 
-fn optional(b *Body, n *Node, hint *Type) -> Value {
-    let v = freeze(b, value(b, n, hint))
-    if v.ty.kind != T.Option {
-        reject(b.src, n.at, cat3(b.mem, "expected an optional value, found ", v.ty.name, ". Only optionals need unwrapping"))
+// let x = value else { leave }
+fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
+    if hint != null and hint.kind == T.Option {
+        reject(b.src, n.at, "write the type inside the optional, without the question mark")
     }
-    return v
-}
-
-fn unwrapped(b *Body, v Value) -> Value {
-    var result = temp(b, v.ty.inner, cat3(b.mem, "(", v.code, ").f_value"))
-    result.origin = v.origin
-    return result
-}
-
-// let x = value else { leave } and let x = value else default.
-fn unwrap_or(b *Body, n *Node, hint *Type) -> Value {
-    let m = b.mem
-    var want *Type = null
-    if hint != null {
-        want = option_type(b.p, hint)
+    let v = optional(b, n.b, hint)
+    if hint != null and v.ty.inner != hint {
+        mismatch(b.src, n.b.at, hint, v.ty.inner)
     }
-    let v = optional(b, n.b, want)
-    if n.flag {
-        line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
-        enter(b, false)
-        let exits = statements(b, n.c)
-        leave(b)
-        if not exits {
-            reject(b.src, n.at, "this else block must return, break, continue or panic")
-        }
-        return unwrapped(b, v)
+    line(b, cat3(b.mem, "if (!(", v.code, ").f_some) {"))
+    enter(b, false)
+    let exits = statements(b, n.c)
+    leave(b)
+    if not exits {
+        reject(b.src, n.at, "this else block must return, break, continue or panic")
     }
-    var result = unwrapped(b, v)
-    line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
-    let other = value(b, n.d, v.ty.inner)
-    line(b, cat4(m, result.code, " = ", other.code, ";"))
-    line(b, "}")
-    if other.origin != result.origin {
-        result.origin = Origin.Unknown
-        if other.origin == Origin.Local or v.origin == Origin.Local {
-            result.origin = Origin.Local
-        }
-    }
-    return result
+    return unwrapped(b, v)
 }
 
 fn bind_unwrapped(b *Body, n *Node, v Value) {
@@ -96,8 +69,8 @@ fn binding(b *Body, n *Node) {
         hint = resolve_at(b.p, b.src, n.a, n.at)
     }
     var v = plain(null, "")
-    if n.flag or n.d != null {
-        v = unwrap_or(b, n, hint)
+    if n.flag {
+        v = unwrap_or_leave(b, n, hint)
     } else {
         v = value(b, n.b, hint)
     }
@@ -273,6 +246,8 @@ fn each_loop(b *Body, n *Node) {
 fn statements(b *Body, first *Node) -> bool {
     var n = first
     var exits = false
+    // Code after an endless loop is allowed, but a result is not required.
+    var endless = false
     while n != null {
         if exits {
             reject(b.src, n.at, "unreachable statement")
@@ -331,6 +306,7 @@ fn statements(b *Body, first *Node) -> bool {
                 bind_unwrapped(b, n, v)
             }
             statements(b, n.b)
+            endless = endless or (n.name == "" and n.a.kind == K.Bool and n.a.flag and not b.scope.broken)
             leave(b)
         } else if k == K.Range {
             range_loop(b, n)
@@ -346,6 +322,7 @@ fn statements(b *Body, first *Node) -> bool {
             }
             cleanup(b, s.prev)
             if k == K.Break {
+                s.broken = true
                 line(b, "break;")
             } else {
                 line(b, "continue;")
@@ -357,5 +334,5 @@ fn statements(b *Body, first *Node) -> bool {
     if not exits {
         cleanup(b, b.scope.prev)
     }
-    return exits
+    return exits or endless
 }

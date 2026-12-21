@@ -61,6 +61,7 @@ fn lower_from(p *Program, first *Decl) {
             break
         }
         p.scripted = true
+        p.scripting = true
         p.args = null
         let last = p.last
         p.current = last
@@ -69,6 +70,7 @@ fn lower_from(p *Program, first *Decl) {
         b.script = true
         b.emit = b.emit and not p.tests
         statements(b, p.script)
+        p.scripting = false
         emit_body(p.bodies, "static void py_script(void)", b)
         drop_arena(&mem)
         d = p.first
@@ -105,7 +107,17 @@ fn reject(src *Source, at int, msg str) {
         item.at = at
         item.next = p.reported
         p.reported = item
-        let report = diagnostic(src, at, msg)
+        var full = msg
+        var user = p.making
+        if user == null and not p.scripting {
+            user = p.current
+        }
+        if user != null and user.args != null and user.site != null {
+            var place = cat3(p.mem, display_text(p.mem, user.site.path), ":", number(p.mem, location(user.site, user.site_at)))
+            full = cat5(p.mem, msg, ", in ", user.n.name, "[", type_list(p, user.args))
+            full = cat4(p.mem, full, "] needed at ", place, "")
+        }
+        let report = diagnostic(src, at, full)
         if src.json {
             if p.errors > 0 {
                 push_byte(&p.reports, ',')
@@ -116,11 +128,34 @@ fn reject(src *Source, at int, msg str) {
         }
         p.errors += 1
     }
+    resume(p)
+}
+
+fn resume(p *Program) {
     p.checking = true
-    if p.current != null and p.errors < 20 {
+    p.making = null
+    p.scripting = false
+    p.attempts += 1
+    if p.current != null and p.errors < 20 and p.attempts < 200 {
         lower_from(p, p.current.next)
     }
     finish_errors(p)
+}
+
+fn type_list(p *Program, args *TypeArg) -> str {
+    var out = buffer(p.mem)
+    var item = args
+    while item != null {
+        if item != args {
+            put(&out, ", ")
+        }
+        put(&out, item.ty.name)
+        item = item.next
+    }
+    if out.size > 100 {
+        return cat(p.mem, content(&out)[..100], "...")
+    }
+    return content(&out)
 }
 
 fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {

@@ -8,8 +8,8 @@ Pylos is a small, statically typed language that compiles to native code through
 pylos check --json FILE   # types only, a few ms, errors as JSON on stdout
 pylos FILE ARGS...        # compile and run, cached when unchanged
 pylos test FILE           # run test blocks in the file and its imports
-pylos run --sanitize FILE # find memory errors
-pylos fmt FILE            # format in place
+pylos run --sanitize FILE # find invalid memory use, not races or leaks
+pylos fmt FILE            # format in place, one field or statement per line
 pylos build FILE -o PATH  # optimized executable
 ```
 
@@ -112,6 +112,7 @@ if name[0] == 'p' and name[1..3] == "yl" and name < "z" { println(len(name)) }
 - Operators: `+ - * / %`, `& | ^ ~ << >>`, `== != < <= > >=`, `and or not`. Strings compare by bytes. `break`, `continue` and `else if` work as usual.
 - `match` is an expression and must cover every case or end with `_`. Arms are expressions. `if` is a statement. A function needs `return`.
 - `fn f(x int) -> int => x * 2` is a one-expression function. Parameters are immutable. Functions are not values.
+- `enum Color { Red, Green }` defines `Color.Red`. Enums and bytes print as numbers.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
 - `defer call(...)` runs at the end of the block and evaluates its arguments then.
 - Conditions must be `bool`. There is no truthiness, `++`, ternary or implicit conversion.
@@ -132,8 +133,8 @@ fn next_age(u User) -> ?int {
 
 let ann = User { name: "Ann", age: to_int("41") }
 if let age = next_age(ann) { println(age) } else { println("unknown") }
-let port = to_int("x") else 8080            // a default
-println(port, " ", next_age(User { name: "Bo", age: none }) == none)
+let port = to_int("x") else 8080            // a default, computed only for none
+println(port, " ", (to_int("7") else 0) + 1, " ", next_age(User { name: "Bo", age: none }) == none)
 ```
 
 `while let item = next(&it) { ... }` repeats until `none`.
@@ -164,7 +165,7 @@ Type arguments appear only in types. Calls and record literals infer them from t
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | `[]byte` to `str`, slice or `str` to pointer, pointer to slice, size in bytes |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum |
 | `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr |
-| `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it |
+| `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. Keep several in `alloc(thread, n)`. |
 | `time()`, `sleep(s)` | Seconds as `float` |
 
 ## Standard modules
@@ -172,10 +173,10 @@ Type arguments appear only in types. Calls and record literals infer them from t
 | Import | Adds |
 | --- | --- |
 | `std/io` | `io_read(path) -> ?str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> ?str` |
-| `std/text` | `to_int(s) -> ?int`, `to_float(s) -> ?float`, `split(s, byte)` with `split_next(&it) -> ?str`, `lines(s)` with `lines_next(&it) -> ?str`, and `Builder`: `builder()`, `builder_add(&b, s)`, `builder_add_byte`, `builder_add_int`, `builder_view(&b) -> str`, `builder_free(&b)` |
+| `std/text` | `to_int(s) -> ?int`, `to_float(s) -> ?float` (the whole string must be a number in range, with no spaces), `split(s, byte)` with `split_next(&it) -> ?str`, `lines(s)` with `lines_next(&it) -> ?str`, and `Builder`: `builder()`, `builder_add(&b, s)`, `builder_add_byte`, `builder_add_int`, `builder_view(&b) -> str`, `builder_free(&b)` |
 | `std/list` | `List[T]`: `list()`, `list_push(&xs, x)`, `list_pop(&xs) -> ?T`, `list_view(&xs) -> []T`, `xs.count`, `list_free(&xs)` |
-| `std/map` | `Map[K, V]` in insertion order: `map()`, `map_set(&m, k, v)`, `map_get(&m, k) -> ?V`, `map_has`, `map_at(&m, k) -> *V` (adds a zero), `map_view(&m) -> []Entry[K, V]` with `key` and `value`, `m.count`, `map_free(&m)`. String keys are borrowed. |
-| `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key. Both are stable. |
+| `std/map` | `Map[K, V]` in insertion order: `map()`, `map_set(&m, k, v)`, `map_get(&m, k) -> ?V`, `map_has`, `map_at(&m, k) -> *V` (adds a zero), `map_view(&m) -> []Entry[K, V]` with `key` and `value`, `m.count`, `map_free(&m)`. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key. Both are stable. For descending numbers, use negated keys. For two orders, sort by the less important key first. |
 | `std/strings` | `starts_with ends_with find contains is_space trim` |
 | `std/math` | `min max clamp gcd` for `int` |
 

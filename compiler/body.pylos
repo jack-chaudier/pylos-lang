@@ -41,6 +41,7 @@ struct Scope {
     count int
     defers *Cleanup
     loop bool
+    broken bool
     index str
     start str
     stop str
@@ -58,6 +59,7 @@ struct Body {
     constant bool
     script bool
     serial int
+    id int
     path str
 }
 
@@ -72,6 +74,8 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     let b = take(mem, sizeof(Body)) as *Body
     b.mem = mem
     b.p = p
+    p.body_id += 1
+    b.id = p.body_id
     b.src = src
     b.ret = ret
     b.out = buffer(mem)

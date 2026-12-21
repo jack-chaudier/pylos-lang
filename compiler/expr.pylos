@@ -61,172 +61,218 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
 fn expr_compare(op str) -> bool =>
 op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">="
 
-// This probe never lowers an operand. An unconstrained literal can inherit
-// its width from a later element, match arm, or right operand.
-fn known_type(b *Body, n *Node) -> *Type {
+struct Probe {
+    ty *Type
+    firm bool
+}
+
+// Find a type without lowering anything. A firm answer cannot change with
+// context. Otherwise it rests on the default type of a literal. Each node is
+// probed once per body, so nested calls stay linear.
+fn probe(b *Body, n *Node) -> Probe {
     if n == null {
-        return null
+        return Probe { ty: null, firm: false }
     }
-    let k = n.kind
-    let op = n.name
-    let p = b.p
-    if k == K.Name {
-        return lookup(b, op).ty
+    if n.probe_body != b.id {
+        let found = probe_node(b, n)
+        n.probe = found.ty as *byte
+        n.probe_firm = found.firm and found.ty != null
+        n.probe_body = b.id
     }
-    if k == K.Str {
-        return p.str_ty
-    }
-    if k == K.Call and op == "data" {
-        let t = known_type(b, n.a)
-        if t != null and t.kind == T.Slice {
-            return pointer(p, t.inner)
-        }
-        if t != null and t.kind == T.Str {
-            return pointer(p, p.byte_ty)
-        }
-        return null
-    }
-    if k == K.Call or k == K.Record {
-        let d = global(p, op)
-        if d != null and d.n.d != null and d.n.kind != K.Enum {
-            let made = infer(b, n, d, null)
-            if made == null {
-                return null
-            }
-            return made.ty
-        }
-        if d != null and ((k == K.Call and d.n.kind == K.Fn) or (k == K.Record and d.n.kind == K.Struct)) {
-            return d.ty
-        }
-        return null
-    }
-    if k == K.Cast {
-        return try_resolve(p, n.b)
-    }
-    if k == K.Alloc {
-        let inner = try_resolve(p, n.a)
-        if inner == null {
-            return null
-        }
-        return slice_type(p, inner)
-    }
-    if k == K.Slice {
-        let t = known_type(b, n.a)
-        if t != null and t.kind == T.Array {
-            return slice_type(p, t.inner)
-        }
-        if t != null and (t.kind == T.Slice or t.kind == T.Str) {
-            return t
-        }
-        return null
-    }
-    if k == K.Unary or k == K.Field or k == K.Index {
-        let t = known_type(b, n.a)
-        if t == null {
-            return null
-        }
-        if k == K.Unary {
-            if op == "&" {
-                return pointer(p, t)
-            }
-            if op == "*" and t.kind == T.Ptr {
-                return t.inner
-            }
-            if op == "+" or op == "-" or op == "~" {
-                return t
-            }
-        } else if k == K.Index {
-            if t.kind == T.Array or t.kind == T.Slice or t.kind == T.Ptr {
-                return t.inner
-            }
-            if t.kind == T.Str {
-                return p.byte_ty
-            }
-        } else {
-            var base = t
-            if base.kind == T.Ptr {
-                base = base.inner
-            }
-            if base.kind == T.Record {
-                let f = member(base, op)
-                if f != null {
-                    return f.ty
-                }
-            }
-        }
-    }
-    if k == K.Binary and not expr_compare(op) and op != "&&" and op != "||" {
-        let t = known_type(b, n.a)
-        if t != null {
-            return t
-        }
-        return known_type(b, n.b)
-    }
-    if k == K.Match {
-        var arm = n.b
-        while arm != null {
-            let t = known_type(b, arm.b)
-            if t != null {
-                return t
-            }
-            arm = arm.next
-        }
+    return Probe { ty: n.probe as *Type, firm: n.probe_firm }
+}
+
+fn firm(ty *Type) -> Probe => Probe { ty: ty, firm: true }
+
+fn known_type(b *Body, n *Node) -> *Type {
+    let found = probe(b, n)
+    if found.firm {
+        return found.ty
     }
     return null
 }
 
-// A literal has a default type once nothing else decides its width.
-fn default_type(b *Body, n *Node) -> *Type {
-    let known = known_type(b, n)
-    if known != null {
-        return known
+fn better(old Probe, new Probe) -> Probe {
+    if old.firm or (old.ty != null and not new.firm) {
+        return old
     }
-    var x = n
-    while x.kind == K.Unary and (x.name == "-" or x.name == "+" or x.name == "~") {
-        x = x.a
+    return new
+}
+
+fn probe_node(b *Body, n *Node) -> Probe {
+    let k = n.kind
+    let op = n.name
+    let p = b.p
+    let unknown = Probe { ty: null, firm: false }
+    if k == K.Name {
+        return firm(lookup(b, op).ty)
     }
-    if x.kind == K.Int {
-        return b.p.int_ty
+    if k == K.Str {
+        return firm(p.str_ty)
     }
-    if x.kind == K.Float {
-        return b.p.float_ty
+    if k == K.Bool or (k == K.Unary and op == "!") or
+    (k == K.Binary and (expr_compare(op) or op == "&&" or op == "||")) {
+        return firm(p.bool_ty)
     }
-    if x.kind == K.Bool or (x.kind == K.Unary and x.name == "!") or
-    (x.kind == K.Binary and (expr_compare(x.name) or x.name == "&&" or x.name == "||")) {
-        return b.p.bool_ty
+    if k == K.SizeOf {
+        return firm(p.int_ty)
     }
-    if x.kind == K.Binary {
-        return default_type(b, x.a)
+    if k == K.Int {
+        return Probe { ty: p.int_ty, firm: false }
     }
-    if x.kind == K.Array or x.kind == K.Repeat {
-        if x.a == null {
-            return null
-        }
-        let inner = default_type(b, x.a)
+    if k == K.Float {
+        return Probe { ty: p.float_ty, firm: false }
+    }
+    if k == K.Cast {
+        return firm(try_resolve(p, n.b))
+    }
+    if k == K.Alloc {
+        let inner = try_resolve(p, n.a)
         if inner == null {
-            return null
+            return unknown
         }
-        var count = x.number
-        if x.kind == K.Array {
-            count = expr_count(x.a) as uint
-        }
-        return array_type(b.p, null, 0, count, inner)
+        return firm(slice_type(p, inner))
     }
-    if x.kind == K.Call and intrinsic(x.name) {
-        if x.name == "len" or x.name == "argc" or x.name == "parse_int" {
-            return b.p.int_ty
+    if k == K.Call and intrinsic(op) {
+        return probe_intrinsic(b, n)
+    }
+    if k == K.Call or k == K.Record {
+        let d = global(p, op)
+        if d == null or (k == K.Call and d.n.kind != K.Fn) or (k == K.Record and d.n.kind != K.Struct) {
+            return unknown
         }
-        if x.name == "arg" or x.name == "stdin" or x.name == "read_file" or x.name == "concat" or x.name == "format_int" or x.name == "text" {
-            return b.p.str_ty
+        if d.n.d == null {
+            return firm(d.ty)
         }
-        if x.name == "time" {
-            return b.p.float_ty
+        let found = infer(b, n, d, null)
+        if found.args == null {
+            return unknown
         }
-        if x.name == "hash_of" {
-            return b.p.uint_ty
+        if k == K.Record {
+            return Probe { ty: instantiate(p, d, found.args).ty, firm: found.firm }
+        }
+        // Resolve only the result. Probing must not add a function.
+        var ty = p.void_ty
+        if d.n.b != null {
+            let saved = p.args
+            p.args = found.args
+            ty = result_type(p, null, d.n.b, n.at)
+            p.args = saved
+        }
+        return Probe { ty: ty, firm: found.firm }
+    }
+    if k == K.Binary {
+        return better(probe(b, n.a), probe(b, n.b))
+    }
+    if k == K.Default {
+        var base = probe(b, n.a)
+        if base.ty != null and base.ty.kind == T.Option {
+            base.ty = base.ty.inner
+            return base
+        }
+        return unknown
+    }
+    if k == K.Match {
+        var best = unknown
+        var arm = n.b
+        while arm != null {
+            best = better(best, probe(b, arm.b))
+            arm = arm.next
+        }
+        return best
+    }
+    if k == K.Array or k == K.Repeat {
+        var best = probe(b, n.a)
+        var count = n.number
+        if k == K.Array {
+            count = expr_count(n.a) as uint
+            var x = n.a
+            while x != null {
+                best = better(best, probe(b, x))
+                x = x.next
+            }
+        }
+        if best.ty == null or best.ty.kind == T.Void {
+            return unknown
+        }
+        return Probe { ty: array_type(p, null, 0, count, best.ty), firm: best.firm }
+    }
+    if k == K.Field and n.a.kind == K.Name and lookup(b, n.a.name).ty == null {
+        let d = global(p, n.a.name)
+        if d != null and d.n.kind == K.Enum {
+            return firm(d.ty)
         }
     }
-    return null
+    if k != K.Unary and k != K.Field and k != K.Index and k != K.Slice {
+        return unknown
+    }
+    let base = probe(b, n.a)
+    let t = base.ty
+    if t == null or t.kind == T.Void {
+        return unknown
+    }
+    var ty *Type = null
+    if k == K.Unary {
+        if op == "&" {
+            ty = pointer(p, t)
+        } else if op == "*" and t.kind == T.Ptr {
+            ty = t.inner
+        } else if op == "+" or op == "-" or op == "~" {
+            ty = t
+        }
+    } else if k == K.Slice {
+        if t.kind == T.Array {
+            ty = slice_type(p, t.inner)
+        } else if t.kind == T.Slice or t.kind == T.Str {
+            ty = t
+        }
+    } else if k == K.Index {
+        if t.kind == T.Array or t.kind == T.Slice or t.kind == T.Ptr {
+            ty = t.inner
+        } else if t.kind == T.Str {
+            ty = p.byte_ty
+        }
+    } else {
+        var record = t
+        if t.kind == T.Ptr {
+            record = t.inner
+        }
+        if record.kind == T.Record {
+            let f = member(record, op)
+            if f != null {
+                ty = f.ty
+            }
+        }
+    }
+    return Probe { ty: ty, firm: base.firm }
+}
+
+fn probe_intrinsic(b *Body, n *Node) -> Probe {
+    let p = b.p
+    let name = n.name
+    if name == "len" or name == "argc" or name == "parse_int" {
+        return firm(p.int_ty)
+    }
+    if name == "arg" or name == "stdin" or name == "read_file" or name == "concat" or name == "format_int" or name == "text" {
+        return firm(p.str_ty)
+    }
+    if name == "time" {
+        return firm(p.float_ty)
+    }
+    if name == "hash_of" {
+        return firm(p.uint_ty)
+    }
+    let base = probe(b, n.a)
+    if base.ty != null and name == "view" and base.ty.kind == T.Ptr {
+        return Probe { ty: slice_type(p, base.ty.inner), firm: base.firm }
+    }
+    if base.ty != null and name == "data" and base.ty.kind == T.Slice {
+        return Probe { ty: pointer(p, base.ty.inner), firm: base.firm }
+    }
+    if base.ty != null and name == "data" and base.ty.kind == T.Str {
+        return firm(pointer(p, p.byte_ty))
+    }
+    return Probe { ty: null, firm: false }
 }
 
 // Match a declared type against a real one and record what each type
@@ -269,14 +315,20 @@ fn unify(b *Body, d *Decl, args *TypeArg, pattern *Node, ty *Type) -> *TypeArg {
     return args
 }
 
-// Choose the instance a call or record literal needs. Known argument types
+struct Inference {
+    args *TypeArg
+    firm bool
+}
+
+// Choose type arguments for a call or record literal. Firm argument types
 // come first, then the type expected of the result, then literal defaults.
-// Return null when a parameter stays unknown.
-fn infer(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
+// args is null when a parameter stays unknown.
+fn infer(b *Body, n *Node, d *Decl, hint *Type) -> Inference {
     var args *TypeArg = null
     if n.kind == K.Record and hint != null and hint.generic == d {
-        return instantiate(b.p, d, hint.args)
+        return Inference { args: hint.args, firm: true }
     }
+    var settled = false
     for pass in 0..2 {
         var param = d.n.a
         var item = n.a
@@ -290,21 +342,28 @@ fn infer(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
                     field = field.next
                 }
             }
-            if field != null {
-                var ty = known_type(b, given)
-                if pass == 1 {
-                    ty = default_type(b, given)
-                }
-                args = unify(b, d, args, field.a, ty)
+            let found = probe(b, given)
+            if field != null and (found.firm or pass == 1) {
+                args = unify(b, d, args, field.a, found.ty)
             }
             param = param.next
             item = item.next
         }
-        if pass == 0 and d.n.kind == K.Fn {
-            args = unify(b, d, args, d.n.b, hint)
+        if pass == 0 {
+            if d.n.kind == K.Fn {
+                args = unify(b, d, args, d.n.b, hint)
+            }
+            settled = type_arguments(b, d, args) != null
+            if settled {
+                break
+            }
         }
     }
-    // Put the arguments in declaration order so equal instances match.
+    return Inference { args: type_arguments(b, d, args), firm: settled }
+}
+
+// Put arguments in declaration order, so equal instances match.
+fn type_arguments(b *Body, d *Decl, args *TypeArg) -> *TypeArg {
     var ordered *TypeArg = null
     var param = d.n.d
     while param != null {
@@ -315,18 +374,85 @@ fn infer(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
         ordered = append_argument(b.p, ordered, param.name, bound.ty)
         param = param.next
     }
-    return instantiate(b.p, d, ordered)
+    return ordered
 }
 
 fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
     if d.n.d == null {
         return d
     }
-    let made = infer(b, n, d, hint)
-    if made == null {
-        reject(b.src, n.at, cat3(b.mem, "cannot infer the type parameters of '", n.name, "'. Write the type of the result, as in let x List[int] = list()"))
+    let found = infer(b, n, d, hint)
+    let p = b.p
+    if found.args != null {
+        // Errors in the instance name the call outside generic code.
+        if p.scripting or p.current == null or p.current.args == null {
+            p.site = b.src
+            p.site_at = n.at
+        } else {
+            p.site = p.current.site
+            p.site_at = p.current.site_at
+        }
+        return instantiate(p, d, found.args)
     }
-    return made
+    // A mistake inside an argument explains the failure better.
+    var param = d.n.a
+    var item = n.a
+    while item != null {
+        var given = item
+        if n.kind == K.Record {
+            given = item.a
+        }
+        if not is_none(b, given) and given.kind != K.Null {
+            let v = value(b, given, null)
+            if n.kind == K.Call and param != null and param.a.kind == K.SliceType and v.ty.kind == T.Array {
+                reject(b.src, given.at, cat3(b.mem, "expected a slice, found ", v.ty.name, ". Slice it with [..]"))
+            }
+        }
+        if param != null {
+            param = param.next
+        }
+        item = item.next
+    }
+    reject(b.src, n.at, cat3(b.mem, "cannot infer the type parameters of '", n.name, "'. Write the type of the result, as in let x List[int] = list()"))
+    return d
+}
+
+// value else other, where other is evaluated only for none.
+fn expr_default(b *Body, n *Node, hint *Type) -> Value {
+    let m = b.mem
+    let v = optional(b, n.a, hint)
+    var result = unwrapped(b, v)
+    line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
+    let other = value(b, n.b, v.ty.inner)
+    line(b, cat4(m, result.code, " = ", other.code, ";"))
+    line(b, "}")
+    if other.origin != result.origin {
+        result.origin = Origin.Unknown
+        if other.origin == Origin.Local or v.origin == Origin.Local {
+            result.origin = Origin.Local
+        }
+    }
+    return result
+}
+
+// Lower a value that must be optional. The hint is the type inside it, for
+// a call whose own type depends on the context.
+fn optional(b *Body, n *Node, hint *Type) -> Value {
+    var want *Type = null
+    if hint != null and hint.kind != T.Option and probe(b, n).ty == null {
+        want = option_type(b.p, hint)
+    }
+    let v = freeze(b, value(b, n, want))
+    if v.ty.kind != T.Option {
+        reject(b.src, n.at, cat3(b.mem, "expected an optional value, found ", v.ty.name, ". Only optionals need unwrapping"))
+    }
+    return v
+}
+
+fn unwrapped(b *Body, v Value) -> Value {
+    var result = temp(b, v.ty.inner, cat3(b.mem, "(", v.code, ").f_value"))
+    result.origin = v.origin
+    return result
 }
 
 fn expr(b *Body, n *Node, hint *Type) -> Value {
@@ -402,6 +528,9 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
     }
     if k == K.Match {
         return expr_match(b, n, hint)
+    }
+    if k == K.Default {
+        return expr_default(b, n, hint)
     }
     reject(b.src, n.at, "expected an expression")
     return plain(p.void_ty, "")
@@ -614,7 +743,11 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if op == "+" and ty.kind == T.Str {
         reject(b.src, at, "operator '+' is not defined for str. Use concat(a, b), or pass several values to print")
     }
-    reject(b.src, at, cat4(b.mem, "operator '", op, "' is not defined for ", ty.name))
+    let msg = cat4(b.mem, "operator '", op, "' is not defined for ", ty.name)
+    if ty.kind == T.Option {
+        reject(b.src, at, cat(b.mem, msg, ". Unwrap it with (value else default) or if let x = value { }"))
+    }
+    reject(b.src, at, msg)
 }
 
 fn binary(b *Body, at int, op str, left Value, right Value) -> Value {

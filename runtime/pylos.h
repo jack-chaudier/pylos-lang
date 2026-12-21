@@ -19,10 +19,12 @@ static int py_argc;
 static char **py_argv;
 
 static _Noreturn void py_fail(const char *file, int line, const char *message) {
+    fflush(stdout);
     fprintf(stderr, "%s:%d: runtime error: %s\n", file, line, message);
     exit(1);
 }
 static _Noreturn void py_panic(py_str msg, const char *file, int line) {
+    fflush(stdout);
     fprintf(stderr, "%s:%d: panic: ", file, line);
     if (msg.len) fwrite(msg.data, 1, (size_t)msg.len, stderr);
     fputc('\n', stderr);
@@ -69,14 +71,13 @@ typedef struct {
     bool locked;
     char text[256];
 } py_out;
-static inline py_out *py_out_room(py_out *out, size_t need) {
+static inline void py_out_room(py_out *out, size_t need) {
     if (sizeof(out->text) - out->len < need) {
         if (!out->locked) flockfile(out->file);
         out->locked = true;
         fwrite(out->text, 1, out->len, out->file);
         out->len = 0;
     }
-    return out;
 }
 static inline void py_out_str(py_out *out, py_str s) {
     if (!s.len) return;
@@ -90,8 +91,8 @@ static inline void py_out_str(py_out *out, py_str s) {
     }
 }
 static inline void py_out_byte(py_out *out, char c) {
-    py_out_room(out, 1)->text[out->len] = c;
-    ++out->len;
+    py_out_room(out, 1);
+    out->text[out->len++] = c;
 }
 static inline void py_out_end(py_out *out) {
     if (out->len) fwrite(out->text, 1, out->len, out->file);
@@ -200,6 +201,7 @@ static inline FILE *py_open(py_str path, const char *mode, const char *file, int
     memcpy(name, path.data, (size_t)path.len);
     FILE *fp = fopen(name, mode);
     if (!fp) {
+        fflush(stdout);
         fprintf(stderr, "%s:%d: runtime error: cannot open '%s': %s\n", file, line, name, strerror(errno));
         exit(1);
     }

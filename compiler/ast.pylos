@@ -69,14 +69,15 @@ enum K {
     Arm,
     Alloc,
     SizeOf,
-    Spawn
+    Spawn,
+    Default
 }
 
 // One arena node per construct. Linked siblings keep lists in source order.
 // a..d are children in grammatical order. Fn has parameters/result/body,
 // Range has lo/hi/step/body. A generic declaration keeps its type parameters
 // in d. A named type keeps its arguments in a. Let and var use c for an else
-// block, marked by flag, or d for a default. If and while with a name unwrap
+// block, marked by flag. If and while with a name unwrap
 // an optional into it. Missing children and empty lists are null.
 struct Node {
     kind K
@@ -89,6 +90,10 @@ struct Node {
     c *Node
     d *Node
     next *Node
+    // The type found by probing this expression in one body.
+    probe *byte
+    probe_body int
+    probe_firm bool
 }
 
 struct Source {

@@ -379,12 +379,8 @@ fn parse_statement(p *Parser) -> *Node {
         }
         parse_binding(p, n)
         if eat(p, "else") {
-            n.flag = parse_word(p) == "{"
-            if n.flag {
-                n.c = parse_block(p)
-            } else {
-                n.d = parse_expr(p)
-            }
+            n.flag = true
+            n.c = parse_block(p)
         }
     } else if t.kind == TK.Ident and p.tokens[p.i + 1].kind == TK.Symbol and p.tokens[p.i + 1].value == ":=" {
         n.kind = K.Var
@@ -456,7 +452,21 @@ fn parse_statement(p *Parser) -> *Node {
     return n
 }
 
-fn parse_expr(p *Parser) -> *Node => pratt(p, 0, true)
+fn parse_expr(p *Parser) -> *Node {
+    let first = pratt(p, 0, true)
+    let following = p.tokens[p.i + match p.tokens[p.i].kind == TK.Eof {
+            true => 0,
+            false => 1
+        }]
+    if parse_word(p) != "else" or following.value == "{" or following.kind == TK.Newline {
+        return first
+    }
+    p.i += 1
+    let n = node(p.src, K.Default, first.at)
+    n.a = first
+    n.b = parse_expr(p)
+    return n
+}
 
 // In a header a brace starts the body. Parentheses and calls start a fresh
 // expression context, allowing record literals inside them.
@@ -518,6 +528,9 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
             parse_lines(p)
             n = node(p.src, K.Field, at)
             n.name = parse_name(p)
+            if parse_word(p) == "(" {
+                parse_error(p, cat3(p.src.mem, "values have no methods. Call a function and pass the value, as in ", n.name, "(&value, ...)"))
+            }
         } else if eat(p, "[") {
             n = parse_index(p, at)
         } else if minimum <= 11 and eat(p, "as") {
@@ -619,6 +632,8 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         if eat(p, "(") {
             n.kind = K.Call
             n.a = parse_list(p, ")", K.Expr)
+        } else if p.tokens[p.i].kind == TK.Str {
+            parse_error(p, "strings have no prefixes or interpolation. Pass several values to print")
         } else if records and eat(p, "{") {
             n.kind = K.Record
             n.a = parse_list(p, "}", K.Init)

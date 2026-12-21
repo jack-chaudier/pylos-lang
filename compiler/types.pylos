@@ -79,6 +79,11 @@ struct Decl {
     args *TypeArg
     instances *Decl
     sibling *Decl
+    // Set until an instance is complete, along with the body creating it.
+    pending bool
+    creator *Decl
+    site *Source
+    site_at int
 }
 
 struct Program {
@@ -107,10 +112,16 @@ struct Program {
     files *Source
     current *Decl
     scripted bool
+    scripting bool
     test_id int
     reports Buf
     reported *Report
     errors int
+    attempts int
+    making *Decl
+    body_id int
+    site *Source
+    site_at int
 }
 
 struct Report {
@@ -307,6 +318,10 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
             c = c.next
         }
         if a == null {
+            if item.pending and item.creator != p.current {
+                // An earlier body already reported why this one failed.
+                resume(p)
+            }
             return item
         }
         item = item.sibling
@@ -314,7 +329,7 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     var label = buffer(p.mem)
     var a = args
     while a != null {
-        if a.ty.depth > 32 {
+        if a.ty.depth > 32 or label.size + len(a.ty.name) > 2000 {
             reject(d.src, d.n.at, cat3(p.mem, "'", d.n.name, "' keeps creating larger generic types"))
         }
         if a != args {
@@ -327,10 +342,16 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     item.src = d.src
     item.n = d.n
     item.args = args
+    item.pending = true
+    item.creator = p.current
+    item.site = p.site
+    item.site_at = p.site_at
     item.sibling = d.instances
     d.instances = item
     let saved = p.args
+    let outer = p.making
     p.args = args
+    p.making = item
     if d.n.kind == K.Struct {
         item.ty = aggregate(p, T.Record, cat4(p.mem, d.n.name, "[", content(&label), "]"), null)
         item.ty.src = d.src
@@ -354,6 +375,8 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
         p.last = item
     }
     p.args = saved
+    p.making = outer
+    item.pending = false
     return item
 }
 
@@ -477,7 +500,12 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
             }
             return null
         }
-        return option_type(p, inner)
+        let t = option_type(p, inner)
+        if t.src == null {
+            t.src = src
+            t.at = at
+        }
+        return t
     }
     return intern_array(p, src, at, n.number, inner)
 }
@@ -496,6 +524,12 @@ fn mismatch(src *Source, at int, expected *Type, got *Type) {
     let msg = cat4(src.mem, "expected ", expected.name, ", found ", got.name)
     if got.kind == T.Option and got.inner == expected {
         reject(src, at, cat(src.mem, msg, ". Unwrap it with let x = value else { return }, let x = value else default, or if let x = value { }"))
+    }
+    if got.kind == T.Array and expected.kind == T.Slice and got.inner == expected.inner {
+        reject(src, at, cat(src.mem, msg, ". Slice it with [..]"))
+    }
+    if numeric(expected) and numeric(got) {
+        reject(src, at, cat3(src.mem, msg, ". Convert with as ", expected.name))
     }
     reject(src, at, msg)
 }

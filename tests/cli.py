@@ -321,10 +321,19 @@ let x = fine()
 println(y)""")
         result = self.invoke("check", "--json", "main.pylos", status=1)
         found = [(d["line"], d["message"]) for d in json.loads(result.stdout)["diagnostics"]]
-        self.assertEqual(sorted(found), [(1, "unknown name 'missing'"), (2, "unknown name 'other'"),
+        self.assertEqual(sorted(found), [(1, "unknown name 'missing'"), (2, "unknown name 'other', in b[i64] needed at main.pylos:3"),
                                  (5, "expected bool, found i64"), (7, "unknown name 'y'")])
         human = self.invoke("check", "main.pylos", status=1).stderr.decode()
         self.assertEqual(human.count(": error: "), 4)
+        # A failed instance is not rebuilt, and its next user is skipped.
+        self.source.write_text("""struct Box[T] { item T }
+fn take[T](b *Box[T]) -> ?T => b.item
+fn a(b *Box[?int]) { take(b) }
+fn c(b *Box[?int]) { take(b) }
+fn d() -> int => missing""")
+        result = self.invoke("check", "--json", "main.pylos", status=1)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual([d["line"] for d in json.loads(result.stdout)["diagnostics"]], [2, 5])
         self.source.write_text("\n".join(f"fn f{i}_() -> int => bad" for i in range(50)))
         result = self.invoke("check", "--json", "main.pylos", status=1)
         self.assertEqual(len(json.loads(result.stdout)["diagnostics"]), 20)
@@ -334,6 +343,13 @@ println(y)""")
         cases = [
             ("let x = get(1) else { println(1) }", "must return"),
             ("let x = 1 else 2", "expected an optional value"),
+            ("let x int = 1 else 2", "expected an optional value"),
+            ("let x ?int = get(1) else { panic(\"\") }", "without the question mark"),
+            ("fn f() -> int { while true { break } }", "every path"),
+            ("struct P[A, B] { a A, b B }\nfn f[T](x T) { f(P { a: x, b: x }) }\nf(1)", "larger generic types"),
+            ("fn all[T](xs []T) {}\nall([1, 2])", "Slice it"),
+            ("fn all[T](xs []T) {}\nvar items = [1]\nall(itmes[..])", "did you mean 'items'"),
+            ("fn low[T](a T, b T) -> bool => a < b\nprintln(low(true, false))", "in low[bool] needed at main.pylos:5"),
             ("if let x = 3 { println(x) }", "expected an optional value"),
             ("let x = get(1) else true", "expected i64"),
             ("let x = none", "optional type"),
@@ -358,6 +374,26 @@ println(y)""")
                 self.check(pre + code, reason)
         self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32\nlet none = 4\nprintln(none + 1)")
 
+    def test_inference_prefers_context_and_stays_linear(self):
+        self.script("""fn id[T](x T) -> T => x
+struct P[A, B] { a A, b B }
+fn swap[A, B](p P[A, B]) -> P[B, A] => P { a: p.b, b: p.a }
+fn first[T](x [2]T) -> T => x[0]
+fn narrow[T](x T) -> T { let y i32 = x; return y }
+fn echo(n ?int) -> ?int => n
+enum C { Red, Green }
+let k i32 = 5
+let b i32 = id(id(5))
+let p P[i32, i32] = swap(P { a: 1, b: 2 })
+let f i32 = first([1, k])
+let n ?i32 = narrow(5)
+println(id(5) == k, " ", b, " ", p.a, " ", f, " ", n != none, " ", id(C.Green), " ", id(sizeof(int)))
+println((echo(none) else 4) + 1, " ", echo(none) else echo(7) else 2)
+println(id(match true { true => 1, false => 2 }))""", b"true 5 2 1 true 1 8\n5 7\n1\n")
+        self.check("fn id[T](x T) -> T => x\nprintln(" + "id(" * 40 + "1" + ")" * 40 + ")")
+        depth = 14
+        self.check("struct P[A, B] { a A, b B }\nlet x = " + "P { a: 1, b: " * depth + "2" + " }" * depth)
+
     def test_errors_go_to_stderr(self):
         self.source.write_text('print("out")\neprintln("bad ", 1, " ", 0.5, " ", true)\neprint("x")\nprintln("!")')
         result = self.invoke("main.pylos")
@@ -380,6 +416,10 @@ println(y)""")
             ("match 1 { _ => println(1) }", "produces a value"),
             ("fn f() -> int { 3 }", "return before"),
             ("let x = if true { 1 } else { 2 }", "match cond"),
+            ("let x = 1\nx.push(2)", "no methods"),
+            ('println(f"x")', "interpolation"),
+            ("fn f() -> ?int => 1\nprintln(f() + 1)", "Unwrap it"),
+            ("let a i32 = 1\nlet b int = a", "as i64"),
             ("fn f() -> ?int => 1\nlet x int = f()", "Unwrap it"),
             ("struct P { x int }\nfn f() -> ?P => none\nprintln(f().x)", "may be none"),
         ]
@@ -428,6 +468,11 @@ println(y)""")
         self.invoke("fmt", "main.pylos")
         self.invoke("fmt", "--check", "main.pylos")
         self.assertEqual(self.source.read_bytes(), expected)
+
+        types = b"fn f(m Map[str,[]int],p Pair[[2]int,?List[*T]]){}\nlet a=P{x:y[1],z:b[c*d]}\nlet n=f()else -1"
+        expected = b"fn f(m Map[str, []int], p Pair[[2]int, ?List[*T]]) {}\nlet a = P { x: y[1], z: b[c * d] }\nlet n = f() else -1\n"
+        self.assertEqual(self.invoke("fmt", "-", data=types).stdout, expected)
+        self.assertEqual(self.invoke("fmt", "-", data=expected).stdout, expected)
 
     def test_long_constant_chain_and_shared_edges(self):
         rows = ["const result = c500 + c250 + c250"]
@@ -567,7 +612,7 @@ print(payload)''')
                 self.assertEqual(outputs[-1], b"b 2\na 1\nc 1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             self.invoke("test", "main.pylos")
-        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 true\n", b"one 1\n"])
+        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n"])
         for folder in ("bench", "bench/agents", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)

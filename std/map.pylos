@@ -1,5 +1,6 @@
 // A hash map that keeps insertion order. Keys are strings, integers, bools or
 // enums. The map stores a string key's view, so the bytes must outlive it.
+// The hash is fast and unseeded. Do not fill a map with keys chosen by an attacker.
 struct Entry[K, V] {
     key K
     value V
@@ -29,7 +30,6 @@ fn map_slot[K, V](m *Map[K, V], key K) -> int {
         }
         slot = (slot + 1) & mask
     }
-    return -1
 }
 
 fn map_grow[K, V](m *Map[K, V]) {

@@ -54,7 +54,7 @@ let ratio = (count as float) / 4.0
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
 - Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255.
 - Integer addition, subtraction, negation and multiplication wrap at the declared width. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. Shift counts must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment.
-- Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. Equality and ordering on strings compare bytes.
+- Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
 
 An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or a match result. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
 
@@ -123,7 +123,8 @@ assert(n == 0 and quarter(6) == none)
 
 `?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
 
-- `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. `let x = value else other` evaluates `other` only when it is needed. Both also work with `var`. An annotation gives the type of `x`, without the question mark.
+- `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark.
+- `value else other` is the value inside, or `other`, which is evaluated only for `none`. It works in any expression and binds more loosely than every operator, so use parentheses inside a larger one, as in `(to_int(s) else 0) + 1`.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
 - `==` and `!=` compare an optional with `none` only. Optionals cannot be printed or compared with each other. Zeroed storage is `none`.
 
