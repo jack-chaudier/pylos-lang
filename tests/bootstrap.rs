@@ -186,6 +186,21 @@ fn pylos_front_end_matches_rust() {
         assert!(candidate.stderr.is_empty());
     }
 
+    for raw in [b"// \xff\n".as_slice(), b"println(\"\xff\")", b"\xe2\x82"] {
+        fs::write(&broken, raw).unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_pylos"))
+            .args(["check", "--json"])
+            .arg(&broken)
+            .output()
+            .unwrap();
+        for mode in ["parse", "fmt"] {
+            let candidate = Command::new(&exe).arg(&broken).arg(mode).output().unwrap();
+            assert_eq!(candidate.status.code(), Some(1));
+            assert_eq!(candidate.stdout, reference.stdout);
+            assert!(candidate.stderr.is_empty());
+        }
+    }
+
     for (label, source) in [
         ("empty", ""),
         (

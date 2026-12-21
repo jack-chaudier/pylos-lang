@@ -162,7 +162,8 @@ fn stderr(s str) {
     }
 }
 
-fn json_string(b *Buf, s str) {
+fn json_string(b *Buf, bytes str) {
+    let s = display_text(b.mem, bytes)
     let hex = "0123456789abcdef"
     push_byte(b, '"')
     for c in s {
@@ -188,41 +189,113 @@ fn fatal(json bool, msg str) {
         println("{\"ok\":false,\"diagnostics\":[{\"file\":null,\"line\":null,\"column\":null,\"message\":", content(&result), "}]}")
         drop_arena(&mem)
     } else {
-        stderr(msg)
+        var mem = arena()
+        stderr(display_text(&mem, msg))
         stderr("\n")
     }
     exit(1)
 }
 
+// Positive values count a complete UTF-8 scalar. Negative values count
+// the invalid prefix consumed by one replacement character.
+fn utf8_width(s str, i int) -> int {
+    let c = s[i]
+    if c < 0x80 {
+        return 1
+    }
+    if c < 0xc2 or c > 0xf4 or i + 1 == len(s) {
+        return -1
+    }
+    let first = s[i + 1]
+    if (c == 0xe0 and first < 0xa0) or (c == 0xed and first >= 0xa0) or
+    (c == 0xf0 and first < 0x90) or (c == 0xf4 and first >= 0x90) {
+        return -1
+    }
+    var width = 2
+    if c >= 0xe0 {
+        width += 1
+    }
+    if c >= 0xf0 {
+        width += 1
+    }
+    for j in 1..width {
+        if i + j == len(s) or (s[i + j] & 0xc0) != 0x80 {
+            return -j
+        }
+    }
+    return width
+}
+
 fn valid_utf8(s str) -> bool {
     var i = 0
     while i < len(s) {
-        let c = s[i]
-        i += 1
-        if c < 0x80 {
-            continue
-        }
-        if c < 0xc2 or c > 0xf4 or i == len(s) {
+        let width = utf8_width(s, i)
+        if width < 0 {
             return false
         }
-        let first = s[i]
-        if (c == 0xe0 and first < 0xa0) or (c == 0xed and first >= 0xa0) or
-        (c == 0xf0 and first < 0x90) or (c == 0xf4 and first >= 0x90) {
-            return false
-        }
-        var count = 1
-        if c >= 0xe0 {
-            count += 1
-        }
-        if c >= 0xf0 {
-            count += 1
-        }
-        for j in 0..count {
-            if i == len(s) or (s[i] & 0xc0) != 0x80 {
-                return false
-            }
-            i += 1
-        }
+        i += width
     }
     return true
+}
+
+// POSIX file names and messages may contain arbitrary bytes. Preserve
+// the original path for file operations, replacing invalid bytes for display.
+fn display_text(mem *Arena, s str) -> str {
+    var out = buffer(mem)
+    var start = 0
+    var i = 0
+    while i < len(s) {
+        let width = utf8_width(s, i)
+        if width < 0 {
+            put(&out, s[start..i])
+            put(&out, "�")
+            i -= width
+            start = i
+        } else {
+            i += width
+        }
+    }
+    if start == 0 {
+        return s
+    }
+    put(&out, s[start..])
+    return content(&out)
+}
+
+test "arena pages are aligned, zeroed and stable as buffers grow" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    take(&mem, 1)
+    let marker = take(&mem, sizeof(int)) as *int
+    assert(*marker == 0)
+    *marker = 42
+    var out = buffer(&mem)
+    put(&out, "first")
+    let first = content(&out)
+    for i in 0..10000 {
+        put(&out, "ABCDEFGH")
+    }
+    assert(*marker == 42 and first == "first")
+    assert(out.size == 80005 and content(&out)[79997..] == "ABCDEFGH")
+    assert(from_c(cstr(&mem, first)) == first)
+    assert(from_c(cstr(&mem, "")) == "")
+}
+
+test "compiler prints the full range of 64-bit integers" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    assert(number(&mem, -9223372036854775808) == "-9223372036854775808")
+    assert(decimal(&mem, 18446744073709551615) == "18446744073709551615")
+    assert(decimal(&mem, 0) == "0")
+}
+
+test "UTF-8 validation and lossy file name rendering" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    assert(valid_utf8("aπ€🌊\x00\xf4\x8f\xbf\xbf"))
+    for s in ["\x80", "\xc0\x80", "\xe0\x80\x80", "\xed\xa0\x80", "\xf0\x80\x80\x80", "\xf4\x90\x80\x80", "\xff", "\xe2\x82"] {
+        assert(not valid_utf8(s))
+        assert(valid_utf8(display_text(&mem, s)))
+    }
+    assert(display_text(&mem, "x\xe2\x82Z\x80!\xf0\x90") == "x�Z�!�")
 }

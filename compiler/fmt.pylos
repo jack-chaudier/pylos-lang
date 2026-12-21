@@ -221,3 +221,12 @@ fn format_source(src *Source) -> str {
     }
     return content(&out)
 }
+
+test "formatting preserves comments, literal spelling and line boundaries" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let code = "// π\r\nfn f(x int)->int{return x+0x1}\nprintln(f(2))"
+    let output = format_source(source(&mem, "example", code, false))
+    assert(output == "// π\nfn f(x int) -> int {\n    return x + 0x1\n}\nprintln(f(2))\n")
+    assert(output == format_source(source(&mem, "example", output, false)))
+}

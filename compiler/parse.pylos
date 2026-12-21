@@ -618,3 +618,18 @@ fn parse_index(p *Parser, at int) -> *Node {
     expect(p, "]")
     return n
 }
+
+test "parser decodes literals and keeps operator precedence" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let code = "fn f(a *[3][]byte) -> bool {\ni := 18_446_744_073_709_551_615\nlet x = 2.5e1_0\nlet s = \"\\0\\xffπ\"\nreturn not a or b and 5 == 1 + 2 * 3\n}"
+    let f = parse(source(&mem, "example", code, false))
+    assert(f.kind == K.Fn and f.a.a.kind == K.Ptr and f.b.name == "bool")
+    let body = f.c
+    assert(body.kind == K.Var and body.b.number == 0xffff_ffff_ffff_ffff)
+    assert(body.next.b.name == "2.5e10")
+    assert(body.next.next.b.name == "\x00\xffπ")
+    let expr = body.next.next.next.a
+    assert(expr.name == "||" and expr.a.name == "!" and expr.b.name == "&&")
+    assert(expr.b.b.name == "==" and expr.b.b.b.name == "+" and expr.b.b.b.b.name == "*")
+}

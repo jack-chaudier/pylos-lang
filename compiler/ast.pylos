@@ -117,9 +117,23 @@ fn source(mem *Arena, path str, code str, json bool) -> *Source {
     src.text = code
     src.json = json
     var lines = 1
-    for i in 0..len(code) {
-        if newline_at(code, i) {
-            lines += 1
+    var pos = 0
+    while pos < len(code) {
+        if code[pos] >= 128 {
+            let width = utf8_width(code, pos)
+            if width < 0 {
+                let why = "stream did not contain valid UTF-8"
+                if path == "-" {
+                    fatal(json, why)
+                }
+                fatal(json, cat3(mem, path, ": ", why))
+            }
+            pos += width
+        } else {
+            if newline_at(code, pos) {
+                lines += 1
+            }
+            pos += 1
         }
     }
     src.lines = view(take(mem, lines * sizeof(int)) as *int, lines)
@@ -148,8 +162,17 @@ fn location(src *Source, at int) -> int {
     return lo
 }
 
-fn fail(src *Source, at int, msg str) {
+fn diagnostic(src *Source, offset int, msg str) -> str {
     let mem = src.mem
+    var at = offset
+    if at < 0 {
+        at = 0
+    } else if at > len(src.text) {
+        at = len(src.text)
+    }
+    while at > 0 and at < len(src.text) and (src.text[at] & 0xc0) == 0x80 {
+        at -= 1
+    }
     let row = location(src, at)
     let start = src.lines[row - 1]
     let s = src.text
@@ -178,15 +201,15 @@ fn fail(src *Source, at int, msg str) {
         put(&out, ",\"message\":")
         json_string(&out, msg)
         put(&out, "}]}")
-        println(content(&out))
+        return content(&out)
     } else {
-        put(&out, src.path)
+        put(&out, display_text(mem, src.path))
         put(&out, ":")
         put(&out, line)
         put(&out, ":")
         put(&out, column)
         put(&out, ": error: ")
-        put(&out, msg)
+        put(&out, display_text(mem, msg))
         push_byte(&out, '\n')
         for i in 0..len(line) {
             push_byte(&out, ' ')
@@ -201,8 +224,31 @@ fn fail(src *Source, at int, msg str) {
         }
         put(&out, " | ")
         put(&out, content(&indent))
-        put(&out, "^\n")
-        stderr(content(&out))
+        put(&out, "^")
+        return content(&out)
+    }
+}
+
+fn fail(src *Source, at int, msg str) {
+    let report = diagnostic(src, at, msg)
+    if src.json {
+        println(report)
+    } else {
+        stderr(report)
+        stderr("\n")
     }
     exit(1)
+}
+
+test "diagnostics clamp to UTF-8 boundaries and render arbitrary paths" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let end = source(&mem, "bad\xff", "X", true)
+    assert(diagnostic(end, 2, "error") == "{\"ok\":false,\"diagnostics\":[{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\"}]}")
+    let mid = source(&mem, "a", "πX", false)
+    assert(diagnostic(mid, 1, "error") == "a:1:1: error: error\n  |\n1 | πX\n  | ^")
+    assert(diagnostic(mid, -1, "error") == diagnostic(mid, 0, "error"))
+    let crlf = source(&mem, "a", "x\r\n\tπY\rz", false)
+    assert(location(crlf, 3) == 2 and location(crlf, 8) == 3)
+    assert(diagnostic(crlf, 6, "bad") == "a:2:3: error: bad\n  |\n2 | \tπY\n  | \t ^")
 }
