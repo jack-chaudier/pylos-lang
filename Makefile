@@ -7,7 +7,7 @@ ASSETS := runtime/pylos.h $(wildcard std/*.pylos) docs/guide.md
 SEED := $(B)/stage0
 
 # Build the first compiler from C. Apple's tools need a matching SDK.
-SEED_CC := $(CC)
+SEED_CC := "$(CC)"
 ifeq ($(shell uname),Darwin)
 ifeq ($(origin CC)$(SDKROOT),default)
 SEED_CC := xcrun --sdk macosx cc
