@@ -1,6 +1,6 @@
 # Pylos for VS Code
 
-Build Pylos 0.1.1 with `make` at the repository root. Open this extension folder in VS Code and press F5 to run an Extension Development Host. Put the compiler on PATH or set `pylos.compilerPath` to its absolute path.
+Build Pylos with `make` at the repository root. Open this extension folder in VS Code and press F5 to run an Extension Development Host. Put the compiler on PATH or set `pylos.compilerPath` to its absolute path.
 
 Open a `.pylos` file in a trusted workspace. The extension also recognizes short `.pls`, legacy `.pyl` and a Pylos shebang. If another tool uses one of those suffixes, select the desired language mode for that file.
 

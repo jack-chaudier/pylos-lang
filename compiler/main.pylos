@@ -2,11 +2,11 @@ import "native"
 import "program"
 import "fmt"
 
-const driver_help = "Pylos — scripts and native programs\n\n  pylos FILE [ARGS...]             Run a script\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
+const driver_help = "Pylos — scripts and native programs\n\n  pylos FILE [ARGS...]             Run a script\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n  pylos guide                      Print the whole language on one page\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
 
 fn driver_usage(cmd str) -> str {
     if cmd == "run" {
-        return "pylos [run] [--debug | --release] [--sanitize] FILE [--] [ARGS...]\nRun a script in debug mode by default. Arguments after FILE go to the script."
+        return "pylos [run] [--debug | --release] [--sanitize] FILE [--] [ARGS...]\nRun a script in debug mode by default. Arguments after FILE go to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it."
     }
     if cmd == "check" {
         return "pylos check [--json] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout."
@@ -22,6 +22,9 @@ fn driver_usage(cmd str) -> str {
     }
     if cmd == "emit-c" {
         return "pylos emit-c FILE [-o PATH]\nWrite self-contained C11 to stdout or PATH."
+    }
+    if cmd == "guide" {
+        return "pylos guide\nPrint a one-page guide to the language, library and tools as Markdown."
     }
     return ""
 }
@@ -65,7 +68,7 @@ fn driver_format(mem *Arena, start int, usage str) -> int {
                 status = 1
             }
         } else if file == "-" {
-            print(formatted)
+            stdout(formatted)
         } else if input != formatted and not native_write(&scratch, file, formatted) {
             drop_arena(&scratch)
             return 1
@@ -94,24 +97,24 @@ fn driver_default(mem *Arena, input str) -> str {
 
 fn driver(mem *Arena) -> int {
     if argc() == 0 {
-        println(driver_help)
+        stdout(cat(mem, driver_help, "\n"))
         return 0
     }
     let first = arg(0)
     if first == "help" or first == "--help" or first == "-h" {
         if argc() == 1 {
-            println(driver_help)
+            stdout(cat(mem, driver_help, "\n"))
             return 0
         }
         let help = driver_usage(arg(1))
         if help == "" {
             return driver_error(cat3(mem, "unknown command '", arg(1), "'"), driver_help)
         }
-        println(help)
+        stdout(cat(mem, help, "\n"))
         return 0
     }
     if first == "version" or first == "--version" or first == "-V" {
-        println("pylos 0.2.0")
+        stdout("pylos 0.2.0\n")
         return 0
     }
     var cmd = first
@@ -122,7 +125,14 @@ fn driver(mem *Arena) -> int {
     }
     let usage = driver_usage(cmd)
     if i < argc() and (arg(i) == "--help" or arg(i) == "-h") {
-        println(usage)
+        stdout(cat(mem, usage, "\n"))
+        return 0
+    }
+    if cmd == "guide" {
+        if i != argc() {
+            return driver_error("guide takes no arguments", usage)
+        }
+        stdout(language_guide)
         return 0
     }
     if cmd == "fmt" {
@@ -180,12 +190,12 @@ fn driver(mem *Arena) -> int {
     let code = lower(mem, files, cmd == "test", cmd == "check")
     if cmd == "check" {
         if json {
-            println("{\"ok\":true,\"diagnostics\":[]}")
+            stdout("{\"ok\":true,\"diagnostics\":[]}\n")
         }
         return 0
     }
     if cmd == "emit-c" and not publish {
-        print(code)
+        stdout(code)
         return 0
     }
     if cmd == "build" and not publish {

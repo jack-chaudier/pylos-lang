@@ -91,11 +91,11 @@ impl Body<'_, '_> {
                 let output = match v.ty {
                     t if t.is("str") => format!("py_out_str({code});"),
                     t if t.is("bool") => format!("fputs({code} ? \"true\" : \"false\", stdout);"),
-                    t if t.float() => format!("printf(\"%.15g\", (double)({code}));"),
+                    t if t.float() => format!("py_out_float({code}, {});", t.is("f32")),
                     t if t.int().is_some_and(|(s, _)| !s) => {
-                        format!("printf(\"%\" PRIu64, (uint64_t)({code}));")
+                        format!("py_out_digits({code}, false);")
                     }
-                    t if t.int().is_some() => format!("printf(\"%\" PRId64, (int64_t)({code}));"),
+                    t if t.int().is_some() => format!("py_out_int({code});"),
                     Ty::Ptr(_) => format!("printf(\"%p\", (void *)({code}));"),
                     Ty::Named(ref n) if self.prog.enums.contains_key(n) => {
                         format!("printf(\"%d\", (int)({code}));")
@@ -105,7 +105,7 @@ impl Body<'_, '_> {
                 self.line(output);
             }
             if name == "println" {
-                self.line("putchar('\\n');")
+                self.line("putchar_unlocked('\\n');")
             }
             self.line("funlockfile(stdout);");
             return Ok(Value::new(void, ""));

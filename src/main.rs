@@ -2,7 +2,8 @@
 use pylos::{compiler, fmt, source};
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,16 @@ fn main() -> ExitCode {
     }
 }
 
+// Use an unbuffered descriptor for compiler output. Rust's standard
+// print macros can silently accept a closed output descriptor.
+fn output_text(text: &str) -> Result<(), String> {
+    io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|fd| fs::File::from(fd).write_all(text.as_bytes()))
+        .map_err(|e| format!("cannot write standard output: {e}"))
+}
+
 fn read(path: &Path) -> Result<String, String> {
     if path == Path::new("-") {
         let mut text = String::new();
@@ -83,7 +94,7 @@ fn format_files(mut args: Vec<String>) -> Result<u8, String> {
                 changed = true
             }
         } else if file == "-" {
-            print!("{formatted}")
+            output_text(&formatted)?
         } else if formatted != text {
             fs::write(path, formatted).map_err(|e| format!("{file}: {e}"))?;
         }
@@ -100,11 +111,11 @@ fn driver() -> Result<u8, String> {
                 Some(command) => usage(&command)?,
                 None => HELP,
             };
-            println!("{help}");
+            output_text(&format!("{help}\n"))?;
             return Ok(0);
         }
         Some("-V" | "--version" | "version") => {
-            println!("pylos {}", env!("CARGO_PKG_VERSION"));
+            output_text(concat!("pylos ", env!("CARGO_PKG_VERSION"), "\n"))?;
             return Ok(0);
         }
         Some("fmt" | "build" | "run" | "check" | "test" | "emit-c") => args.next().unwrap(),
@@ -115,7 +126,7 @@ fn driver() -> Result<u8, String> {
         .peek()
         .is_some_and(|a| matches!(a.as_str(), "-h" | "--help"))
     {
-        println!("{help}");
+        output_text(&format!("{help}\n"))?;
         return Ok(0);
     }
     if cmd == "fmt" {
@@ -165,7 +176,7 @@ fn driver() -> Result<u8, String> {
             .and_then(|text| source::load_with_diagnostic(&input, text))
             .and_then(|files| compiler::check(&files));
         if json {
-            println!("{}", check_report(&result));
+            output_text(&format!("{}\n", check_report(&result)))?;
             return Ok(u8::from(result.is_err()));
         }
         return result.map(|()| 0).map_err(|e| e.to_string());
@@ -193,7 +204,7 @@ fn driver() -> Result<u8, String> {
         }
     }
     if cmd == "emit-c" && output.is_none() {
-        print!("{code}");
+        output_text(&code)?;
         return Ok(0);
     }
     // Place staged outputs on the destination filesystem for atomic rename.

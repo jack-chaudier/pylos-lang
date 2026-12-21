@@ -11,6 +11,8 @@ printf 'a b\nc\n' | ./pylos examples/words.pylos
 
 The final command prints `3`. A passing test command can also mean that a file contained zero tests. Check the reported test count and run a representative input.
 
+An agent that has never seen Pylos can start with `pylos guide`. It prints [one page](guide.md) covering the language, library and tools from the binary alone.
+
 ## The check protocol
 
 Pass one file or `-` for standard input. The command checks declarations, function bodies, tests and imported modules without running application code or invoking the native compiler. Standard input resolves relative imports from the current working directory. A file resolves them from its own directory.
@@ -21,16 +23,27 @@ A successful check exits with status 0. With `--json` it writes one JSON object 
 {"ok":true,"diagnostics":[]}
 ```
 
-Try `echo 'let x = name' | ./pylos check --json -`. The process exits with status 1. Read stdout on failures too.
+Try `echo 'let x = name' | ./pylos check --json -`. The process exits with status 1. Read stdout on failures too. If writing stdout fails, the driver exits unsuccessfully and reports the output error on stderr. Discard partial data in that case.
 
 ```json
 {"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}]}
 ```
 
-- Version 0.1.1 reports the first failure. Fix it and check again. A path can refer to an imported file or a built-in module such as `<std/math>`.
+- The checker reports the first failure. Fix it and check again. A path can refer to an imported file or a built-in module such as `<std/math>`.
 - Positions are one-based. Columns count Unicode scalar values. For UTF-16 editors, convert the prefix of the reported line into UTF-16 code units.
-- A failure without a source position, such as a missing entry file, has null values for `file`, `line` and `column`. Treat messages as human text.
+- A failure without a source position, such as a missing entry file, has null values for `file`, `line` and `column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
+
+## The run cache
+
+`pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. The driver compares the complete key and the program's size on each use.
+
+- Entries live in `$XDG_CACHE_HOME/pylos` or `~/.cache/pylos`. Set `PYLOS_CACHE` to another directory or to `off`. The driver keeps programs in a private `programs` subdirectory. A location you cannot write or do not own disables the cache.
+- A build removes entries unused for a week. Delete the directory whenever no script is starting.
+- Upgrading the C compiler under the same command does not rebuild existing entries. Clear the cache when you want that.
+- `build`, `emit-c` and `--sanitize` never use the cache.
+
+A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. Stop the process group in that case.
 
 ## Editing and running
 

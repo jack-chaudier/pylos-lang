@@ -115,24 +115,38 @@ fn import_path(base: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.ends_with('/') || matches!(name, "." | "..") {
         return Err("expected a module name or file path".into());
     }
-    let path = base.join(name);
+    // Linux rejects a trailing `/.` after a file name. Darwin accepts it.
+    let path: PathBuf = base.join(name).components().collect();
     if path.extension().is_some() {
         return Ok(path);
     }
     let mut found = None;
     for ext in ["pylos", "pls", "pyl"] {
         let candidate = path.with_extension(ext);
-        if candidate
-            .try_exists()
-            .map_err(|e| format!("cannot import '{}': {e}", candidate.display()))?
-        {
-            if found.is_some() {
-                return Err(format!(
-                    "ambiguous import '{name}', include the file extension"
-                ));
+        let meta = match candidate.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
             }
-            found = Some(candidate);
+            Err(e) => return Err(format!("cannot import '{}': {e}", candidate.display())),
+        };
+        if meta.is_symlink() && candidate.metadata().is_err() {
+            return Err(format!(
+                "cannot import '{}': unresolved symbolic link",
+                candidate.display()
+            ));
         }
+        if found.is_some() {
+            return Err(format!(
+                "ambiguous import '{name}', include the file extension"
+            ));
+        }
+        found = Some(candidate);
     }
     found.ok_or_else(|| format!("cannot import '{name}' (tried .pylos, .pls and .pyl)"))
 }

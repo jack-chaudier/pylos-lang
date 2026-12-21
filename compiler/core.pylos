@@ -151,14 +151,30 @@ fn number(mem *Arena, x int) -> str {
     return decimal(mem, x as uint)
 }
 
-fn stderr(s str) {
+fn write_all(fd i32, s str) -> bool {
     var pos = 0
     while pos < len(s) {
-        let n = write(2, raw(s[pos..]), (len(s) - pos) as uint)
+        let n = write(fd, raw(s[pos..]), (len(s) - pos) as uint)
         if n <= 0 {
-            exit(1)
+            return false
         }
         pos += n
+    }
+    return true
+}
+
+fn stderr(s str) {
+    if not write_all(2, s) {
+        exit(1)
+    }
+}
+
+// Compiler output goes straight to the descriptor. A short or failed write
+// must never turn a truncated translation unit into a successful command.
+fn stdout(s str) {
+    if not write_all(1, s) {
+        stderr("cannot write standard output\n")
+        exit(1)
     }
 }
 
@@ -185,8 +201,10 @@ fn fatal(json bool, msg str) {
     if json {
         var mem = arena()
         var result = buffer(&mem)
+        put(&result, "{\"ok\":false,\"diagnostics\":[{\"file\":null,\"line\":null,\"column\":null,\"message\":")
         json_string(&result, msg)
-        println("{\"ok\":false,\"diagnostics\":[{\"file\":null,\"line\":null,\"column\":null,\"message\":", content(&result), "}]}")
+        put(&result, "}]}\n")
+        stdout(content(&result))
         drop_arena(&mem)
     } else {
         var mem = arena()

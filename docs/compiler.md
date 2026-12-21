@@ -1,6 +1,6 @@
 # Compiler map
 
-The compiler is a Pylos program. The Rust implementation still supplies the default seed during the transition. [Bootstrapping](../bootstrap/README.md) explains how to build and compare three generations.
+The compiler is a Pylos program. The Rust implementation in `src/` is only the seed that builds its first generation. [Bootstrapping](../bootstrap/README.md) explains how to build and compare three generations.
 
 | Stage | Source | Responsibility |
 | --- | --- | --- |

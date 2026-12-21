@@ -23,6 +23,9 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
         fail(b.src, n.at, "expected a value, found void")
     }
     if hint != null and hint != v.ty {
+        if hint == b.p.str_ty and n.kind == K.Int and b.src.text[n.at] == '\'' {
+            fail(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
+        }
         mismatch(b.src, n.at, hint, v.ty)
     }
     return v
@@ -155,7 +158,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
     if k == K.Name {
         let v = lookup(b, n.name)
         if v.ty == null {
-            fail(b.src, n.at, cat3(m, "unknown name '", n.name, "'"))
+            unknown_name(b, n)
         }
         return v
     }
@@ -386,6 +389,9 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
 }
 
 fn expr_unsupported(b *Body, at int, op str, ty *Type) {
+    if op == "+" and ty.kind == T.Str {
+        fail(b.src, at, "operator '+' is not defined for str. Use concat(a, b), or pass several values to print")
+    }
     fail(b.src, at, cat4(b.mem, "operator '", op, "' is not defined for ", ty.name))
 }
 
@@ -468,7 +474,13 @@ fn expr_field(b *Body, n *Node) -> Value {
     }
     let field = member(base.ty, n.name)
     if base.ty.kind != T.Record or field == null {
-        fail(b.src, n.at, cat4(m, base.ty.name, " has no field '", n.name, "'"))
+        var g = guess(n.name)
+        var f = base.ty.fields
+        while f != null {
+            consider(&g, f.name)
+            f = f.next
+        }
+        fail(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", did_you_mean(m, &g)))
     }
     var result = plain(field.ty, cat4(m, "(", base.code, ").f_", n.name))
     result.storage = base.storage

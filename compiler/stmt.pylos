@@ -227,6 +227,9 @@ fn statements(b *Body, first *Node) -> bool {
             assign(b, n)
         } else if k == K.Expr {
             if n.a.kind != K.Call and n.a.kind != K.Spawn {
+                if n.a.kind == K.Match {
+                    fail(b.src, n.a.at, "expected a call or assignment. A match produces a value, so bind or print it, or use if for effects")
+                }
                 fail(b.src, n.a.at, "expected a call or assignment")
             }
             expr(b, n.a, null)
