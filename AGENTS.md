@@ -7,4 +7,5 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for the review process and [docs/compile
 - `runtime/*.h`, `std/*.pylos` and `docs/guide.md` are embedded into the compiler. Rebuild after editing them.
 - `compiler/` must stay buildable by the seed. New syntax cannot be used there until the seed accepts it.
 - Test language behavior in `tests/semantics.pylos` and process behavior in `tests/cli.py`. Run one case with `python3 tests/cli.py target/bootstrap/stage2 Compiler.test_name`.
+- `tests/docs.py` fails when a link breaks, a command or library function is undocumented, or a front page shows output or timings that no longer match. Fix the page, or run it with `--write` for benchmark tables.
 - Every `pylos` listing in the book, guide, README and reference is checked. Book listings must match the output block below them.

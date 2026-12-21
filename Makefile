@@ -51,10 +51,13 @@ check: selfhost
 	$(B)/stage2 test --debug tests/semantics.pylos
 	$(B)/stage2 test --release tests/semantics.pylos
 	python3 tests/cli.py $(B)/stage2
+	python3 tests/docs.py
 	python3 tests/cli.py $(SEED) Compiler.test_output_failures_are_command_failures Compiler.test_output_failure_keeps_a_failing_status Compiler.test_numbers_print_exactly Compiler.test_import_resolution_does_not_fall_back_after_a_bad_link
 
 bench: all
-	python3 bench/run.py --runs 21 --builds 7
+	python3 bench/run.py --runs 21 --builds 7 --json bench/native-results.json
+	python3 bench/rust.py --json bench/rust-results.json
+	python3 tests/docs.py --write
 
 sanitize: $(B)/stage2
 	$(B)/stage2 build --sanitize $(MAIN) -o $(B)/instrumented
