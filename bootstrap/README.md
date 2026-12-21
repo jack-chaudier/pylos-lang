@@ -17,4 +17,4 @@ The compiler is written in Pylos, so building it takes a Pylos compiler. [pylos.
 
 `pylos.c` only has to be able to build the current sources. It does not follow every change. When the compiler's own code should use a newer feature, add the feature first, run `make seed` as the last step of that pull request and commit the new file. Use the feature in a later change.
 
-The file is generated and has no comments worth reviewing. Do not review it by eye. Pull requests are squashed, so at the commit on `main` that last changed it, `make seed` must reproduce it exactly. CI checks this on every pull request that changes the file.
+The file is generated and has no comments worth reviewing. Do not review it by eye. Pull requests are squashed, so at the commit on `main` that last changed it, `make seed` must reproduce it exactly. CI rebuilds a changed file from the one it replaces and the reviewed sources, so nothing can enter the compiler through this file alone.
