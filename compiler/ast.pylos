@@ -1,0 +1,208 @@
+import "core"
+
+// The lexer retains comments, newlines and byte offsets for the formatter.
+// Integer tokens include byte literals. String values are already unescaped.
+enum TK {
+    Ident,
+    Int,
+    Float,
+    Str,
+    Symbol,
+    Newline,
+    LineComment,
+    BlockComment,
+    Eof
+}
+
+struct Token {
+    kind TK
+    start int
+    end int
+    value str
+    number uint
+}
+
+enum K {
+    Import,
+    Struct,
+    Enum,
+    Variant,
+    Param,
+    Fn,
+    Test,
+    Const,
+    Named,
+    Ptr,
+    SliceType,
+    ArrayType,
+    Let,
+    Var,
+    Assign,
+    Expr,
+    Return,
+    Defer,
+    If,
+    While,
+    Range,
+    Each,
+    Break,
+    Continue,
+    Int,
+    Float,
+    Str,
+    Bool,
+    Null,
+    Name,
+    Unary,
+    Binary,
+    Call,
+    Field,
+    Index,
+    Slice,
+    Cast,
+    Array,
+    Repeat,
+    Record,
+    Init,
+    Match,
+    Arm,
+    Alloc,
+    SizeOf,
+    Spawn
+}
+
+// One arena node per construct. Linked siblings keep lists in source order.
+// a..d are children in grammatical order. Fn has parameters/result/body,
+// Range has lo/hi/step/body. Missing children and empty lists are null.
+struct Node {
+    kind K
+    at int
+    name str
+    number uint
+    flag bool
+    a *Node
+    b *Node
+    c *Node
+    d *Node
+    next *Node
+}
+
+struct Source {
+    mem *Arena
+    path str
+    text str
+    json bool
+    lines []int
+    id str
+    active bool
+    root *Node
+    next *Source
+}
+
+fn node(src *Source, kind K, at int) -> *Node {
+    let n = take(src.mem, sizeof(Node)) as *Node
+    n.kind = kind
+    n.at = at
+    return n
+}
+
+fn newline_at(s str, i int) -> bool {
+    return s[i] == '\n' or (s[i] == '\r' and (i + 1 == len(s) or s[i + 1] != '\n'))
+}
+
+fn source(mem *Arena, path str, code str, json bool) -> *Source {
+    let src = take(mem, sizeof(Source)) as *Source
+    src.mem = mem
+    src.path = path
+    src.text = code
+    src.json = json
+    var lines = 1
+    for i in 0..len(code) {
+        if newline_at(code, i) {
+            lines += 1
+        }
+    }
+    src.lines = view(take(mem, lines * sizeof(int)) as *int, lines)
+    var index = 1
+    for i in 0..len(code) {
+        if newline_at(code, i) {
+            src.lines[index] = i + 1
+            index += 1
+        }
+    }
+    return src
+}
+
+// Offsets count bytes. Human and JSON positions count Unicode scalars.
+fn location(src *Source, at int) -> int {
+    var lo = 0
+    var hi = len(src.lines)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if src.lines[mid] <= at {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+fn fail(src *Source, at int, msg str) {
+    let mem = src.mem
+    let row = location(src, at)
+    let start = src.lines[row - 1]
+    let s = src.text
+    var end = start
+    while end < len(s) and s[end] != '\r' and s[end] != '\n' {
+        end += 1
+    }
+    var indent = buffer(mem)
+    for i in start..at {
+        if s[i] == '\t' {
+            push_byte(&indent, '\t')
+        } else if (s[i] & 0xc0) != 0x80 {
+            push_byte(&indent, ' ')
+        }
+    }
+    let line = number(mem, row)
+    let column = number(mem, indent.size + 1)
+    var out = buffer(mem)
+    if src.json {
+        put(&out, "{\"ok\":false,\"diagnostics\":[{\"file\":")
+        json_string(&out, src.path)
+        put(&out, ",\"line\":")
+        put(&out, line)
+        put(&out, ",\"column\":")
+        put(&out, column)
+        put(&out, ",\"message\":")
+        json_string(&out, msg)
+        put(&out, "}]}")
+        println(content(&out))
+    } else {
+        put(&out, src.path)
+        put(&out, ":")
+        put(&out, line)
+        put(&out, ":")
+        put(&out, column)
+        put(&out, ": error: ")
+        put(&out, msg)
+        push_byte(&out, '\n')
+        for i in 0..len(line) {
+            push_byte(&out, ' ')
+        }
+        put(&out, " |\n")
+        put(&out, line)
+        put(&out, " | ")
+        put(&out, s[start..end])
+        push_byte(&out, '\n')
+        for i in 0..len(line) {
+            push_byte(&out, ' ')
+        }
+        put(&out, " | ")
+        put(&out, content(&indent))
+        put(&out, "^\n")
+        stderr(content(&out))
+    }
+    exit(1)
+}
