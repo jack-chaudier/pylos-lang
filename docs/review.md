@@ -43,18 +43,17 @@ Native execution was close to C on four of six rows. Two sieve variants were abo
 
 ## Self-hosting
 
-Yes, the compiler can migrate into Pylos while continuing to emit C11. Writing assembly first is unnecessary. The existing Rust compiler can be the seed compiler. [Rust's own bootstrap guide](https://rustc-dev-guide.rust-lang.org/building/bootstrapping/intro.html) describes its move from an OCaml implementation to building Rust with an earlier Rust compiler.
+The [Pylos implementation](compiler.md) compiles itself. The original Rust compiler supplies the first seed, and each new generation emits C11 for the host toolchain. Assembly was unnecessary. [Rust's bootstrap guide](https://rustc-dev-guide.rust-lang.org/building/bootstrapping/intro.html) describes its own transition from OCaml to an earlier Rust compiler.
 
-1. **Check the scanner.** The [Pylos lexer](../compiler/lex.pylos) decodes literals and reports the same token kinds and byte spans as the Rust lexer across the source tree.
-2. **Check the front end.** The [parser](../compiler/parse.pylos) builds a tree in an arena. A [differential test](../tests/bootstrap.rs) compares formatting and syntax errors with the Rust implementation.
-3. **Reuse the C backend contract.** Port name resolution, type checking and emission. A Pylos-to-C program can write C to stdout and leave toolchain invocation to a small build script. A shell driver is sufficient during bootstrapping.
-4. **Prove the cycle.** Use the Rust seed to build the Pylos compiler, use that compiler to build its own source, then repeat. Compare normalized C output and independently run the full positive, negative and runtime suites at each stage. Keep the seed available until a clean checkout can reproduce the chain.
+`make selfhost` builds three generations, compares their C output byte for byte and verifies the embedded modules and runtime. The [bootstrap notes](../bootstrap/README.md) explain the steps. Behavioral tests remain essential because a stable compiler can still make the same mistake on every pass.
 
 A self-hosted compiler and direct machine-code generation are separate goals. Maintaining a second target backend would also mean owning instruction selection, ABI details, object files and debugging information. Keep that work behind measured needs.
 
 ## Is it a good language for agents?
 
-**For a coding agent writing small tools, the early evidence is positive.** Simple syntax, explicit signatures, a local reference, structured compiler feedback and executable examples make the edit loop short. Two first drafts passed a [small independent functional trial](tooling.md). There was no comparison language or repair benchmark. Larger changes, wrong-but-compiling code and manual ownership remain open risks.
+**For a coding agent writing small tools, use executable examples and independent output checks.** Two first drafts passed an [initial trial](tooling.md). In a follow-up, three fresh agents used the book, reference and command help to write a log summarizer, a four-thread file analyzer and a two-module transfer ledger. Only the log summarizer passed its first type check. The other two needed changes for conditional syntax, string types or immutable parameters.
+
+The first runnable log parser skipped single-digit counts, CRLF lines and the final unterminated record. The threaded program produced invalid slices on short files. After feedback, the three programs each passed 100 independent inputs with both the Rust and self-hosted compilers. Reference calculations covered malformed records, binary data, short files and overdrafts. The repaired implementations had already seen failing examples. This was a debugging exercise with three tasks and no comparison language, so it cannot establish general agent performance.
 
 **For implementing an autonomous agent, Pylos is currently a better fit for a native worker than the whole service.** Its standard modules cover basic math and text. HTTP clients, structured data parsing, retries, cancellation and isolation would need libraries or foreign code. Keep those policies outside the core language. A controller can already pass data through stdin and consume a small program's stdout and exit status.
 

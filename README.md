@@ -47,10 +47,12 @@ Use **`.pylos`** for new files. The short `.pls` spelling and existing `.pyl` fi
 
 - [Hello](examples/hello.pylos) combines functions, arguments and tests. [Words](examples/words.pylos) accepts a file or a pipeline.
 - [Robot](examples/robot.pylos) uses enums, records, matching and a pointer. [Parallel](examples/parallel.pylos) splits a buffer between native threads.
-- [Math](std/math.pylos) and [strings](std/strings.pylos) are small modules written in Pylos. The [front end written in Pylos](bootstrap/README.md) parses and formats its own source. See [contributing](CONTRIBUTING.md) for the review process.
+- [Math](std/math.pylos) and [strings](std/strings.pylos) are small modules written in Pylos. The [self-hosted compiler](bootstrap/README.md) builds its own source. See [contributing](CONTRIBUTING.md) for the review process.
 - [VS Code support](editors/vscode/README.md) provides highlighting, formatting and diagnostics. [Tooling for editors and coding agents](docs/tooling.md) describes the machine-readable `check --json` interface.
 
-Pylos 0.1.1 is experimental. The Rust compiler has no third-party crates. It emits C11 and uses the host compiler to generate machine code. Executables use system libraries and need no Pylos installation. There is no VM or garbage collector.
+**Try the self-hosted 0.2.0 compiler** with `make selfhost` and `target/bootstrap/stage2 examples/hello.pylos Jack`. Its lexer, parser, type checker, formatter, C emitter and native build driver are written in Pylos. The target verifies a third build before succeeding.
+
+The default build still uses the experimental 0.1.1 seed during the transition. The Rust compiler has no third-party crates. It emits C11 and uses the host compiler to generate machine code. Executables use system libraries and need no Pylos installation. There is no VM or garbage collector.
 
 Array, slice and string indexing stays checked in optimized builds. Memory ownership, pointer validity, foreign declarations and synchronization are still the programmer's responsibility. Imports share a namespace. There is no package manager, generic type system or full borrow checker.
 

@@ -1,0 +1,231 @@
+// A function owns temporary code strings, lexical scopes and local names.
+// Only canonical types and declarations outlive that function's arena.
+import "types"
+
+enum Storage {
+    Expression,
+    Discriminant,
+    Temporary,
+    Immutable,
+    Local,
+    Indirect
+}
+
+enum Origin {
+    Unknown,
+    View,
+    Local
+}
+
+struct Value {
+    ty *Type
+    code str
+    storage Storage
+    origin Origin
+}
+
+struct Binding {
+    name str
+    v Value
+    next *Binding
+}
+
+struct Cleanup {
+    code str
+    next *Cleanup
+}
+
+struct Scope {
+    prev *Scope
+    bindings []*Binding
+    count int
+    defers *Cleanup
+    loop bool
+    index str
+    start str
+    stop str
+    forward str
+}
+
+struct Body {
+    mem *Arena
+    p *Program
+    src *Source
+    ret *Type
+    scope *Scope
+    out Buf
+    emit bool
+    constant bool
+    serial int
+    path str
+}
+
+fn enter(b *Body, loop bool) {
+    let s = take(b.mem, sizeof(Scope)) as *Scope
+    s.prev = b.scope
+    s.loop = loop
+    b.scope = s
+}
+
+fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
+    let b = take(mem, sizeof(Body)) as *Body
+    b.mem = mem
+    b.p = p
+    b.src = src
+    b.ret = ret
+    b.out = buffer(mem)
+    b.emit = not p.checking
+    enter(b, false)
+    return b
+}
+
+fn plain(ty *Type, code str) -> Value {
+    return Value { ty: ty, code: code, storage: Storage.Expression, origin: Origin.Unknown }
+}
+
+// Only a literal boolean or an enum variant proves coverage of a case.
+// A temporary holding the same type may compute either value at runtime.
+fn discriminant(ty *Type, code str) -> Value {
+    return Value { ty: ty, code: code, storage: Storage.Discriminant, origin: Origin.Unknown }
+}
+
+fn temporary(ty *Type, name str) -> Value {
+    return Value { ty: ty, code: name, storage: Storage.Temporary, origin: Origin.Unknown }
+}
+
+fn writable(v Value) -> bool => v.storage == Storage.Local or v.storage == Storage.Indirect
+
+fn link_binding(table []*Binding, item *Binding) {
+    let slot = bucket(item.name, len(table))
+    item.next = table[slot]
+    table[slot] = item
+}
+
+fn bind(b *Body, name str, v Value) {
+    let s = b.scope
+    if s.count == len(s.bindings) {
+        var size = s.count * 2
+        if size == 0 {
+            size = 8
+        }
+        let table = view(take(b.mem, size * sizeof(*Binding)) as **Binding, size)
+        for head in s.bindings {
+            var item = head
+            while item != null {
+                let next = item.next
+                link_binding(table, item)
+                item = next
+            }
+        }
+        s.bindings = table
+    }
+    let item = take(b.mem, sizeof(Binding)) as *Binding
+    item.name = name
+    item.v = v
+    link_binding(s.bindings, item)
+    s.count += 1
+}
+
+fn local(s *Scope, name str) -> *Binding {
+    if s.count == 0 {
+        return null
+    }
+    var item = s.bindings[bucket(name, len(s.bindings))]
+    while item != null and item.name != name {
+        item = item.next
+    }
+    return item
+}
+
+fn lookup(b *Body, name str) -> Value {
+    var s = b.scope
+    while s != null {
+        let item = local(s, name)
+        if item != null {
+            return item.v
+        }
+        s = s.prev
+    }
+    let d = global(b.p, name)
+    if d != null and d.n.kind == K.Const and d.ty != null {
+        var v = plain(d.ty, cat(b.mem, "pyc_", name))
+        v.storage = Storage.Immutable
+        if d.ty == b.p.str_ty {
+            v.origin = Origin.View
+        }
+        return v
+    }
+    return plain(null, "")
+}
+
+fn fresh(b *Body) -> str {
+    b.serial += 1
+    return cat(b.mem, "v", number(b.mem, b.serial))
+}
+
+fn line(b *Body, code str) {
+    if b.emit {
+        put(&b.out, code)
+        push_byte(&b.out, '\n')
+    }
+}
+
+fn temp(b *Body, ty *Type, code str) -> Value {
+    let name = fresh(b)
+    if b.emit {
+        put(&b.out, ty.c)
+        push_byte(&b.out, ' ')
+        put(&b.out, name)
+        put(&b.out, " = ")
+        put(&b.out, code)
+        put(&b.out, ";\n")
+    }
+    return temporary(ty, name)
+}
+
+// Snapshot a mutable place before another expression or a deferred call can
+// change it. A value already in its own temporary needs no second copy.
+fn freeze(b *Body, v Value) -> Value {
+    if writable(v) {
+        var snapshot = temp(b, v.ty, v.code)
+        snapshot.origin = v.origin
+        return snapshot
+    }
+    return v
+}
+
+fn c_quote(mem *Arena, s str) -> str {
+    var out = buffer(mem)
+    reserve(&out, len(s) + 2)
+    push_byte(&out, '"')
+    for c in s {
+        if c == '"' or c == '\\' {
+            push_byte(&out, '\\')
+            push_byte(&out, c)
+        } else if c >= ' ' and c <= '~' and c != '?' {
+            push_byte(&out, c)
+        } else {
+            // Three octal digits cannot swallow the next source digit.
+            push_byte(&out, '\\')
+            push_byte(&out, '0' + (c >> 6))
+            push_byte(&out, '0' + ((c >> 3) & 7))
+            push_byte(&out, '0' + (c & 7))
+        }
+    }
+    push_byte(&out, '"')
+    return content(&out)
+}
+
+fn literal(mem *Arena, s str) -> str {
+    return cat5(mem, "((py_str){(const uint8_t *)", c_quote(mem, s), ", ", number(mem, len(s)), "})")
+}
+
+fn loc(b *Body, at int) -> str {
+    if not b.emit {
+        return ""
+    }
+    if b.path == "" {
+        b.path = c_quote(b.mem, display_text(b.mem, b.src.path))
+    }
+    return cat3(b.mem, b.path, ", ", number(b.mem, location(b.src, at)))
+}

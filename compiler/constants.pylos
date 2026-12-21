@@ -1,0 +1,100 @@
+// Topological order costs one visit per declaration and dependency edge,
+// including when a file lists a long chain of constants in reverse.
+import "decl"
+
+struct Ready {
+    head *Decl
+    tail *Decl
+}
+
+fn enqueue(queue *Ready, d *Decl) {
+    if queue.head == null {
+        queue.head = d
+    } else {
+        queue.tail.ready = d
+    }
+    queue.tail = d
+}
+
+fn dependencies(p *Program, d *Decl, n *Node) {
+    let k = n.kind
+    if k == K.Name {
+        let base = global(p, n.name)
+        if base != null and base.n.kind == K.Const {
+            let edge = take(p.mem, sizeof(Edge)) as *Edge
+            edge.user = d
+            edge.next = base.users
+            base.users = edge
+            d.missing += 1
+        }
+    } else if k == K.Int or k == K.Float or k == K.Bool or k == K.Str or k == K.SizeOf or k == K.Null {
+        return
+    } else if k == K.Cast or k == K.Repeat or k == K.Field or (k == K.Unary and n.name != "*" and n.name != "&") {
+        dependencies(p, d, n.a)
+    } else if k == K.Binary {
+        dependencies(p, d, n.a)
+        dependencies(p, d, n.b)
+    } else if k == K.Record or k == K.Array {
+        var item = n.a
+        while item != null {
+            if k == K.Array {
+                dependencies(p, d, item)
+            } else {
+                dependencies(p, d, item.a)
+            }
+            item = item.next
+        }
+    } else {
+        fail(d.src, n.at, "expected a constant expression")
+    }
+}
+
+fn constants(p *Program, globals *Buf, init *Buf) {
+    var queue = Ready { head: null, tail: null }
+    var d = p.first
+    while d != null {
+        if d.n.kind == K.Const {
+            dependencies(p, d, d.n.b)
+            if d.missing == 0 {
+                enqueue(&queue, d)
+            }
+        }
+        d = d.next
+    }
+    var mem = arena()
+    defer drop_arena(&mem)
+    while queue.head != null {
+        d = queue.head
+        queue.head = d.ready
+        let n = d.n
+        var hint *Type = null
+        if n.a != null {
+            hint = resolve_at(p, d.src, n.a, n.at)
+        }
+        let b = new_body(&mem, p, d.src, p.void_ty)
+        b.constant = true
+        let v = value(b, n.b, hint)
+        d.ty = v.ty
+        if not p.checking {
+            put(globals, cat5(&mem, "static ", v.ty.c, " pyc_", n.name, ";\n"))
+            put(init, "{\n")
+            put(init, content(&b.out))
+            put(init, cat5(&mem, "pyc_", n.name, " = ", v.code, ";\n}\n"))
+        }
+        var edge = d.users
+        while edge != null {
+            edge.user.missing -= 1
+            if edge.user.missing == 0 {
+                enqueue(&queue, edge.user)
+            }
+            edge = edge.next
+        }
+    }
+    d = p.first
+    while d != null {
+        if d.missing != 0 {
+            fail(d.src, d.n.at, cat3(p.mem, "cyclic constant dependency for '", d.n.name, "'"))
+        }
+        d = d.next
+    }
+}

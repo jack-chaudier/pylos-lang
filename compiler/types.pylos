@@ -34,6 +34,7 @@ struct Type {
     next *Type
     size int
     align int
+    height int
     visiting bool
     src *Source
     at int
@@ -223,13 +224,24 @@ fn slice_type(p *Program, inner *Type) -> *Type {
     return inner.slice
 }
 
+fn valid_length(src *Source, at int, count uint) -> bool {
+    if count > 0 and count <= 2147483647 {
+        return true
+    }
+    if src != null {
+        fail(src, at, "array length must be in 1..=2147483647")
+    }
+    return false
+}
+
 fn array_type(p *Program, src *Source, at int, count uint, inner *Type) -> *Type {
-    if count == 0 or count > 2147483647 {
-        if src != null {
-            fail(src, at, "array length must be in 1..=2147483647")
-        }
+    if not valid_length(src, at, count) {
         return null
     }
+    return intern_array(p, src, at, count, inner)
+}
+
+fn intern_array(p *Program, src *Source, at int, count uint, inner *Type) -> *Type {
     var t = inner.arrays
     while t != null {
         if t.count == count as int {
@@ -272,6 +284,9 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
         }
         return t
     }
+    if n.kind == K.ArrayType and not valid_length(src, at, n.number) {
+        return null
+    }
     let inner = resolve_at(p, src, n.a, at)
     if inner == null {
         return null
@@ -282,11 +297,18 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
     if n.kind == K.SliceType {
         return slice_type(p, inner)
     }
-    return array_type(p, src, at, n.number, inner)
+    return intern_array(p, src, at, n.number, inner)
 }
 
 fn try_resolve(p *Program, n *Node) -> *Type => resolve_at(p, null, n, n.at)
-fn resolve(p *Program, src *Source, n *Node) -> *Type => resolve_at(p, src, n, n.at)
+// Only a function result can be void. The inner type of a pointer,
+// slice or array is always a value, including inside a result type.
+fn result_type(p *Program, src *Source, n *Node, at int) -> *Type {
+    if n == null or (n.kind == K.Named and n.name == "void") {
+        return p.void_ty
+    }
+    return resolve_at(p, src, n, at)
+}
 
 fn mismatch(src *Source, at int, expected *Type, got *Type) {
     fail(src, at, cat4(src.mem, "expected ", expected.name, ", found ", got.name))
@@ -307,17 +329,33 @@ fn too_large(p *Program, t *Type) {
 
 fn align_size(size int, alignment int) -> int => (size + alignment - 1) & -alignment
 
-fn layout(p *Program, t *Type, depth int, out *Buf) {
-    if t.size != 0 and not t.visiting {
+fn layout(p *Program, t *Type, depth int, root *Type, out *Buf) {
+    // A cached subtree still contributes its entire by-value height. On an
+    // excessive path, follow it to the same failing node in either order.
+    if t.size != 0 and not t.visiting and depth + t.height <= 129 {
         return
     }
     if t.visiting or depth > 128 {
-        layout_error(p, t, cat3(p.mem, "recursive or excessively nested value type '", t.name, "', use a pointer to break cycles"))
+        layout_error(p, root, cat3(p.mem, "recursive or excessively nested value type '", t.name, "', use a pointer to break cycles"))
+    }
+    if t.size != 0 {
+        if t.kind == T.Array {
+            layout(p, t.inner, depth + 1, root, out)
+        } else {
+            var field = t.fields
+            while field != null {
+                layout(p, field.ty, depth + 1, root, out)
+                field = field.next
+            }
+        }
+        return
     }
     t.visiting = true
+    t.height = 1
     let limit = 1 << 60
     if t.kind == T.Array {
-        layout(p, t.inner, depth + 1, out)
+        layout(p, t.inner, depth + 1, root, out)
+        t.height += t.inner.height
         if t.inner.size > (limit - 1) / t.count {
             too_large(p, t)
         }
@@ -333,7 +371,10 @@ fn layout(p *Program, t *Type, depth int, out *Buf) {
             t.size = 1
         }
         while f != null {
-            layout(p, f.ty, depth + 1, out)
+            layout(p, f.ty, depth + 1, root, out)
+            if f.ty.height >= t.height {
+                t.height = 1 + f.ty.height
+            }
             let a = f.ty.align
             if a > t.align {
                 t.align = a
@@ -381,7 +422,7 @@ fn definitions(p *Program, out *Buf) {
     }
     t = p.aggregates
     while t != null {
-        layout(p, t, 0, out)
+        layout(p, t, 0, t, out)
         t = t.next
     }
 }
@@ -400,4 +441,16 @@ test "type names are canonical and compound types are interned" {
     var out = buffer(&mem)
     definitions(p, &out)
     assert(a.size == 48 and a.align == 8 and out.size == 0)
+}
+
+test "only a function result may be void and failed length probes intern nothing" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let p = new_program(&mem, 2, false, true)
+    let src = source(&mem, "example", "fn f() -> void {}\nlet x [0][7]int = 1", false)
+    let root = parse(src)
+    assert(result_type(p, src, root.b, root.at) == p.void_ty)
+    assert(try_resolve(p, root.b) == null)
+    assert(try_resolve(p, root.next.a) == null)
+    assert(p.aggregates == null)
 }

@@ -1,16 +1,24 @@
 # Bootstrapping Pylos
 
-The Rust compiler still builds the command-line tool. It can also compile the [lexer](../compiler/lex.pylos), [parser](../compiler/parse.pylos) and [formatter](../compiler/fmt.pylos) written in Pylos. These share one token stream with decoded literal values and byte offsets into the original input.
+`make selfhost` builds the compiler from [its Pylos entry point](../compiler/main.pylos). Each stage reads the same sources. A host C11 toolchain assembles and links the generated C.
 
-The [test driver](lexer.pylos) accepts a file path or standard input. Its default output has one token per line with the kind, first byte and exclusive end byte. The final token marks the end of input.
+| Compiler | Built by | Role |
+| --- | --- | --- |
+| Seed | Cargo, or an existing Pylos executable supplied with `SEED=/path/to/pylos` | Reads the first version of the source |
+| `target/bootstrap/stage1` | Seed | First Pylos implementation |
+| `target/bootstrap/stage2` | Stage 1 | Compiler built by itself |
+| `target/bootstrap/stage3` | Stage 2 | Independent repeat of the build |
+
+The [embed tool](embed.pylos) converts the two runtime headers and two standard modules into string constants under `target/bootstrap/`. The generated executables can move without those files. No source tree is consulted when compiling an unrelated program with standard imports.
+
+The target compares all three stages' emitted C byte for byte. It also rebuilds the embed tool with stage 3 and checks its output against the seed's. Binary equality can depend on the platform linker. A fixed point alone cannot detect a bug shared by all stages. Run `make check` and `make sanitize` to exercise the compiler and the programs it produces.
 
 ```sh
-make
-printf '1..=3\n' | ./pylos bootstrap/lexer.pylos
-./pylos bootstrap/lexer.pylos compiler/parse.pylos parse
-./pylos bootstrap/lexer.pylos examples/hello.pylos fmt
+make selfhost
+target/bootstrap/stage2 check compiler/main.pylos
+target/bootstrap/stage2 examples/hello.pylos Jack
+target/bootstrap/stage2 build compiler/main.pylos -o build/my-pylos
+build/my-pylos test --release tests/semantics.pylos
 ```
 
-Parsing a file here checks syntax only. Use `./pylos check FILE` to load imports and check types.
-
-Run `cargo test --test bootstrap -- --nocapture` to build the driver once, parse every checked-in Pylos source and compare tokens and formatting with the Rust implementation. The same test checks malformed inputs, Unicode locations and parser depth limits.
+The [scanner test driver](lexer.pylos) prints token kinds and byte offsets for a file or standard input. `cargo test --test bootstrap` checks token spans, formatting and syntax diagnostics against the Rust seed.

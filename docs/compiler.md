@@ -1,17 +1,17 @@
 # Compiler map
 
-Pylos is a single Rust crate. The library builds a translation unit. The CLI handles files, tools and processes.
+The compiler is a Pylos program. The Rust implementation still supplies the default seed during the transition. [Bootstrapping](../bootstrap/README.md) explains how to build and compare three generations.
 
 | Stage | Source | Responsibility |
 | --- | --- | --- |
-| Scan | [lex.rs](../src/lex.rs) | Byte spans, numeric and byte literals, comments and newlines |
-| Parse | [parse.rs](../src/parse.rs), [ast.rs](../src/ast.rs) | Declarations, lexical blocks and precedence-based expression parsing |
-| Load | [source.rs](../src/source.rs) | Import graph, standard modules, line lookup and source excerpts |
-| Declare | [compiler/mod.rs](../src/compiler/mod.rs), [types.rs](../src/compiler/types.rs) | Collect names and signatures, order constants, resolve types and order C layouts |
-| Lower | [expr.rs](../src/compiler/expr.rs), [stmt.rs](../src/compiler/stmt.rs), [calls.rs](../src/compiler/calls.rs) | Check bodies, sequence side effects, track writable locations and emit C11 |
-| Run | [pylos.h](../runtime/pylos.h), [backend.h](../runtime/backend.h) | Embedded allocation, I/O, runtime checks and thread support |
-| Drive | [main.rs](../src/main.rs) | Stage private temporary outputs, invoke the host compiler, publish a complete binary or execute it |
-| Format | [fmt.rs](../src/fmt.rs) | Format spans from the same scanner while retaining literals, comments and statement boundaries |
+| Storage and diagnostics | [core](../compiler/core.pylos), [ast](../compiler/ast.pylos) | Arenas, buffers, syntax nodes, locations and error reporting |
+| Scan and parse | [lex](../compiler/lex.pylos), [parse](../compiler/parse.pylos) | Token spans, literals, precedence and lexical blocks |
+| Load | [load](../compiler/load.pylos) | Read sources and resolve imports, including the embedded standard modules |
+| Declare | [decl](../compiler/decl.pylos), [types](../compiler/types.pylos), [constants](../compiler/constants.pylos) | Collect signatures, intern types, validate layouts and order constants |
+| Lower | [body](../compiler/body.pylos), [expr](../compiler/expr.pylos), [calls](../compiler/calls.pylos), [stmt](../compiler/stmt.pylos) | Check values and statements, sequence effects and generate C11 |
+| Assemble | [program](../compiler/program.pylos), [embed](../bootstrap/embed.pylos) | Compose the translation unit with the [runtime](../runtime/pylos.h) and [checks](../runtime/backend.h) |
+| Drive | [main](../compiler/main.pylos), [native](../compiler/native.pylos) | Parse options, stage outputs, invoke the toolchain and run programs |
+| Format | [fmt](../compiler/fmt.pylos) | Preserve tokens, comments and statement boundaries |
 
 ## Invariants
 
@@ -24,7 +24,7 @@ Pylos is a single Rust crate. The library builds a translation unit. The CLI han
 
 ## Working on the compiler
 
-Run `make check` before and after changes. Extend Rust unit tests for syntax or formatting. Add observable, end-to-end regressions to [tests/language.rs](../tests/language.rs) for language behavior. Cover both acceptance and rejection. Run `make sanitize` on supported toolchains after memory or concurrency changes.
+Run `make check` before and after changes. Keep focused unit tests beside the Pylos functions they exercise. Add language contracts to [the semantics suite](../tests/semantics.pylos) and observable process behavior to [the command-line suite](../tests/cli.py). Cover both acceptance and rejection. Run `make sanitize` on supported toolchains after memory or concurrency changes.
 
 To inspect a generated program, use `./pylos emit-c examples/parallel.pylos -o build/parallel.c`. Host debug symbols refer to generated C. Pylos compile diagnostics and ordinary runtime bounds errors refer to the original source.
 
@@ -32,10 +32,10 @@ For performance changes, keep the original source and paired C control available
 
 ## Checking, building and self-hosting
 
-The checker and C emitter share a typed lowering pass. `compiler::check` validates the same declarations, bodies, type layouts and test blocks as a build. It skips assembling the final C translation unit and suppresses body text. Some intermediate type names and expressions are still constructed. The driver can render the same structured error as a source excerpt or as [JSON](tooling.md).
+The checker and C emitter share a typed lowering pass. `pylos check` validates the same declarations, bodies, type layouts and test blocks as a build. It skips assembling the final C translation unit and suppresses body text. Some intermediate type names and expressions are still constructed. The driver can render the same structured error as a source excerpt or as [JSON](tooling.md).
 
 The compiler records each constant's incoming dependency count and the list of declarations that use it. Once a declaration is ready, checking it releases each outgoing edge once. This removes repeated scans of unresolved declarations when references point forward. Constants still initialize at program startup.
 
-A generated temporary may supply storage for a new binding. Mutable reads still need snapshots when a later operation could change their value. Even a read through a string can observe mutable bytes through `text`. The [borrow checks](../src/compiler/borrow.rs) trace a few known sources of views and local addresses through immutable bindings. They stop at mutable assignments, calls into user code and many aggregate boundaries.
+A generated temporary may supply storage for a new binding. Mutable reads still need snapshots when a later operation could change their value. Even a read through a string can observe mutable bytes through `text`. The [borrow checks](../compiler/expr.pylos) trace a few known sources of views and local addresses through immutable bindings. They stop at mutable assignments, calls into user code and many aggregate boundaries.
 
-The [Pylos front end](../bootstrap/README.md) parses and formats its own source. Differential tests compare token spans, formatting and malformed input diagnostics with the Rust compiler. See the [design review](review.md) for the remaining steps toward self-hosting.
+Compiler data lives in two arenas. One holds sources, types and global declarations. The other holds intermediate strings, scopes and names for the current function. Lowering copies completed function text into the translation unit before releasing that function's temporary storage. An aggregate stores its size, alignment and maximum by-value height, so caching its layout cannot make a deep type depend on declaration order.

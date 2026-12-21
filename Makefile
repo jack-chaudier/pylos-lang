@@ -1,28 +1,64 @@
-.PHONY: all check bench sanitize
+.PHONY: all selfhost check bench sanitize
+B := target/bootstrap
+MAIN := compiler/main.pylos
+SOURCES := $(wildcard compiler/*.pylos)
+ASSETS := runtime/pylos.h runtime/backend.h std/math.pylos std/strings.pylos
+SEED := target/release/pylos
 
-all:
-	cargo build --release --locked
+all: $(SEED)
 	@test -e pylos || ln -s target/release/pylos pylos
 
-check:
+target/release/pylos: $(wildcard src/*.rs src/compiler/*.rs) Cargo.toml Cargo.lock $(ASSETS)
+	cargo build --release --locked
+
+$(B)/embed: bootstrap/embed.pylos $(SEED)
+	"$(SEED)" build $< -o $@
+
+$(B)/embedded.pylos: $(B)/embed $(ASSETS)
+	$< > $@.tmp && mv $@.tmp $@
+
+$(B)/stage1: $(SOURCES) $(B)/embedded.pylos $(SEED)
+	"$(SEED)" build $(MAIN) -o $@
+
+$(B)/stage2: $(B)/stage1
+	$< build $(MAIN) -o $@
+
+$(B)/stage3: $(B)/stage2
+	$< build $(MAIN) -o $@
+
+# Compare emitted C because platform linkers can vary binary metadata.
+selfhost: $(B)/stage3
+	$(B)/stage1 emit-c $(MAIN) -o $(B)/stage1.c
+	$(B)/stage2 emit-c $(MAIN) -o $(B)/stage2.c
+	$(B)/stage3 emit-c $(MAIN) -o $(B)/stage3.c
+	cmp $(B)/stage1.c $(B)/stage2.c
+	cmp $(B)/stage2.c $(B)/stage3.c
+	$(B)/stage3 bootstrap/embed.pylos > $(B)/roundtrip.pylos
+	cmp $(B)/embedded.pylos $(B)/roundtrip.pylos
+
+check: selfhost
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
-	cargo build --locked
-	target/debug/pylos fmt --check examples/*.pylos std/*.pylos bench/*.pylos bench/agents/*.pylos bootstrap/*.pylos compiler/*.pylos
-	target/debug/pylos test examples/hello.pylos
-	target/debug/pylos test examples/words.pylos
-	target/debug/pylos test std/math.pylos
-	target/debug/pylos test --release bootstrap/lexer.pylos
+	$(B)/stage2 fmt --check examples/*.pylos std/*.pylos bench/*.pylos bench/agents/*.pylos bootstrap/*.pylos tests/*.pylos $(SOURCES)
+	$(B)/stage2 test examples/hello.pylos
+	$(B)/stage2 test examples/words.pylos
+	$(B)/stage2 test std/math.pylos
+	$(B)/stage2 test --release $(MAIN)
+	$(B)/stage2 test --debug tests/semantics.pylos
+	$(B)/stage2 test --release tests/semantics.pylos
+	python3 tests/cli.py $(B)/stage2
 
 bench: all
 	python3 bench/run.py --runs 21 --builds 7
 
-sanitize: all
-	target/release/pylos run --sanitize examples/parallel.pylos
-	target/release/pylos run --sanitize examples/robot.pylos
-	target/release/pylos test --sanitize examples/words.pylos
-	target/release/pylos run --sanitize bench/stride.pylos 1000000
-	target/release/pylos run --sanitize bench/pointer.pylos 1000000
-	target/release/pylos test --sanitize bootstrap/lexer.pylos
-	target/release/pylos run --sanitize bootstrap/lexer.pylos compiler/parse.pylos parse
+sanitize: $(B)/stage2
+	$(B)/stage2 build --sanitize $(MAIN) -o $(B)/instrumented
+	$(B)/instrumented check $(MAIN)
+	$(B)/instrumented test --sanitize $(MAIN)
+	$(B)/instrumented test --sanitize tests/semantics.pylos
+	$(B)/instrumented run --sanitize examples/parallel.pylos
+	$(B)/instrumented run --sanitize examples/robot.pylos
+	$(B)/instrumented test --sanitize examples/words.pylos
+	$(B)/instrumented run --sanitize bench/stride.pylos 1000000
+	$(B)/instrumented run --sanitize bench/pointer.pylos 1000000

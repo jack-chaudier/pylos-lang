@@ -180,20 +180,15 @@ fn lex_quoted(l *Lexer, start int, quote byte) -> str {
             push_byte(&out, (hi * 16 + lo) as byte)
         } else if e == 'n' {
             push_byte(&out, '\n')
-        }
-        else if e == 'r' {
+        } else if e == 'r' {
             push_byte(&out, '\r')
-        }
-        else if e == 't' {
+        } else if e == 't' {
             push_byte(&out, '\t')
-        }
-        else if e == '0' {
+        } else if e == '0' {
             push_byte(&out, 0)
-        }
-        else if e == '\\' or e == '"' or e == '\'' {
+        } else if e == '\\' or e == '"' or e == '\'' {
             push_byte(&out, e)
-        }
-        else {
+        } else {
             var msg = buffer(l.src.mem)
             put(&msg, "unknown escape sequence '\\")
             // The diagnostic displays the escaped byte as a Unicode scalar.
@@ -323,8 +318,7 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     put(&msg, "unexpected character '")
     if c == 0 {
         put(&msg, "\\0")
-    }
-    else if c < 32 or c == 127 {
+    } else if c < 32 or c == 127 {
         let hex = "0123456789abcdef"
         put(&msg, "\\u{")
         if c >= 16 {
