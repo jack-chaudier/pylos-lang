@@ -1,29 +1,16 @@
-# A scanner written in Pylos
+# Bootstrapping Pylos
 
-[lexer.pylos](lexer.pylos) reads its own source and other Pylos files. The Rust compiler and the host C compiler still build the scanner. This experiment tests one step toward self-hosting.
+The Rust compiler still builds the command-line tool. It can also compile the [lexer](../compiler/lex.pylos), [parser](../compiler/parse.pylos) and [formatter](../compiler/fmt.pylos) written in Pylos. These share one token stream with decoded literal values and byte offsets into the original input.
 
-From the repository root, run the scanner on a file or pipe source into it.
+The [test driver](lexer.pylos) accepts a file path or standard input. Its default output has one token per line with the kind, first byte and exclusive end byte. The final token marks the end of input.
 
 ```sh
-./pylos bootstrap/lexer.pylos bootstrap/lexer.pylos
-printf 'let n = 42\n' | ./pylos bootstrap/lexer.pylos -
+make
+printf '1..=3\n' | ./pylos bootstrap/lexer.pylos
+./pylos bootstrap/lexer.pylos compiler/parse.pylos parse
+./pylos bootstrap/lexer.pylos examples/hello.pylos fmt
 ```
 
-With no file argument or with `-`, the scanner reads standard input. Each line gives a token kind, a zero-based start byte offset and an exclusive end byte offset. The second command prints
+Parsing a file here checks syntax only. Use `./pylos check FILE` to load imports and check types.
 
-```text
-Ident 0 3
-Ident 4 5
-Symbol 6 7
-Int 8 10
-Newline 10 11
-Eof 11 11
-```
-
-Tools can recover the exact spelling by slicing the input bytes. Horizontal whitespace appears as gaps. Comments and newlines have their own spans. A CRLF pair counts as one newline. The scanner classifies keywords as identifiers and byte literals as integers, following the Rust lexer.
-
-## Checking agreement
-
-Run `cargo test --test bootstrap -- --nocapture`. The test builds the scanner once and compares every kind and span through end of file with the Rust lexer. It discovers `.pylos` sources recursively, skipping `.git`, `build`, `target` and `node_modules`. It also checks for missing fixtures and exercises standard input with empty input, mixed line endings, nested comments, UTF-8, escapes, numeric forms, ranges and operators.
-
-The scanner assumes lexically valid source. It skips over escapes and numeric text without decoding values or checking their ranges. Invalid input can produce misleading tokens or stop the scanner. Use `./pylos check FILE` for diagnostics. Parsing, type checking and code generation remain in Rust.
+Run `cargo test --test bootstrap -- --nocapture` to build the driver once, parse every checked-in Pylos source and compare tokens and formatting with the Rust implementation. The same test checks malformed inputs, Unicode locations and parser depth limits.

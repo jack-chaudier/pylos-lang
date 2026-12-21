@@ -11,7 +11,7 @@ The [driver comparison](compiler.py) alternates the original [0.1.0](https://git
 | Input | Check 0.1.0 | Check 0.1.1 | Emit C 0.1.0 | Emit C 0.1.1 | Generated C bytes, old → new |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Hello](../examples/hello.pylos) | 4.15 | 4.05 | 4.09 | 4.11 | 7,522 → 7,403 |
-| [Scanner](../bootstrap/lexer.pylos) | 4.46 | 4.41 | 4.37 | 4.32 | 29,652 → 26,649 |
+| [Scanner](https://github.com/jack-chaudier/pylos-lang/blob/e42ccc41690951a6eb2b64c543d9cfb296085563/bootstrap/lexer.pylos) | 4.46 | 4.41 | 4.37 | 4.32 | 29,652 → 26,649 |
 | 1,000 generated functions | 12.86 | 11.72 | 13.01 | 12.70 | 380,956 → 318,108 |
 | 2,000 constants in dependency order | 9.98 | 8.97 | 10.28 | 9.67 | 316,848 → 275,000 |
 | Same constants in reverse order | 83.02 | 8.58 | 83.86 | 9.14 | 316,848 → 275,000 |

@@ -1,0 +1,301 @@
+// One invocation owns one arena. Source spans, nodes and generated names
+// retain stable addresses until the invocation ends.
+struct Page {
+    previous *Page
+    bytes []byte
+    used int
+}
+
+struct Arena {
+    head *Page
+}
+
+fn arena() -> Arena => Arena { head: null }
+
+fn take(mem *Arena, size int) -> *byte {
+    if size < 0 or size > 9223372036854775800 {
+        panic("invalid arena request")
+    }
+    let rounded = (size + 7) & ~7
+    var page = mem.head
+    if page == null or rounded > len(page.bytes) - page.used {
+        page = data(alloc(Page, 1))
+        page.previous = mem.head
+        page.bytes = alloc(byte, match rounded > 65536 {
+                true => rounded,
+                false => 65536,
+            })
+        mem.head = page
+    }
+    let offset = page.used
+    page.used += rounded
+    return data(page.bytes[offset..])
+}
+
+fn drop_arena(mem *Arena) {
+    while mem.head != null {
+        let page = mem.head
+        mem.head = page.previous
+        free(page.bytes)
+        free(page)
+    }
+}
+
+// The only place that needs to inspect the runtime's (data, length) string
+// representation. Never write through raw(). C calls use explicit lengths.
+struct StringView {
+    bytes *byte
+    size int
+}
+
+extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
+extern fn strlen(s *byte) -> uint
+extern fn write(fd i32, bytes *byte, n uint) -> int
+extern fn exit(status i32)
+
+fn raw(s str) -> *byte {
+    var value = s
+    return (&value as *StringView).bytes
+}
+
+fn from_c(p *byte) -> str {
+    if p == null {
+        return ""
+    }
+    return text(view(p, strlen(p) as int))
+}
+
+fn cstr(mem *Arena, s str) -> *byte {
+    let p = take(mem, len(s) + 1)
+    if len(s) != 0 {
+        memcpy(p, raw(s), len(s) as uint)
+    }
+    return p
+}
+
+struct Buf {
+    mem *Arena
+    bytes []byte
+    size int
+}
+
+fn buffer(mem *Arena) -> Buf {
+    let empty *byte = null
+    return Buf { mem: mem, bytes: view(empty, 0), size: 0 }
+}
+
+fn reserve(b *Buf, extra int) {
+    if extra <= len(b.bytes) - b.size {
+        return
+    }
+    var cap = len(b.bytes) * 2
+    if cap < 64 {
+        cap = 64
+    }
+    if cap < b.size + extra {
+        cap = b.size + extra
+    }
+    let p = take(b.mem, cap)
+    if b.size > 0 {
+        memcpy(p, data(b.bytes), b.size as uint)
+    }
+    b.bytes = view(p, cap)
+}
+
+fn put(b *Buf, s str) {
+    if len(s) != 0 {
+        reserve(b, len(s))
+        memcpy(data(b.bytes[b.size..]), raw(s), len(s) as uint)
+        b.size += len(s)
+    }
+}
+
+fn push_byte(b *Buf, c byte) {
+    reserve(b, 1)
+    b.bytes[b.size] = c
+    b.size += 1
+}
+
+fn content(b *Buf) -> str => text(b.bytes[..b.size])
+
+fn cat3(mem *Arena, a str, b str, c str) -> str {
+    let size = len(a) + len(b) + len(c)
+    var out = Buf { mem: mem, bytes: view(take(mem, size), size), size: 0 }
+    put(&out, a)
+    put(&out, b)
+    put(&out, c)
+    return content(&out)
+}
+
+fn cat(mem *Arena, a str, b str) -> str => cat3(mem, a, b, "")
+
+fn decimal(mem *Arena, value uint) -> str {
+    var n = value
+    var pos = 20
+    let digits = view(take(mem, pos), pos)
+    while true {
+        pos -= 1
+        digits[pos] = '0' + (n % 10) as byte
+        n /= 10
+        if n == 0 {
+            break
+        }
+    }
+    return text(digits[pos..])
+}
+
+fn number(mem *Arena, x int) -> str {
+    if x < 0 {
+        return cat(mem, "-", decimal(mem, 0 - (x as uint)))
+    }
+    return decimal(mem, x as uint)
+}
+
+fn stderr(s str) {
+    var pos = 0
+    while pos < len(s) {
+        let n = write(2, raw(s[pos..]), (len(s) - pos) as uint)
+        if n <= 0 {
+            exit(1)
+        }
+        pos += n
+    }
+}
+
+fn json_string(b *Buf, bytes str) {
+    let s = display_text(b.mem, bytes)
+    let hex = "0123456789abcdef"
+    push_byte(b, '"')
+    for c in s {
+        if c == '"' or c == '\\' {
+            push_byte(b, '\\')
+            push_byte(b, c)
+        } else if c < 32 {
+            put(b, "\\u00")
+            push_byte(b, hex[(c >> 4) as int])
+            push_byte(b, hex[(c & 15) as int])
+        } else {
+            push_byte(b, c)
+        }
+    }
+    push_byte(b, '"')
+}
+
+fn fatal(json bool, msg str) {
+    if json {
+        var mem = arena()
+        var result = buffer(&mem)
+        json_string(&result, msg)
+        println("{\"ok\":false,\"diagnostics\":[{\"file\":null,\"line\":null,\"column\":null,\"message\":", content(&result), "}]}")
+        drop_arena(&mem)
+    } else {
+        var mem = arena()
+        stderr(display_text(&mem, msg))
+        stderr("\n")
+    }
+    exit(1)
+}
+
+// Positive values count a complete UTF-8 scalar. Negative values count
+// the invalid prefix consumed by one replacement character.
+fn utf8_width(s str, i int) -> int {
+    let c = s[i]
+    if c < 0x80 {
+        return 1
+    }
+    if c < 0xc2 or c > 0xf4 or i + 1 == len(s) {
+        return -1
+    }
+    let first = s[i + 1]
+    if (c == 0xe0 and first < 0xa0) or (c == 0xed and first >= 0xa0) or
+    (c == 0xf0 and first < 0x90) or (c == 0xf4 and first >= 0x90) {
+        return -1
+    }
+    var width = 2
+    if c >= 0xe0 {
+        width += 1
+    }
+    if c >= 0xf0 {
+        width += 1
+    }
+    for j in 1..width {
+        if i + j == len(s) or (s[i + j] & 0xc0) != 0x80 {
+            return -j
+        }
+    }
+    return width
+}
+
+fn valid_utf8(s str) -> bool {
+    var i = 0
+    while i < len(s) {
+        let width = utf8_width(s, i)
+        if width < 0 {
+            return false
+        }
+        i += width
+    }
+    return true
+}
+
+// POSIX file names and messages may contain arbitrary bytes. Preserve
+// the original path for file operations, replacing invalid bytes for display.
+fn display_text(mem *Arena, s str) -> str {
+    var out = buffer(mem)
+    var start = 0
+    var i = 0
+    while i < len(s) {
+        let width = utf8_width(s, i)
+        if width < 0 {
+            put(&out, s[start..i])
+            put(&out, "�")
+            i -= width
+            start = i
+        } else {
+            i += width
+        }
+    }
+    if start == 0 {
+        return s
+    }
+    put(&out, s[start..])
+    return content(&out)
+}
+
+test "arena pages are aligned, zeroed and stable as buffers grow" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    take(&mem, 1)
+    let marker = take(&mem, sizeof(int)) as *int
+    assert(*marker == 0)
+    *marker = 42
+    var out = buffer(&mem)
+    put(&out, "first")
+    let first = content(&out)
+    for i in 0..10000 {
+        put(&out, "ABCDEFGH")
+    }
+    assert(*marker == 42 and first == "first")
+    assert(out.size == 80005 and content(&out)[79997..] == "ABCDEFGH")
+    assert(from_c(cstr(&mem, first)) == first)
+    assert(from_c(cstr(&mem, "")) == "")
+}
+
+test "compiler prints the full range of 64-bit integers" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    assert(number(&mem, -9223372036854775808) == "-9223372036854775808")
+    assert(decimal(&mem, 18446744073709551615) == "18446744073709551615")
+    assert(decimal(&mem, 0) == "0")
+}
+
+test "UTF-8 validation and lossy file name rendering" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    assert(valid_utf8("aπ€🌊\x00\xf4\x8f\xbf\xbf"))
+    for s in ["\x80", "\xc0\x80", "\xe0\x80\x80", "\xed\xa0\x80", "\xf0\x80\x80\x80", "\xf4\x90\x80\x80", "\xff", "\xe2\x82"] {
+        assert(not valid_utf8(s))
+        assert(valid_utf8(display_text(&mem, s)))
+    }
+    assert(display_text(&mem, "x\xe2\x82Z\x80!\xf0\x90") == "x�Z�!�")
+}

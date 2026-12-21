@@ -1,0 +1,254 @@
+import "core"
+
+// The lexer retains comments, newlines and byte offsets for the formatter.
+// Integer tokens include byte literals. String values are already unescaped.
+enum TK {
+    Ident,
+    Int,
+    Float,
+    Str,
+    Symbol,
+    Newline,
+    LineComment,
+    BlockComment,
+    Eof
+}
+
+struct Token {
+    kind TK
+    start int
+    end int
+    value str
+    number uint
+}
+
+enum K {
+    Import,
+    Struct,
+    Enum,
+    Variant,
+    Param,
+    Fn,
+    Test,
+    Const,
+    Named,
+    Ptr,
+    SliceType,
+    ArrayType,
+    Let,
+    Var,
+    Assign,
+    Expr,
+    Return,
+    Defer,
+    If,
+    While,
+    Range,
+    Each,
+    Break,
+    Continue,
+    Int,
+    Float,
+    Str,
+    Bool,
+    Null,
+    Name,
+    Unary,
+    Binary,
+    Call,
+    Field,
+    Index,
+    Slice,
+    Cast,
+    Array,
+    Repeat,
+    Record,
+    Init,
+    Match,
+    Arm,
+    Alloc,
+    SizeOf,
+    Spawn
+}
+
+// One arena node per construct. Linked siblings keep lists in source order.
+// a..d are children in grammatical order. Fn has parameters/result/body,
+// Range has lo/hi/step/body. Missing children and empty lists are null.
+struct Node {
+    kind K
+    at int
+    name str
+    number uint
+    flag bool
+    a *Node
+    b *Node
+    c *Node
+    d *Node
+    next *Node
+}
+
+struct Source {
+    mem *Arena
+    path str
+    text str
+    json bool
+    lines []int
+    id str
+    active bool
+    root *Node
+    next *Source
+}
+
+fn node(src *Source, kind K, at int) -> *Node {
+    let n = take(src.mem, sizeof(Node)) as *Node
+    n.kind = kind
+    n.at = at
+    return n
+}
+
+fn newline_at(s str, i int) -> bool {
+    return s[i] == '\n' or (s[i] == '\r' and (i + 1 == len(s) or s[i + 1] != '\n'))
+}
+
+fn source(mem *Arena, path str, code str, json bool) -> *Source {
+    let src = take(mem, sizeof(Source)) as *Source
+    src.mem = mem
+    src.path = path
+    src.text = code
+    src.json = json
+    var lines = 1
+    var pos = 0
+    while pos < len(code) {
+        if code[pos] >= 128 {
+            let width = utf8_width(code, pos)
+            if width < 0 {
+                let why = "stream did not contain valid UTF-8"
+                if path == "-" {
+                    fatal(json, why)
+                }
+                fatal(json, cat3(mem, path, ": ", why))
+            }
+            pos += width
+        } else {
+            if newline_at(code, pos) {
+                lines += 1
+            }
+            pos += 1
+        }
+    }
+    src.lines = view(take(mem, lines * sizeof(int)) as *int, lines)
+    var index = 1
+    for i in 0..len(code) {
+        if newline_at(code, i) {
+            src.lines[index] = i + 1
+            index += 1
+        }
+    }
+    return src
+}
+
+// Offsets count bytes. Human and JSON positions count Unicode scalars.
+fn location(src *Source, at int) -> int {
+    var lo = 0
+    var hi = len(src.lines)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if src.lines[mid] <= at {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+fn diagnostic(src *Source, offset int, msg str) -> str {
+    let mem = src.mem
+    var at = offset
+    if at < 0 {
+        at = 0
+    } else if at > len(src.text) {
+        at = len(src.text)
+    }
+    while at > 0 and at < len(src.text) and (src.text[at] & 0xc0) == 0x80 {
+        at -= 1
+    }
+    let row = location(src, at)
+    let start = src.lines[row - 1]
+    let s = src.text
+    var end = start
+    while end < len(s) and s[end] != '\r' and s[end] != '\n' {
+        end += 1
+    }
+    var indent = buffer(mem)
+    for i in start..at {
+        if s[i] == '\t' {
+            push_byte(&indent, '\t')
+        } else if (s[i] & 0xc0) != 0x80 {
+            push_byte(&indent, ' ')
+        }
+    }
+    let line = number(mem, row)
+    let column = number(mem, indent.size + 1)
+    var out = buffer(mem)
+    if src.json {
+        put(&out, "{\"ok\":false,\"diagnostics\":[{\"file\":")
+        json_string(&out, src.path)
+        put(&out, ",\"line\":")
+        put(&out, line)
+        put(&out, ",\"column\":")
+        put(&out, column)
+        put(&out, ",\"message\":")
+        json_string(&out, msg)
+        put(&out, "}]}")
+        return content(&out)
+    } else {
+        put(&out, display_text(mem, src.path))
+        put(&out, ":")
+        put(&out, line)
+        put(&out, ":")
+        put(&out, column)
+        put(&out, ": error: ")
+        put(&out, display_text(mem, msg))
+        push_byte(&out, '\n')
+        for i in 0..len(line) {
+            push_byte(&out, ' ')
+        }
+        put(&out, " |\n")
+        put(&out, line)
+        put(&out, " | ")
+        put(&out, s[start..end])
+        push_byte(&out, '\n')
+        for i in 0..len(line) {
+            push_byte(&out, ' ')
+        }
+        put(&out, " | ")
+        put(&out, content(&indent))
+        put(&out, "^")
+        return content(&out)
+    }
+}
+
+fn fail(src *Source, at int, msg str) {
+    let report = diagnostic(src, at, msg)
+    if src.json {
+        println(report)
+    } else {
+        stderr(report)
+        stderr("\n")
+    }
+    exit(1)
+}
+
+test "diagnostics clamp to UTF-8 boundaries and render arbitrary paths" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let end = source(&mem, "bad\xff", "X", true)
+    assert(diagnostic(end, 2, "error") == "{\"ok\":false,\"diagnostics\":[{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\"}]}")
+    let mid = source(&mem, "a", "πX", false)
+    assert(diagnostic(mid, 1, "error") == "a:1:1: error: error\n  |\n1 | πX\n  | ^")
+    assert(diagnostic(mid, -1, "error") == diagnostic(mid, 0, "error"))
+    let crlf = source(&mem, "a", "x\r\n\tπY\rz", false)
+    assert(location(crlf, 3) == 2 and location(crlf, 8) == 3)
+    assert(diagnostic(crlf, 6, "bad") == "a:2:3: error: bad\n  |\n2 | \tπY\n  | \t ^")
+}

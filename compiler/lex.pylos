@@ -1,0 +1,343 @@
+// Tokens borrow the source except when escapes or digit separators need decoding.
+// Layout stays intact here so the formatter sees the same lexical boundaries.
+import "ast"
+
+struct Lexer {
+    src *Source
+    s str
+    i int
+}
+
+fn lex(src *Source) -> []Token {
+    var l = Lexer { src: src, s: src.text, i: 0 }
+    var tokens = alloc(Token, 128)
+    var count = 0
+    while true {
+        if count == len(tokens) {
+            let more = alloc(Token, count * 2)
+            memcpy(data(more) as *byte, data(tokens) as *byte, (count * sizeof(Token)) as uint)
+            free(tokens)
+            tokens = more
+        }
+        let t = lex_next(&l)
+        tokens[count] = t
+        count += 1
+        if t.kind == TK.Eof {
+            break
+        }
+    }
+    let size = count * sizeof(Token)
+    let result = take(src.mem, size)
+    memcpy(result, data(tokens) as *byte, size as uint)
+    free(tokens)
+    return view(result as *Token, count)
+}
+
+fn lex_peek(l *Lexer, offset int) -> byte {
+    let i = l.i + offset
+    if i >= len(l.s) {
+        return 0
+    }
+    return l.s[i]
+}
+
+fn lex_alpha(c byte) -> bool =>
+c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+
+fn lex_decimal(c byte) -> bool => c >= '0' and c <= '9'
+
+fn lex_next(l *Lexer) -> Token {
+    let s = l.s
+    while l.i < len(s) {
+        let b = s[l.i]
+        if b != ' ' and b != '\t' and b != 11 and b != 12 {
+            break
+        }
+        l.i += 1
+    }
+    let start = l.i
+    var t = Token { kind: TK.Eof, start: start, end: start, value: "", number: 0 }
+    if start == len(s) {
+        return t
+    }
+    let c = s[start]
+    let next = lex_peek(l, 1)
+    l.i += 1
+    if c == '\n' or c == '\r' {
+        if c == '\r' and next == '\n' {
+            l.i += 1
+        }
+        t.kind = TK.Newline
+    } else if (c == '/' and next == '/') or (start == 0 and c == '#' and next == '!') {
+        while l.i < len(s) and s[l.i] != '\n' and s[l.i] != '\r' {
+            l.i += 1
+        }
+        t.kind = TK.LineComment
+    } else if c == '/' and next == '*' {
+        l.i += 1
+        var depth = 1
+        while depth > 0 {
+            if l.i == len(s) {
+                fail(l.src, start, "unterminated block comment")
+            }
+            let b = s[l.i]
+            l.i += 1
+            if b == '/' and lex_peek(l, 0) == '*' {
+                depth += 1
+                l.i += 1
+            } else if b == '*' and lex_peek(l, 0) == '/' {
+                depth -= 1
+                l.i += 1
+            }
+        }
+        t.kind = TK.BlockComment
+    } else if c == '"' or c == '\'' {
+        let decoded = lex_quoted(l, start, c)
+        if c == '"' {
+            t.kind = TK.Str
+            t.value = decoded
+        } else {
+            if len(decoded) != 1 {
+                fail(l.src, start, "a byte literal must contain exactly one byte")
+            }
+            t.kind = TK.Int
+            t.number = decoded[0] as uint
+        }
+    } else if lex_decimal(c) {
+        lex_number(l, &t, c, next)
+    } else if lex_alpha(c) {
+        while l.i < len(s) and (lex_alpha(s[l.i]) or lex_decimal(s[l.i])) {
+            l.i += 1
+        }
+        t.kind = TK.Ident
+    } else if c >= 128 {
+        fail(l.src, start, "identifiers currently use ASCII letters, digits, and '_'")
+    } else {
+        lex_symbol(l, start, c, next)
+        t.kind = TK.Symbol
+    }
+    t.end = l.i
+    if t.kind != TK.Str and t.kind != TK.Float {
+        t.value = s[start..l.i]
+    }
+    return t
+}
+
+fn lex_digit(c byte) -> int {
+    if lex_decimal(c) {
+        return (c as int) - 48
+    }
+    if c >= 'a' and c <= 'f' {
+        return (c as int) - 87
+    }
+    if c >= 'A' and c <= 'F' {
+        return (c as int) - 55
+    }
+    return 16
+}
+
+fn lex_hex(l *Lexer, escape int) -> int {
+    if l.i == len(l.s) {
+        fail(l.src, escape, "expected two hexadecimal digits after \\x")
+    }
+    let d = lex_digit(l.s[l.i])
+    if d == 16 {
+        fail(l.src, l.i, "expected a hexadecimal digit")
+    }
+    l.i += 1
+    return d
+}
+
+fn lex_quoted(l *Lexer, start int, quote byte) -> str {
+    var out = buffer(l.src.mem)
+    var part = l.i
+    while l.i < len(l.s) {
+        let at = l.i
+        let c = l.s[at]
+        l.i += 1
+        if c == quote {
+            if part == start + 1 {
+                return l.s[part..at]
+            }
+            put(&out, l.s[part..at])
+            return content(&out)
+        }
+        if c == '\n' or c == '\r' {
+            break
+        }
+        if c != '\\' {
+            continue
+        }
+        put(&out, l.s[part..at])
+        if l.i == len(l.s) {
+            fail(l.src, start, "unterminated escape sequence")
+        }
+        let e = l.s[l.i]
+        l.i += 1
+        if e == 'x' {
+            let hi = lex_hex(l, at)
+            let lo = lex_hex(l, at)
+            push_byte(&out, (hi * 16 + lo) as byte)
+        } else if e == 'n' {
+            push_byte(&out, '\n')
+        }
+        else if e == 'r' {
+            push_byte(&out, '\r')
+        }
+        else if e == 't' {
+            push_byte(&out, '\t')
+        }
+        else if e == '0' {
+            push_byte(&out, 0)
+        }
+        else if e == '\\' or e == '"' or e == '\'' {
+            push_byte(&out, e)
+        }
+        else {
+            var msg = buffer(l.src.mem)
+            put(&msg, "unknown escape sequence '\\")
+            // The diagnostic displays the escaped byte as a Unicode scalar.
+            if e >= 128 {
+                push_byte(&msg, 192 | (e >> 6))
+                push_byte(&msg, 128 | (e & 63))
+            } else {
+                push_byte(&msg, e)
+            }
+            push_byte(&msg, '\'')
+            fail(l.src, at, content(&msg))
+        }
+        part = l.i
+    }
+    fail(l.src, start, "unterminated literal")
+    return ""
+}
+
+fn lex_digits(l *Lexer, base int) {
+    let start = l.i
+    while l.i < len(l.s) {
+        let c = l.s[l.i]
+        if c == '_' {
+            if l.i == start or lex_digit(lex_peek(l, 1)) >= base {
+                fail(l.src, l.i, "numeric separators must be between digits")
+            }
+        } else if lex_digit(c) >= base {
+            break
+        }
+        l.i += 1
+    }
+    if start == l.i {
+        let mem = l.src.mem
+        fail(l.src, start, cat3(mem, "expected base-", number(mem, base), " digits"))
+    }
+}
+
+fn lex_number(l *Lexer, t *Token, first byte, second byte) {
+    var base = 10
+    if first == '0' {
+        if second == 'x' or second == 'X' {
+            base = 16
+        }
+        if second == 'b' or second == 'B' {
+            base = 2
+        }
+        if second == 'o' or second == 'O' {
+            base = 8
+        }
+    }
+    l.i = t.start
+    if base != 10 {
+        l.i += 2
+    }
+    let start = l.i
+    lex_digits(l, base)
+    var fractional = false
+    if base == 10 and lex_peek(l, 0) == '.' and lex_decimal(lex_peek(l, 1)) {
+        fractional = true
+        l.i += 1
+        lex_digits(l, 10)
+    }
+    let exp = lex_peek(l, 0)
+    if base == 10 and (exp == 'e' or exp == 'E') {
+        fractional = true
+        l.i += 1
+        if lex_peek(l, 0) == '+' or lex_peek(l, 0) == '-' {
+            l.i += 1
+        }
+        lex_digits(l, 10)
+    }
+    let suffix = lex_peek(l, 0)
+    if lex_alpha(suffix) or lex_decimal(suffix) {
+        fail(l.src, l.i, "invalid digit or suffix in numeric literal")
+    }
+    if fractional {
+        t.kind = TK.Float
+        var clean = buffer(l.src.mem)
+        for c in l.s[start..l.i] {
+            if c != '_' {
+                push_byte(&clean, c)
+            }
+        }
+        t.value = content(&clean)
+        return
+    }
+    t.kind = TK.Int
+    let limit uint = 0xffff_ffff_ffff_ffff
+    for c in l.s[start..l.i] {
+        if c == '_' {
+            continue
+        }
+        let d = lex_digit(c) as uint
+        if t.number > (limit - d) / (base as uint) {
+            fail(l.src, t.start, "integer literal is out of range")
+        }
+        t.number = t.number * (base as uint) + d
+    }
+}
+
+fn lex_symbol(l *Lexer, start int, c byte, second byte) {
+    if c == second and (c == '<' or c == '>' or c == '.') {
+        l.i += 1
+        if lex_peek(l, 0) == '=' {
+            l.i += 1
+        }
+        return
+    }
+    if (second == '>' and (c == '-' or c == '=')) or (c == second and (c == '&' or c == '|')) {
+        l.i += 1
+        return
+    }
+    for b in ":=!<>+-*/%&|^" {
+        if b == c {
+            if second == '=' {
+                l.i += 1
+            }
+            return
+        }
+    }
+    for b in "(){}[],;.~?@" {
+        if b == c {
+            return
+        }
+    }
+    var msg = buffer(l.src.mem)
+    put(&msg, "unexpected character '")
+    if c == 0 {
+        put(&msg, "\\0")
+    }
+    else if c < 32 or c == 127 {
+        let hex = "0123456789abcdef"
+        put(&msg, "\\u{")
+        if c >= 16 {
+            push_byte(&msg, hex[(c as int) / 16])
+        }
+        push_byte(&msg, hex[(c as int) % 16])
+        push_byte(&msg, '}')
+    } else {
+        if c == '\\' {
+            push_byte(&msg, '\\')
+        }
+        push_byte(&msg, c)
+    }
+    push_byte(&msg, '\'')
+    fail(l.src, start, content(&msg))
+}

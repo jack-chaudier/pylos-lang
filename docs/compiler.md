@@ -38,4 +38,4 @@ The compiler records each constant's incoming dependency count and the list of d
 
 A generated temporary may supply storage for a new binding. Mutable reads still need snapshots when a later operation could change their value. Even a read through a string can observe mutable bytes through `text`. The [borrow checks](../src/compiler/borrow.rs) trace a few known sources of views and local addresses through immutable bindings. They stop at mutable assignments, calls into user code and many aggregate boundaries.
 
-The [prototype scanner](../bootstrap/README.md) is written in Pylos. A differential test compares its token kinds and spans with the production Rust lexer. See the [design review](review.md) for the remaining steps toward self-hosting.
+The [Pylos front end](../bootstrap/README.md) parses and formats its own source. Differential tests compare token spans, formatting and malformed input diagnostics with the Rust compiler. See the [design review](review.md) for the remaining steps toward self-hosting.

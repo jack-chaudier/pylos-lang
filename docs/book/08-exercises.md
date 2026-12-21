@@ -100,6 +100,6 @@ test "first and missing" {
 
 </details>
 
-To go further, follow [the Pylos scanner](../../bootstrap/lexer.pylos) from its bottom loop into `scan`. Predict the token boundaries of `1..=3` and check them with `echo '1..=3' | ./pylos bootstrap/lexer.pylos`.
+To go further, follow [the Pylos scanner](../../compiler/lex.pylos) from `lex` into `lex_next`. Predict the token boundaries of `1..=3` and check them with `echo '1..=3' | ./pylos bootstrap/lexer.pylos`.
 
 [← Diagnostics](07-troubleshooting.md) · [Book](README.md) · [Language reference →](../language.md)
