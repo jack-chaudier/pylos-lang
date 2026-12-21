@@ -2,6 +2,7 @@
 import "std/io"
 import "std/list"
 import "std/map"
+import "std/math"
 import "std/sort"
 import "std/text"
 
@@ -100,51 +101,51 @@ test "generic functions and records infer their types" {
 }
 
 test "lists grow, shrink and hold any type" {
-    var xs List[int] = list()
-    defer list_free(&xs)
+    var xs List[int] = List.new()
+    defer xs.free()
     for i in 0..1000 {
-        list_push(&xs, i * i)
+        xs.push(i * i)
     }
-    assert(xs.count == 1000 and list_view(&xs)[999] == 998001)
+    assert(xs.count == 1000 and xs.view()[999] == 998001)
     var seen = 1000
-    while let x = list_pop(&xs) {
+    while let x = xs.pop() {
         seen -= 1
         assert(x == seen * seen)
     }
-    assert(seen == 0 and list_pop(&xs) == none)
-    var names List[str] = list()
-    list_push(&names, "π")
-    assert(list_view(&names)[0] == "π")
-    list_free(&names)
+    assert(seen == 0 and xs.pop() == none)
+    var names List[str] = List.new()
+    names.push("π")
+    assert(names.view()[0] == "π")
+    names.free()
     assert(names.count == 0)
 }
 
 test "maps agree with a direct table through collisions and growth" {
-    var m Map[int, int] = map()
-    defer map_free(&m)
+    var m Map[int, int] = Map.new()
+    defer m.free()
     let direct = alloc(int, 997)
     defer free(direct)
-    assert(map_get(&m, 0) == none)
+    assert(m.get(0) == none)
     var x = 1
     for i in 0..20000 {
         x = x * 48271 % 2147483647
-        *map_at(&m, x % 997) += i
+        *m.at(x % 997) += i
         direct[x % 997] += i
     }
     assert(m.count == 997)
-    for entry in map_view(&m) {
+    for entry in m.view() {
         assert(entry.value == direct[entry.key])
-        assert(positive(map_get(&m, entry.key)) == entry.value)
+        assert(positive(m.get(entry.key)) == entry.value)
     }
-    assert(not map_has(&m, 997) and not map_has(&m, -1))
-    var words Map[str, int] = map()
-    defer map_free(&words)
+    assert(not m.has(997) and not m.has(-1))
+    var words Map[str, int] = Map.new()
+    defer words.free()
     for word in ["b", "a", "b", "", "b"] {
-        *map_at(&words, word) += 1
+        *words.at(word) += 1
     }
-    let entries = map_view(&words)
+    let entries = words.view()
     assert(entries[0].key == "b" and entries[0].value == 3 and entries[2].key == "" and len(entries) == 3)
-    let sorted = map_entries(&words)
+    let sorted = words.entries()
     defer free(sorted)
     let order = alloc(str, len(sorted))
     defer free(order)
@@ -152,20 +153,20 @@ test "maps agree with a direct table through collisions and growth" {
         order[i] = sorted[i].key
     }
     sort_by(order, sorted)
-    assert(sorted[0].key == "" and map_view(&words)[0].key == "b")
-    map_set(&words, "a", 9)
-    assert(positive(map_get(&words, "a")) == 9)
+    assert(sorted[0].key == "" and words.view()[0].key == "b")
+    words.set("a", 9)
+    assert(positive(words.get("a")) == 9)
 }
 
 test "updating a full map leaves its views alone" {
-    var m Map[int, int] = map()
-    defer map_free(&m)
+    var m Map[int, int] = Map.new()
+    defer m.free()
     for i in 0..8 {
-        map_set(&m, i, i)
+        m.set(i, i)
     }
-    let before = map_view(&m)
-    map_set(&m, 3, 30)
-    assert(before[3].value == 30 and data(before) == data(map_view(&m)))
+    let before = m.view()
+    m.set(3, 30)
+    assert(before[3].value == 30 and data(before) == data(m.view()))
 }
 
 test "sorting is ordered and stable at every length" {
@@ -207,53 +208,98 @@ test "sorting is ordered and stable at every length" {
             seen[id] = true
         }
     }
+    // The fallback for spans that keep choosing bad pivots.
+    var keys = [5, 1, 4, 1, 3, 0, 2]
+    var order = [0, 1, 2, 3, 4, 5, 6]
+    var spare = [0; 7]
+    var spare_order = [0; 7]
+    let span = SortSpan { keys: &keys[0], spare: &spare[0], order: &order[0], spare_order: &spare_order[0], paired: true }
+    span.merge(7)
+    assert(keys[0] == 0 and keys[1] == 1 and keys[6] == 5 and order[1] == 1 and order[2] == 3 and order[6] == 0)
+    for shape in 0..4 {
+        let xs = alloc(int, 5000)
+        defer free(xs)
+        for i in 0..len(xs) {
+            xs[i] = match shape {
+                0 => 5000 - i,
+                1 => i % 3,
+                2 => i % 2500,
+                _ => i ^ 1
+            }
+        }
+        sort(xs)
+        for i in 1..len(xs) {
+            assert(xs[i - 1] <= xs[i])
+        }
+    }
     var names = ["pear", "fig", "apple"]
     sort(names[..])
     assert(names[0] == "apple" and names[2] == "pear")
 }
 
+test "math works on any ordered type" {
+    assert(gcd(84, 30) == 6 and gcd(0, 5) == 5)
+    assert(clamp(42, 1, 9) == 9 and clamp(-1.5, 0.0, 1.0) == 0.0)
+    assert(min("b", "a") == "a" and max("b", "a") == "b")
+    assert((2.25).sqrt() == 1.5 and (-2.5).abs() == 2.5 and (-2.5).floor() == -3.0 and (2.1).ceil() == 3.0)
+    assert((2.0).pow(10.0) == 1024.0 and (0.0).cos() == 1.0 and (0.0).exp() == 1.0 and (1.0).log() == 0.0)
+    var xs = [1, 2, 3]
+    reverse(xs[..])
+    assert(xs[0] == 3 and xs[1] == 2 and xs[2] == 1)
+}
+
+test "text answers questions about its bytes" {
+    assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
+    assert(not "py".contains("pylos") and "abc".contains(""))
+    let at = "abcb".find("b") else -1
+    assert(at == 1 and "abc".find("d") == none)
+    assert(" \tπ\r\n".trim() == "π" and "  ".trim() == "" and "".trim() == "")
+    assert('7'.is_digit() and not 'a'.is_digit() and 'Z'.is_letter() and not '['.is_letter())
+    assert('Q'.to_lower() == 'q' and '['.to_lower() == '[')
+}
+
 test "numbers parse exactly or not at all" {
     for bad in ["", "-", "+", "1x", " 1", "1 ", "9223372036854775808", "-9223372036854775809", "99999999999999999999"] {
-        assert(to_int(bad) == none)
+        assert(bad.to_int() == none)
     }
-    let low = to_int("-9223372036854775808") else 0
-    let high = to_int("+9223372036854775807") else 0
+    let low = "-9223372036854775808".to_int() else 0
+    let high = "+9223372036854775807".to_int() else 0
     assert(low == -9223372036854775808 and high == 9223372036854775807)
-    let zero = to_int("-0") else 1
+    let zero = "-0".to_int() else 1
     assert(zero == 0)
     for bad in ["", ".", "1.2.3", "nan", "inf", "0x10", "1e", "1 ", "e5", "1e999"] {
-        assert(to_float(bad) == none)
+        assert(bad.to_float() == none)
     }
-    let f = to_float("-2.5e-1") else 0.0
+    let f = "-2.5e-1".to_float() else 0.0
     assert(f == -0.25)
 }
 
 test "text splits, iterates and builds" {
-    var joined = builder()
-    defer builder_free(&joined)
-    var cells = split("a,,b,", ',')
-    while let cell = split_next(&cells) {
-        builder_add_byte(&joined, '[')
-        builder_add(&joined, cell)
-        builder_add_byte(&joined, ']')
+    var joined = Builder.new()
+    defer joined.free()
+    var cells = "a,,b,".split(',')
+    while let cell = cells.next() {
+        joined.add_byte('[')
+        joined.add(cell)
+        joined.add_byte(']')
     }
-    var rows = lines("x\r\n\ny\n")
-    while let row = lines_next(&rows) {
-        builder_add_int(&joined, len(row))
+    var rows = "x\r\n\ny\n".lines()
+    while let row = rows.next() {
+        joined.add_int(len(row))
     }
-    var nothing = lines("")
-    assert(lines_next(&nothing) == none)
-    var tail = lines("a\nb")
-    lines_next(&tail)
-    let last = lines_next(&tail) else ""
-    assert(last == "b" and lines_next(&tail) == none)
-    assert(builder_view(&joined) == "[a][][b][]101")
+    var nothing = "".lines()
+    assert(nothing.next() == none)
+    var tail = "a\nb".lines()
+    tail.next()
+    let last = tail.next() else ""
+    assert(last == "b" and tail.next() == none)
+    assert(joined.view() == "[a][][b][]101")
     for i in 0..6 {
-        builder_add(&joined, builder_view(&joined))
+        joined.add(joined.view())
     }
-    assert(joined.count == 13 * 64 and ends_with_text(builder_view(&joined)))
-    var bare = lines("a\r")
-    let whole = lines_next(&bare) else ""
+    assert(joined.count == 13 * 64 and ends_with_text(joined.view()))
+    var bare = "a\r".lines()
+    let whole = bare.next() else ""
     assert(whole == "a\r")
 }
 

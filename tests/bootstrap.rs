@@ -15,31 +15,13 @@ impl Drop for Scratch {
     }
 }
 
-const NEWER: [&str; 8] = [
-    "bench/sort.pylos",
-    "bench/wordfreq.pylos",
-    "std/io.pylos",
-    "std/list.pylos",
-    "std/map.pylos",
-    "std/sort.pylos",
-    "std/text.pylos",
-    "tests/std.pylos",
-];
-
 fn collect(dir: &Path, sources: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
-            if !matches!(
-                entry.file_name().to_str(),
-                Some(".git" | "target" | "build" | "node_modules")
-            ) {
-                collect(&path, sources);
-            }
-        } else if NEWER.iter().any(|name| path.ends_with(name)) {
-            // The seed does not read optionals or generics.
+            collect(&path, sources);
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "pylos") {
             sources.push(path);
         }
@@ -88,32 +70,11 @@ fn compare(label: &str, source: &str, output: Output) -> usize {
 fn pylos_front_end_matches_rust() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
-    collect(root, &mut sources);
-    sources.sort();
+    // The seed only has to read the compiler. Other sources use newer syntax.
+    collect(&root.join("bootstrap"), &mut sources);
+    collect(&root.join("compiler"), &mut sources);
+    assert!(sources.len() >= 18, "missing compiler sources");
     let scanner = root.join("bootstrap/lexer.pylos");
-    for required in [
-        "bootstrap/lexer.pylos",
-        "compiler/parse.pylos",
-        "compiler/fmt.pylos",
-        "bench/agents/lines.pylos",
-        "bench/agents/runs.pylos",
-        "bench/mix.pylos",
-        "bench/orbit.pylos",
-        "bench/pointer.pylos",
-        "bench/sieve.pylos",
-        "bench/stride.pylos",
-        "examples/hello.pylos",
-        "examples/parallel.pylos",
-        "examples/robot.pylos",
-        "examples/words.pylos",
-        "std/math.pylos",
-        "std/strings.pylos",
-    ] {
-        assert!(
-            sources.contains(&root.join(required)),
-            "missing scanner fixture {required}"
-        );
-    }
 
     let path = std::env::temp_dir().join(format!("pylos-bootstrap-{}", std::process::id()));
     fs::create_dir(&path).unwrap();

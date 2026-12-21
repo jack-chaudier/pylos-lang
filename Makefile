@@ -44,7 +44,6 @@ check: selfhost
 	$(B)/stage2 fmt --check examples/*.pylos std/*.pylos bench/*.pylos bench/agents/*.pylos bootstrap/*.pylos tests/*.pylos $(SOURCES)
 	$(B)/stage2 test examples/hello.pylos
 	$(B)/stage2 test examples/words.pylos
-	$(B)/stage2 test std/math.pylos
 	$(B)/stage2 test --sanitize tests/std.pylos
 	$(B)/stage2 test --release tests/std.pylos
 	$(B)/stage2 test --release $(MAIN)

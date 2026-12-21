@@ -1,9 +1,56 @@
-// Parse numbers, walk through text and build strings.
+// Text is bytes. Character tests and case cover ASCII only. Results borrow the
+// input unless they say otherwise.
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 extern fn strtod(s *byte, end **byte) -> float
 
+fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'
+
+fn byte.is_letter(c byte) -> bool => (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+
+fn byte.is_space(c byte) -> bool => c == ' ' or (c >= '\t' and c <= '\r')
+
+fn byte.to_lower(c byte) -> byte {
+    if c >= 'A' and c <= 'Z' {
+        return c + 32
+    }
+    return c
+}
+
+fn str.starts_with(s str, prefix str) -> bool {
+    return len(s) >= len(prefix) and s[..len(prefix)] == prefix
+}
+
+fn str.ends_with(s str, suffix str) -> bool {
+    return len(s) >= len(suffix) and s[len(s) - len(suffix)..] == suffix
+}
+
+// The byte offset of the first match.
+fn str.find(s str, needle str) -> ?int {
+    for i in 0..=len(s) - len(needle) {
+        if s[i..i + len(needle)] == needle {
+            return i
+        }
+    }
+    return none
+}
+
+fn str.contains(s str, needle str) -> bool => s.find(needle) != none
+
+// The part of s without spaces at either end.
+fn str.trim(s str) -> str {
+    var start = 0
+    var end = len(s)
+    while start < end and s[start].is_space() {
+        start += 1
+    }
+    while start < end and s[end - 1].is_space() {
+        end -= 1
+    }
+    return s[start..end]
+}
+
 // A signed decimal integer with no surrounding space, or none.
-fn to_int(s str) -> ?int {
+fn str.to_int(s str) -> ?int {
     if len(s) == 0 {
         return none
     }
@@ -19,7 +66,7 @@ fn to_int(s str) -> ?int {
     let low = -9223372036854775808
     var n = 0
     for c in s[start..] {
-        if c < '0' or c > '9' {
+        if not c.is_digit() {
             return none
         }
         let digit = (c - '0') as int
@@ -38,11 +85,11 @@ fn to_int(s str) -> ?int {
 }
 
 // A decimal number such as -2.5 or 1e9 with no surrounding space, or none.
-fn to_float(s str) -> ?float {
+fn str.to_float(s str) -> ?float {
     var digits = 0
     for i in 0..len(s) {
         let c = s[i]
-        if c >= '0' and c <= '9' {
+        if c.is_digit() {
             digits += 1
         } else if c != '.' and c != '-' and c != '+' and c != 'e' and c != 'E' {
             return none
@@ -70,9 +117,9 @@ struct Split {
 }
 
 // Pieces borrow the input. An empty string has one empty piece.
-fn split(s str, separator byte) -> Split => Split { rest: s, separator: separator, done: false }
+fn str.split(s str, separator byte) -> Split => Split { rest: s, separator: separator, done: false }
 
-fn split_next(it *Split) -> ?str {
+fn Split.next(it *Split) -> ?str {
     if it.done {
         return none
     }
@@ -87,34 +134,40 @@ fn split_next(it *Split) -> ?str {
     return it.rest
 }
 
-// Lines end at \n or \r\n. A final newline does not start another line.
-fn lines(s str) -> Split => Split { rest: s, separator: '\n', done: len(s) == 0 }
+struct Lines {
+    pieces Split
+}
 
-fn lines_next(it *Split) -> ?str {
-    let line = split_next(it) else {
+// Lines end at \n or \r\n. A final newline does not start another line.
+fn str.lines(s str) -> Lines {
+    return Lines { pieces: Split { rest: s, separator: '\n', done: len(s) == 0 } }
+}
+
+fn Lines.next(it *Lines) -> ?str {
+    let line = it.pieces.next() else {
         return none
     }
-    let ended = not it.done
-    it.done = it.done or len(it.rest) == 0
+    let ended = not it.pieces.done
+    it.pieces.done = it.pieces.done or len(it.pieces.rest) == 0
     if ended and len(line) > 0 and line[len(line) - 1] == '\r' {
         return line[..len(line) - 1]
     }
     return line
 }
 
-// A growable string. It owns its storage. Release it with builder_free.
+// A growable string. It owns its storage. Release it with free.
 struct Builder {
     bytes []byte
     count int
 }
 
-fn builder() -> Builder {
+fn Builder.new() -> Builder {
     let empty *byte = null
     return Builder { bytes: view(empty, 0), count: 0 }
 }
 
 // s may be a view of this builder. Release the old storage after copying.
-fn builder_add(b *Builder, s str) {
+fn Builder.add(b *Builder, s str) {
     if len(s) == 0 {
         return
     }
@@ -132,21 +185,21 @@ fn builder_add(b *Builder, s str) {
     }
 }
 
-fn builder_add_byte(b *Builder, c byte) {
+fn Builder.add_byte(b *Builder, c byte) {
     var one = [c]
-    builder_add(b, text(one[..]))
+    b.add(text(one[..]))
 }
 
-fn builder_add_int(b *Builder, n int) {
+fn Builder.add_int(b *Builder, n int) {
     let digits = format_int(n)
     defer free(digits)
-    builder_add(b, digits)
+    b.add(digits)
 }
 
 // Borrow the text. Adding more can move it.
-fn builder_view(b *Builder) -> str => text(b.bytes[..b.count])
+fn Builder.view(b *Builder) -> str => text(b.bytes[..b.count])
 
-fn builder_free(b *Builder) {
+fn Builder.free(b *Builder) {
     free(b.bytes)
-    *b = builder()
+    *b = Builder.new()
 }

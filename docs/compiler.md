@@ -8,7 +8,7 @@ The compiler is a Pylos program. The Rust implementation in `src/` is only the s
 | Scan and parse | [lex](../compiler/lex.pylos), [parse](../compiler/parse.pylos) | Token spans, literals, precedence and lexical blocks |
 | Load | [load](../compiler/load.pylos) | Read sources and resolve imports, including the embedded standard modules |
 | Declare | [decl](../compiler/decl.pylos), [types](../compiler/types.pylos), [constants](../compiler/constants.pylos) | Collect signatures, intern types, validate layouts and order constants |
-| Lower | [body](../compiler/body.pylos), [expr](../compiler/expr.pylos), [calls](../compiler/calls.pylos), [stmt](../compiler/stmt.pylos) | Check values and statements, sequence effects and generate C11 |
+| Lower | [body](../compiler/body.pylos), [expr](../compiler/expr.pylos), [methods](../compiler/methods.pylos), [calls](../compiler/calls.pylos), [stmt](../compiler/stmt.pylos) | Check values and statements, sequence effects and generate C11 |
 | Assemble | [program](../compiler/program.pylos), [embed](../bootstrap/embed.pylos) | Compose the translation unit with the [runtime](../runtime/pylos.h) and [checks](../runtime/backend.h) |
 | Drive | [main](../compiler/main.pylos), [native](../compiler/native.pylos) | Parse options, stage outputs, invoke the toolchain and run programs |
 | Format | [fmt](../compiler/fmt.pylos) | Preserve tokens, comments and statement boundaries |
@@ -34,7 +34,7 @@ For performance changes, keep the original source and paired C control available
 
 The checker and C emitter share a typed lowering pass. `pylos check` validates the same declarations, bodies, type layouts and test blocks as a build. It skips assembling the final C translation unit and suppresses body text. Some intermediate type names and expressions are still constructed. The driver can render the same structured error as a source excerpt or as [JSON](tooling.md).
 
-An error inside a body does not unwind. [reject](../compiler/program.pylos) records it, lowers the remaining declarations on top of the abandoned frame with output suppressed, then exits. A generic declaration is a template. [infer](../compiler/expr.pylos) chooses type arguments without lowering an operand, and [instantiate](../compiler/types.pylos) appends the function to the declaration list, where the same loop reaches it. The seed supports neither generics nor optionals, so `compiler/` cannot use them yet.
+An error inside a body does not unwind. [reject](../compiler/program.pylos) records it, lowers the remaining declarations on top of the abandoned frame with output suppressed, then exits. A generic declaration is a template. [infer](../compiler/expr.pylos) chooses type arguments without lowering an operand, and [instantiate](../compiler/types.pylos) appends the function to the declaration list, where the same loop reaches it. A method call becomes an ordinary call, once per body, because its receiver's type can differ between instances. The seed supports no generics, optionals, methods or standard modules, so `compiler/` cannot use them yet.
 
 The compiler records each constant's incoming dependency count and the list of declarations that use it. Once a declaration is ready, checking it releases each outgoing edge once. This removes repeated scans of unresolved declarations when references point forward. Constants still initialize at program startup.
 

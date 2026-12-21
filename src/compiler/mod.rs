@@ -384,7 +384,7 @@ fn lower(files: &[Source], tests: bool, checking: bool) -> Result<String, Diagno
     let wrappers = p.wrappers();
     let types = p.definitions()?;
     Ok(format!(
-        "{}\n{}\n{types}\n{globals}\n{protos}\n{wrappers}\n{bodies}\nint main(int argc, char **argv) {{\n    py_argc = argc;\n    py_argv = argv;\n{init}{entry}    return py_finish(0);\n}}\n",
+        "{}\n{}\n{types}\n{globals}\n{protos}\n{wrappers}\n{bodies}\nint main(int argc, char **argv) {{\n    py_start(argc, argv);\n{init}{entry}    return py_finish(0);\n}}\n",
         include_str!("../../runtime/pylos.h"),
         include_str!("../../runtime/backend.h")
     ))

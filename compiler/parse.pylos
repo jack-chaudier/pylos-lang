@@ -322,6 +322,9 @@ fn parse_function(p *Parser) -> *Node {
     n.flag = eat(p, "extern")
     expect(p, "fn")
     n.name = parse_name(p)
+    if eat(p, ".") {
+        n.name = cat3(p.src.mem, n.name, ".", parse_name(p))
+    }
     if not n.flag {
         n.d = parse_parameters(p)
     }
@@ -534,8 +537,10 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
             parse_lines(p)
             n = node(p.src, K.Field, at)
             n.name = parse_name(p)
-            if parse_word(p) == "(" {
-                parse_error(p, cat3(p.src.mem, "values have no methods. Call a function and pass the value, as in ", n.name, "(&value, ...)"))
+            if eat(p, "(") {
+                // The receiver leads the argument list.
+                n.kind = K.Method
+                lhs.next = parse_list(p, ")", K.Expr)
             }
         } else if eat(p, "[") {
             n = parse_index(p, at)

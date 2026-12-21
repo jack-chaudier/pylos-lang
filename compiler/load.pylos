@@ -210,8 +210,6 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
     if builtin {
         if name == "std/math" {
             code = std_math
-        } else if name == "std/strings" {
-            code = std_strings
         } else if name == "std/list" {
             code = std_list
         } else if name == "std/map" {
@@ -223,7 +221,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
         } else if name == "std/io" {
             code = std_io
         } else {
-            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/list, std/map, std/math, std/sort, std/strings and std/text"))
+            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/list, std/map, std/math, std/sort and std/text"))
         }
         path = cat3(mem, "<", name, ">")
         id = path

@@ -4,18 +4,18 @@ import "std/sort"
 
 let s = read_file(arg(0))
 defer free(s)
-var counts Map[str, int] = map()
-defer map_free(&counts)
+var counts Map[str, int] = Map.new()
+defer counts.free()
 var start = 0
 for i in 0..=len(s) {
     if i == len(s) or s[i] == ' ' or s[i] == '\n' {
         if i > start {
-            *map_at(&counts, s[start..i]) += 1
+            *counts.at(s[start..i]) += 1
         }
         start = i + 1
     }
 }
-let entries = map_entries(&counts)
+let entries = counts.entries()
 defer free(entries)
 let words = alloc(str, len(entries))
 defer free(words)

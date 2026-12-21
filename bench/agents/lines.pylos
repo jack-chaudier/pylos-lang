@@ -1,11 +1,11 @@
-import "std/strings"
+import "std/text"
 
 let input = stdin()
 defer free(input)
 var count = 0
 var in_line = false
 for b in input {
-    let whitespace = is_space(b)
+    let whitespace = b.is_space()
     if b == '\n' {
         if in_line {
             count += 1

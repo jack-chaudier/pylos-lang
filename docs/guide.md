@@ -1,6 +1,6 @@
 # Pylos in one page
 
-Pylos is a small, statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, methods, closures, exceptions, string interpolation or garbage collector.
+Pylos is a small, statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, closures, exceptions, string interpolation or garbage collector.
 
 ## Loop
 
@@ -22,12 +22,12 @@ import "std/sort"
 import "std/text"
 
 fn count_words(s str, counts *Map[str, int]) {
-    var rows = lines(s)
-    while let row = lines_next(&rows) {
-        var words = split(row, ' ')
-        while let word = split_next(&words) {
+    var rows = s.lines()
+    while let row = rows.next() {
+        var words = row.split(' ')
+        while let word = words.next() {
             if word != "" {
-                *map_at(counts, word) += 1
+                *counts.at(word) += 1
             }
         }
     }
@@ -40,7 +40,7 @@ fn main() -> int {
     }
     var limit = 10
     if argc() > 1 {
-        let n = to_int(arg(1)) else {
+        let n = arg(1).to_int() else {
             eprintln("not a number: ", arg(1))
             return 2
         }
@@ -51,10 +51,10 @@ fn main() -> int {
         return 2
     }
     defer free(s)
-    var counts Map[str, int] = map()
-    defer map_free(&counts)
+    var counts Map[str, int] = Map.new()
+    defer counts.free()
     count_words(s, &counts)
-    let entries = map_entries(&counts)
+    let entries = counts.entries()
     defer free(entries)
     let order = alloc(int, len(entries))
     defer free(order)
@@ -72,10 +72,10 @@ fn main() -> int {
 }
 
 test "words are counted across lines" {
-    var counts Map[str, int] = map()
-    defer map_free(&counts)
+    var counts Map[str, int] = Map.new()
+    defer counts.free()
     count_words("b a\r\nb", &counts)
-    let b = map_get(&counts, "b") else 0
+    let b = counts.get("b") else 0
     assert(b == 2 and counts.count == 2)
 }
 ```
@@ -132,10 +132,10 @@ fn next_age(u User) -> ?int {
     return age + 1
 }
 
-let ann = User { name: "Ann", age: to_int("41") }
+let ann = User { name: "Ann", age: "41".to_int() }
 if let age = next_age(ann) { println(age) } else { println("unknown") }
-let port = to_int("x") else 8080            // a default, computed only for none
-println(port, " ", (to_int("7") else 0) + 1, " ", next_age(User { name: "Bo", age: none }) == none)
+let port = "x".to_int() else 8080            // a default, computed only for none
+println(port, " ", ("7".to_int() else 0) + 1, " ", next_age(User { name: "Bo", age: none }) == none)
 ```
 
 `while let item = next(&it) { ... }` repeats until `none`.
@@ -151,7 +151,7 @@ let p = swap(Pair { left: 1, right: "one" })
 println(p.left, " ", p.right)
 ```
 
-Type arguments appear only in types. Calls and record literals infer them from their arguments or the expected type, as in `var xs List[int] = list()`. A generic body is checked for each set of types that is used.
+Type arguments appear only in types. Calls and record literals infer them from their arguments or the expected type, as in `var xs List[int] = List.new()`. A generic body is checked for each set of types that is used.
 
 ## Built-in functions
 
@@ -169,18 +169,33 @@ Type arguments appear only in types. Calls and record literals infer them from t
 | `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. Keep several in `alloc(thread, n)`. |
 | `time()`, `sleep(s)` | Seconds as `float` |
 
+## Methods
+
+```pylos
+struct Counter { count int }
+
+fn Counter.new() -> Counter => Counter { count: 0 }
+fn Counter.add(c *Counter, n int) { c.count += n }
+fn int.is_even(n int) -> bool => n % 2 == 0
+
+var c = Counter.new()
+c.add(4)
+println(c.count, " ", c.count.is_even())
+```
+
+A function named `Type.name` belongs to a type. `value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. `Type.name(args)` calls it directly. Generic methods put type parameters after the name, as in `fn List.push[T](xs *List[T], item T)`.
+
 ## Standard modules
 
 | Import | Adds |
 | --- | --- |
+| `std/text` | On `str`: `s.trim()`, `s.starts_with(p)`, `s.ends_with(p)`, `s.contains(p)`, `s.find(p) -> ?int`, `s.to_int() -> ?int`, `s.to_float() -> ?float`, and `s.split(',')` and `s.lines()`, whose `it.next()` returns `?str`. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(s)`, `b.add_byte(c)`, `b.add_int(n)`, `b.view()`, `b.free()`. |
+| `std/list` | `List[T]`: `List.new()`, `xs.push(x)`, `xs.pop() -> ?T`, `xs.view() -> []T`, `xs.count`, `xs.reserve(n)`, `xs.free()` |
+| `std/map` | `Map[K, V]` in insertion order: `Map.new()`, `m.set(k, v)`, `m.get(k) -> ?V`, `m.has(k)`, `m.at(k) -> *V` (adds a zero), `m.count`, `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for a copy to sort (free it), `m.free()`. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
 | `std/io` | `io_read(path) -> ?str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> ?str` |
-| `std/text` | `to_int(s) -> ?int`, `to_float(s) -> ?float` (the whole string must be a number in range, with no spaces), `split(s, byte)` with `split_next(&it) -> ?str`, `lines(s)` with `lines_next(&it) -> ?str`, and `Builder`: `builder()`, `builder_add(&b, s)`, `builder_add_byte`, `builder_add_int`, `builder_view(&b) -> str`, `builder_free(&b)` |
-| `std/list` | `List[T]`: `list()`, `list_push(&xs, x)`, `list_pop(&xs) -> ?T`, `list_view(&xs) -> []T`, `xs.count`, `list_free(&xs)` |
-| `std/map` | `Map[K, V]` in insertion order: `map()`, `map_set(&m, k, v)`, `map_get(&m, k) -> ?V`, `map_has`, `map_at(&m, k) -> *V` (adds a zero), `map_view(&m) -> []Entry[K, V]` with `key` and `value` (read only), `map_entries(&m)` for a copy to sort (free it), `m.count`, `map_free(&m)`. String keys are borrowed. Not for keys chosen by an attacker. |
-| `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key. Both are stable. For descending numbers, use negated keys. For two orders, sort by the less important key first. |
-| `std/strings` | `starts_with ends_with find contains is_space trim` |
-| `std/math` | `min max clamp gcd` for `int` |
+| `std/math` | `min(a, b)`, `max(a, b)`, `clamp(x, low, high)`, `gcd(a, b)`. On `float`: `x.sqrt()`, `x.abs()`, `x.floor()`, `x.ceil()`, `x.sin()`, `x.cos()`, `x.exp()`, `x.log()`, `x.pow(y)`. |
 
-`import "helpers"` loads `helpers.pylos` beside the importer. All imports share one namespace. A view from `list_view`, `map_view`, `map_at` or `builder_view` is invalid after the next addition.
+`to_int` and `to_float` accept a whole number in range with no spaces. A result of `view` or `at` is invalid after the next addition. `import "helpers"` loads `helpers.pylos` beside the importer. All imports share one namespace.
 
 Declare C functions with `extern fn puts(s *byte) -> i32`. libc, libm and pthreads are linked. A `str` is a pointer and a length without a terminating zero. Pass `data(s)` and `len(s)` separately, or `data("literal\0")` where C expects a terminated string.

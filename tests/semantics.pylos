@@ -1,5 +1,5 @@
 // Observable contracts shared by debug, optimized and sanitized code.
-import "std/strings"
+import "std/text"
 
 fn next(p *int) -> int {
     *p += 1
@@ -134,8 +134,8 @@ test "caller storage and owned results can escape" {
 test "byte strings include embedded NULs" {
     let s = concat("π\0", "test")
     defer free(s)
-    assert(len(s) == 7 and contains(s, "\0t"))
-    assert(trim(" \t abc\n") == "abc")
+    assert(len(s) == 7 and s.contains("\0t"))
+    assert(" \t abc\n".trim() == "abc")
 }
 
 // Differentially check 12 * 12 * 26 * 2 range bounds against scalar loops.

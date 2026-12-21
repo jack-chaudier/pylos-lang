@@ -150,7 +150,7 @@ println(gcd(answer(), 21))'''
         self.script(code, b"21\n")
         out = self.invoke("test", "main.pylos").stdout
         self.assertIn(b"test imported ... ok", out)
-        self.assertTrue(out.endswith(b"3 passed\n"))
+        self.assertTrue(out.endswith(b"2 passed\n"))
         self.assertNotIn(b"21\n", out)
         (self.root / "lib.pyl").write_text("const answer = 5")
         self.check('import "lib"', "ambiguous import")
@@ -398,6 +398,35 @@ println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 
         depth = 14
         self.check("struct P[A, B] { a A, b B }\nlet x = " + "P { a: 1, b: " * depth + "2" + " }" * depth)
 
+    def test_methods_resolve_by_type(self):
+        self.script("""struct Box[T] { item T }
+struct Plain { item int }
+enum Color { Red, Green }
+fn Box.of[T](item T) -> Box[T] => Box { item: item }
+fn Box.set[T](b *Box[T], item T) { b.item = item }
+fn Box.get[T](b Box[T]) -> T => b.item
+fn Plain.get(p *Plain) -> int => -p.item
+fn int.double(n int) -> int => n * 2
+fn i64.half(n int) -> int => n / 2
+fn Color.is_red(c Color) -> bool => c == Color.Red
+fn read[T](x *T) -> int => x.get()
+fn next(n *int) -> *int { *n += 1; return n }
+var b = Box.of(4)
+b.set(b.get().double() + 1)
+var p = Plain { item: 7 }
+let at = &b
+let words Box[str] = Box.of("w")
+var calls = 0
+println(b.get(), at.get(), words.get(), " ", read(&b), " ", read(&p), " ", Color.Green.is_red())
+println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", calls)
+{ }""".replace("\n{ }", ""), b"99w 9 -7 false\n2 8 6 1\n")
+        for code, reason in (
+            ("fn Missing.f(x int) {}", "unknown type 'Missing'"),
+            ("fn int.f(x int) {}\nfn i64.f(x int) {}", "duplicate declaration"),
+            ("struct P { x int }\nfn P.f(p P) {}\nlet P = 3\nP.f()", "has no method"),
+        ):
+            self.check(code, reason)
+
     def test_errors_go_to_stderr(self):
         self.source.write_text('print("out")\neprintln("bad ", 1, " ", 0.5, " ", true)\neprint("x")\nprintln("!")')
         result = self.invoke("main.pylos")
@@ -420,7 +449,12 @@ println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 
             ("match 1 { _ => println(1) }", "produces a value"),
             ("fn f() -> int { 3 }", "return before"),
             ("let x = if true { 1 } else { 2 }", "match cond"),
-            ("let x = 1\nx.push(2)", "no methods"),
+            ("let x = 1\nx.push(2)", "i64 has no method 'push'"),
+            ('println("a".trim())', 'Add import "std/text"'),
+            ("let xs = [1]\nprintln(xs.len())", "as len(value)"),
+            ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\np.shfit()", "did you mean 'shift'"),
+            ("struct P { x int }\nfn P.shift(p *P) {}\nlet p = P { x: 1 }\np.shift()", "Declare it with var"),
+            ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\nshift(&p)", "method of P"),
             ('println(f"x")', "interpolation"),
             ("fn f() -> ?int => 1\nprintln(f() + 1)", "Unwrap it"),
             ("let a i32 = 1\nlet b int = a", "as i64"),
@@ -616,7 +650,7 @@ print(payload)''')
                 self.assertEqual(outputs[-1], b"b 2\na 1\nc 1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             self.invoke("test", "main.pylos")
-        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n"])
+        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])
         for folder in ("bench", "bench/agents", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)

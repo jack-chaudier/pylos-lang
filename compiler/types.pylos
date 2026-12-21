@@ -282,6 +282,30 @@ fn option_type(p *Program, inner *Type) -> *Type {
     return inner.option
 }
 
+// The position of the dot in a method's name, or -1.
+fn method_dot(name str) -> int {
+    for i in 0..len(name) {
+        if name[i] == '.' {
+            return i
+        }
+    }
+    return -1
+}
+
+fn c_symbol(p *Program, name str, id int) -> str {
+    var out = buffer(p.mem)
+    put(&out, number(p.mem, id))
+    push_byte(&out, '_')
+    for c in name {
+        if c == '.' {
+            push_byte(&out, '_')
+        } else {
+            push_byte(&out, c)
+        }
+    }
+    return content(&out)
+}
+
 fn type_argument(args *TypeArg, name str) -> *TypeArg {
     var item = args
     while item != null and item.name != name {
@@ -369,7 +393,7 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     } else {
         p.type_id += 1
         // No source name starts with a digit.
-        item.symbol = cat3(p.mem, number(p.mem, p.type_id), "_", d.n.name)
+        item.symbol = c_symbol(p, d.n.name, p.type_id)
         signature(p, item, p.prototypes)
         p.last.next = item
         p.last = item

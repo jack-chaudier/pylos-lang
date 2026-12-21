@@ -45,9 +45,9 @@ thead th { color: var(--soft); font-size: .85rem; }
 <span class="k">fn</span> average(line <span class="t">str</span>) -&gt; ?<span class="t">float</span> {
     <span class="k">var</span> total = <span class="n">0</span>
     <span class="k">var</span> count = <span class="n">0</span>
-    <span class="k">var</span> cells = split(line, <span class="s">','</span>)
-    <span class="k">while</span> <span class="k">let</span> cell = split_next(&amp;cells) {
-        <span class="k">let</span> n = to_int(cell) <span class="k">else</span> {
+    <span class="k">var</span> cells = line.split(<span class="s">','</span>)
+    <span class="k">while</span> <span class="k">let</span> cell = cells.next() {
+        <span class="k">let</span> n = cell.to_int() <span class="k">else</span> {
             <span class="k">return</span> <span class="t">none</span>
         }
         total += n
@@ -75,15 +75,18 @@ thead th { color: var(--soft); font-size: .85rem; }
 <table>
 <thead><tr><th>Milliseconds</th><th>Pylos</th><th>Rust</th><th>Ratio</th></tr></thead>
 <tbody>
-<tr><th>Integer mix</th><td>78.2</td><td>78.4</td><td>1.00×</td></tr>
-<tr><th>Sieve</th><td>18.7</td><td>21.7</td><td>0.86×</td></tr>
-<tr><th>Floating point</th><td>74.6</td><td>86.5</td><td>0.86×</td></tr>
-<tr><th>Sort 2M integers</th><td>77.2</td><td>54.2</td><td>1.42×</td></tr>
-<tr><th>Print 3M lines</th><td>137.7</td><td>133.7</td><td>1.03×</td></tr>
-<tr><th>Word frequency</th><td>51.3</td><td>44.8</td><td>1.14×</td></tr>
+<tr><th>Integer mix</th><td>78.5</td><td>78.8</td><td>1.00×</td></tr>
+<tr><th>Sieve</th><td>19.4</td><td>22.3</td><td>0.87×</td></tr>
+<tr><th>Floating point</th><td>76.7</td><td>87.8</td><td>0.87×</td></tr>
+<tr><th>Sort 2M integers</th><td>53.6</td><td>55.8</td><td>0.96×</td></tr>
+<tr><th>Print 3M lines</th><td>128.0</td><td>137.2</td><td>0.93×</td></tr>
+<tr><th>Word frequency</th><td>48.9</td><td>54.2</td><td>0.90×</td></tr>
+<tr><th>Five-body gravity</th><td>48.1</td><td>34.2</td><td>1.41×</td></tr>
+<tr><th>Multiply matrices</th><td>26.0</td><td>26.0</td><td>1.00×</td></tr>
+<tr><th>Binary search tree</th><td>63.3</td><td>65.1</td><td>0.97×</td></tr>
 </tbody>
 </table>
-<p class="note">Six small programs on one Apple M1 Pro. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/bench/README.md">Method and limits</a></p>
+<p class="note">Nine small programs on one Apple M1 Pro. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/bench/README.md">Method and limits</a></p>
 <h2>Try it</h2>
 <pre>git clone https://github.com/jack-chaudier/pylos-lang
 cd pylos-lang

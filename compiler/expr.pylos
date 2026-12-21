@@ -133,6 +133,9 @@ fn probe_node(b *Body, n *Node) -> Probe {
         }
         return firm(slice_type(p, inner))
     }
+    if k == K.Method {
+        return probe(b, method_call(b, n))
+    }
     if k == K.Call and intrinsic(op) {
         return probe_intrinsic(b, n)
     }
@@ -413,7 +416,7 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
         }
         item = item.next
     }
-    reject(b.src, n.at, cat3(b.mem, "cannot infer the type parameters of '", n.name, "'. Write the type of the result, as in let x List[int] = list()"))
+    reject(b.src, n.at, cat3(b.mem, "cannot infer the type parameters of '", n.name, "'. Write the type of the result, as in var xs List[int] = List.new()"))
     return d
 }
 
@@ -491,6 +494,13 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
             unknown_name(b, n)
         }
         return v
+    }
+    if k == K.Method {
+        let call = method_call(b, n)
+        if call == null {
+            unknown_method(b, n)
+        }
+        return expr_call(b, call, hint)
     }
     if k == K.Call or k == K.Spawn {
         return expr_call(b, n, hint)
@@ -632,7 +642,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
     let ty = v.ty
     if op == "&" {
         if not writable(v) {
-            reject(b.src, n.at, "taking an address requires a mutable place")
+            reject(b.src, n.at, "taking an address requires a mutable place. Declare it with var")
         }
         var result = plain(pointer(b.p, ty), cat3(b.mem, "(&(", v.code, "))"))
         if v.storage == Storage.Local {

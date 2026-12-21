@@ -1,0 +1,29 @@
+// Multiply two square matrices stored by rows.
+fn multiply(a []float, b []float, out []float, n int) {
+    for i in 0..n {
+        for k in 0..n {
+            let scale = a[i * n + k]
+            for j in 0..n {
+                out[i * n + j] += scale * b[k * n + j]
+            }
+        }
+    }
+}
+
+let n = parse_int(arg(0))
+let a = alloc(float, n * n)
+defer free(a)
+let b = alloc(float, n * n)
+defer free(b)
+let out = alloc(float, n * n)
+defer free(out)
+for i in 0..n * n {
+    a[i] = (i % 7) as float
+    b[i] = (i % 5) as float
+}
+multiply(a, b, out, n)
+var trace = 0.0
+for i in 0..n {
+    trace += out[i * n + i]
+}
+println(trace as int)
