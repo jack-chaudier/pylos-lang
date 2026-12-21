@@ -14,7 +14,7 @@ for i in 1..=10 {
 
 ## Try it in a minute
 
-From a checkout, run `make` with Rust 1.91 or newer, Make and a 64-bit C11 toolchain with POSIX threads. The tested host is Apple Silicon macOS. Linux compatibility still needs verification.
+From a checkout, run `make` with Rust 1.91 or newer, Make and a 64-bit C11 toolchain with POSIX threads. The self-hosted compiler has been tested on Apple Silicon macOS with Clang and Debian arm64 with GCC.
 
 ```sh
 make

@@ -4,6 +4,7 @@ import "parse"
 import "../target/bootstrap/embedded"
 
 extern fn access(path *byte, mode i32) -> i32
+extern fn readlink(path *byte, bytes *byte, capacity uint) -> int
 extern fn realpath(path *byte, resolved *byte) -> *byte
 extern fn fopen(path *byte, mode *byte) -> *byte
 extern fn fclose(file *byte) -> i32
@@ -13,7 +14,19 @@ extern fn read(fd i32, bytes *byte, count uint) -> int
 extern fn opendir(path *byte) -> *byte
 extern fn closedir(dir *byte) -> i32
 
-fn exists(mem *Arena, path str) -> bool => access(cstr(mem, path), 0) == 0
+// A link occupies a module name even if its target cannot be resolved.
+// Never silently load a different extension after a broken or looping link.
+fn module_present(src *Source, at int, path str) -> bool {
+    let name = cstr(src.mem, path)
+    if access(name, 0) == 0 {
+        return true
+    }
+    var first byte = 0
+    if readlink(name, &first, 1) >= 0 {
+        fail(src, at, cat3(src.mem, "cannot import '", path, "': unresolved symbolic link"))
+    }
+    return false
+}
 
 fn canonical(mem *Arena, path str) -> str {
     let resolved = realpath(cstr(mem, path), null)
@@ -138,7 +151,10 @@ fn load_extension(path str) -> bool {
 
 fn load_path(src *Source, item *Node) -> str {
     let mem = src.mem
-    let name = item.name
+    var name = item.name
+    while len(name) > 2 and name[len(name) - 2..] == "/." {
+        name = name[..len(name) - 2]
+    }
     if len(name) == 0 or name[len(name) - 1] == '/' or name == "." or name == ".." {
         fail(src, item.at, "expected a module name or file path")
     }
@@ -163,7 +179,7 @@ fn load_path(src *Source, item *Node) -> str {
     var found = ""
     for ext in [".pylos", ".pls", ".pyl"] {
         let candidate = cat(mem, path, ext)
-        if exists(mem, candidate) {
+        if module_present(src, item.at, candidate) {
             if found != "" {
                 fail(src, item.at, cat3(mem, "ambiguous import '", name, "', include the file extension"))
             }

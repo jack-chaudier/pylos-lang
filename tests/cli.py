@@ -155,6 +155,22 @@ println(gcd(answer(), 21))'''
         self.invoke("build", "main.pylos", "-o", "sub/../lib.pyl", status=1)
         self.assertEqual((self.root / "lib.pyl").read_text(), "const answer = 5")
 
+    def test_import_resolution_does_not_fall_back_after_a_bad_link(self):
+        link = self.root / "lib.pylos"
+        short = self.root / "lib.pls"
+        short.write_text("const answer = 42")
+        for target in ("lib.pylos", "missing"):
+            link.symlink_to(target)
+            err = self.check('import "lib"\nprintln(answer)', "unresolved symbolic link")
+            self.assertIn("lib.pylos", err["message"])
+            self.check('import "lib.pls"\nprintln(answer)')
+            link.unlink()
+        for name in ("lib/.", "./lib/.", "lib.pls/.", "lib/./."):
+            self.check(f'import "{name}"\nprintln(answer)')
+        link.symlink_to(short.name)
+        self.check('import "lib"', "ambiguous import")
+        self.check('import "lib.pls"\nimport "lib.pylos"')
+
     def test_exit_status_arguments_and_staged_output(self):
         self.source.write_text('fn main() -> int { println(argc(), ":", arg(0), "-", arg(1)); return 37 }')
         args = ["--help", "with spaces"]
