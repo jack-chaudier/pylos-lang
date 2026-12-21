@@ -19,7 +19,6 @@ fn embed(name str, path str) {
 }
 
 embed("runtime_header", "runtime/pylos.h")
-embed("backend_header", "runtime/backend.h")
 embed("std_math", "std/math.pylos")
 embed("std_list", "std/list.pylos")
 embed("std_map", "std/map.pylos")

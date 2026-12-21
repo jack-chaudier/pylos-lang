@@ -110,6 +110,11 @@ class Docs(unittest.TestCase):
         for page in MEASURED:
             self.assertEqual(page.read_text(), rendered(page), "run python3 tests/docs.py --write")
 
+    def test_the_version_is_the_same_everywhere(self):
+        version = subprocess.run([PYLOS, "--version"], check=True, capture_output=True, text=True).stdout.split()[1]
+        self.assertIn(f"reference for version {version}.", (ROOT / "docs/language.md").read_text())
+        self.assertEqual(json.loads((ROOT / "editors/vscode/package.json").read_text())["version"], version)
+
     def test_every_command_is_listed(self):
         text = subprocess.run([PYLOS, "--help"], check=True, capture_output=True, text=True).stdout
         commands = set(re.findall(r"^  pylos ([a-z][a-z-]*)", text, re.M))

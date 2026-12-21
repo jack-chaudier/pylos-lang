@@ -517,6 +517,76 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
                         self.assertEqual(out.returncode, 1, out.stderr)
                         self.assertIn(b"cannot write standard output", out.stderr)
 
+    def test_syntax_errors_have_exact_positions(self):
+        cases = [
+            ('let x 4', 1, 7, "expected '='"),
+            ('let if = 1', 1, 5, "expected an identifier, found keyword 'if'"),
+            ('fn f(a int b int) {}', 1, 12, "expected ',' or ')'"),
+            ('fn f() {', 1, 9, "expected '}' to close block"),
+            ('import 1', 1, 8, 'expected a quoted import path'),
+            ('x[1..=2]', 1, 4, "slices use an exclusive '..' upper bound"),
+            ('spawn task', 1, 11, "expected '('"),
+            ('/* outer /* nested */', 1, 1, 'unterminated block comment'),
+            ('0x_ff', 1, 3, 'numeric separators must be between digits'),
+            ('1e+_1', 1, 4, 'numeric separators must be between digits'),
+            ('0b12', 1, 4, 'invalid digit or suffix in numeric literal'),
+            ('18446744073709551616', 1, 1, 'integer literal is out of range'),
+            ('let a = "π"\r\n\tlet y = )', 2, 10, 'expected an expression'),
+            ('"\\xg"', 1, 4, 'expected a hexadecimal digit'),
+            ('let y = (1', 1, 11, "expected ')'"),
+            ('struct X x int', 1, 10, "expected '{'"),
+            ('import "\\xff"', 1, 8, 'import path must be valid UTF-8'),
+            ('if x { let y = 2 z() }', 1, 18, "expected a newline or ';'"),
+            ('extern fn f() {}', 1, 15, 'extern functions cannot have bodies'),
+            ('match n { 1 = 2 }', 1, 13, "expected '=>'"),
+            ('f()()', 1, 4, "expected a newline or ';'"),
+            ('0xff_', 1, 5, 'numeric separators must be between digits'),
+            ('0b10_', 1, 5, 'numeric separators must be between digits'),
+            ('12.3_', 1, 5, 'numeric separators must be between digits'),
+            ('1e3_', 1, 4, 'numeric separators must be between digits'),
+            ('1__2', 1, 2, 'numeric separators must be between digits'),
+            ('1e_3', 1, 3, 'numeric separators must be between digits'),
+            ('1.2__0', 1, 4, 'numeric separators must be between digits'),
+            ('f(' * 1000, 1, 127, 'syntax nesting is too deep'),
+            ('if true {' * 1000, 1, 571, 'syntax nesting is too deep'),
+            ('if true {} else ' * 1000, 1, 1012, 'syntax nesting is too deep'),
+            ('match 1 { 1 => ' * 1000, 1, 937, 'syntax nesting is too deep'),
+            ('Q { x: ' * 1000, 1, 442, 'syntax nesting is too deep'),
+            ('!' * 1000, 1, 64, 'syntax nesting is too deep'),
+            ('1+' * 1000 + '0', 1, 130, 'expression is too deeply nested'),
+        ]
+        for code, *expected in cases:
+            with self.subTest(code=code[:40]):
+                result = self.invoke("check", "--json", "-", data=code.encode(), status=1)
+                error, = json.loads(result.stdout)["diagnostics"]
+                self.assertEqual([error["line"], error["column"], error["message"]], expected)
+
+    def test_formatting_keeps_meaning_and_layout(self):
+        cases = [
+            ("fn main(){var x=add(1,2);if x>0{x+=1}else{x=0}}",
+             "fn main() {\n    var x = add(1, 2);\n    if x > 0 {\n        x += 1\n    } else {\n        x = 0\n    }\n}\n"),
+            ('#! /usr/bin/env pylos\r\nfn main(){let s="a  b"// keep\n/* nested /* c */ */return}\n',
+             '#! /usr/bin/env pylos\nfn main() {\n    let s = "a  b" // keep\n    /* nested /* c */ */ return\n}\n'),
+            ("f(1e-9,// hi\n2.4E+7,\n'\\n')", "f(1e-9, // hi\n    2.4E+7,\n    '\\n')\n"),
+            ("x = & &p\nreturn\n-1", "x = & &p\nreturn\n-1\n"),
+            ("fn f(p * * int,a [3] * int)->[]int{return a[0..2]}", "fn f(p **int, a [3]*int) -> []int {\n    return a[0..2]\n}\n"),
+            ("let xs [4]int=[-2;4]\nx:=xs[1]* *p+(-3)\ny:=alloc(*int,4) as **int",
+             "let xs [4]int = [-2; 4]\nx := xs[1] * *p + (-3)\ny := alloc(*int, 4) as **int\n"),
+            ('fn f(x int)->int=>match x{0=>-1,_=>x}\np:=Person{name:"Jo",age:2}',
+             'fn f(x int) -> int => match x {\n    0 => -1,\n    _ => x\n}\np := Person { name: "Jo", age: 2 }\n'),
+            ('struct Node{next *Node,items []int}\nenum Flag{On,Off}\ntest "empty"{}',
+             'struct Node {\n    next *Node,\n    items []int\n}\nenum Flag {\n    On,\n    Off\n}\ntest "empty" {}\n'),
+            ("if match true {true=>true,false=>false}{println(1)}",
+             "if match true {\n    true => true,\n    false => false\n} {\n    println(1)\n}\n"),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source[:40]):
+                self.assertEqual(self.invoke("fmt", "-", data=source.encode()).stdout.decode(), expected)
+                self.assertEqual(self.invoke("fmt", "-", data=expected.encode()).stdout.decode(), expected)
+        for bad, column in (("f(]", 3), ("/*", 1)):
+            result = self.invoke("fmt", "-", data=bad.encode(), status=1)
+            self.assertIn(f"-:1:{column}: error".encode(), result.stderr)
+
     def test_flags_and_formatting(self):
         for cmd in ("run", "check", "build", "test", "fmt", "emit-c", "guide"):
             self.assertEqual(self.invoke(cmd, "--help").stdout, self.invoke("help", cmd).stdout)
@@ -676,7 +746,7 @@ print(payload)''')
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             self.invoke("test", "main.pylos")
         self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])
-        for folder in ("bench", "bench/agents", "examples", "std"):
+        for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)
         for doc in ("README.md", "docs/language.md"):

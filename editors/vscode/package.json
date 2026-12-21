@@ -2,7 +2,7 @@
   "name": "pylos-language-support",
   "displayName": "Pylos Language Support",
   "description": "Offline syntax highlighting, snippets, and lightweight diagnostics for the Pylos programming language.",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "publisher": "pylos-lang",
   "license": "MIT",
   "engines": {

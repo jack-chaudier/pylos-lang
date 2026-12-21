@@ -53,10 +53,14 @@ After changing a public function, check each entry point that imports it. The co
 
 Running a script or its tests can read files, overwrite data and call foreign code with the process's privileges. Inspect unfamiliar source and use an isolated environment when appropriate. The language has no execution sandbox.
 
-## What the small agent trial showed
+## What agent trials showed
 
-Two independent coding agents were given separate tasks, access to the book, language reference, CLI help and compiler feedback. Each saved its first draft before checking. One [counted nonblank input lines](../bench/agents/lines.pylos). The other [located the earliest longest strictly increasing run](../bench/agents/runs.pylos) in signed integer arguments using a heap buffer.
+Fresh agents that knew only the compiler and its guide wrote programs, and the results were compared with independent Python versions.
 
-Both first drafts passed `check --json` and matched independent Python results on 100 cases each. The repository copies have been through the formatter. Recheck them with `python3 bench/agents/check.py` after `make`. Cases include empty input, CRLF, whitespace, embedded NULs, a final line without a newline, ties, signed endpoints and short exhaustive sequences.
+| Trial | Tasks | First drafts that passed `check` | Most repair rounds |
+| --- | --- | ---: | ---: |
+| Before optionals and collections | Four small programs | 0 of 4 | 1 |
+| After | The same four | 4 of 4 | 0 |
+| Harder | Three programs and a change to one | 1 of 4 | 1 |
 
-This is a usability smoke test on **two tasks**. The 200 inputs measure the two resulting programs. Each agent wrote just one solution. Neither agent needed a repair, so this trial tells us little about error recovery. It does not measure maintenance of large projects, compare models or rank languages.
+All programs ended up correct. In the harder trial, four of the five compile errors compared an optional with a plain value, which the language now allows. Each trial used one agent, so these are signs of where the language is awkward and not measures of any model.

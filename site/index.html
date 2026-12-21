@@ -88,11 +88,9 @@ thead th { color: var(--soft); font-size: .85rem; }
 </table>
 <p class="note">Nine small programs on one Apple M1 Pro. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/bench/README.md">Method and limits</a></p>
 <h2>Try it</h2>
-<pre>git clone https://github.com/jack-chaudier/pylos-lang
-cd pylos-lang
-make
-./pylos examples/hello.pylos</pre>
-<p class="note">Needs Rust 1.91, Make and a C11 compiler on 64-bit macOS or Linux. Pylos is experimental. Memory is managed by hand and the compiler cannot prove it safe.</p>
+<pre>curl -L https://github.com/jack-chaudier/pylos-lang/releases/latest/download/pylos-macos-arm64.tar.gz | tar xz
+./pylos-macos-arm64/pylos guide</pre>
+<p class="note">Also for <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. Pylos is experimental. Memory is managed by hand and the compiler cannot prove it safe.</p>
 </main>
 </body>
 </html>
