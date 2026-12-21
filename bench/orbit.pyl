@@ -1,0 +1,24 @@
+// Escape iterations on a square grid, using double precision.
+fn escape(cx float, cy float) -> int {
+    var x = 0.0
+    var y = 0.0
+    var i = 0
+    while i < 128 and x * x + y * y <= 4.0 {
+        let next = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = next
+        i += 1
+    }
+    return i
+}
+
+let n = parse_int(arg(0))
+let step = 3.0 / (n as float)
+var total = 0
+for row in 0..n {
+    let cy = (row as float) * step - 1.5
+    for col in 0..n {
+        total += escape((col as float) * step - 2.0, cy)
+    }
+}
+println(total)

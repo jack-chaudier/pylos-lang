@@ -1,0 +1,23 @@
+// Same sieve, explicitly giving up bounds checks for raw pointer indexing.
+let n = parse_int(arg(0))
+let storage = alloc(byte, n)
+defer free(storage)
+let composite = data(storage)
+var p = 2
+while p * p < n {
+    if composite[p] == 0 {
+        var j = p * p
+        while j < n {
+            composite[j] = 1
+            j += p
+        }
+    }
+    p += 1
+}
+var count = 0
+for i in 2..n {
+    if composite[i] == 0 {
+        count += 1
+    }
+}
+println(count)

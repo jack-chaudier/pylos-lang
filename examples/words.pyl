@@ -1,0 +1,28 @@
+#!/usr/bin/env pylos
+// Count words from a file or a pipeline.
+import "std/strings"
+
+fn words(s str) -> int {
+    var count = 0
+    var inside = false
+    for b in s {
+        let space = is_space(b)
+        if not inside and not space {
+            count += 1
+        }
+        inside = not space
+    }
+    return count
+}
+
+let input = match argc() {
+    0 => stdin(),
+    _ => read_file(arg(0)),
+}
+defer free(input)
+println(words(input))
+
+test "count runs of non-whitespace bytes" {
+    assert(words("") == 0)
+    assert(words("  red\tgreen blue\n") == 3)
+}

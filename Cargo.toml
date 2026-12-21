@@ -1,0 +1,12 @@
+[package]
+name = "pylos"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "The Pylos compiler and command-line tools"
+include = ["src/**", "runtime/**", "std/**", "README.md", "Cargo.toml", "docs/**", "examples/**", "tests/**", "Makefile", "bench/**", "editors/**"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

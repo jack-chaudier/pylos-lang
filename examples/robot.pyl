@@ -1,0 +1,28 @@
+enum Move {
+    East,
+    West,
+    North,
+    South
+}
+
+struct Point {
+    x int
+    y int
+}
+
+fn step(p *Point, direction Move) {
+    let delta = match direction {
+        Move.East => Point { x: 1, y: 0 },
+        Move.West => Point { x: -1, y: 0 },
+        Move.North => Point { x: 0, y: 1 },
+        Move.South => Point { x: 0, y: -1 },
+    }
+    p.x += delta.x
+    p.y += delta.y
+}
+
+var position = Point { x: 0, y: 0 }
+for move in [Move.North, Move.East, Move.East] {
+    step(&position, move)
+}
+println(position.x, ", ", position.y)

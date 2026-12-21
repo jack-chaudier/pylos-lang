@@ -1,0 +1,211 @@
+{
+  "name": "Pylos",
+  "scopeName": "source.pylos",
+  "fileTypes": [
+    "pyl"
+  ],
+  "patterns": [
+    {
+      "include": "#shebang"
+    },
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#function-names"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "shebang": {
+      "name": "comment.line.shebang.pylos",
+      "match": "^#!.*$"
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.pylos",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.pylos",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "include": "#comments"
+            }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.pylos",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.pylos",
+              "match": "\\\\(?:[abefnrtv\\\\\"']|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{1,3})"
+            }
+          ]
+        },
+        {
+          "name": "constant.character.pylos",
+          "match": "'(?:\\\\(?:['\\\\nrt0]|x[0-9A-Fa-f]{2})|[^'\\\\\\n])'"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.pylos",
+          "match": "\\b0[xX][0-9A-Fa-f_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.pylos",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.octal.pylos",
+          "match": "\\b0[oO][0-7_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.pylos",
+          "match": "\\b(?:[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?|[0-9][0-9_]*[eE][+-]?[0-9_]+)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.pylos",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn|struct|enum|const|test)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.pylos"
+            },
+            "2": {
+              "name": "entity.name.type.pylos"
+            }
+          }
+        },
+        {
+          "name": "storage.type.declaration.pylos",
+          "match": "\\b(?:fn|struct|enum|const|import|test)\\b"
+        },
+        {
+          "name": "storage.modifier.extern.pylos",
+          "match": "\\bextern\\b"
+        }
+      ]
+    },
+    "function-names": {
+      "patterns": [
+        {
+          "name": "entity.name.function.pylos",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.pylos",
+          "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|int|uint|float|byte|bool|str|thread|void)\\b"
+        },
+        {
+          "name": "storage.type.pylos",
+          "match": "(?<=[:(,]\\s|->\\s|\\bas\\s)(?:\\*|\\[\\s*\\d*\\s*\\])?[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.pylos",
+          "match": "\\b(?:if|else|for|while|in|by|return|defer|break|continue|match|as|spawn|alloc|sizeof)\\b"
+        },
+        {
+          "name": "storage.type.variable.pylos",
+          "match": "\\b(?:let|var)\\b|:="
+        },
+        {
+          "name": "keyword.operator.logical.pylos",
+          "match": "\\b(?:and|or|not)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.pylos",
+          "match": "\\b(?:true|false|null)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.pylos",
+          "match": "\\b(?:print|println|len|assert|panic|join|free|arg|argc|read_file|write_file|stdin|parse_int|format_int|concat|time|sleep|data|view|text)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.pylos",
+          "match": "(?:->|=>|:=|\\.\\.=|\\.\\.|\\+\\=|-=|\\*=|/=|%=|==|!=|<=|>=|&&|\\|\\||<<|>>|[+*/%&|^!~<>=-])"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.pylos",
+          "match": "[,;:]"
+        },
+        {
+          "name": "punctuation.accessor.pylos",
+          "match": "\\."
+        },
+        {
+          "name": "punctuation.definition.group.pylos",
+          "match": "[{}\\[\\]()]"
+        }
+      ]
+    }
+  }
+}

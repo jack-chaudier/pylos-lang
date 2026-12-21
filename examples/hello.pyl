@@ -1,0 +1,16 @@
+#!/usr/bin/env pylos
+fn square(x int) -> int => x * x
+
+let name = match argc() {
+    0 => "world",
+    _ => arg(0),
+}
+
+println("Hello, ", name, "!")
+for i in 1..=5 {
+    println(i, " squared is ", square(i))
+}
+
+test "square of a negative number" {
+    assert(square(-7) == 49)
+}

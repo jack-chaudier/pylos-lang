@@ -1,0 +1,43 @@
+// All results borrow the input. Offsets and lengths count bytes.
+fn starts_with(s str, prefix str) -> bool {
+    return len(s) >= len(prefix) and s[..len(prefix)] == prefix
+}
+
+fn ends_with(s str, suffix str) -> bool {
+    return len(s) >= len(suffix) and s[len(s) - len(suffix)..] == suffix
+}
+
+fn find(s str, needle str) -> int {
+    for i in 0..=len(s) - len(needle) {
+        if s[i..i + len(needle)] == needle {
+            return i
+        }
+    }
+    return -1
+}
+
+fn contains(s str, needle str) -> bool => find(s, needle) >= 0
+
+fn is_space(b byte) -> bool => b == ' ' or (b >= '\t' and b <= '\r')
+
+fn trim(s str) -> str {
+    var start = 0
+    var end = len(s)
+    while start < end and is_space(s[start]) {
+        start += 1
+    }
+    while start < end and is_space(s[end - 1]) {
+        end -= 1
+    }
+    return s[start..end]
+}
+
+test "byte strings" {
+    assert(starts_with("pylos", "py"))
+    assert(ends_with("pylos", "os"))
+    assert(not contains("py", "pylos"))
+    assert(find("abc", "") == 0)
+    assert(find("abc", "bc") == 1)
+    assert(trim(" \tπ\r\n") == "π")
+    assert(trim("  ") == "")
+}

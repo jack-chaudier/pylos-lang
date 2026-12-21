@@ -1,0 +1,6 @@
+/target/
+/build/
+/pylos
+/out
+.DS_Store
+__pycache__/

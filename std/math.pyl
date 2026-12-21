@@ -1,0 +1,37 @@
+// Integer utilities. int is signed and 64 bits wide.
+fn min(a int, b int) -> int {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max(a int, b int) -> int {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn clamp(x int, low int, high int) -> int {
+    assert(low <= high)
+    return min(max(x, low), high)
+}
+
+fn gcd(a int, b int) -> int {
+    assert(a >= 0 and b >= 0)
+    var x = a
+    var y = b
+    while y != 0 {
+        let next = x % y
+        x = y
+        y = next
+    }
+    return x
+}
+
+test "integer helpers" {
+    assert(gcd(84, 30) == 6)
+    assert(gcd(0, 5) == 5)
+    assert(clamp(42, 1, 9) == 9)
+}

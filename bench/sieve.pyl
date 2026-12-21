@@ -1,0 +1,22 @@
+// Count primes below n using a byte per candidate.
+let n = parse_int(arg(0))
+let composite = alloc(byte, n)
+defer free(composite)
+var p = 2
+while p * p < n {
+    if composite[p] == 0 {
+        var j = p * p
+        while j < n {
+            composite[j] = 1
+            j += p
+        }
+    }
+    p += 1
+}
+var count = 0
+for i in 2..n {
+    if composite[i] == 0 {
+        count += 1
+    }
+}
+println(count)

@@ -1,0 +1,85 @@
+{
+  "name": "pylos-language-support",
+  "displayName": "Pylos Language Support",
+  "description": "Offline syntax highlighting, snippets, and lightweight diagnostics for the Pylos programming language.",
+  "version": "0.1.0",
+  "publisher": "pylos-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "keywords": [
+    "pylos",
+    "language",
+    "compiler",
+    "systems programming"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:pylos",
+    "onCommand:pylos.validate"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "pylos",
+        "aliases": [
+          "Pylos",
+          "pylos"
+        ],
+        "extensions": [
+          ".pyl"
+        ],
+        "firstLine": "^#!.*\\bpylos(?:\\s|$)",
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pylos",
+        "scopeName": "source.pylos",
+        "path": "./syntaxes/pylos.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "pylos",
+        "path": "./snippets/pylos.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "pylos.validate",
+        "title": "Pylos: Validate Current File"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "pylos.validate",
+          "when": "editorLangId == pylos",
+          "group": "navigation@20"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Pylos",
+      "properties": {
+        "pylos.compilerPath": {
+          "type": "string",
+          "default": "pylos",
+          "description": "Executable name on PATH or absolute path to the Pylos compiler."
+        }
+      }
+    }
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  }
+}
