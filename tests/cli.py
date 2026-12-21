@@ -20,11 +20,11 @@ class Compiler(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.source = self.root / "main.pylos"
-        self.cache = self.root / "cache"
+        self.cache = self.root / "a/b/cache/programs"
 
     def invoke(self, *args, data=b"", status=0, exe=PYLOS, **env):
         result = subprocess.run([exe, *args], input=data, cwd=self.root, capture_output=True,
-                                env={**os.environ, "PYLOS_CACHE": str(self.cache), **env}, timeout=45)
+                                env={**os.environ, "PYLOS_CACHE": str(self.cache.parent), **env}, timeout=45)
         self.assertEqual(result.returncode, status, (args, result.stdout, result.stderr))
         return result
 
@@ -219,6 +219,23 @@ println(gcd(answer(), 21))'''
         self.assertEqual(len(entries()), 3)
         self.invoke("main.pylos", CC="missing-pylos-cc", status=1)
         self.assertEqual(len(entries()), 3)
+        # Another compiler earlier on PATH is a different toolchain.
+        tools = self.root / "tools"
+        tools.mkdir()
+        cc = "cc"
+        if sys.platform == "darwin":
+            cc = "env DEVELOPER_DIR=/Library/Developer/CommandLineTools xcrun --sdk macosx cc"
+            if not Path("/Library/Developer/CommandLineTools/usr/bin/clang").exists():
+                cc = "xcrun --sdk macosx cc"
+        (tools / "pylos-test-cc").write_text(f'#!/bin/sh\nexec {cc} "$@"\n')
+        (tools / "pylos-test-cc").chmod(0o755)
+        other = self.root / "other"
+        for place in (tools, other):
+            if place == other:
+                tools.rename(other)
+            self.invoke("main.pylos", CC="pylos-test-cc", PATH=f"{place}:{os.environ['PATH']}")
+        self.assertEqual(len(entries()), 5)
+        self.assertEqual(self.cache.stat().st_mode & 0o777, 0o700)
         # A colliding, truncated or incomplete entry is rebuilt, never trusted.
         lib.write_text("fn answer() -> int => 1")
         (entry / "key").write_bytes(b"another program")
@@ -237,11 +254,11 @@ println(gcd(answer(), 21))'''
         blocked.write_text("")
         for place in ("off", str(blocked), str(blocked / "nested")):
             self.assertEqual(self.invoke("main.pylos", PYLOS_CACHE=place).stdout, b"1 0\n")
-        self.assertEqual(len(entries()), 3)
+        self.assertEqual(len(entries()), 5)
         self.assertFalse(list(self.cache.glob(".pylos-*")))
 
     def test_pruning_only_touches_old_entries_it_named(self):
-        self.cache.mkdir()
+        self.cache.mkdir(parents=True)
         old = [self.cache / name for name in ("run-0123456789abcdef", ".pylos-abcdef")]
         keep = [self.cache / name for name in ("run-fedcba9876543210", "photos", "run-2024-01-01-batch", "run-0000000000000000")]
         for path in old + keep:
@@ -255,7 +272,7 @@ println(gcd(answer(), 21))'''
 
     def test_concurrent_first_runs_share_one_entry(self):
         self.source.write_text("println(arg(0))")
-        env = {**os.environ, "PYLOS_CACHE": str(self.cache)}
+        env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}
         runs = [subprocess.Popen([PYLOS, "main.pylos", str(i)], cwd=self.root, env=env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(12)]
         def finish():
@@ -273,7 +290,7 @@ println(gcd(answer(), 21))'''
 
     def test_stopping_a_script_stops_its_program(self):
         self.source.write_text('write_file("ready", "")\nsleep(3.0)\nwrite_file("survived", "")')
-        env = {**os.environ, "PYLOS_CACHE": str(self.cache)}
+        env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}
         run = subprocess.Popen([PYLOS, "main.pylos"], cwd=self.root, env=env)
         deadline = time.monotonic() + 30
         while not (self.root / "ready").exists():

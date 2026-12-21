@@ -20,6 +20,7 @@ extern fn close(fd i32) -> i32
 extern fn flock(fd i32, operation i32) -> i32
 extern fn fseek(file *byte, offset int, whence i32) -> i32
 extern fn ftell(file *byte) -> int
+extern fn chmod(path *byte, mode u32) -> i32
 extern fn utimes(path *byte, times *byte) -> i32
 extern fn waitpid(child i32, status *i32, options i32) -> i32
 extern fn _exit(code i32)
@@ -210,11 +211,17 @@ fn native_cache(mem *Arena) -> str {
     if root == "" {
         return ""
     }
+    // Own a subdirectory, so nothing else can share names with an entry.
+    root = join_path(mem, root, "programs")
     // Create what is missing. Failure only means running without the cache.
     for i in 1..=len(root) {
         if i == len(root) or root[i] == '/' {
             mkdir(cstr(mem, root[..i]), 0o700)
         }
+    }
+    // Only the owner can do this. Never run programs others could replace.
+    if chmod(cstr(mem, root), 0o700) != 0 {
+        return ""
     }
     return canonical(mem, root)
 }
@@ -244,6 +251,18 @@ fn native_which(mem *Arena, name str) -> str {
 fn native_key(mem *Arena, compiler *Job, code str) -> str {
     var key = buffer(mem)
     reserve(&key, len(code) + 1024)
+    // Hosts can share a home directory. Fields have a fixed width per system.
+    let info = take(mem, 4096)
+    if uname(info) == 0 {
+        var width = 65
+        if from_c(info) == "Darwin" {
+            width = 256
+        }
+        put(&key, from_c(info))
+        push_byte(&key, ' ')
+        put(&key, from_c(&info[4 * width]))
+        push_byte(&key, 0)
+    }
     put(&key, native_which(mem, from_c(compiler.argv[0])))
     push_byte(&key, 0)
     for i in 0..compiler.count {
