@@ -13,7 +13,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / "bench"
 FLAGS = ["-std=c11", "-pthread", "-fno-strict-aliasing", "-ffp-contract=off", "-O3"]
-CASES = {"mix": 40_000_000, "sieve": 12_000_000, "stride": 12_000_000, "pointer": 12_000_000, "orbit": 1000}
+CASES = {"mix": 40_000_000, "sieve": 12_000_000, "stride": 12_000_000, "pointer": 12_000_000, "orbit": 1000, "words": 8 * 1024 * 1024}
 
 
 def native_cc():
@@ -36,15 +36,24 @@ def timed(cmd):
 def measure(name, size, args, directory):
     bins = {k: directory / (name + "-" + k) for k in ("pylos", "c")}
     baseline = "sieve" if name in ("stride", "pointer") else name
+    folder = ROOT / "examples" if name == "words" else HERE
     commands = {
-        "pylos": [args.compiler, "build", HERE / (name + ".pyl"), "-o", bins["pylos"]],
+        "pylos": [args.compiler, "build", folder / (name + ".pylos"), "-o", bins["pylos"]],
         "c": native_cc() + FLAGS + [HERE / (baseline + ".c"), "-lm", "-o", bins["c"]],
     }
     # Exclude first-use SDK/compiler initialization and check more than one input.
     for cmd in commands.values():
         timed(cmd)
     for n in [1, 31, 127, size]:
-        answers = [timed([exe, str(n)])[1] for exe in bins.values()]
+        argument = str(n)
+        if name == "words":
+            argument = directory / "words.txt"
+            sample = b"  blue green\tred\n\n  amber\vblack\0white light\r\n"
+            data = (sample * (n // len(sample) + 1))[:n]
+            argument.write_bytes(data)
+        answers = [timed([exe, argument])[1] for exe in bins.values()]
+        if name == "words" and int(answers[0]) != len(data.split()):
+            raise SystemExit("word count disagrees with Python bytes.split")
         if answers[0] != answers[1]:
             raise SystemExit(f"{name}({n}) mismatch: {answers}")
     expected = answers[0]
@@ -55,10 +64,10 @@ def measure(name, size, args, directory):
             results[lang]["build_ms"].append(ms)
     for lang, exe in bins.items():
         results[lang]["bytes"] = exe.stat().st_size
-        timed([exe, str(size)])
+        timed([exe, argument])
     for i in range(args.runs):
         for lang in list(bins)[::(-1 if i % 2 else 1)]:
-            ms, output = timed([bins[lang], str(size)])
+            ms, output = timed([bins[lang], argument])
             if output != expected:
                 raise SystemExit(f"unstable result for {name} ({lang})")
             results[lang]["run_ms"].append(ms)

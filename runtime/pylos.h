@@ -81,8 +81,14 @@ static py_str py_read(FILE *in, const char *file, int line) {
         if (feof(in)) break;
         if (n == cap) {
             if (cap > INT64_MAX / 2) py_fail(file, line, "input too large");
-            buf = realloc(buf, cap *= 2);
-            if (!buf) py_fail(file, line, "out of memory");
+            size_t next = cap * 2;
+            uint8_t *grown = realloc(buf, next);
+            if (!grown) {
+                free(buf);
+                py_fail(file, line, "out of memory");
+            }
+            buf = grown;
+            cap = next;
         }
     }
     return (py_str){buf, (int64_t)n};

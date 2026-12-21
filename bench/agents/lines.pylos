@@ -1,0 +1,21 @@
+import "std/strings"
+
+let input = stdin()
+defer free(input)
+var count = 0
+var in_line = false
+for b in input {
+    let whitespace = is_space(b)
+    if b == '\n' {
+        if in_line {
+            count += 1
+        }
+        in_line = false
+    } else if not whitespace {
+        in_line = true
+    }
+}
+if in_line {
+    count += 1
+}
+println(count)

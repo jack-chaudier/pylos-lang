@@ -5,6 +5,16 @@ use super::*;
 impl Body<'_, '_> {
     pub(super) fn value(&mut self, e: &Expr, hint: Option<&Ty>) -> Res<Value> {
         let v = self.expr(e, hint)?;
+        // Inference can nest types across many otherwise shallow bindings.
+        let mut t = &v.ty;
+        let mut depth = 0;
+        while let Ty::Array(_, inner) | Ty::Slice(inner) | Ty::Ptr(inner) = t {
+            depth += 1;
+            if depth > 128 {
+                return Err(Error::new(e.at, "inferred type nesting exceeds 128 levels"));
+            }
+            t = inner;
+        }
         if v.ty.is("void") {
             return Err(Error::new(e.at, "expected a value, found void"));
         }
@@ -67,7 +77,7 @@ impl Body<'_, '_> {
                 let v = self.value(x, want)?;
                 let ty = v.ty.clone();
                 match op.as_str() {
-                    "&" if v.place == Some(true) => {
+                    "&" if v.storage == Storage::Mutable => {
                         Ok(Value::new(ty.ptr(), format!("(&({}))", v.code)))
                     }
                     "&" => Err(Error::new(at, "taking an address requires a mutable place")),
@@ -102,8 +112,8 @@ impl Body<'_, '_> {
             Binary(op, a, b) => {
                 let cmp = matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=");
                 let target = if cmp { None } else { hint };
-                // Let a named operand supply the width for a literal on its left.
-                let inferred = if target.is_none() && matches!(a.kind, Int(_) | Float(_) | Null) {
+                // Type hints must never emit code or evaluate the right operand.
+                let inferred = if target.is_none() && self.known_type(a).is_none() {
                     self.known_type(b)
                 } else {
                     None
@@ -172,6 +182,7 @@ impl Body<'_, '_> {
             }
             Field(x, name) => {
                 if let Name(n) = &x.kind
+                    && self.lookup(n).is_none()
                     && let Some(en) = self.prog.enums.get(n)
                 {
                     let id =
@@ -182,6 +193,12 @@ impl Body<'_, '_> {
                 }
                 let mut base = self.value(x, None)?;
                 if let Ty::Ptr(inner) = base.ty.clone() {
+                    if self.constant {
+                        return Err(Error::new(
+                            at,
+                            "cannot dereference a pointer in a constant expression",
+                        ));
+                    }
                     let ptr = self.freeze(base);
                     self.line(format!("py_nonnull({}, {});", ptr.code, self.loc(at)));
                     base = Value::place(*inner, format!("(*{})", ptr.code), true);
@@ -198,7 +215,7 @@ impl Body<'_, '_> {
                 Ok(Value {
                     ty: field.1.clone(),
                     code: format!("({}).f_{name}", base.code),
-                    place: base.place,
+                    storage: base.storage,
                 })
             }
             Index(x, i) => {
@@ -214,7 +231,7 @@ impl Body<'_, '_> {
                         true,
                     ));
                 }
-                let (seq, element, len, place) = self.sequence(at, base)?;
+                let (seq, element, len, storage) = self.sequence(at, base)?;
                 let idx = self.value(i, Some(&int))?;
                 let mut check = format!("py_index({}, {len}, {})", idx.code, self.loc(at));
                 // Only the exact immutable induction variable qualifies. Compare
@@ -235,15 +252,21 @@ impl Body<'_, '_> {
                     );
                 }
                 let idx = self.temp(int, check);
+                let code = format!("({}).data[{}]", seq.code, idx.code);
+                // text(bytes) can alias a writable slice. Capture the byte now,
+                // even though the string itself does not permit byte writes.
+                if seq.ty.is("str") {
+                    return Ok(self.temp(element, code));
+                }
                 Ok(Value {
                     ty: element,
-                    code: format!("({}).data[{}]", seq.code, idx.code),
-                    place,
+                    code,
+                    storage,
                 })
             }
             Slice(x, lo, hi) => {
                 let base = self.value(x, None)?;
-                if matches!(base.ty, Ty::Array(..)) && base.place != Some(true) {
+                if matches!(base.ty, Ty::Array(..)) && base.storage != Storage::Mutable {
                     return Err(Error::new(at, "a writable slice requires a var array"));
                 }
                 let (seq, element, len, _) = self.sequence(at, base)?;
@@ -309,11 +332,54 @@ impl Body<'_, '_> {
         }
     }
 
-    fn known_type(&self, e: &Expr) -> Option<Ty> {
+    // A width or pointer type supplied by a non-literal peer. Leave unconstrained
+    // literals open until value() applies a context, checks the range and lowers.
+    pub(super) fn known_type(&self, e: &Expr) -> Option<Ty> {
+        use ExprKind::*;
         match &e.kind {
-            ExprKind::Name(n) => self.lookup(n).map(|v| v.ty),
-            ExprKind::Call(n, _) => self.prog.funcs.get(n).map(|s| s.ret.clone()),
-            ExprKind::Cast(_, t) => self.prog.resolve(t, e.at).ok(),
+            Name(n) => self.lookup(n).map(|v| v.ty),
+            Call(n, args) if n == "data" => match self.known_type(args.first()?)? {
+                Ty::Slice(t) => Some(Ty::Ptr(t)),
+                _ => None,
+            },
+            Call(n, _) => self.prog.funcs.get(n).map(|s| s.ret.clone()),
+            Cast(_, t) => self.prog.resolve(t, e.at).ok(),
+            Record(n, _) => Some(Ty::named(n)),
+            Alloc(t, _) => Some(self.prog.value_type(t, e.at).ok()?.slice()),
+            Unary(op, x) => match (op.as_str(), self.known_type(x)?) {
+                ("&", t) => Some(t.ptr()),
+                ("*", Ty::Ptr(t)) => Some(*t),
+                ("+" | "-" | "~", t) => Some(t),
+                _ => None,
+            },
+            Field(base, field) => {
+                let mut t = self.known_type(base)?;
+                if let Ty::Ptr(inner) = t {
+                    t = *inner;
+                }
+                let Ty::Named(name) = t else { return None };
+                self.prog
+                    .fields
+                    .get(&name)?
+                    .iter()
+                    .find(|(f, _)| f == field)
+                    .map(|(_, ty)| ty.clone())
+            }
+            Index(base, _) => match self.known_type(base)? {
+                Ty::Array(_, t) | Ty::Slice(t) | Ty::Ptr(t) => Some(*t),
+                t if t.is("str") => Some(Ty::named("u8")),
+                _ => None,
+            },
+            Str(_) => Some(Ty::named("str")),
+            Binary(op, a, b)
+                if matches!(
+                    op.as_str(),
+                    "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
+                ) =>
+            {
+                self.known_type(a).or_else(|| self.known_type(b))
+            }
+            Match(_, arms) => arms.iter().find_map(|(_, body)| self.known_type(body)),
             _ => None,
         }
     }
@@ -343,21 +409,21 @@ impl Body<'_, '_> {
         Ok(Value::new(ty, code))
     }
 
-    fn sequence(&mut self, at: Pos, v: Value) -> Res<(Value, Ty, String, Option<bool>)> {
+    fn sequence(&mut self, at: Pos, v: Value) -> Res<(Value, Ty, String, Storage)> {
         match v.ty.clone() {
             Ty::Array(n, t) => {
-                let place = v.place;
-                Ok((v, *t, n.to_string(), place))
+                let storage = v.storage;
+                Ok((v, *t, n.to_string(), storage))
             }
             Ty::Slice(t) => {
                 let v = self.freeze(v);
                 let len = format!("({}).len", v.code);
-                Ok((v, *t, len, Some(true)))
+                Ok((v, *t, len, Storage::Mutable))
             }
             t if t.is("str") => {
                 let v = self.freeze(v);
                 let len = format!("({}).len", v.code);
-                Ok((v, Ty::named("u8"), len, Some(false)))
+                Ok((v, Ty::named("u8"), len, Storage::Immutable))
             }
             _ => Err(Error::new(at, format!("cannot index {}", v.ty))),
         }
@@ -378,7 +444,12 @@ impl Body<'_, '_> {
             Some(Ty::Array(_, elem)) => Some(elem.as_ref()),
             _ => None,
         };
-        let first = self.value(first, hint)?;
+        let inferred = if hint.is_none() && self.known_type(first).is_none() {
+            xs.iter().skip(1).find_map(|x| self.known_type(x))
+        } else {
+            None
+        };
+        let first = self.value(first, hint.or(inferred.as_ref()))?;
         let elem = first.ty.clone();
         let ty = self
             .prog
@@ -483,7 +554,9 @@ impl Body<'_, '_> {
         let mut seen = HashSet::new();
         let mut wildcard = false;
         let out = self.fresh();
-        let mut ty = None;
+        let mut ty = hint
+            .cloned()
+            .or_else(|| arms.iter().find_map(|(_, body)| self.known_type(body)));
         // Use a single-iteration loop so copied defer blocks never repeat a
         // function-scoped label. Unselected patterns and arms stay lazy.
         let start = self.buf.len();
@@ -495,12 +568,9 @@ impl Body<'_, '_> {
             }
             if let Some(pattern) = pattern {
                 let pat = self.value(pattern, Some(&subject.ty))?;
-                if matches!(
-                    pattern.kind,
-                    ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Field(..)
-                ) && pat.place.is_none()
-                    && !seen.insert(pat.code.clone())
-                {
+                // Only literal constants and enum variants have a stable C
+                // spelling. Do not treat arbitrary repeated reads as constants.
+                if pat.storage == Storage::Expression && !seen.insert(pat.code.clone()) {
                     return Err(Error::new(pattern.at, "duplicate match pattern"));
                 }
                 let cond = self.binary(pattern.at, "==", subject.clone(), pat)?;
@@ -510,7 +580,7 @@ impl Body<'_, '_> {
                 self.line("{");
             }
             self.depth += 1;
-            let v = self.value(body, ty.as_ref().or(hint))?;
+            let v = self.value(body, ty.as_ref())?;
             ty = Some(v.ty);
             self.line(format!("{out} = {};", v.code));
             self.line("break;");
@@ -537,10 +607,12 @@ impl Body<'_, '_> {
         self.line("} while (0);");
         let ty = ty.ok_or_else(|| Error::new(at, "empty match"))?;
         let ct = self.prog.cty(&ty);
-        self.buf.insert_str(
-            start,
-            &format!("{}{ct} {out};\n", "    ".repeat(self.depth)),
-        );
+        if self.emit {
+            self.buf.insert_str(
+                start,
+                &format!("{}{ct} {out};\n", "    ".repeat(self.depth)),
+            );
+        }
         Ok(Value::new(ty, out))
     }
 }

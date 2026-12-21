@@ -40,6 +40,8 @@ struct Frame {
     group: Group,
     // Keep a pending control header across calls and indexes in its condition.
     header: Option<Group>,
+    // A match expression can itself be the condition of an if or a loop.
+    pending_matches: usize,
 }
 
 #[derive(Default)]
@@ -86,6 +88,7 @@ pub fn format(source: &str) -> Res<String> {
     let mut stack = vec![Frame {
         group: Root,
         header: None,
+        pending_matches: 0,
     }];
     let mut prev = Previous::default();
     let mut lines = 0;
@@ -141,7 +144,7 @@ pub fn format(source: &str) -> Res<String> {
         match text {
             "struct" => frame.header = Some(Struct),
             "enum" => frame.header = Some(Enum),
-            "match" => frame.header = Some(Match),
+            "match" => frame.pending_matches += 1,
             "fn" if left == "extern" => frame.header = Some(ExternParams),
             "fn" => frame.header = Some(Params),
             "if" | "else" | "while" | "for" | "test" => frame.header = Some(Block),
@@ -152,6 +155,10 @@ pub fn format(source: &str) -> Res<String> {
             "(" if frame.header == Some(ExternParams) => open = frame.header.take(),
             "(" => open = Some(Parens),
             "[" => open = Some(if prev.ty { ArrayType } else { Brackets }),
+            "{" if frame.pending_matches > 0 => {
+                frame.pending_matches -= 1;
+                open = Some(Match);
+            }
             "{" => open = Some(frame.header.take().unwrap_or(Record)),
             "=>" | ";" => frame.header = None,
             _ => {}
@@ -163,6 +170,7 @@ pub fn format(source: &str) -> Res<String> {
             stack.push(Frame {
                 group,
                 header: None,
+                pending_matches: 0,
             });
         }
         split = open.is_some_and(Group::expanded)
@@ -296,6 +304,14 @@ mod tests {
         check(
             "extern fn read(p *int)->int\nlet n=Node{next:null}",
             "extern fn read(p *int) -> int\nlet n = Node { next: null }\n",
+        );
+    }
+
+    #[test]
+    fn match_subject_preserves_outer_control_header() {
+        check(
+            "if match true {true=>true,false=>false}{println(1);println(2)}",
+            "if match true {\n    true => true,\n    false => false\n} {\n    println(1);\n    println(2)\n}\n",
         );
     }
 

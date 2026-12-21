@@ -49,12 +49,23 @@ impl Body<'_, '_> {
                         .map(|t| self.prog.value_type(t, s.at))
                         .transpose()?;
                     let v = self.value(value, expected.as_ref())?;
-                    let tmp = self.temp(v.ty, v.code);
+                    let tmp = if v.storage == Storage::Temporary {
+                        v
+                    } else {
+                        self.temp(v.ty, v.code)
+                    };
+                    if !mutable && let Some(origin) = self.borrow(value) {
+                        self.scopes
+                            .last_mut()
+                            .unwrap()
+                            .borrows
+                            .insert(name.clone(), origin);
+                    }
                     self.add_local(name, Value::place(tmp.ty, tmp.code, *mutable));
                 }
                 Assign(lhs, op, rhs) => {
                     let place = self.value(lhs, None)?;
-                    if place.place != Some(true) {
+                    if place.storage != Storage::Mutable {
                         return Err(Error::new(
                             lhs.at,
                             "assignment requires a mutable place, use var",
@@ -74,6 +85,7 @@ impl Body<'_, '_> {
                         return Err(Error::new(e.at, "expected a call or assignment"));
                     }
                     self.expr(e, None)?;
+                    exits = matches!(&e.kind, ExprKind::Call(name, _) if name == "panic");
                 }
                 Defer(e) => {
                     if !matches!(e.kind, ExprKind::Call(..)) {
@@ -99,6 +111,12 @@ impl Body<'_, '_> {
                         }
                         Some(e) => {
                             let v = self.value(e, Some(&ret))?;
+                            if self.borrow(e) == Some(borrow::Borrow::Local) {
+                                return Err(Error::new(
+                                    e.at,
+                                    "cannot return a reference to local storage",
+                                ));
+                            }
                             format!("return {};", self.freeze(v).code)
                         }
                         None if ret.is("void") => "return;".into(),
@@ -143,7 +161,12 @@ impl Body<'_, '_> {
                     step,
                     body,
                 } => {
-                    let l = self.value(lo, None)?;
+                    let inferred = if self.known_type(lo).is_none() {
+                        self.known_type(hi).filter(|t| t.int().is_some())
+                    } else {
+                        None
+                    };
+                    let l = self.value(lo, inferred.as_ref())?;
                     if l.ty.int().is_none() {
                         return Err(Error::new(lo.at, "range bounds must be integers"));
                     }

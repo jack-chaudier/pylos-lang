@@ -9,17 +9,18 @@ check:
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
 	cargo build --locked
-	target/debug/pylos fmt --check examples/*.pyl std/*.pyl bench/*.pyl
-	target/debug/pylos test examples/hello.pyl
-	target/debug/pylos test examples/words.pyl
-	target/debug/pylos test std/math.pyl
+	target/debug/pylos fmt --check examples/*.pylos std/*.pylos bench/*.pylos bench/agents/*.pylos bootstrap/*.pylos
+	target/debug/pylos test examples/hello.pylos
+	target/debug/pylos test examples/words.pylos
+	target/debug/pylos test std/math.pylos
 
 bench: all
 	python3 bench/run.py --runs 21 --builds 7
 
 sanitize: all
-	target/release/pylos run --sanitize examples/parallel.pyl
-	target/release/pylos run --sanitize examples/robot.pyl
-	target/release/pylos test --sanitize examples/words.pyl
-	target/release/pylos run --sanitize bench/stride.pyl 1000000
-	target/release/pylos run --sanitize bench/pointer.pyl 1000000
+	target/release/pylos run --sanitize examples/parallel.pylos
+	target/release/pylos run --sanitize examples/robot.pylos
+	target/release/pylos test --sanitize examples/words.pylos
+	target/release/pylos run --sanitize bench/stride.pylos 1000000
+	target/release/pylos run --sanitize bench/pointer.pylos 1000000
+	target/release/pylos run --sanitize bootstrap/lexer.pylos bootstrap/lexer.pylos > /dev/null

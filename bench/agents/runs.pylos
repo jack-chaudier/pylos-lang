@@ -1,0 +1,33 @@
+fn longest(values []int) -> [2]int {
+    if len(values) == 0 {
+        return [0, -1]
+    }
+    var bestLength = 1
+    var bestStart = 0
+    var runLength = 1
+    var runStart = 0
+    for i in 1..len(values) {
+        if values[i] > values[i - 1] {
+            runLength += 1
+        } else {
+            runLength = 1
+            runStart = i
+        }
+        if runLength > bestLength {
+            bestLength = runLength
+            bestStart = runStart
+        }
+    }
+    return [bestLength, bestStart]
+}
+
+fn main() -> int {
+    let values = alloc(int, argc())
+    defer free(values)
+    for i in 0..argc() {
+        values[i] = parse_int(arg(i))
+    }
+    let result = longest(values)
+    print(result[0], " ", result[1], "\n")
+    return 0
+}

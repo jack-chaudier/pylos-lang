@@ -1,65 +1,59 @@
 # Pylos
 
-Pylos is a small, statically typed language for scripts and native programs. Write statements at the top level, add functions when you need them, and build a standalone executable from the same file.
+Pylos is a small, statically typed language for scripts and native programs. Start with statements in a file. Give a calculation a name when you want to reuse it. Build the same file into an executable when you want to keep it.
 
 ```pylos
 fn square(x int) -> int => x * x
 
-let limit = match argc() {
-    0 => 5,
-    _ => parse_int(arg(0)),
-}
-
-for i in 1..=limit by 2 {
+for i in 1..=10 {
     println(i, " squared is ", square(i))
 }
 ```
 
-The compiler is written in Rust with no third-party crates. Pylos owns parsing, type checking, control flow, memory operations and C11 generation. The host C compiler produces optimized machine code. Programs use the system C and POSIX libraries. There is no VM, garbage collector or separate Pylos runtime to install.
+**[Read The Book of Pylos](docs/book/README.md)** · [Language reference](docs/language.md) · [Design review](docs/review.md) · [Benchmarks](bench/README.md)
 
-## Try it
+## Try it in a minute
 
-Build with a current stable Rust toolchain, Make and a C11 compiler with POSIX threads. Development and benchmarks so far are on 64-bit Apple Silicon macOS. Linux is a target awaiting verification.
+From a checkout, run `make` with Rust 1.91 or newer, Make and a 64-bit C11 toolchain with POSIX threads. The tested host is Apple Silicon macOS. Linux compatibility still needs verification.
 
 ```sh
 make
-./pylos examples/hello.pyl Jack
-printf 'one two\nthree\n' | ./pylos examples/words.pyl
-./pylos test examples/words.pyl
-./pylos build examples/parallel.pyl
+./pylos examples/hello.pylos Jack
+printf 'one two\nthree\n' | ./pylos examples/words.pylos
+./pylos test examples/words.pylos
+./pylos build examples/parallel.pylos
 ./build/parallel
 ```
 
-The last command prints `500000500000`. To run an inline script, try `echo 'println(6 * 7)' | ./pylos -`. With `pylos` on your PATH, an executable script can start with `#!/usr/bin/env pylos`.
+The word counter prints `3`. The two workers in the last program produce `500000500000`. To run a line from stdin, try `echo 'println(6 * 7)' | ./pylos -`.
 
-`make` builds `target/release/pylos` and creates the local `./pylos` link. You can also use `cargo build --release --locked` directly. The standard modules and runtime are embedded in the compiler, so you can move the binary.
+`make` builds the compiler and creates the local `./pylos` link. To install it on your Cargo path, use `cargo install --path . --locked`. The binary embeds the runtime and both standard modules. You can move it or start an executable script with `#!/usr/bin/env pylos` once it is on your PATH.
 
-## Commands
+## Everyday commands
 
-| Command | Behavior |
+| Command | Purpose |
 | --- | --- |
-| `pylos [run] FILE [--] [ARGS...]` | Compile in a private temporary directory, run, forward the exit status and clean up |
-| `pylos build FILE [-o PATH]` | Produce an optimized native executable at PATH or `build/<stem>` |
-| `pylos check FILE` | Check the entire import graph without invoking a C compiler |
-| `pylos test FILE` | Execute test blocks in the entry file and its imports instead of running the program |
-| `pylos fmt [--check] FILE...` | Format files in place or check their formatting without writing |
-| `pylos emit-c FILE [-o PATH]` | Write self-contained C to stdout or a file |
+| `pylos FILE [ARGS...]` | Run a script and forward its exit status |
+| `pylos check FILE` | Check types across the import graph without running the program or invoking a C compiler |
+| `pylos build FILE [-o PATH]` | Write an optimized native executable to PATH or `build/<stem>` |
+| `pylos test FILE` | Run test blocks in the entry file and its imports |
+| `pylos fmt [--check] FILE...` | Format files in place or check formatting without writing |
 
-Use `--release`, `--debug` or `--sanitize` before FILE on run, test and build. Build defaults to `-O3`. Run and test default to `-O0 -g` and recompile on each invocation. For frequent launches, build once. The sanitizer flag enables AddressSanitizer and UndefinedBehaviorSanitizer on supported toolchains. Use `-` for stdin. For formatting, `pylos fmt -` writes to stdout.
+Use `pylos COMMAND --help` for options. The explicit `run` spelling also works. Use `--debug`, `--release` or `--sanitize` before FILE on run, test and build. Build defaults to `-O3`. Run and test default to `-O0 -g` and recompile on each invocation. For repeated launches, build once. `pylos emit-c FILE [-o PATH]` exposes self-contained C11 for inspection or custom linking.
 
-Set `CC` to an executable path to override the C compiler. On macOS the default driver pairs the compiler and SDK with `xcrun`, preferring standalone Command Line Tools when available. Explicit `DEVELOPER_DIR` and `SDKROOT` settings take precedence.
+Use **`.pylos`** for new files. The short `.pls` spelling and existing `.pyl` files work too. An extensionless import such as `import "helpers"` finds the single matching file next to its importer. Spell out the extension when multiple matches exist.
 
-## Learn and explore
+## What fits in Pylos today
 
-- [Language guide](docs/language.md) covers syntax, evaluation, memory, threads, I/O and interop.
-- [Hello](examples/hello.pyl) shows functions and command-line arguments. [Words](examples/words.pyl) reads a file or pipeline.
-- [Robot](examples/robot.pyl) uses enums, records, pattern matching and a pointer. [Parallel](examples/parallel.pyl) splits a buffer across two threads.
-- [Benchmarks](bench/README.md) compare complete builds and native execution with equivalent C programs.
-- [Compiler map](docs/compiler.md) explains where to make a change and how to test it.
-- [VS Code support](editors/vscode) includes highlighting, snippets, compiler diagnostics and formatting. Open that folder in an Extension Development Host with the compiler on PATH or set `pylos.compilerPath` to an absolute path.
+- [Hello](examples/hello.pylos) combines functions, arguments and tests. [Words](examples/words.pylos) accepts a file or a pipeline.
+- [Robot](examples/robot.pylos) uses enums, records, matching and a pointer. [Parallel](examples/parallel.pylos) splits a buffer between native threads.
+- [Math](std/math.pylos) and [strings](std/strings.pylos) are small modules written in Pylos. The [experimental scanner](bootstrap/README.md) reads its own source.
+- [VS Code support](editors/vscode/README.md) provides highlighting, formatting and diagnostics. [Tooling for editors and coding agents](docs/tooling.md) describes the machine-readable `check --json` interface.
 
-## Status
+Pylos 0.1.1 is experimental. The Rust compiler has no third-party crates. It emits C11 and uses the host compiler to generate machine code. Executables use system libraries and need no Pylos installation. There is no VM or garbage collector.
 
-This is an experimental 0.1 compiler. Expect syntax and ABI changes. Bounds checks cover arrays, slices and strings. Pointers, buffer lifetimes, ownership, thread synchronization and foreign function signatures are the programmer's responsibility. Runtime failures stop the program. The current standard library is intentionally small, imports share one namespace, and there is no package manager, generic type system or borrow checker.
+Array, slice and string indexing stays checked in optimized builds. Memory ownership, pointer validity, foreign declarations and synchronization are still the programmer's responsibility. Imports share a namespace. There is no package manager, generic type system or full borrow checker.
 
-Run `make check` for formatting, lints, unit and integration tests. Run `make sanitize` for instrumented examples and `make bench` for benchmarks with Python 3.
+## Work on the compiler
+
+Start with the [compiler map](docs/compiler.md). Run `make check` for formatting, lints, language tests, scanner comparisons and the book's examples. Run `make sanitize` for instrumented programs and `make bench` for the native comparisons with Python 3. The [performance report](bench/README.md) includes raw samples and reproduction commands.

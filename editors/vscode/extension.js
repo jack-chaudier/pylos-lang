@@ -1,4 +1,4 @@
-// Keep diagnostics and formatting consistent with the installed compiler.
+// Delegate checking and formatting to the same Pylos compiler used in a shell.
 const vscode = require("vscode");
 const { execFile } = require("node:child_process");
 const path = require("node:path");
@@ -12,8 +12,12 @@ function compile(document, args, input) {
             timeout: 15000,
             maxBuffer: 8 * 1024 * 1024,
         }, (error, stdout, stderr) => {
-            if (error) reject(new Error(stderr.trim() || error.message));
-            else resolve(stdout);
+            // A failing check still returns a structured report on stdout.
+            if (error && !(args[0] === "check" && error.code === 1 && stdout)) {
+                reject(new Error(stderr.trim() || error.message));
+            } else {
+                resolve(stdout);
+            }
         });
         child.stdin.on("error", () => {}); // execFile reports launch failures.
         child.stdin.end(input);
@@ -23,43 +27,64 @@ function compile(document, args, input) {
 function activate(context) {
     const diagnostics = vscode.languages.createDiagnosticCollection("pylos");
     const selector = { language: "pylos", scheme: "file" };
-    let generation = 0;
+    // An entry can report a problem inside an import. Clear that entry's
+    // previous result without erasing diagnostics for unrelated scripts.
+    const checks = new Map();
+    function invalidate(document) {
+        const key = document.uri.toString();
+        for (const [owner, check] of checks) {
+            if (owner === key || check.target?.toString() === key) {
+                checks.delete(owner);
+                if (check.target) diagnostics.delete(check.target);
+            }
+        }
+    }
+
     async function validate(document) {
         if (!document || !vscode.languages.match(selector, document)) return;
-        const request = ++generation;
-        diagnostics.clear();
+        invalidate(document);
         if (document.isDirty) {
             vscode.window.showInformationMessage("Save the Pylos file before checking it.");
             return;
         }
+        const key = document.uri.toString();
+        const request = {};
+        checks.set(key, request);
+        const current = () => checks.get(key) === request && !document.isDirty;
         try {
-            await compile(document, ["check", document.fileName]);
-        } catch (error) {
-            if (request !== generation || document.isDirty) return;
-            const match = /^(.+):(\d+):(\d+): error: (.*)/.exec(error.message);
-            if (!match || match[1].startsWith("<std/")) {
-                vscode.window.showErrorMessage(error.message);
+            const output = await compile(document, ["check", "--json", document.fileName]);
+            if (!current()) return;
+            const report = JSON.parse(output);
+            if (report.ok) return;
+            const { file, line, column, message } = report.diagnostics[0];
+            if (!file || file.startsWith("<std/")) {
+                vscode.window.showErrorMessage(message);
                 return;
             }
-            const [, file, row, column, message] = match;
             const uri = vscode.Uri.file(path.resolve(path.dirname(document.fileName), file));
-            const start = new vscode.Position(Number(row) - 1, Number(column) - 1);
-            const diagnostic = new vscode.Diagnostic(new vscode.Range(start, start.translate(0, 1)),
+            const source = await vscode.workspace.openTextDocument(uri);
+            if (!current() || source.isDirty) return;
+            // Pylos counts Unicode scalar values. VS Code counts UTF-16 units.
+            const text = source.lineAt(line - 1).text;
+            const offset = Array.from(text).slice(0, column - 1).join("").length;
+            const start = new vscode.Position(line - 1, offset);
+            const width = text.codePointAt(offset) > 0xffff ? 2 : 1;
+            const diagnostic = new vscode.Diagnostic(new vscode.Range(start, start.translate(0, width)),
                 message, vscode.DiagnosticSeverity.Error);
             diagnostic.source = "pylos";
+            request.target = uri;
             diagnostics.set(uri, [diagnostic]);
+        } catch (error) {
+            if (current()) vscode.window.showErrorMessage(error.message);
         }
     }
+
     context.subscriptions.push(
         diagnostics,
         vscode.commands.registerCommand("pylos.validate", () => validate(vscode.window.activeTextEditor?.document)),
         vscode.workspace.onDidSaveTextDocument(validate),
-        vscode.workspace.onDidChangeTextDocument(({ document }) => {
-            if (document.languageId === "pylos") {
-                generation++;
-                diagnostics.delete(document.uri);
-            }
-        }),
+        vscode.workspace.onDidCloseTextDocument(invalidate),
+        vscode.workspace.onDidChangeTextDocument(({ document }) => invalidate(document)),
         vscode.languages.registerDocumentFormattingEditProvider(selector, {
             async provideDocumentFormattingEdits(document) {
                 const before = document.getText();

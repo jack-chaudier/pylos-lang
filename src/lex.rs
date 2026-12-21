@@ -221,6 +221,28 @@ impl Lexer<'_> {
         Ok(())
     }
 
+    fn digits(&mut self, radix: u32) -> Res<()> {
+        let start = self.at;
+        let digit = |b| digit_value(b).is_some_and(|d| d < radix);
+        while let Some(b) = self.peek_byte() {
+            if b == b'_' {
+                if self.at == start || !self.peek_n(1).is_some_and(digit) {
+                    return Err(Error::new(
+                        self.at,
+                        "numeric separators must be between digits",
+                    ));
+                }
+            } else if !digit(b) {
+                break;
+            }
+            self.at += 1;
+        }
+        if self.at == start {
+            return Err(Error::new(start, format!("expected base-{radix} digits")));
+        }
+        Ok(())
+    }
+
     fn number(&mut self) -> Res<()> {
         let start = self.at;
         let mut radix = 10;
@@ -241,18 +263,7 @@ impl Lexer<'_> {
                 _ => {}
             }
         }
-        let digits_start = self.at;
-        while self
-            .peek_byte()
-            .is_some_and(|b| b == b'_' || digit_value(b).is_some_and(|d| d < radix))
-        {
-            self.at += 1;
-        }
-        if self.at == digits_start
-            || (self.at == digits_start + 1 && self.bytes[digits_start] == b'_')
-        {
-            return Err(Error::new(start, format!("expected base-{radix} digits")));
-        }
+        self.digits(radix)?;
         let mut is_float = false;
         if radix == 10
             && self.peek_byte() == Some(b'.')
@@ -261,12 +272,7 @@ impl Lexer<'_> {
         {
             is_float = true;
             self.at += 1;
-            while self
-                .peek_byte()
-                .is_some_and(|b| b.is_ascii_digit() || b == b'_')
-            {
-                self.at += 1;
-            }
+            self.digits(10)?;
         }
         if radix == 10 && matches!(self.peek_byte(), Some(b'e' | b'E')) {
             is_float = true;
@@ -274,16 +280,7 @@ impl Lexer<'_> {
             if matches!(self.peek_byte(), Some(b'+' | b'-')) {
                 self.at += 1;
             }
-            let exp_start = self.at;
-            while self
-                .peek_byte()
-                .is_some_and(|b| b.is_ascii_digit() || b == b'_')
-            {
-                self.at += 1;
-            }
-            if self.at == exp_start {
-                return Err(Error::new(start, "expected digits in float exponent"));
-            }
+            self.digits(10)?;
         }
         if self
             .peek_byte()
@@ -366,5 +363,15 @@ mod tests {
         let error = lex("/* outer /* inner */").unwrap_err();
         assert_eq!(error.at, 0);
         assert!(error.message.contains("unterminated"));
+    }
+
+    #[test]
+    fn separators_must_be_between_digits() {
+        for source in [
+            "0xff_", "0b10_", "12.3_", "1e3_", "1__2", "0x_ff", "1e_3", "1.2__0", "1e+_1",
+        ] {
+            assert!(lex(source).is_err(), "accepted {source}");
+        }
+        assert!(lex("1_000.2_5e1_0").is_ok());
     }
 }

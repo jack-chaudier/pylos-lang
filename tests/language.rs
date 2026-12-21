@@ -17,7 +17,7 @@ impl Case {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
-        fs::write(path.join("main.pyl"), code).unwrap();
+        fs::write(path.join("main.pylos"), code).unwrap();
         Self(path)
     }
     fn cli(&self, args: &[&str]) -> Output {
@@ -44,7 +44,7 @@ fn success(out: Output) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 fn run(code: &str) -> String {
-    success(Case::new(code).cli(&["run", "main.pyl"]))
+    success(Case::new(code).cli(&["run", "main.pylos"]))
 }
 
 #[test]
@@ -55,10 +55,10 @@ fn script_and_native_exit_status() {
         return 37
     }"#,
     );
-    let out = case.cli(&["main.pyl", "--", "--flag", "with spaces"]);
+    let out = case.cli(&["main.pylos", "--", "--flag", "with spaces"]);
     assert_eq!(out.status.code(), Some(37));
     assert_eq!(out.stdout, b"2:--flag-with spaces\n");
-    success(case.cli(&["build", "main.pyl", "-o", "dir with spaces/prog"]));
+    success(case.cli(&["build", "main.pylos", "-o", "dir with spaces/prog"]));
     let built = Command::new(case.0.join("dir with spaces/prog"))
         .args(["a", "b"])
         .output()
@@ -67,37 +67,37 @@ fn script_and_native_exit_status() {
     assert_eq!(built.stdout, b"2:a-b\n");
     assert!(
         !case
-            .cli(&["build", "main.pyl", "-o", "main.pyl"])
+            .cli(&["build", "main.pylos", "-o", "main.pylos"])
             .status
             .success()
     );
-    success(case.cli(&["check", "main.pyl"]));
+    success(case.cli(&["check", "main.pylos"]));
 }
 
 #[test]
 fn scripts_tests_and_imports_are_distinct() {
     let case = Case::new(
         r#"import "lib"
-import "./lib.pyl"
+import "./lib.pylos"
 import "std/math"
 test "constants" { assert(answer() == 42) }
 println(gcd(answer(), 21))"#,
     );
     fs::write(
-        case.0.join("lib.pyl"),
+        case.0.join("lib.pylos"),
         r#"const A = B + 1
 const B = 41
 fn answer() -> int => A
 test "imported" { assert(B == 41) }"#,
     )
     .unwrap();
-    assert_eq!(success(case.cli(&["main.pyl"])), "21\n");
-    let tests = success(case.cli(&["test", "main.pyl"]));
+    assert_eq!(success(case.cli(&["main.pylos"])), "21\n");
+    let tests = success(case.cli(&["test", "main.pylos"]));
     assert!(tests.contains("test imported ... ok"));
     assert!(tests.ends_with("3 passed\n"));
     assert!(!tests.contains("21\n"));
-    fs::write(case.0.join("lib.pyl"), "import \"main\"").unwrap();
-    let out = case.cli(&["check", "main.pyl"]);
+    fs::write(case.0.join("lib.pylos"), "import \"main\"").unwrap();
+    let out = case.cli(&["check", "main.pylos"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("import cycle"));
 }
@@ -124,7 +124,7 @@ println(n, "-", next(&n), "-", n)
 "#;
     let case = Case::new(code);
     for mode in ["--debug", "--release"] {
-        assert_eq!(success(case.cli(&["run", mode, "main.pyl"])), "3-4-4\n");
+        assert_eq!(success(case.cli(&["run", mode, "main.pylos"])), "3-4-4\n");
     }
 }
 
@@ -253,10 +253,10 @@ fn type_errors_have_source_locations() {
         ("let p = null", "pointer type"),
         ("var arr = [1,2]\narr[true] = 1", "expected i64"),
     ] {
-        let files = source::load(Path::new("bad.pyl"), bad.into()).unwrap();
+        let files = source::load(Path::new("bad.pylos"), bad.into()).unwrap();
         let err = compiler::compile(&files, false).unwrap_err();
         assert!(
-            err.contains(msg) && err.contains("bad.pyl:") && err.contains('^'),
+            err.contains(msg) && err.contains("bad.pylos:") && err.contains('^'),
             "{bad}: {err}"
         );
     }
@@ -278,7 +278,7 @@ if op == "overflow" { println(-9223372036854775808 / -1) }
 if op == "decimal" { println(parse_int("9223372036854775808")) }
 "#,
     );
-    success(case.cli(&["build", "main.pyl"]));
+    success(case.cli(&["build", "main.pylos"]));
     for (i, (arg, msg)) in [
         ("negative", "index"),
         ("high", "index"),
@@ -300,7 +300,7 @@ if op == "decimal" { println(parse_int("9223372036854775808")) }
         assert!(
             !out.status.success()
                 && err.contains(msg)
-                && err.contains(&format!("main.pyl:{}:", i + 4)),
+                && err.contains(&format!("main.pylos:{}:", i + 4)),
             "{arg}: {err}"
         )
     }
@@ -311,7 +311,7 @@ fn examples_stay_formatted_and_type_checked() {
     for folder in ["examples", "bench", "std"] {
         for entry in fs::read_dir(folder).unwrap() {
             let p = entry.unwrap().path();
-            if p.extension().is_some_and(|s| s == "pyl") {
+            if p.extension().is_some_and(|s| s == "pylos") {
                 let src = fs::read_to_string(&p).unwrap();
                 assert_eq!(pylos::fmt::format(&src).unwrap(), src, "{}", p.display());
                 let files = source::load(&p, src).unwrap();
@@ -343,7 +343,7 @@ for i in a..=255 by 3 { print(i, " ") }
 "#),
         "-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 "
     );
-    let bad = Case::new("for i in 0..10 by 0 { println(i) }").cli(&["main.pyl"]);
+    let bad = Case::new("for i in 0..10 by 0 { println(i) }").cli(&["main.pylos"]);
     assert!(
         !bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("zero range step")
     );
@@ -369,7 +369,7 @@ if mode == "low" {
 for i in 1..100 by 101 { print(xs[i]) }
 "#,
     );
-    success(case.cli(&["build", "main.pyl"]));
+    success(case.cli(&["build", "main.pylos"]));
     let run = |arg: &str| {
         Command::new(case.0.join("build/main"))
             .arg(arg)
@@ -422,7 +422,7 @@ for a in 0..12 {
 }
 "#,
     );
-    let out = success(case.cli(&["run", "--release", "main.pyl"]));
+    let out = success(case.cli(&["run", "--release", "main.pylos"]));
     let mut values = out.split_whitespace().map(|s| s.parse::<i32>().unwrap());
     for start in 0..12 {
         for stop in 0..12 {
@@ -444,4 +444,300 @@ for a in 0..12 {
         }
     }
     assert!(values.next().is_none());
+}
+
+#[test]
+fn literal_context_is_symmetric_without_implicit_width_conversions() {
+    let source = r#"
+struct Options { retries i32, p *int }
+fn count(p *int) -> i32 {
+    *p += 1
+    return 3
+}
+let opt = Options { retries: 2, p: null }
+let bytes [2]byte = [9, 10]
+let small i8 = 5
+let fraction f32 = 1.0
+assert(null == opt.p and opt.p == null)
+assert(-1 < opt.retries and 0 < bytes[0] and 'x' == "xy"[0])
+assert(-0.5 < fraction and -1 < small)
+let xs = [-1, small, 2]
+assert(xs[0] == -1 and sizeof([3]i8) == 3)
+let m = match true { true => 0, false => small }
+assert(m + small == 5)
+var total = 0
+for i in 0..opt.retries { total += i as int }
+var calls = 0
+assert(-1 < count(&calls))
+assert(calls == 1)
+println(total)
+"#;
+    let case = Case::new(source);
+    for mode in ["--debug", "--release"] {
+        assert_eq!(success(case.cli(&["run", mode, "main.pylos"])), "1\n");
+    }
+}
+
+#[test]
+fn lexical_fields_and_snapshots_survive_optimization() {
+    let case = Case::new(
+        r#"
+enum Mode { High, Low }
+struct Config { High int }
+fn edit(b []byte) -> int { b[0] = 'B'; return 0 }
+var bytes [1]byte = ['A']
+let s = text(bytes[..])
+let Mode = Config { High: 42 }
+println(Mode.High, " ", s[0], " ", edit(bytes[..]), " ", s[0])
+var x = 4
+let y = x
+var z = y + 1
+z += 10
+x += 1
+assert(y == 4 and x == 5 and z == 15)
+"#,
+    );
+    for mode in ["--debug", "--release"] {
+        assert_eq!(
+            success(case.cli(&["run", mode, "main.pylos"])),
+            "42 65 0 66\n"
+        );
+    }
+}
+
+#[test]
+fn check_and_build_reject_the_same_invalid_programs() {
+    for (bad, reason) in [
+        ("println(sizeof([1073741824][134217728]int))", "too large"),
+        (
+            r#"var bytes = ['a' as byte]
+let borrowed = match true { true => "literal", false => text(bytes[..]) }
+free(borrowed)"#,
+            "borrowed",
+        ),
+        (
+            r#"fn invalid(flag bool) -> *int {
+    var n = 1
+    return match flag { true => &n, false => null }
+}"#,
+            "local storage",
+        ),
+        ("let a i8 = 0\nlet b i16 = 1\nprintln(a + b)", "expected i8"),
+        ("let a byte = 3\nprintln(-1 < a)", "out of range"),
+        ("let a i32 = 0\nlet xs = [2147483648, a]", "out of range"),
+        (
+            "struct S { a int }\nconst p *S = null\nconst bad = p.a",
+            "dereference",
+        ),
+        (
+            "println(match -1 { -1 => 1, -1 => 2, _ => 3 })",
+            "duplicate match",
+        ),
+        ("println(sizeof([2147483647][2147483647]int))", "too large"),
+        (
+            "struct T { a [2147483647]int }\nprintln(sizeof([2147483647]T))",
+            "too large",
+        ),
+        ("test \"invalid\" { let x int = true }", "expected i64"),
+        ("struct Bad { a [2]Bad }", "recursive"),
+        ("const a = b + b\nconst b = a", "cyclic"),
+        (
+            "fn leak() -> *int { var x = 2; return &x }",
+            "local storage",
+        ),
+        (
+            "fn leak() -> []int { var x = [2]; let v = x[..]; return v }",
+            "local storage",
+        ),
+        (
+            "fn leak() -> str { var x [1]byte = [2]; return text(x[..]) }",
+            "local storage",
+        ),
+        ("let s = \"literal\"\ndefer free(s)", "borrowed"),
+        ("free(arg(0))", "borrowed"),
+        (
+            "let a = alloc(byte, 2)\nlet s = a[1..]\nfree(s)",
+            "borrowed",
+        ),
+        ("var a = 0\nfree(&a)", "borrowed"),
+    ] {
+        let files = source::load(Path::new("bad.pylos"), bad.to_owned()).unwrap();
+        let err = compiler::check(&files).unwrap_err().to_string();
+        assert!(err.contains(reason), "{bad}: {err}");
+        for tests in [true, false] {
+            assert_eq!(compiler::compile(&files, tests).unwrap_err(), err);
+        }
+    }
+}
+
+#[test]
+fn caller_storage_and_owned_results_can_escape() {
+    let code = r#"
+struct Holder { field int }
+fn field(p *Holder) -> *int => &p.field
+fn tail(items []int) -> []int => items[1..]
+fn make() -> []int => alloc(int, 3)
+var record = Holder { field: 7 }
+let items = make()
+defer free(items)
+tail(items)[0] = *field(&record)
+let view = "borrowed"
+if true {
+    let view = concat("a", "b")
+    defer free(view)
+}
+println(items[1], " ", view)
+"#;
+    assert_eq!(run(code), "7 borrowed\n");
+}
+
+#[test]
+fn forward_constants_include_shared_and_repeated_dependencies() {
+    let mut code = String::from("const result = c500 + c250 + c250\n");
+    for i in (1..=500).rev() {
+        code.push_str(&format!("const c{i} = c{} + 1\n", i - 1));
+    }
+    code.push_str("const c0 = 0\nprintln(result)");
+    assert_eq!(run(&code), "1000\n");
+}
+
+#[test]
+fn short_and_legacy_imports_require_an_unambiguous_target() {
+    let case = Case::new("import \"helpers\"\nprintln(value)");
+    for ext in ["pylos", "pls", "pyl"] {
+        let file = case.0.join(format!("helpers.{ext}"));
+        fs::write(&file, "const value = 42").unwrap();
+        success(case.cli(&["check", "main.pylos"]));
+        fs::remove_file(file).unwrap();
+    }
+    fs::write(case.0.join("helpers.pylos"), "const value = 4").unwrap();
+    fs::write(case.0.join("helpers.pyl"), "const value = 5").unwrap();
+    let out = case.cli(&["check", "main.pylos"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ambiguous import"));
+    fs::write(
+        case.0.join("a.pls"),
+        "import \"helpers.pyl\"\nprintln(value)",
+    )
+    .unwrap();
+    assert_eq!(success(case.cli(&["a.pls"])), "5\n");
+}
+
+#[test]
+fn machine_diagnostics_use_import_paths_and_source_positions() {
+    let case = Case::new("import \"lib\"\n");
+    fs::write(case.0.join("lib.pls"), "const x = 0\rconst y = missing\r").unwrap();
+    let out = case.cli(&["check", "--json", "main.pylos"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        r#"{"ok":false,"diagnostics":[{"file":"lib.pls","line":2,"column":11,"message":"unknown name 'missing'"}]}"#
+    );
+    fs::write(case.0.join("lib.pls"), "const x = 0").unwrap();
+    assert_eq!(
+        success(case.cli(&["check", "--json", "main.pylos"])).trim(),
+        r#"{"ok":true,"diagnostics":[]}"#
+    );
+    fs::write(case.0.join("a\"b.pylos"), "println(\"🌊\", bad)").unwrap();
+    let err = case.cli(&["check", "a\"b.pylos", "--json"]);
+    let text = String::from_utf8(err.stdout).unwrap();
+    assert!(
+        text.contains(r#""file":"a\"b.pylos","line":1,"column":14"#),
+        "{text}"
+    );
+}
+
+#[test]
+fn cli_help_flags_and_script_arguments_are_distinct() {
+    let case = Case::new("println(arg(0))");
+    for cmd in ["run", "check", "build", "test", "fmt", "emit-c"] {
+        let help = success(case.cli(&[cmd, "--help"]));
+        assert_eq!(help, success(case.cli(&["help", cmd])));
+        assert!(help.contains("FILE"));
+    }
+    assert_eq!(success(case.cli(&["main.pylos", "--help"])), "--help\n");
+    for args in [
+        &["run", "--debug", "--release", "main.pylos"][..],
+        &["build", "main.pylos", "-o", "a", "-o", "b"],
+        &["check", "--release", "main.pylos"],
+        &["fmt", "--unknown", "main.pylos"],
+    ] {
+        assert!(!case.cli(args).status.success(), "{args:?}");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_pylos"))
+        .current_dir(&case.0)
+        .env("CC", "this-compiler-does-not-exist")
+        .args(["check", "main.pylos"])
+        .output()
+        .unwrap();
+    success(out);
+}
+
+#[test]
+fn file_io_grows_across_multiple_buffer_boundaries() {
+    let code = r#"
+let bytes = alloc(byte, 40000)
+defer free(bytes)
+for i in 0..len(bytes) { bytes[i] = i as byte }
+write_file("payload.bin", text(bytes))
+let payload = read_file("payload.bin")
+defer free(payload)
+assert(payload == text(bytes))
+println(len(payload))
+"#;
+    assert_eq!(run(code), "40000\n");
+}
+
+#[test]
+fn panic_terminates_a_path_without_a_dummy_return() {
+    assert_eq!(
+        run(r#"
+fn positive(n int) -> int {
+    if n > 0 { return n }
+    panic("expected a positive number")
+}
+println(positive(3))"#),
+        "3\n"
+    );
+    let files = source::load(Path::new("bad.pylos"), "panic(\"stop\")\nprintln(2)".into()).unwrap();
+    assert!(
+        compiler::check(&files)
+            .unwrap_err()
+            .message
+            .contains("unreachable")
+    );
+}
+
+#[test]
+fn every_book_listing_runs_and_matches_its_output() {
+    let mut chapters = 0;
+    for entry in fs::read_dir("docs/book").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|s| s != "md") || path.ends_with("README.md") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let mut examples = 0;
+        for section in text.split("```pylos\n").skip(1) {
+            let (code, output) = section
+                .split_once("```\n\n```text\n")
+                .expect("expected an output block");
+            let (expected, _) = output.split_once("```").expect("unclosed output block");
+            let case = Case::new(code);
+            assert_eq!(
+                success(case.cli(&["main.pylos"])),
+                expected,
+                "{}",
+                path.display()
+            );
+            if code.contains("test \"") {
+                success(case.cli(&["test", "main.pylos"]));
+            }
+            examples += 1;
+        }
+        assert!(examples > 0, "missing examples in {}", path.display());
+        chapters += 1;
+    }
+    assert!(chapters >= 8, "missing book chapters");
 }

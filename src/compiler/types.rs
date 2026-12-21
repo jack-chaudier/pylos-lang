@@ -1,6 +1,10 @@
-use super::Program;
+use super::{Diagnostic, Program};
 use crate::ast::{Error, Pos, Res, Ty};
-use std::{collections::HashSet, fmt};
+use std::{
+    alloc::Layout,
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -118,15 +122,18 @@ impl Program<'_> {
             },
             Ty::Ptr(t) => format!("{} *", self.cty(t)),
             Ty::Array(_, inner) | Ty::Slice(inner) => {
-                self.cty(inner);
-                self.aggregates.insert(ty.tag(), ty.clone());
-                format!("pyt_{}", ty.tag())
+                let tag = ty.tag();
+                if !self.aggregates.contains_key(&tag) {
+                    self.cty(inner);
+                    self.aggregates.insert(tag.clone(), ty.clone());
+                }
+                format!("pyt_{tag}")
             }
         }
     }
-    pub fn definitions(&mut self) -> Result<String, String> {
+    pub fn definitions(&mut self) -> Result<String, Diagnostic> {
         let mut result = String::new();
-        let mut done = HashSet::new();
+        let mut done = HashMap::new();
         let mut active = HashSet::new();
         for tag in self.aggregates.keys() {
             result.push_str(&format!("typedef struct pyt_{tag} pyt_{tag};\n"));
@@ -139,12 +146,27 @@ impl Program<'_> {
     fn define(
         &mut self,
         ty: &Ty,
-        done: &mut HashSet<Ty>,
+        done: &mut HashMap<Ty, Layout>,
         active: &mut HashSet<Ty>,
         result: &mut String,
-    ) -> Result<(), String> {
-        if done.contains(ty) || !self.aggregates.contains_key(&ty.tag()) {
-            return Ok(());
+    ) -> Result<Layout, Diagnostic> {
+        if let Some(&layout) = done.get(ty) {
+            return Ok(layout);
+        }
+        // Size and alignment for the supported 64-bit C ABIs. Use C field
+        // order and tail padding. Actual sizeof expressions still go to C.
+        match ty {
+            Ty::Ptr(_) => return Ok(Layout::new::<u64>()),
+            Ty::Named(n) if !self.records.contains_key(n) => {
+                return Ok(match n.as_str() {
+                    "bool" | "i8" | "u8" => Layout::new::<u8>(),
+                    "i16" | "u16" => Layout::new::<u16>(),
+                    "i64" | "u64" | "f64" | "thread" => Layout::new::<u64>(),
+                    "str" => Layout::new::<[u64; 2]>(),
+                    _ => Layout::new::<u32>(), // i32, u32, f32 and enums
+                });
+            }
+            _ => {}
         }
         if active.len() > 128 || !active.insert(ty.clone()) {
             let name = active
@@ -159,33 +181,48 @@ impl Program<'_> {
             );
             if let Some(name) = name {
                 let (file, record) = self.records[name];
-                return Err(self.files[file].report(Error::new(record.at, msg)));
+                return Err(self.files[file].issue(Error::new(record.at, msg)));
             }
-            return Err(msg);
+            return Err(msg.into());
         }
+        let too_large = || format!("type '{ty}' is too large for the 64-bit C backend");
         let mut fields = String::new();
-        match ty {
+        let layout = match ty {
             Ty::Named(n) => {
+                let mut layout = Layout::new::<()>();
                 for (name, t) in self.fields[n].clone() {
-                    self.define(&t, done, active, result)?;
+                    let field = self.define(&t, done, active, result)?;
+                    layout = layout.extend(field).map_err(|_| too_large())?.0;
                     fields.push_str(&format!("    {} f_{name};\n", self.cty(&t)));
                 }
                 if fields.is_empty() {
                     fields.push_str("    uint8_t empty;\n");
+                    layout = Layout::new::<u8>();
                 }
+                layout.pad_to_align()
             }
             Ty::Array(n, t) => {
-                self.define(t, done, active, result)?;
+                let element = self.define(t, done, active, result)?;
                 fields.push_str(&format!("    {} data[{n}];\n", self.cty(t)));
+                let bytes = element.size().checked_mul(*n).ok_or_else(too_large)?;
+                Layout::from_size_align(bytes, element.align()).map_err(|_| too_large())?
             }
             Ty::Slice(t) => {
-                fields.push_str(&format!("    {} *data;\n    int64_t len;\n", self.cty(t)))
+                fields.push_str(&format!("    {} *data;\n    int64_t len;\n", self.cty(t)));
+                Layout::new::<[u64; 2]>()
             }
             Ty::Ptr(_) => unreachable!(),
+        };
+        // All fixed arrays lower to C structs. Clang rejects records whose
+        // size is at least 2^60 bytes, even inside an unevaluated sizeof.
+        if layout.size() >= 1 << 60 {
+            return Err(too_large().into());
         }
-        result.push_str(&format!("struct pyt_{} {{\n{fields}}};\n", ty.tag()));
+        if !self.checking {
+            result.push_str(&format!("struct pyt_{} {{\n{fields}}};\n", ty.tag()));
+        }
         active.remove(ty);
-        done.insert(ty.clone());
-        Ok(())
+        done.insert(ty.clone(), layout);
+        Ok(layout)
     }
 }

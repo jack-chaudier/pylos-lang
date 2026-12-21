@@ -133,6 +133,12 @@ impl Body<'_, '_> {
             }
             values.push(self.freeze(v));
         }
+        if name == "free" && self.borrow(&args[0]).is_some() {
+            return Err(Error::new(
+                args[0].at,
+                "cannot free borrowed storage, free the original allocation",
+            ));
+        }
         let a = values.first().map_or("", |v| v.code.as_str());
         let b = values.get(1).map_or("", |v| v.code.as_str());
         let (ret, code) = match name {

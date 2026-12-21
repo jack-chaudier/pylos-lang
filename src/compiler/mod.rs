@@ -1,11 +1,15 @@
 //! Check declarations first, then lower typed function bodies to sequenced C11.
 //! No generated C is handed to the system toolchain until all checks succeed.
+mod borrow;
 mod calls;
 mod expr;
 mod stmt;
 mod types;
-use crate::{ast::*, source::Source};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::{
+    ast::*,
+    source::{Diagnostic, Source},
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 #[derive(Clone)]
@@ -25,28 +29,42 @@ struct Program<'a> {
     constants: HashMap<String, Ty>,
     aggregates: BTreeMap<String, Ty>,
     spawned: BTreeSet<String>,
+    checking: bool,
+}
+
+// Only a generated temporary can become a binding without an extra copy.
+// A read-only view of mutable bytes is snapshotted when indexed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Storage {
+    Expression,
+    Temporary,
+    Immutable,
+    Mutable,
 }
 
 #[derive(Clone)]
 struct Value {
     ty: Ty,
     code: String,
-    // None for rvalues. A place can be read-only or writable.
-    place: Option<bool>,
+    storage: Storage,
 }
 impl Value {
     fn new(ty: Ty, code: impl Into<String>) -> Self {
         Self {
             ty,
             code: code.into(),
-            place: None,
+            storage: Storage::Expression,
         }
     }
     fn place(ty: Ty, code: impl Into<String>, mutable: bool) -> Self {
         Self {
             ty,
             code: code.into(),
-            place: Some(mutable),
+            storage: if mutable {
+                Storage::Mutable
+            } else {
+                Storage::Immutable
+            },
         }
     }
 }
@@ -54,6 +72,7 @@ impl Value {
 #[derive(Default)]
 struct Scope {
     names: HashMap<String, Value>,
+    borrows: HashMap<String, borrow::Borrow>,
     defers: Vec<String>,
     is_loop: bool,
     range: Option<StepRange>,
@@ -75,6 +94,8 @@ struct Body<'p, 'a> {
     buf: String,
     next: usize,
     depth: usize,
+    constant: bool,
+    emit: bool,
 }
 
 fn c_string(bytes: &[u8]) -> String {
@@ -101,21 +122,30 @@ fn mismatch(at: Pos, expected: &Ty, got: &Ty) -> Error {
     Error::new(at, format!("expected {expected}, found {got}"))
 }
 
+pub fn check(files: &[Source]) -> Result<(), Diagnostic> {
+    lower(files, false, true).map(drop)
+}
+
 pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
+    lower(files, tests, false).map_err(|e| e.to_string())
+}
+
+fn lower(files: &[Source], tests: bool, checking: bool) -> Result<String, Diagnostic> {
     if files.is_empty() {
-        return Err("no source files".into());
+        return Err("no source files".to_owned().into());
     }
     let mut p = Program {
         files,
+        checking,
         ..Program::default()
     };
     let mut names = HashSet::new();
     for (i, src) in files.iter().enumerate() {
         let mut declare = |name: &str, at: Pos| {
             if types::builtin(name).is_some() || calls::builtin(name) {
-                Err(src.report(Error::new(at, format!("'{name}' is a built-in name"))))
+                Err(src.issue(Error::new(at, format!("'{name}' is a built-in name"))))
             } else if !names.insert(name.to_string()) {
-                Err(src.report(Error::new(at, format!("duplicate declaration '{name}'"))))
+                Err(src.issue(Error::new(at, format!("duplicate declaration '{name}'"))))
             } else {
                 Ok(())
             }
@@ -129,12 +159,12 @@ pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
         for e in &src.module.enums {
             declare(&e.name, e.at)?;
             if e.variants.is_empty() {
-                return Err(src.report(Error::new(e.at, "an enum needs at least one variant")));
+                return Err(src.issue(Error::new(e.at, "an enum needs at least one variant")));
             }
             let mut seen = HashSet::new();
             for v in &e.variants {
                 if !seen.insert(v) {
-                    return Err(src.report(Error::new(e.at, format!("duplicate variant '{v}'"))));
+                    return Err(src.issue(Error::new(e.at, format!("duplicate variant '{v}'"))));
                 }
             }
             p.enums.insert(e.name.clone(), e);
@@ -144,7 +174,7 @@ pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
                 declare(&f.name, f.at)?
             }
             if !f.test && f.name == "main" && (f.external || i != 0) {
-                return Err(src.report(Error::new(f.at, "main must be defined in the entry file")));
+                return Err(src.issue(Error::new(f.at, "main must be defined in the entry file")));
             }
         }
         for (at, name, _, _) in &src.module.constants {
@@ -157,14 +187,14 @@ pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
             let mut fields = vec![];
             for field in &r.fields {
                 if fields.iter().any(|(name, _)| name == &field.name) {
-                    return Err(src.report(Error::new(
+                    return Err(src.issue(Error::new(
                         field.at,
                         format!("duplicate field '{}'", field.name),
                     )));
                 }
                 let ty = p
                     .value_type(&field.ty, field.at)
-                    .map_err(|e| src.report(e))?;
+                    .map_err(|e| src.issue(e))?;
                 p.cty(&ty);
                 fields.push((field.name.clone(), ty));
             }
@@ -178,21 +208,21 @@ pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
             let mut seen = HashSet::new();
             for param in &f.params {
                 if !seen.insert(&param.name) {
-                    return Err(src.report(Error::new(
+                    return Err(src.issue(Error::new(
                         param.at,
                         format!("duplicate parameter '{}'", param.name),
                     )));
                 }
                 params.push(
                     p.value_type(&param.ty, param.at)
-                        .map_err(|e| src.report(e))?,
+                        .map_err(|e| src.issue(e))?,
                 );
             }
-            let ret = p.resolve(&f.ret, f.at).map_err(|e| src.report(e))?;
+            let ret = p.resolve(&f.ret, f.at).map_err(|e| src.issue(e))?;
             if f.name == "main"
                 && (!params.is_empty() || !(ret.is("void") || ret.is("i32") || ret.is("i64")))
             {
-                return Err(src.report(Error::new(
+                return Err(src.issue(Error::new(
                     f.at,
                     "main takes no parameters and returns void, i32 or int",
                 )));
@@ -212,7 +242,7 @@ pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
     }
     let script = &files[0].module.script;
     if !script.is_empty() && p.funcs.contains_key("main") {
-        return Err(files[0].report(Error::new(
+        return Err(files[0].issue(Error::new(
             script[0].at,
             "choose top-level statements or fn main(), not both",
         )));
@@ -220,43 +250,62 @@ pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
     // Resolve pure constants in dependency order, including forward references.
     let mut globals = String::new();
     let mut init = String::new();
-    let mut pending = vec![];
-    for src in files {
-        for (at, name, ty, expr) in &src.module.constants {
-            let mut deps = vec![];
-            const_deps(expr, &mut deps).map_err(|e| src.report(e))?;
-            pending.push((src, *at, name, ty, expr, deps));
+    // A reverse-ordered chain should cost one visit per declaration and edge,
+    // not one full scan of all unresolved constants per declaration.
+    let constants: Vec<_> = files
+        .iter()
+        .flat_map(|src| src.module.constants.iter().map(move |c| (src, c)))
+        .collect();
+    let ids: HashMap<_, _> = constants
+        .iter()
+        .enumerate()
+        .map(|(i, (_, c))| (c.1.as_str(), i))
+        .collect();
+    let mut users = vec![vec![]; constants.len()];
+    let mut missing = vec![0; constants.len()];
+    let mut ready = VecDeque::new();
+    for (id, (src, (_, _, _, expr))) in constants.iter().enumerate() {
+        let mut deps = vec![];
+        const_deps(expr, &mut deps).map_err(|e| src.issue(e))?;
+        for dep in deps {
+            if let Some(&index) = ids.get(dep) {
+                users[index].push(id);
+                missing[id] += 1;
+            }
+        }
+        if missing[id] == 0 {
+            ready.push_back(id);
         }
     }
-    let all: HashSet<_> = pending.iter().map(|x| x.2.as_str()).collect();
-    while !pending.is_empty() {
-        let before = pending.len();
-        let mut next = vec![];
-        for (src, at, name, ty, expr, deps) in pending {
-            if deps
-                .iter()
-                .any(|&n| all.contains(n) && !p.constants.contains_key(n))
-            {
-                next.push((src, at, name, ty, expr, deps));
-                continue;
-            }
-            let ty = ty
-                .as_ref()
-                .map(|t| p.value_type(t, at))
-                .transpose()
-                .map_err(|e| src.report(e))?;
-            let mut b = Body::new(&mut p, src, Ty::named("void"));
-            let value = b.value(expr, ty.as_ref()).map_err(|e| src.report(e))?;
-            b.line(format!("pyc_{name} = {};", value.code));
+    while let Some(id) = ready.pop_front() {
+        let (src, (at, name, ty, expr)) = constants[id];
+        let ty = ty
+            .as_ref()
+            .map(|t| p.value_type(t, *at))
+            .transpose()
+            .map_err(|e| src.issue(e))?;
+        let mut b = Body::new(&mut p, src, Ty::named("void"));
+        b.constant = true;
+        let value = b.value(expr, ty.as_ref()).map_err(|e| src.issue(e))?;
+        b.line(format!("pyc_{name} = {};", value.code));
+        if !checking {
             writeln!(init, "    {{\n{}    }}", b.buf).unwrap();
             writeln!(globals, "static {} pyc_{name};", p.cty(&value.ty)).unwrap();
-            p.constants.insert(name.clone(), value.ty);
         }
-        if next.len() == before {
-            let (src, at, name, ..) = next[0];
-            return Err(src.report(Error::new(at, format!("cyclic constant '{name}'"))));
+        p.constants.insert(name.clone(), value.ty);
+        for &i in &users[id] {
+            missing[i] -= 1;
+            if missing[i] == 0 {
+                ready.push_back(i);
+            }
         }
-        pending = next;
+    }
+    if let Some(id) = missing.iter().position(|&n| n != 0) {
+        let (src, (at, name, ..)) = constants[id];
+        return Err(src.issue(Error::new(
+            *at,
+            format!("cyclic constant dependency for '{name}'"),
+        )));
     }
     let mut bodies = String::new();
     let mut test_names = vec![];
@@ -281,26 +330,37 @@ pub fn compile(files: &[Source], tests: bool) -> Result<String, String> {
                 (p.signature(&f.name, &sig), sig)
             };
             let mut b = Body::new(&mut p, src, sig.ret.clone());
+            b.emit &= !f.test || tests;
             for (i, (param, ty)) in f.params.iter().zip(sig.params).enumerate() {
                 b.scopes[0]
                     .names
                     .insert(param.name.clone(), Value::place(ty, format!("a{i}"), false));
             }
-            let exits = b.statements(&f.body).map_err(|e| src.report(e))?;
+            let exits = b.statements(&f.body).map_err(|e| src.issue(e))?;
             if !sig.ret.is("void") && !exits {
-                return Err(src.report(Error::new(
+                return Err(src.issue(Error::new(
                     f.at,
                     format!("'{}' must return {} on every path", f.name, sig.ret),
                 )));
             }
-            writeln!(bodies, "{header} {{\n{}}}\n", b.buf).unwrap();
+            if b.emit {
+                writeln!(bodies, "{header} {{\n{}}}\n", b.buf).unwrap();
+            }
         }
     }
     let mut entry = String::new();
     if !script.is_empty() {
         let mut b = Body::new(&mut p, &files[0], Ty::named("void"));
-        b.statements(script).map_err(|e| files[0].report(e))?;
-        writeln!(bodies, "static void py_script(void) {{\n{}}}", b.buf).unwrap();
+        b.emit &= !tests;
+        b.statements(script).map_err(|e| files[0].issue(e))?;
+        if !checking && !tests {
+            writeln!(bodies, "static void py_script(void) {{\n{}}}", b.buf).unwrap();
+        }
+    }
+    if checking {
+        // Layout validation (including value cycles) is part of checking.
+        p.definitions()?;
+        return Ok(String::new());
     }
     if tests {
         for (i, label) in test_names.iter().enumerate() {
@@ -424,6 +484,8 @@ static py_thread pyspawn_{name}({params}) {{
 impl<'p, 'a> Body<'p, 'a> {
     fn new(prog: &'p mut Program<'a>, src: &'a Source, ret: Ty) -> Self {
         Self {
+            constant: false,
+            emit: !prog.checking,
             prog,
             src,
             ret,
@@ -434,7 +496,16 @@ impl<'p, 'a> Body<'p, 'a> {
         }
     }
     fn line(&mut self, s: impl AsRef<str>) {
-        writeln!(self.buf, "{}{}", "    ".repeat(self.depth), s.as_ref()).unwrap()
+        if self.emit {
+            writeln!(
+                self.buf,
+                "{:width$}{}",
+                "",
+                s.as_ref(),
+                width = self.depth * 4
+            )
+            .unwrap();
+        }
     }
     fn fresh(&mut self) -> String {
         self.next += 1;
@@ -451,10 +522,14 @@ impl<'p, 'a> Body<'p, 'a> {
         let name = self.fresh();
         let ct = self.prog.cty(&ty);
         self.line(format!("{ct} {name} = {};", code.as_ref()));
-        Value::new(ty, name)
+        Value {
+            ty,
+            code: name,
+            storage: Storage::Temporary,
+        }
     }
     fn freeze(&mut self, v: Value) -> Value {
-        if v.place.is_some() {
+        if v.storage == Storage::Mutable {
             self.temp(v.ty, v.code)
         } else {
             v

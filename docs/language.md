@@ -1,5 +1,7 @@
 # Writing Pylos
 
+For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.1.1.
+
 ## From script to program
 
 A file can contain declarations and top-level statements. To take control of the process exit code, move those statements into `fn main() -> int`. Main takes no parameters and may return `void`, `i32` or `int`. Use either an explicit main or top-level statements in a file.
@@ -19,7 +21,7 @@ fn main() -> int {
 
 Newlines separate statements. A semicolon also works. Arguments, parameters and array elements use commas. Braced lists accept commas or newlines. Comments start with `//` or use nested `/* ... */`. Identifiers use ASCII letters, digits and underscores and cannot start with a digit.
 
-Functions declare parameter types and use `->` for the result type. Omitting the result means `void`. Use `=>` for a single expression. Functions may refer to later declarations.
+Functions declare parameter types and use `->` for the result type. Omitting the result means `void`. Use `=>` for a single expression. Functions may refer to later declarations. A direct `panic(message)` statement ends a control-flow path, so a function that panics on failure needs no dummy return after it.
 
 ```pylos
 fn twice(n int) -> int => n * 2
@@ -47,12 +49,29 @@ let ratio = (count as float) / 4.0
 ```
 
 - `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. Parameters and loop variables are immutable. Each block has a scope.
-- `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They cannot call functions or allocate heap storage.
+- `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They cannot call functions, allocate heap storage or dereference a pointer, including through field access.
 - Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. Use `as` to convert between numeric types. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
-- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. Underscores separate digits. A byte literal such as `'a'` is an integer literal in the range 0 through 255.
+- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255.
 - Integer addition, subtraction, negation and multiplication wrap at the declared width. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. Shift counts must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment.
 - Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. Equality on strings compares bytes.
+
+An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or a match result. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
+
+## Expression order
+
+From tightest to loosest, field access and indexing bind first, followed by prefix operators, then `as`, then the binary levels below. Binary operators at the same level group from the left. Use parentheses when combining bitwise operations and comparisons.
+
+1. `*`, `/`, `%`
+2. `+`, `-`
+3. `<<`, `>>`
+4. `<`, `<=`, `>`, `>=`
+5. `==`, `!=`
+6. `&`
+7. `^`
+8. `|`
+9. `and`, `&&`
+10. `or`, `||`
 
 ## Branches and iteration
 
@@ -111,6 +130,8 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 
 Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. Checks cannot detect dangling or forged pointers. A view cannot outlive its storage. Never free a literal, an argument, a subslice or stack memory. Avoid copying large arrays onto the stack. Memory management is manual.
 
+The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases and match arms. Mutable aliases, nested records, results from user functions, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
+
 ## Scripts and standard library
 
 | Function | Contract |
@@ -125,10 +146,10 @@ Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice 
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. |
 | `assert(condition)`, `panic(message)` | Exit on a failed assertion or an explicit panic. |
 
-`import "helpers"` loads `helpers.pyl` relative to the importing file. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
+`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. Use `import "helpers.pylos"` to disambiguate. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
 
-- [std/math](../std/math.pyl) supplies `min`, `max`, `clamp` and nonnegative `gcd` on integers.
-- [std/strings](../std/strings.pyl) supplies `starts_with`, `ends_with`, `find` (−1 on failure), `contains`, `is_space` and `trim`. Whitespace is ASCII. Trim returns a borrowed view.
+- [std/math](../std/math.pylos) supplies `min`, `max`, `clamp` and nonnegative `gcd` on integers.
+- [std/strings](../std/strings.pylos) supplies `starts_with`, `ends_with`, `find` (−1 on failure), `contains`, `is_space` and `trim`. Whitespace is ASCII. Trim returns a borrowed view.
 
 ## Threads, C and tests
 
@@ -140,7 +161,7 @@ join(t)
 assert(result == 42)
 ```
 
-Spawn calls a named void function on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. See [parallel.pyl](../examples/parallel.pyl).
+Spawn calls a named void function on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. See [parallel.pylos](../examples/parallel.pylos).
 
 ```pylos
 extern fn sqrt(x float) -> float
@@ -151,4 +172,4 @@ test "foreign call" {
 
 Extern declarations use the host C ABI. The programmer must match the symbol's actual signature. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
-`pylos test file.pyl` checks the whole graph and runs test blocks in source traversal order. A failed assertion stops the run. Running the program normally skips the tests.
+`pylos test file.pylos` checks the whole graph and runs test blocks in source traversal order. A failed assertion stops the run. Running the program normally skips the tests.

@@ -8,19 +8,36 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const HELP: &str = "Pylos — compile native programs and run scripts
+const HELP: &str = "Pylos — scripts and native programs
 
-  pylos [run] [--release] FILE [--] [ARGS...]   Compile and run a script
-  pylos build [--debug] FILE [-o OUTPUT]        Build an optimized executable
-  pylos check FILE                              Parse and type-check without cc
-  pylos test [--release] FILE                   Run test blocks, including imports
-  pylos emit-c FILE [-o OUTPUT]                 Write self-contained C11
-  pylos fmt [--check] FILE...                   Format in place or check formatting
-  pylos --version
+  pylos FILE [ARGS...]             Run a script
+  pylos check [--json] FILE        Check types and imports without a C compiler
+  pylos build FILE [-o PATH]       Build an optimized executable in build/
+  pylos test FILE                  Run tests in the file and its imports
+  pylos fmt [--check] FILE...      Format source or report changes
+  pylos emit-c FILE [-o PATH]      Write self-contained C11
 
-Use - as the source to read from stdin. Set CC to a C compiler executable.
-Build outputs default to build/<file stem>. Run and test default to debug.
-Add --sanitize before FILE to run, build or test with AddressSanitizer and UBSan.";
+Start with pylos hello.pylos or pipe source to pylos -
+Use pylos COMMAND --help for options or pylos --version for the version.";
+
+fn usage(command: &str) -> Result<&'static str, String> {
+    Ok(match command {
+        "run" => "pylos [run] [--debug | --release] [--sanitize] FILE [--] [ARGS...]
+Run a script in debug mode by default. Arguments after FILE go to the script.",
+        "check" => "pylos check [--json] FILE
+Check declarations, types and imports, including tests. No C compiler needed.
+Use --json for a machine-readable result on stdout.",
+        "build" => "pylos build [--debug | --release] [--sanitize] FILE [-o PATH]
+Build an optimized native executable at build/<file stem> or PATH. Set CC to override the C compiler.",
+        "test" => "pylos test [--debug | --release] [--sanitize] FILE
+Run test blocks in the entry file and imports in debug mode by default.",
+        "fmt" => "pylos fmt [--check] FILE...
+Format files in place. Use - for stdin and stdout. --check exits 1 if changes are needed.",
+        "emit-c" => "pylos emit-c FILE [-o PATH]
+Write self-contained C11 to stdout or PATH.",
+        _ => return Err(format!("unknown command '{command}'\n{HELP}")),
+    })
+}
 
 fn main() -> ExitCode {
     match driver() {
@@ -50,7 +67,10 @@ fn format_files(mut args: Vec<String>) -> Result<u8, String> {
         args.remove(0);
     }
     if args.is_empty() {
-        return Err("usage: pylos fmt [--check] FILE...".into());
+        return Err(usage("fmt")?.into());
+    }
+    if let Some(opt) = args.iter().find(|arg| arg.starts_with('-') && *arg != "-") {
+        return Err(format!("unknown option '{opt}'\n{}", usage("fmt")?));
     }
     let mut changed = false;
     for file in args {
@@ -75,36 +95,60 @@ fn driver() -> Result<u8, String> {
     let mut args = env::args().skip(1).peekable();
     let cmd = match args.peek().map(String::as_str) {
         None | Some("-h" | "--help" | "help") => {
-            println!("{HELP}");
+            args.next();
+            let help = match args.next() {
+                Some(command) => usage(&command)?,
+                None => HELP,
+            };
+            println!("{help}");
             return Ok(0);
         }
         Some("-V" | "--version" | "version") => {
             println!("pylos {}", env!("CARGO_PKG_VERSION"));
             return Ok(0);
         }
-        Some("fmt") => return format_files(args.skip(1).collect()),
-        Some("build" | "run" | "check" | "test" | "emit-c") => args.next().unwrap(),
+        Some("fmt" | "build" | "run" | "check" | "test" | "emit-c") => args.next().unwrap(),
         _ => "run".into(),
     };
-    let mut release = cmd == "build";
+    let help = usage(&cmd)?;
+    if args
+        .peek()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help"))
+    {
+        println!("{help}");
+        return Ok(0);
+    }
+    if cmd == "fmt" {
+        return format_files(args.collect());
+    }
+    let mut profile = None;
     let mut sanitize = false;
+    let mut json = false;
     let mut output = None;
     let mut input = None;
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--json" if cmd == "check" => json = true,
             "--sanitize" if matches!(cmd.as_str(), "build" | "run" | "test") => sanitize = true,
             "--release" | "--debug" if matches!(cmd.as_str(), "build" | "run" | "test") => {
-                release = a == "--release"
+                let release = a == "--release";
+                if profile.is_some_and(|previous| previous != release) {
+                    return Err(format!("choose --debug or --release\n{help}"));
+                }
+                profile = Some(release);
             }
             "-o" if cmd == "build" || cmd == "emit-c" => {
+                if output.is_some() {
+                    return Err(format!("only one output path is allowed\n{help}"));
+                }
                 output = Some(PathBuf::from(
                     args.next().ok_or("expected a path after -o")?,
                 ));
             }
             _ if a.starts_with('-') && a != "-" => {
-                return Err(format!("unknown option '{a}'\n{HELP}"));
+                return Err(format!("unknown option '{a}'\n{help}"));
             }
-            _ if input.is_some() => return Err(format!("unexpected argument '{a}'\n{HELP}")),
+            _ if input.is_some() => return Err(format!("unexpected argument '{a}'\n{help}")),
             _ => {
                 input = Some(PathBuf::from(a));
                 if cmd == "run" {
@@ -113,12 +157,21 @@ fn driver() -> Result<u8, String> {
             }
         }
     }
-    let input = input.ok_or_else(|| format!("expected a source file\n{HELP}"))?;
+    let release = profile.unwrap_or(cmd == "build");
+    let input = input.ok_or_else(|| format!("expected a source file\n{help}"))?;
+    if cmd == "check" {
+        let result = read(&input)
+            .map_err(source::Diagnostic::from)
+            .and_then(|text| source::load_with_diagnostic(&input, text))
+            .and_then(|files| compiler::check(&files));
+        if json {
+            println!("{}", check_report(&result));
+            return Ok(u8::from(result.is_err()));
+        }
+        return result.map(|()| 0).map_err(|e| e.to_string());
+    }
     let files = source::load(&input, read(&input)?)?;
     let code = compiler::compile(&files, cmd == "test")?;
-    if cmd == "check" {
-        return Ok(0);
-    }
     if cmd == "build" && output.is_none() {
         let stem = if input == Path::new("-") {
             "out".as_ref()
@@ -242,4 +295,40 @@ impl Drop for Stage {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+// The compiler has no third-party dependencies. Escape arbitrary file names and
+// messages, including control characters, before putting them in a JSON string.
+fn quoted(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\0'..='\x1f' => write!(out, "\\u{:04x}", c as u32).unwrap(),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn check_report(result: &Result<(), source::Diagnostic>) -> String {
+    let Err(err) = result else {
+        return r#"{"ok":true,"diagnostics":[]}"#.into();
+    };
+    let location = match &err.location {
+        Some(loc) => format!(
+            r#""file":{},"line":{},"column":{}"#,
+            quoted(&loc.file.to_string_lossy()),
+            loc.line,
+            loc.column
+        ),
+        None => r#""file":null,"line":null,"column":null"#.to_string(),
+    };
+    format!(
+        r#"{{"ok":false,"diagnostics":[{{{location},"message":{}}}]}}"#,
+        quoted(&err.message)
+    )
 }

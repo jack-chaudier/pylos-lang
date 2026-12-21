@@ -2,7 +2,7 @@
   "Function": {
     "prefix": "fn",
     "body": [
-      "fn ${1:name}(${2:arg} ${3:i64})${4: -> ${5:void}} {",
+      "fn ${1:name}(${2:arg} ${3:int})${4: -> ${5:void}} {",
       "    $0",
       "}"
     ],
@@ -11,7 +11,7 @@
   "Expression function": {
     "prefix": "fn=>",
     "body": [
-      "fn ${1:name}(${2:arg} ${3:i64}) -> ${4:i64} => ${0:expression}"
+      "fn ${1:name}(${2:arg} ${3:int}) -> ${4:int} => ${0:expression}"
     ],
     "description": "Define a one-expression function"
   },
@@ -28,7 +28,7 @@
     "prefix": "struct",
     "body": [
       "struct ${1:Name} {",
-      "    ${2:field} ${3:i64}",
+      "    ${2:field} ${3:int}",
       "}"
     ],
     "description": "Define a record type"
@@ -112,14 +112,14 @@
   "Immutable binding": {
     "prefix": "let",
     "body": [
-      "let ${1:name}${2: ${3:i64}} = ${0:value}"
+      "let ${1:name}${2: ${3:int}} = ${0:value}"
     ],
     "description": "Declare an immutable binding"
   },
   "Mutable binding": {
     "prefix": "var",
     "body": [
-      "var ${1:name} ${2:i64} = ${0:value}"
+      "var ${1:name} ${2:int} = ${0:value}"
     ],
     "description": "Declare a mutable binding"
   },
@@ -128,7 +128,7 @@
     "body": [
       "defer ${1:cleanup}($0)"
     ],
-    "description": "Run an expression at scope exit"
+    "description": "Call a function at scope exit"
   },
   "Array": {
     "prefix": "array",
