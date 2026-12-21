@@ -115,7 +115,8 @@ fn import_path(base: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.ends_with('/') || matches!(name, "." | "..") {
         return Err("expected a module name or file path".into());
     }
-    let path = base.join(name);
+    // Linux rejects a trailing `/.` after a file name. Darwin accepts it.
+    let path: PathBuf = base.join(name).components().collect();
     if path.extension().is_some() {
         return Ok(path);
     }
