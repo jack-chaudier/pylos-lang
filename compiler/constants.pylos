@@ -45,7 +45,7 @@ fn dependencies(p *Program, d *Decl, n *Node) {
             item = item.next
         }
     } else {
-        fail(d.src, n.at, "expected a constant expression")
+        reject(d.src, n.at, "expected a constant expression")
     }
 }
 
@@ -93,7 +93,7 @@ fn constants(p *Program, globals *Buf, init *Buf) {
     d = p.first
     while d != null {
         if d.missing != 0 {
-            fail(d.src, d.n.at, cat3(p.mem, "cyclic constant dependency for '", d.n.name, "'"))
+            reject(d.src, d.n.at, cat3(p.mem, "cyclic constant dependency for '", d.n.name, "'"))
         }
         d = d.next
     }

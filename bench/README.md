@@ -41,6 +41,21 @@ The three sieves use [one C implementation](sieve.c), separately timed for each 
 
 The small differences on the mix, stepped sieve, floating-point and word workloads are within the scale of observed timing variation. End-to-end builds still took about 17–22% longer than C. These are four algorithms on one host. Scheduling, frequency and cache state are uncontrolled. Larger application builds, cold storage, long-running memory use and thread scaling remain unmeasured.
 
+## Pylos and Rust
+
+[rust.py](rust.py) compares the 0.2.0 compiler with rustc 1.93 on the same M1 Pro. Both sides use safe indexing and the same algorithm. Rust uses `-C opt-level=3 -C codegen-units=1`. Outputs must match. Times are medians of 15 alternating runs in milliseconds. [Samples](rust-results.json).
+
+| Workload | Pylos run | Rust run | Pylos / Rust | Pylos build | Rust build |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Integer mix](mix.pylos) | 78.2 | 78.4 | 1.00× | 77 | 135 |
+| [Sieve](sieve.pylos) | 18.7 | 21.7 | 0.86× | 85 | 140 |
+| [Floating-point escape](orbit.pylos) | 74.6 | 86.5 | 0.86× | 79 | 136 |
+| [Sort 2M integers](sort.pylos) | 77.2 | 54.2 | 1.42× | 120 | 218 |
+| [Print 3M lines](print.pylos) | 137.7 | 133.7 | 1.03× | 79 | 164 |
+| [Word frequency, 1.5M words](wordfreq.pylos) | 51.3 | 44.8 | 1.14× | 229 | 315 |
+
+Pylos is level or ahead on the first three and within 4% on printing. Rust is ahead on sorting, where its standard library has a more elaborate algorithm, and on word frequency, even though its default hash resists crafted keys and the Pylos hash does not. These are six small programs on one machine. Rust also proves memory safety, which Pylos does not.
+
 ## Reproduce
 
 Run from the repository root with a full Git history and Python 3. The two compilers build in separate directories. Use an empty temporary directory for the archived baseline.

@@ -27,7 +27,7 @@ printf 'one two\nthree\n' | ./pylos examples/words.pylos
 
 The word counter prints `3`. The two workers in the last program produce `500000500000`. To run a line from stdin, try `echo 'println(6 * 7)' | ./pylos -`.
 
-`make` builds the compiler and creates the local `./pylos` link. To install it, copy `target/bootstrap/stage2` to a directory on your PATH and name it `pylos`. The binary embeds the runtime, both standard modules and the guide. You can move it or start an executable script with `#!/usr/bin/env pylos` once it is on your PATH.
+`make` builds the compiler and creates the local `./pylos` link. To install it, copy `target/bootstrap/stage2` to a directory on your PATH and name it `pylos`. The binary embeds the runtime, the standard modules and the guide. You can move it or start an executable script with `#!/usr/bin/env pylos` once it is on your PATH.
 
 ## Everyday commands
 
@@ -48,12 +48,12 @@ Use **`.pylos`** for new files. The short `.pls` spelling and existing `.pyl` fi
 
 - [Hello](examples/hello.pylos) combines functions, arguments and tests. [Words](examples/words.pylos) accepts a file or a pipeline.
 - [Robot](examples/robot.pylos) uses enums, records, matching and a pointer. [Parallel](examples/parallel.pylos) splits a buffer between native threads.
-- [Math](std/math.pylos) and [strings](std/strings.pylos) are small modules written in Pylos. The [self-hosted compiler](bootstrap/README.md) builds its own source. See [contributing](CONTRIBUTING.md) for the review process.
+- [Lists](std/list.pylos), [maps](std/map.pylos), [sorting](std/sort.pylos), [text](std/text.pylos), [files](std/io.pylos), [strings](std/strings.pylos) and [math](std/math.pylos) are small modules written in Pylos. Generic code is compiled for each type that uses it. Functions that can fail return an optional such as `?int`. The [self-hosted compiler](bootstrap/README.md) builds its own source. See [contributing](CONTRIBUTING.md) for the review process.
 - [VS Code support](editors/vscode/README.md) provides highlighting, formatting and diagnostics. [Tooling for editors and coding agents](docs/tooling.md) describes the machine-readable `check --json` interface.
 
 **Pylos compiles itself.** The lexer, parser, type checker, formatter, C emitter and native build driver behind `./pylos` are written in Pylos. A small Rust compiler with no third-party crates builds the first generation. `make selfhost` verifies that later generations agree. The compiler emits C11 and uses the host compiler to generate machine code. Executables use system libraries and need no Pylos installation. There is no VM or garbage collector.
 
-Array, slice and string indexing stays checked in optimized builds. Memory ownership, pointer validity, foreign declarations and synchronization are still the programmer's responsibility. Imports share a namespace. There is no package manager, generic type system or full borrow checker.
+Array, slice and string indexing stays checked in optimized builds. Memory ownership, pointer validity, foreign declarations and synchronization are still the programmer's responsibility. Imports share a namespace. There is no package manager or full borrow checker.
 
 ## Work on the compiler
 

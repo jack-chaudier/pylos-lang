@@ -15,7 +15,8 @@ enum T {
     Record,
     Ptr,
     Slice,
-    Array
+    Array,
+    Option
 }
 
 struct Type {
@@ -30,6 +31,9 @@ struct Type {
     ptr *Type
     slice *Type
     arrays *Type
+    option *Type
+    generic *Decl
+    args *TypeArg
     sibling *Type
     next *Type
     size int
@@ -38,6 +42,13 @@ struct Type {
     visiting bool
     src *Source
     at int
+}
+
+// The types bound to a generic declaration's parameters, in order.
+struct TypeArg {
+    name str
+    ty *Type
+    next *TypeArg
 }
 
 struct Member {
@@ -64,6 +75,15 @@ struct Decl {
     users *Edge
     missing int
     ready *Decl
+    symbol str
+    args *TypeArg
+    instances *Decl
+    sibling *Decl
+    // Set until an instance is complete, along with the body creating it.
+    pending bool
+    creator *Decl
+    site *Source
+    site_at int
 }
 
 struct Program {
@@ -85,6 +105,29 @@ struct Program {
     first *Decl
     last *Decl
     script *Node
+    args *TypeArg
+    prototypes *Buf
+    bodies *Buf
+    entry *Buf
+    files *Source
+    current *Decl
+    scripted bool
+    scripting bool
+    test_id int
+    reports Buf
+    reported *Report
+    errors int
+    attempts int
+    making *Decl
+    body_id int
+    site *Source
+    site_at int
+}
+
+struct Report {
+    src *Source
+    at int
+    next *Report
 }
 
 fn cat5(mem *Arena, a str, b str, c str, d str, e str) -> str {
@@ -224,12 +267,154 @@ fn slice_type(p *Program, inner *Type) -> *Type {
     return inner.slice
 }
 
+// Zeroed storage is none. The members only describe the C layout.
+fn option_type(p *Program, inner *Type) -> *Type {
+    if inner.option == null {
+        let t = aggregate(p, T.Option, cat(p.mem, "?", inner.name), inner)
+        t.fields = take(p.mem, sizeof(Member)) as *Member
+        t.fields.name = "value"
+        t.fields.ty = inner
+        t.fields.next = take(p.mem, sizeof(Member)) as *Member
+        t.fields.next.name = "some"
+        t.fields.next.ty = p.bool_ty
+        inner.option = t
+    }
+    return inner.option
+}
+
+fn type_argument(args *TypeArg, name str) -> *TypeArg {
+    var item = args
+    while item != null and item.name != name {
+        item = item.next
+    }
+    return item
+}
+
+fn append_argument(p *Program, first *TypeArg, name str, ty *Type) -> *TypeArg {
+    let item = take(p.mem, sizeof(TypeArg)) as *TypeArg
+    item.name = name
+    item.ty = ty
+    if first == null {
+        return item
+    }
+    var last = first
+    while last.next != null {
+        last = last.next
+    }
+    last.next = item
+    return first
+}
+
+// Each distinct argument list has one instance. Register it before resolving
+// its members, so a record can point to itself. Functions join the program's
+// declaration list, where the lowering loop reaches them.
+fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
+    var item = d.instances
+    while item != null {
+        var a = args
+        var c = item.args
+        while a != null and a.ty == c.ty {
+            a = a.next
+            c = c.next
+        }
+        if a == null {
+            if item.pending and item.creator != p.current {
+                // An earlier body already reported why this one failed.
+                resume(p)
+            }
+            return item
+        }
+        item = item.sibling
+    }
+    var label = buffer(p.mem)
+    var a = args
+    while a != null {
+        if a.ty.depth > 32 or label.size + len(a.ty.name) > 2000 {
+            reject(d.src, d.n.at, cat3(p.mem, "'", d.n.name, "' keeps creating larger generic types"))
+        }
+        if a != args {
+            put(&label, ", ")
+        }
+        put(&label, a.ty.name)
+        a = a.next
+    }
+    item = take(p.mem, sizeof(Decl)) as *Decl
+    item.src = d.src
+    item.n = d.n
+    item.args = args
+    item.pending = true
+    item.creator = p.current
+    item.site = p.site
+    item.site_at = p.site_at
+    item.sibling = d.instances
+    d.instances = item
+    let saved = p.args
+    let outer = p.making
+    p.args = args
+    p.making = item
+    if d.n.kind == K.Struct {
+        item.ty = aggregate(p, T.Record, cat4(p.mem, d.n.name, "[", content(&label), "]"), null)
+        item.ty.src = d.src
+        item.ty.at = d.n.at
+        item.ty.generic = d
+        item.ty.args = args
+        a = args
+        while a != null {
+            if a.ty.depth >= item.ty.depth {
+                item.ty.depth = a.ty.depth + 1
+            }
+            a = a.next
+        }
+        item.ty.fields = members(p, item)
+    } else {
+        p.type_id += 1
+        // No source name starts with a digit.
+        item.symbol = cat3(p.mem, number(p.mem, p.type_id), "_", d.n.name)
+        signature(p, item, p.prototypes)
+        p.last.next = item
+        p.last = item
+    }
+    p.args = saved
+    p.making = outer
+    item.pending = false
+    return item
+}
+
+fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
+    let d = global(p, n.name)
+    if d == null or d.n.kind != K.Struct or d.n.d == null {
+        if src != null {
+            reject(src, at, cat3(p.mem, "'", n.name, "' is not a generic struct"))
+        }
+        return null
+    }
+    var args *TypeArg = null
+    var param = d.n.d
+    var item = n.a
+    while param != null and item != null {
+        let t = resolve_at(p, src, item, at)
+        if t == null {
+            return null
+        }
+        args = append_argument(p, args, param.name, t)
+        param = param.next
+        item = item.next
+    }
+    if param != null or item != null {
+        if src != null {
+            reject(src, at, cat3(p.mem, "wrong number of type arguments for '", n.name, "'"))
+        }
+        return null
+    }
+    return instantiate(p, d, args).ty
+}
+
 fn valid_length(src *Source, at int, count uint) -> bool {
     if count > 0 and count <= 2147483647 {
         return true
     }
     if src != null {
-        fail(src, at, "array length must be in 1..=2147483647")
+        reject(src, at, "array length must be in 1..=2147483647")
     }
     return false
 }
@@ -267,18 +452,29 @@ fn intern_array(p *Program, src *Source, at int, count uint, inner *Type) -> *Ty
 // the ordinary left-to-right check can diagnose the first real error.
 fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
     if n.kind == K.Named {
+        let bound = type_argument(p.args, n.name)
+        if bound != null and n.a == null {
+            return bound.ty
+        }
+        if n.a != null {
+            return generic_type(p, src, n, at)
+        }
         var t = builtin_type(p, n.name)
         if t == null {
             let d = global(p, n.name)
-            if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
+            if d != null and d.n.kind == K.Struct and d.n.d != null {
+                if src != null {
+                    reject(src, at, cat5(p.mem, "'", n.name, "' needs type arguments, such as ", n.name, "[int]"))
+                }
+            } else if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
                 t = d.ty
             } else if src != null {
-                fail(src, at, cat3(p.mem, "unknown type '", n.name, "'"))
+                reject(src, at, cat3(p.mem, "unknown type '", n.name, "'"))
             }
         }
         if t == p.void_ty {
             if src != null {
-                fail(src, at, "expected a value type, found void")
+                reject(src, at, "expected a value type, found void")
             }
             return null
         }
@@ -297,6 +493,20 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
     if n.kind == K.SliceType {
         return slice_type(p, inner)
     }
+    if n.kind == K.OptionType {
+        if inner.kind == T.Option {
+            if src != null {
+                reject(src, at, "an optional cannot hold another optional")
+            }
+            return null
+        }
+        let t = option_type(p, inner)
+        if t.src == null {
+            t.src = src
+            t.at = at
+        }
+        return t
+    }
     return intern_array(p, src, at, n.number, inner)
 }
 
@@ -311,14 +521,24 @@ fn result_type(p *Program, src *Source, n *Node, at int) -> *Type {
 }
 
 fn mismatch(src *Source, at int, expected *Type, got *Type) {
-    fail(src, at, cat4(src.mem, "expected ", expected.name, ", found ", got.name))
+    let msg = cat4(src.mem, "expected ", expected.name, ", found ", got.name)
+    if got.kind == T.Option and got.inner == expected {
+        reject(src, at, cat(src.mem, msg, ". Unwrap it with let x = value else { return }, let x = value else default, or if let x = value { }"))
+    }
+    if got.kind == T.Array and expected.kind == T.Slice and got.inner == expected.inner {
+        reject(src, at, cat(src.mem, msg, ". Slice it with [..]"))
+    }
+    if numeric(expected) and numeric(got) {
+        reject(src, at, cat3(src.mem, msg, ". Convert with as ", expected.name))
+    }
+    reject(src, at, msg)
 }
 
 // A forward typedef permits pointer cycles. A by-value field requires the
 // complete layout of its type first. Follow only those dependencies.
 fn layout_error(p *Program, t *Type, msg str) {
     if t.src != null {
-        fail(t.src, t.at, msg)
+        reject(t.src, t.at, msg)
     }
     fatal(p.first != null and p.first.src.json, msg)
 }

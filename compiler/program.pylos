@@ -16,13 +16,14 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     var mem = arena()
     defer drop_arena(&mem)
     let n = d.n
+    p.args = d.args
     let b = new_body(&mem, p, d.src, d.ty)
     if n.kind == K.Test {
         b.emit = b.emit and p.tests
         if b.emit {
             let id = number(&mem, test_id)
             let label = literal(&mem, cat3(&mem, "test ", n.name, " ... "))
-            put(entry, cat5(&mem, "py_out_str(", label, ");\nfflush(stdout);\npytest_", id, "();\nputs(\"ok\");\n"))
+            put(entry, cat5(&mem, "py_test_label(", label, ");\nfflush(stdout);\npytest_", id, "();\nputs(\"ok\");\n"))
             d.signature = cat3(p.mem, "static void pytest_", id, "(void)")
         }
     }
@@ -35,32 +36,137 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     }
     let exits = statements(b, n.c)
     if not exits and d.ty != p.void_ty {
-        fail(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
+        reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
     }
     emit_body(bodies, d.signature, b)
 }
 
-fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
-    var d = p.first
-    var test_id = 0
-    while d != null {
-        if d.n.kind == K.Test {
-            function_body(p, d, bodies, entry, test_id)
-            test_id += 1
-        } else if d.n.kind == K.Fn and not d.n.flag {
-            function_body(p, d, bodies, entry, test_id)
+// Lower the declarations from d on. Bodies add generic instances to the end
+// of the list, including the ones the script asks for.
+fn lower_from(p *Program, first *Decl) {
+    var d = first
+    while true {
+        while d != null {
+            p.current = d
+            let k = d.n.kind
+            if k == K.Test {
+                p.test_id += 1
+                function_body(p, d, p.bodies, p.entry, p.test_id - 1)
+            } else if k == K.Fn and not d.n.flag and (d.n.d == null or d.args != null) {
+                function_body(p, d, p.bodies, p.entry, 0)
+            }
+            d = d.next
         }
-        d = d.next
-    }
-    if p.script != null {
+        if p.scripted or p.script == null {
+            break
+        }
+        p.scripted = true
+        p.scripting = true
+        p.args = null
+        let last = p.last
+        p.current = last
         var mem = arena()
-        let b = new_body(&mem, p, files, p.void_ty)
+        let b = new_body(&mem, p, p.files, p.void_ty)
         b.script = true
         b.emit = b.emit and not p.tests
         statements(b, p.script)
-        emit_body(bodies, "static void py_script(void)", b)
+        p.scripting = false
+        emit_body(p.bodies, "static void py_script(void)", b)
         drop_arena(&mem)
+        d = p.first
+        if last != null {
+            d = last.next
+        }
     }
+    p.current = null
+}
+
+fn finish_errors(p *Program) {
+    if p.files.json {
+        stdout(json_report(p.mem, content(&p.reports)))
+    }
+    exit(1)
+}
+
+// Report an error, then check the declarations after the current one before
+// exiting. The abandoned body stays on the stack, so nothing has to unwind
+// and a broken body cannot cause errors in the next.
+fn reject(src *Source, at int, msg str) {
+    let p = src.program as *Program
+    if p == null {
+        fail(src, at, msg)
+    }
+    var seen = p.reported
+    while seen != null and (seen.src != src or seen.at != at) {
+        seen = seen.next
+    }
+    // Every instance of a generic function repeats its errors.
+    if seen == null {
+        let item = take(p.mem, sizeof(Report)) as *Report
+        item.src = src
+        item.at = at
+        item.next = p.reported
+        p.reported = item
+        var full = msg
+        var user = p.making
+        if user == null and not p.scripting {
+            user = p.current
+        }
+        if user != null and user.args != null and user.site != null {
+            var place = cat3(p.mem, display_text(p.mem, user.site.path), ":", number(p.mem, location(user.site, user.site_at)))
+            full = cat5(p.mem, msg, ", in ", user.n.name, "[", type_list(p, user.args))
+            full = cat4(p.mem, full, "] needed at ", place, "")
+        }
+        let report = diagnostic(src, at, full)
+        if src.json {
+            if p.errors > 0 {
+                push_byte(&p.reports, ',')
+            }
+            put(&p.reports, report)
+        } else {
+            stderr(cat(p.mem, report, "\n"))
+        }
+        p.errors += 1
+    }
+    resume(p)
+}
+
+fn resume(p *Program) {
+    p.checking = true
+    p.making = null
+    p.scripting = false
+    p.attempts += 1
+    if p.current != null and p.errors < 20 and p.attempts < 200 {
+        lower_from(p, p.current.next)
+    }
+    finish_errors(p)
+}
+
+fn type_list(p *Program, args *TypeArg) -> str {
+    var out = buffer(p.mem)
+    var item = args
+    while item != null {
+        if item != args {
+            put(&out, ", ")
+        }
+        put(&out, item.ty.name)
+        item = item.next
+    }
+    if out.size > 100 {
+        return cat(p.mem, content(&out)[..100], "...")
+    }
+    return content(&out)
+}
+
+fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
+    p.files = files
+    p.bodies = bodies
+    p.entry = entry
+    lower_from(p, p.first)
+    if p.errors > 0 {
+        finish_errors(p)
+    }
+    let test_id = p.test_id
     if p.checking {
         return
     }
@@ -91,6 +197,13 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
     var init = buffer(mem)
     var bodies = buffer(mem)
     var entry = buffer(mem)
+    p.files = files
+    p.reports = buffer(mem)
+    src = files
+    while src != null {
+        src.program = p as *byte
+        src = src.next
+    }
     signatures(p, files, &prototypes)
     constants(p, &globals, &init)
     functions(p, files, &bodies, &entry)

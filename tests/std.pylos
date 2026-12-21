@@ -1,0 +1,266 @@
+// Optionals, generics and the modules built on them.
+import "std/io"
+import "std/list"
+import "std/map"
+import "std/sort"
+import "std/text"
+
+struct Node[T] {
+    value T
+    next *Node[T]
+}
+
+fn first[T](xs []T) -> ?T {
+    if len(xs) == 0 {
+        return none
+    }
+    return xs[0]
+}
+
+fn largest[T](a T, b T) -> T {
+    if b > a {
+        return b
+    }
+    return a
+}
+
+fn put[T](p *T, value T) {
+    *p = value
+}
+
+fn count_calls(n *int, result ?int) -> ?int {
+    *n += 1
+    return result
+}
+
+fn positive(n ?int) -> int {
+    let value = n else {
+        return -1
+    }
+    return value
+}
+
+test "optionals unwrap once and defaults stay lazy" {
+    var calls = 0
+    let a = count_calls(&calls, 4) else positive(count_calls(&calls, 9))
+    assert(a == 4 and calls == 1)
+    let b = count_calls(&calls, none) else calls * 10
+    assert(b == 20 and calls == 2)
+    assert(positive(none) == -1 and positive(7) == 7)
+    var total = 0
+    if let n = count_calls(&calls, 5) {
+        total += n
+    } else {
+        total = -1
+    }
+    if let n = count_calls(&calls, none) {
+        total = n
+    } else {
+        total += 1
+    }
+    assert(total == 6 and calls == 4)
+    let small ?i8 = -3
+    let chosen = match total {
+        6 => small,
+        _ => none
+    }
+    assert(chosen != none and none == first(list_view_empty()))
+    for i in 0..3 {
+        let odd = keep_odd(i) else {
+            continue
+        }
+        assert(odd == 1)
+    }
+}
+
+fn list_view_empty() -> []int {
+    let empty *int = null
+    return view(empty, 0)
+}
+
+fn keep_odd(i int) -> ?int {
+    if i % 2 == 1 {
+        return i
+    }
+    return none
+}
+
+test "generic functions and records infer their types" {
+    assert(largest(2, 3) == 3 and largest(2.5, 0.5) == 2.5 and largest("ab", "abc") == "abc")
+    let narrow i32 = 9
+    assert(largest(narrow, 10) == 10)
+    var tail = Node { value: "b", next: null }
+    let head = Node { value: "a", next: &tail }
+    assert(head.next.value == "b" and head.next.next == null)
+    var n byte = 0
+    let worker = spawn put(&n, 7)
+    join(worker)
+    assert(n == 7)
+    assert("a" < "b" and "a" < "aa" and "b" > "aa" and "" <= "" and "\xff" > "a")
+}
+
+test "lists grow, shrink and hold any type" {
+    var xs List[int] = list()
+    defer list_free(&xs)
+    for i in 0..1000 {
+        list_push(&xs, i * i)
+    }
+    assert(xs.count == 1000 and list_view(&xs)[999] == 998001)
+    var seen = 1000
+    while let x = list_pop(&xs) {
+        seen -= 1
+        assert(x == seen * seen)
+    }
+    assert(seen == 0 and list_pop(&xs) == none)
+    var names List[str] = list()
+    list_push(&names, "π")
+    assert(list_view(&names)[0] == "π")
+    list_free(&names)
+    assert(names.count == 0)
+}
+
+test "maps agree with a direct table through collisions and growth" {
+    var m Map[int, int] = map()
+    defer map_free(&m)
+    let direct = alloc(int, 997)
+    defer free(direct)
+    assert(map_get(&m, 0) == none)
+    var x = 1
+    for i in 0..20000 {
+        x = x * 48271 % 2147483647
+        *map_at(&m, x % 997) += i
+        direct[x % 997] += i
+    }
+    assert(m.count == 997)
+    for entry in map_view(&m) {
+        assert(entry.value == direct[entry.key])
+        assert(positive(map_get(&m, entry.key)) == entry.value)
+    }
+    assert(not map_has(&m, 997) and not map_has(&m, -1))
+    var words Map[str, int] = map()
+    defer map_free(&words)
+    for word in ["b", "a", "b", "", "b"] {
+        *map_at(&words, word) += 1
+    }
+    let entries = map_view(&words)
+    assert(entries[0].key == "b" and entries[0].value == 3 and entries[2].key == "" and len(entries) == 3)
+    let sorted = map_entries(&words)
+    defer free(sorted)
+    let order = alloc(str, len(sorted))
+    defer free(order)
+    for i in 0..len(sorted) {
+        order[i] = sorted[i].key
+    }
+    sort_by(order, sorted)
+    assert(sorted[0].key == "" and map_view(&words)[0].key == "b")
+    map_set(&words, "a", 9)
+    assert(positive(map_get(&words, "a")) == 9)
+}
+
+test "updating a full map leaves its views alone" {
+    var m Map[int, int] = map()
+    defer map_free(&m)
+    for i in 0..8 {
+        map_set(&m, i, i)
+    }
+    let before = map_view(&m)
+    map_set(&m, 3, 30)
+    assert(before[3].value == 30 and data(before) == data(map_view(&m)))
+}
+
+test "sorting is ordered and stable at every length" {
+    for count in 0..200 {
+        let keys = alloc(int, count)
+        defer free(keys)
+        let order = alloc(int, count)
+        defer free(order)
+        var x = count + 1
+        for i in 0..count {
+            x = x * 48271 % 2147483647
+            keys[i] = x % 10
+            order[i] = i
+        }
+        sort_by(keys, order)
+        for i in 1..count {
+            assert(keys[i - 1] < keys[i] or (keys[i - 1] == keys[i] and order[i - 1] < order[i]))
+        }
+    }
+    // NaN has no order. Every item must still survive.
+    let zero = 0.0
+    for count in 0..80 {
+        let floats = alloc(float, count)
+        defer free(floats)
+        let ids = alloc(int, count)
+        defer free(ids)
+        let seen = alloc(bool, count)
+        defer free(seen)
+        for i in 0..count {
+            ids[i] = i
+            floats[i] = (i * 7 % 11) as float
+            if i % 5 == 0 {
+                floats[i] = zero / zero
+            }
+        }
+        sort_by(floats, ids)
+        for id in ids {
+            assert(not seen[id])
+            seen[id] = true
+        }
+    }
+    var names = ["pear", "fig", "apple"]
+    sort(names[..])
+    assert(names[0] == "apple" and names[2] == "pear")
+}
+
+test "numbers parse exactly or not at all" {
+    for bad in ["", "-", "+", "1x", " 1", "1 ", "9223372036854775808", "-9223372036854775809", "99999999999999999999"] {
+        assert(to_int(bad) == none)
+    }
+    let low = to_int("-9223372036854775808") else 0
+    let high = to_int("+9223372036854775807") else 0
+    assert(low == -9223372036854775808 and high == 9223372036854775807)
+    let zero = to_int("-0") else 1
+    assert(zero == 0)
+    for bad in ["", ".", "1.2.3", "nan", "inf", "0x10", "1e", "1 ", "e5", "1e999"] {
+        assert(to_float(bad) == none)
+    }
+    let f = to_float("-2.5e-1") else 0.0
+    assert(f == -0.25)
+}
+
+test "text splits, iterates and builds" {
+    var joined = builder()
+    defer builder_free(&joined)
+    var cells = split("a,,b,", ',')
+    while let cell = split_next(&cells) {
+        builder_add_byte(&joined, '[')
+        builder_add(&joined, cell)
+        builder_add_byte(&joined, ']')
+    }
+    var rows = lines("x\r\n\ny\n")
+    while let row = lines_next(&rows) {
+        builder_add_int(&joined, len(row))
+    }
+    var nothing = lines("")
+    assert(lines_next(&nothing) == none)
+    var tail = lines("a\nb")
+    lines_next(&tail)
+    let last = lines_next(&tail) else ""
+    assert(last == "b" and lines_next(&tail) == none)
+    assert(builder_view(&joined) == "[a][][b][]101")
+    for i in 0..6 {
+        builder_add(&joined, builder_view(&joined))
+    }
+    assert(joined.count == 13 * 64 and ends_with_text(builder_view(&joined)))
+    var bare = lines("a\r")
+    let whole = lines_next(&bare) else ""
+    assert(whole == "a\r")
+}
+
+fn ends_with_text(s str) -> bool => s[len(s) - 13..] == "[a][][b][]101"
+
+test "failed file access is a value" {
+    assert(io_read("/no/such/file") == none and io_read("a\0b") == none and io_read("/") == none)
+    assert(not io_write("/no/such/file", "x"))
+    assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
+}

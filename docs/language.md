@@ -54,7 +54,7 @@ let ratio = (count as float) / 4.0
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
 - Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255.
 - Integer addition, subtraction, negation and multiplication wrap at the declared width. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. Shift counts must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment.
-- Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. Equality on strings compares bytes.
+- Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
 
 An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or a match result. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
 
@@ -95,6 +95,58 @@ Use `if condition { ... } else if condition { ... } else { ... }`, `while condit
 - `for item in items` iterates over a fixed array by value, a slice by its captured view or a string by byte. Each iteration binds a copy of the element.
 - `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind.
 
+## Optional values
+
+```pylos
+import "std/text"
+
+fn half(n int) -> ?int {
+    if n % 2 != 0 {
+        return none
+    }
+    return n / 2
+}
+
+fn quarter(n int) -> ?int {
+    let h = half(n) else {
+        return none
+    }
+    return half(h)
+}
+
+if let q = quarter(12) {
+    println(q)
+}
+let n = to_int("oops") else 0
+assert(n == 0 and quarter(6) == none)
+```
+
+`?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
+
+- `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark.
+- `value else other` is the value inside, or `other`, which is evaluated only for `none`. It works in any expression and binds more loosely than every operator, so use parentheses inside a larger one, as in `(to_int(s) else 0) + 1`.
+- `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
+- `==` and `!=` compare an optional with `none` only. Optionals cannot be printed or compared with each other. Zeroed storage is `none`.
+
+## Generic declarations
+
+```pylos
+struct Stack[T] { items []T, count int }
+
+fn peek[T](s *Stack[T]) -> ?T {
+    if s.count == 0 {
+        return none
+    }
+    return s.items[s.count - 1]
+}
+
+var s = Stack { items: alloc(str, 1), count: 0 }
+defer free(s.items)
+assert(peek(&s) == none)
+```
+
+A struct or function lists type parameters in brackets. The compiler makes one copy for each distinct set of types. Types are written out, as in `Stack[int]`. Calls and record literals infer them, first from arguments with a known type, then from the expected type and last from the defaults of literals. A body is checked for each set of types that is used, so an unused generic function is not checked. Any operation valid for the actual types is allowed. `main` and extern functions cannot be generic.
+
 ## Storage and ownership
 
 ```pylos
@@ -123,7 +175,7 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 | `str` | Read-only byte view. Indexing returns a byte. Slicing counts bytes and may split UTF-8. Embedded NULs are supported. |
 | `*T` | Raw pointer. `&x` needs a mutable place. `*p` dereferences. `p.field` dereferences a pointer to a record. `null` needs a pointer context. |
 | `alloc(T, n)` | Zero-initialized heap allocation returning a slice. Free the original allocation exactly once. |
-| `data(slice)` | Raw pointer to the first element. Pointer indexing has no bounds check. |
+| `data(slice)`, `data(str)` | Raw pointer to the first element. Never write through a string's pointer. Pointer indexing has no bounds check. |
 | `view(p, n)` | Borrow n elements at p. You must supply a valid size, alignment and lifetime. |
 | `text(bytes)` | Borrow a byte slice as a string without copying. |
 | `sizeof(T)` | Host storage size in bytes including padding. |
@@ -136,18 +188,20 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)` | Print arguments without automatic separators. The latter appends a newline. Floats use as many digits as it takes to read back the same value. |
+| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. Floats use as many digits as it takes to read back the same value. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. |
 | `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. |
 | `write_file(path, s)` | Create or truncate the named file and write all bytes. |
 | `parse_int(s)`, `format_int(n)` | Strict signed decimal conversion. Formatting returns an owned string. |
 | `concat(a, b)` | New owned string containing both inputs. |
+| `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum. It may change between versions. |
 | `len(value)` | Number of elements in a slice or array, or bytes in a string. |
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. |
 | `assert(condition)`, `panic(message)` | Exit on a failed assertion or an explicit panic. |
 
 `import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
 
+- [std/io](../std/io.pylos), [std/text](../std/text.pylos), [std/list](../std/list.pylos), [std/map](../std/map.pylos) and [std/sort](../std/sort.pylos) are summarized in the [guide](guide.md#standard-modules). Their sources are short and state who owns each result.
 - [std/math](../std/math.pylos) supplies `min`, `max`, `clamp` and nonnegative `gcd` on integers.
 - [std/strings](../std/strings.pylos) supplies `starts_with`, `ends_with`, `find` (−1 on failure), `contains`, `is_space` and `trim`. Whitespace is ASCII. Trim returns a borrowed view.
 
@@ -170,6 +224,6 @@ test "foreign call" {
 }
 ```
 
-Extern declarations use the host C ABI. The programmer must match the symbol's actual signature. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
+Extern declarations use the host C ABI. The programmer must match the symbol's actual signature. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
 `pylos test file.pylos` checks the whole graph and runs test blocks in source traversal order. A failed assertion stops the run. Running the program normally skips the tests.

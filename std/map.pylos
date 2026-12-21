@@ -1,0 +1,106 @@
+// A hash map that keeps insertion order. Keys are strings, integers, bools or
+// enums. The map stores a string key's view, so the bytes must outlive it.
+// The hash is fast and unseeded. Do not fill a map with keys chosen by an attacker.
+struct Entry[K, V] {
+    key K
+    value V
+}
+
+struct Map[K, V] {
+    entries []Entry[K, V]
+    count int
+    slots []int
+}
+
+fn map[K, V]() -> Map[K, V] {
+    let entries *Entry[K, V] = null
+    let slots *int = null
+    return Map { entries: view(entries, 0), count: 0, slots: view(slots, 0) }
+}
+
+// The slot holding this key, or the empty slot where it belongs. A slot
+// stores an entry's index plus one. Zero means empty.
+fn map_slot[K, V](m *Map[K, V], key K) -> int {
+    let mask = (len(m.slots) - 1) as uint
+    var slot = hash_of(key) & mask
+    while true {
+        let index = m.slots[slot as int]
+        if index == 0 or m.entries[index - 1].key == key {
+            return slot as int
+        }
+        slot = (slot + 1) & mask
+    }
+}
+
+fn map_grow[K, V](m *Map[K, V]) {
+    let size = match len(m.slots) {
+        0 => 16,
+        _ => 2 * len(m.slots)
+    }
+    let entries = alloc(Entry[K, V], size / 2)
+    for i in 0..m.count {
+        entries[i] = m.entries[i]
+    }
+    free(m.entries)
+    free(m.slots)
+    m.entries = entries
+    m.slots = alloc(int, size)
+    for i in 0..m.count {
+        m.slots[map_slot(m, entries[i].key)] = i + 1
+    }
+}
+
+// A pointer to the value for this key, adding a zeroed one when it is new.
+// The next addition can move it.
+fn map_at[K, V](m *Map[K, V], key K) -> *V {
+    if m.count == 0 and len(m.slots) == 0 {
+        map_grow(m)
+    }
+    var slot = map_slot(m, key)
+    if m.slots[slot] == 0 {
+        // Grow only for a new key, so an update never moves the entries.
+        if m.count == len(m.entries) {
+            map_grow(m)
+            slot = map_slot(m, key)
+        }
+        m.entries[m.count].key = key
+        m.count += 1
+        m.slots[slot] = m.count
+    }
+    return &m.entries[m.slots[slot] - 1].value
+}
+
+fn map_set[K, V](m *Map[K, V], key K, value V) {
+    *map_at(m, key) = value
+}
+
+fn map_get[K, V](m *Map[K, V], key K) -> ?V {
+    if m.count == 0 {
+        return none
+    }
+    let index = m.slots[map_slot(m, key)]
+    if index == 0 {
+        return none
+    }
+    return m.entries[index - 1].value
+}
+
+fn map_has[K, V](m *Map[K, V], key K) -> bool => map_get(m, key) != none
+
+// Borrow the entries in insertion order. Do not reorder them or change a key.
+fn map_view[K, V](m *Map[K, V]) -> []Entry[K, V] => m.entries[..m.count]
+
+// A copy of the entries, which can be sorted. Free it.
+fn map_entries[K, V](m *Map[K, V]) -> []Entry[K, V] {
+    let copy = alloc(Entry[K, V], m.count)
+    for i in 0..m.count {
+        copy[i] = m.entries[i]
+    }
+    return copy
+}
+
+fn map_free[K, V](m *Map[K, V]) {
+    free(m.entries)
+    free(m.slots)
+    *m = map()
+}

@@ -13,6 +13,7 @@ enum Group {
     ExternParams,
     Parens,
     ArrayType,
+    TypeArgs,
     Brackets
 }
 
@@ -27,6 +28,7 @@ struct Previous {
     operand bool
     prefix bool
     ty bool
+    type_name bool
 }
 
 fn braced_list(g Group) -> bool {
@@ -42,7 +44,7 @@ fn delimiter(g Group) -> str {
     if g == Group.Params or g == Group.ExternParams or g == Group.Parens {
         return ")"
     }
-    if g == Group.ArrayType or g == Group.Brackets {
+    if g == Group.ArrayType or g == Group.TypeArgs or g == Group.Brackets {
         return "]"
     }
     return "}"
@@ -52,7 +54,7 @@ fn dot_operator(s str) -> bool => s == "." or s == ".." or s == "..="
 
 fn needs_space(prev Previous, s str) -> bool {
     let left = prev.spelling
-    if s == "," or s == ";" or s == ":" or s == ")" or s == "]" or s == "?" or left == "(" or left == "[" {
+    if s == "," or s == ";" or s == ":" or s == ")" or s == "]" or left == "(" or left == "[" {
         return false
     }
     if s == "}" {
@@ -74,6 +76,7 @@ fn operand_word(s str) -> bool {
         "return" => false,
         "defer" => false,
         "if" => false,
+        "else" => false,
         "while" => false,
         "for" => false,
         "in" => false,
@@ -88,7 +91,11 @@ fn operand_word(s str) -> bool {
     }
 }
 
-fn next_group(frame *Frame, left str, s str, ty bool) -> Group {
+fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
+    if left == "else" and s != "{" and s != "if" {
+        // A default value follows else in a binding. No block does.
+        frame.header = Group.Root
+    }
     if s == "struct" {
         frame.header = Group.Struct
     } else if s == "enum" {
@@ -116,6 +123,9 @@ fn next_group(frame *Frame, left str, s str, ty bool) -> Group {
         if ty {
             return Group.ArrayType
         }
+        if type_name {
+            return Group.TypeArgs
+        }
         return Group.Brackets
     } else if s == "{" {
         if frame.matches > 0 {
@@ -141,7 +151,7 @@ fn format_source(src *Source) -> str {
     let stack = alloc(Frame, 257)
     defer free(stack)
     var depth = 0
-    var prev = Previous { spelling: "", operand: false, prefix: false, ty: false }
+    var prev = Previous { spelling: "", operand: false, prefix: false, ty: false, type_name: false }
     var lines = 0
     var split = false
     var comment = false
@@ -189,7 +199,7 @@ fn format_source(src *Source) -> str {
             continue
         }
 
-        let open = next_group(&stack[depth], left, s, prev.ty)
+        let open = next_group(&stack[depth], left, s, prev.ty, prev.type_name)
         if open != Group.Root {
             if depth == 256 {
                 fail(src, tok.start, "nesting too deep")
@@ -204,14 +214,14 @@ fn format_source(src *Source) -> str {
         let field = group == Group.Params or group == Group.ExternParams or group == Group.Struct
         let typed = name and (left == "let" or left == "var" or left == "const" or
             (field and (left == "(" or left == "{" or left == "," or left == ";" or fresh)))
-        let prefix = s == "!" or s == "~" or s == "@" or
+        let prefix = s == "!" or s == "~" or s == "@" or s == "?" or
         ((s == "-" or s == "+" or s == "&" or s == "*") and (fresh or not prev.operand or prev.ty))
         let type_end = s == "]" and group == Group.ArrayType
         let operand = (name and operand_word(s)) or tok.kind == TK.Int or tok.kind == TK.Float or
-        tok.kind == TK.Str or s == ")" or s == "]" or s == "}" or s == "?"
+        tok.kind == TK.Str or s == ")" or s == "]" or s == "}"
         let ty = typed or type_end or s == "->" or s == "as" or s == ":" or
-        (s == "(" and (left == "alloc" or left == "sizeof")) or (s == "*" and prev.ty)
-        prev = Previous { spelling: s, operand: operand, prefix: prefix or type_end, ty: ty }
+        (s == "(" and (left == "alloc" or left == "sizeof")) or ((s == "*" or s == "?") and prev.ty) or open == Group.TypeArgs or (s == "," and group == Group.TypeArgs)
+        prev = Previous { spelling: s, operand: operand, prefix: prefix or type_end, ty: ty, type_name: name and prev.ty and not typed }
     }
     if depth != 0 {
         fail(src, len(src.text), cat3(src.mem, "expected '", delimiter(stack[depth].group), "'"))

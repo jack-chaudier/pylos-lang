@@ -14,17 +14,44 @@ fn expr_count(first *Node) -> int {
     return count
 }
 
+// `none` is an ordinary name, so a program can still use it for its own.
+fn is_none(b *Body, n *Node) -> bool {
+    return n.kind == K.Name and n.name == "none" and lookup(b, n.name).ty == null
+}
+
+fn optional_value(b *Body, n *Node, hint *Type) -> Value {
+    if is_none(b, n) {
+        return plain(hint, cat3(b.mem, "((", hint.c, "){0})"))
+    }
+    var want = hint.inner
+    if n.kind == K.Match or known_type(b, n) == hint {
+        want = hint
+    }
+    let v = expr(b, n, want)
+    if v.ty != hint.inner {
+        return v
+    }
+    var result = temp(b, hint, cat5(b.mem, "(", hint.c, "){.f_value = ", v.code, ", .f_some = true}"))
+    result.origin = v.origin
+    return result
+}
+
 fn value(b *Body, n *Node, hint *Type) -> Value {
-    let v = expr(b, n, hint)
+    var v = plain(null, "")
+    if hint != null and hint.kind == T.Option {
+        v = optional_value(b, n, hint)
+    } else {
+        v = expr(b, n, hint)
+    }
     if v.ty.depth > 128 {
-        fail(b.src, n.at, "inferred type nesting exceeds 128 levels")
+        reject(b.src, n.at, "inferred type nesting exceeds 128 levels")
     }
     if v.ty.kind == T.Void {
-        fail(b.src, n.at, "expected a value, found void")
+        reject(b.src, n.at, "expected a value, found void")
     }
     if hint != null and hint != v.ty {
         if hint == b.p.str_ty and n.kind == K.Int and b.src.text[n.at] == '\'' {
-            fail(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
+            reject(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
         }
         mismatch(b.src, n.at, hint, v.ty)
     }
@@ -34,98 +61,398 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
 fn expr_compare(op str) -> bool =>
 op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">="
 
-// This probe never lowers an operand. An unconstrained literal can inherit
-// its width from a later element, match arm, or right operand.
-fn known_type(b *Body, n *Node) -> *Type {
+struct Probe {
+    ty *Type
+    firm bool
+}
+
+// Find a type without lowering anything. A firm answer cannot change with
+// context. Otherwise it rests on the default type of a literal. Each node is
+// probed once per body, so nested calls stay linear.
+fn probe(b *Body, n *Node) -> Probe {
     if n == null {
-        return null
+        return Probe { ty: null, firm: false }
     }
+    if n.probe_body != b.id {
+        let found = probe_node(b, n)
+        n.probe = found.ty as *byte
+        n.probe_firm = found.firm and found.ty != null
+        n.probe_body = b.id
+    }
+    return Probe { ty: n.probe as *Type, firm: n.probe_firm }
+}
+
+fn firm(ty *Type) -> Probe => Probe { ty: ty, firm: true }
+
+fn known_type(b *Body, n *Node) -> *Type {
+    let found = probe(b, n)
+    if found.firm {
+        return found.ty
+    }
+    return null
+}
+
+fn better(old Probe, new Probe) -> Probe {
+    if old.firm or (old.ty != null and not new.firm) {
+        return old
+    }
+    return new
+}
+
+fn probe_node(b *Body, n *Node) -> Probe {
     let k = n.kind
     let op = n.name
     let p = b.p
+    let unknown = Probe { ty: null, firm: false }
     if k == K.Name {
-        return lookup(b, op).ty
+        return firm(lookup(b, op).ty)
     }
     if k == K.Str {
-        return p.str_ty
+        return firm(p.str_ty)
     }
-    if k == K.Call and op == "data" {
-        let t = known_type(b, n.a)
-        if t != null and t.kind == T.Slice {
-            return pointer(p, t.inner)
-        }
-        return null
+    if k == K.Bool or (k == K.Unary and op == "!") or
+    (k == K.Binary and (expr_compare(op) or op == "&&" or op == "||")) {
+        return firm(p.bool_ty)
     }
-    if k == K.Call or k == K.Record {
-        let d = global(p, op)
-        if d != null and ((k == K.Call and d.n.kind == K.Fn) or (k == K.Record and d.n.kind == K.Struct)) {
-            return d.ty
-        }
-        return null
+    if k == K.SizeOf {
+        return firm(p.int_ty)
+    }
+    if k == K.Int {
+        return Probe { ty: p.int_ty, firm: false }
+    }
+    if k == K.Float {
+        return Probe { ty: p.float_ty, firm: false }
     }
     if k == K.Cast {
-        return try_resolve(p, n.b)
+        return firm(try_resolve(p, n.b))
     }
     if k == K.Alloc {
         let inner = try_resolve(p, n.a)
         if inner == null {
-            return null
+            return unknown
         }
-        return slice_type(p, inner)
+        return firm(slice_type(p, inner))
     }
-    if k == K.Unary or k == K.Field or k == K.Index {
-        let t = known_type(b, n.a)
-        if t == null {
-            return null
-        }
-        if k == K.Unary {
-            if op == "&" {
-                return pointer(p, t)
-            }
-            if op == "*" and t.kind == T.Ptr {
-                return t.inner
-            }
-            if op == "+" or op == "-" or op == "~" {
-                return t
-            }
-        } else if k == K.Index {
-            if t.kind == T.Array or t.kind == T.Slice or t.kind == T.Ptr {
-                return t.inner
-            }
-            if t.kind == T.Str {
-                return p.byte_ty
-            }
-        } else {
-            var base = t
-            if base.kind == T.Ptr {
-                base = base.inner
-            }
-            if base.kind == T.Record {
-                let f = member(base, op)
-                if f != null {
-                    return f.ty
-                }
-            }
-        }
+    if k == K.Call and intrinsic(op) {
+        return probe_intrinsic(b, n)
     }
-    if k == K.Binary and not expr_compare(op) and op != "&&" and op != "||" {
-        let t = known_type(b, n.a)
-        if t != null {
-            return t
+    if k == K.Call or k == K.Record {
+        let d = global(p, op)
+        if d == null or (k == K.Call and d.n.kind != K.Fn) or (k == K.Record and d.n.kind != K.Struct) {
+            return unknown
         }
-        return known_type(b, n.b)
+        if d.n.d == null {
+            return firm(d.ty)
+        }
+        let found = infer(b, n, d, null)
+        if found.args == null {
+            return unknown
+        }
+        if k == K.Record {
+            return Probe { ty: instantiate(p, d, found.args).ty, firm: found.firm }
+        }
+        // Resolve only the result. Probing must not add a function.
+        var ty = p.void_ty
+        if d.n.b != null {
+            let saved = p.args
+            p.args = found.args
+            ty = result_type(p, null, d.n.b, n.at)
+            p.args = saved
+        }
+        return Probe { ty: ty, firm: found.firm }
+    }
+    if k == K.Binary {
+        return better(probe(b, n.a), probe(b, n.b))
+    }
+    if k == K.Default {
+        var base = probe(b, n.a)
+        if base.ty != null and base.ty.kind == T.Option {
+            base.ty = base.ty.inner
+            return base
+        }
+        return unknown
     }
     if k == K.Match {
+        var best = unknown
         var arm = n.b
         while arm != null {
-            let t = known_type(b, arm.b)
-            if t != null {
-                return t
-            }
+            best = better(best, probe(b, arm.b))
             arm = arm.next
         }
+        return best
     }
-    return null
+    if k == K.Array or k == K.Repeat {
+        var best = probe(b, n.a)
+        var count = n.number
+        if k == K.Array {
+            count = expr_count(n.a) as uint
+            var x = n.a
+            while x != null {
+                best = better(best, probe(b, x))
+                x = x.next
+            }
+        }
+        if best.ty == null or best.ty.kind == T.Void {
+            return unknown
+        }
+        return Probe { ty: array_type(p, null, 0, count, best.ty), firm: best.firm }
+    }
+    if k == K.Field and n.a.kind == K.Name and lookup(b, n.a.name).ty == null {
+        let d = global(p, n.a.name)
+        if d != null and d.n.kind == K.Enum {
+            return firm(d.ty)
+        }
+    }
+    if k != K.Unary and k != K.Field and k != K.Index and k != K.Slice {
+        return unknown
+    }
+    let base = probe(b, n.a)
+    let t = base.ty
+    if t == null or t.kind == T.Void {
+        return unknown
+    }
+    var ty *Type = null
+    if k == K.Unary {
+        if op == "&" {
+            ty = pointer(p, t)
+        } else if op == "*" and t.kind == T.Ptr {
+            ty = t.inner
+        } else if op == "+" or op == "-" or op == "~" {
+            ty = t
+        }
+    } else if k == K.Slice {
+        if t.kind == T.Array {
+            ty = slice_type(p, t.inner)
+        } else if t.kind == T.Slice or t.kind == T.Str {
+            ty = t
+        }
+    } else if k == K.Index {
+        if t.kind == T.Array or t.kind == T.Slice or t.kind == T.Ptr {
+            ty = t.inner
+        } else if t.kind == T.Str {
+            ty = p.byte_ty
+        }
+    } else {
+        var record = t
+        if t.kind == T.Ptr {
+            record = t.inner
+        }
+        if record.kind == T.Record {
+            let f = member(record, op)
+            if f != null {
+                ty = f.ty
+            }
+        }
+    }
+    return Probe { ty: ty, firm: base.firm }
+}
+
+fn probe_intrinsic(b *Body, n *Node) -> Probe {
+    let p = b.p
+    let name = n.name
+    if name == "len" or name == "argc" or name == "parse_int" {
+        return firm(p.int_ty)
+    }
+    if name == "arg" or name == "stdin" or name == "read_file" or name == "concat" or name == "format_int" or name == "text" {
+        return firm(p.str_ty)
+    }
+    if name == "time" {
+        return firm(p.float_ty)
+    }
+    if name == "hash_of" {
+        return firm(p.uint_ty)
+    }
+    let base = probe(b, n.a)
+    if base.ty != null and name == "view" and base.ty.kind == T.Ptr {
+        return Probe { ty: slice_type(p, base.ty.inner), firm: base.firm }
+    }
+    if base.ty != null and name == "data" and base.ty.kind == T.Slice {
+        return Probe { ty: pointer(p, base.ty.inner), firm: base.firm }
+    }
+    if base.ty != null and name == "data" and base.ty.kind == T.Str {
+        return firm(pointer(p, p.byte_ty))
+    }
+    return Probe { ty: null, firm: false }
+}
+
+// Match a declared type against a real one and record what each type
+// parameter stands for. A conflict is left for the ordinary argument check.
+fn unify(b *Body, d *Decl, args *TypeArg, pattern *Node, ty *Type) -> *TypeArg {
+    if pattern == null or ty == null or ty.kind == T.Void {
+        return args
+    }
+    if pattern.kind == K.Named {
+        if pattern.a == null {
+            var param = d.n.d
+            while param != null and param.name != pattern.name {
+                param = param.next
+            }
+            if param == null or type_argument(args, param.name) != null {
+                return args
+            }
+            return append_argument(b.p, args, param.name, ty)
+        }
+        if ty.generic == null or ty.generic.n.name != pattern.name {
+            return args
+        }
+        var found = args
+        var item = pattern.a
+        var actual = ty.args
+        while item != null and actual != null {
+            found = unify(b, d, found, item, actual.ty)
+            item = item.next
+            actual = actual.next
+        }
+        return found
+    }
+    if pattern.kind == K.OptionType and ty.kind != T.Option {
+        return unify(b, d, args, pattern.a, ty)
+    }
+    if (pattern.kind == K.Ptr and ty.kind == T.Ptr) or (pattern.kind == K.SliceType and ty.kind == T.Slice) or
+    (pattern.kind == K.OptionType and ty.kind == T.Option) or (pattern.kind == K.ArrayType and ty.kind == T.Array) {
+        return unify(b, d, args, pattern.a, ty.inner)
+    }
+    return args
+}
+
+struct Inference {
+    args *TypeArg
+    firm bool
+}
+
+// Choose type arguments for a call or record literal. Firm argument types
+// come first, then the type expected of the result, then literal defaults.
+// args is null when a parameter stays unknown.
+fn infer(b *Body, n *Node, d *Decl, hint *Type) -> Inference {
+    var args *TypeArg = null
+    if n.kind == K.Record and hint != null and hint.generic == d {
+        return Inference { args: hint.args, firm: true }
+    }
+    var settled = false
+    for pass in 0..2 {
+        var param = d.n.a
+        var item = n.a
+        while param != null and item != null {
+            var field = param
+            var given = item
+            if n.kind == K.Record {
+                given = item.a
+                field = d.n.a
+                while field != null and field.name != item.name {
+                    field = field.next
+                }
+            }
+            let found = probe(b, given)
+            if field != null and (found.firm or pass == 1) {
+                args = unify(b, d, args, field.a, found.ty)
+            }
+            param = param.next
+            item = item.next
+        }
+        if pass == 0 {
+            if d.n.kind == K.Fn {
+                args = unify(b, d, args, d.n.b, hint)
+            }
+            settled = type_arguments(b, d, args) != null
+            if settled {
+                break
+            }
+        }
+    }
+    return Inference { args: type_arguments(b, d, args), firm: settled }
+}
+
+// Put arguments in declaration order, so equal instances match.
+fn type_arguments(b *Body, d *Decl, args *TypeArg) -> *TypeArg {
+    var ordered *TypeArg = null
+    var param = d.n.d
+    while param != null {
+        let bound = type_argument(args, param.name)
+        if bound == null {
+            return null
+        }
+        ordered = append_argument(b.p, ordered, param.name, bound.ty)
+        param = param.next
+    }
+    return ordered
+}
+
+fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
+    if d.n.d == null {
+        return d
+    }
+    let found = infer(b, n, d, hint)
+    let p = b.p
+    if found.args != null {
+        // Errors in the instance name the call outside generic code.
+        if p.scripting or p.current == null or p.current.args == null {
+            p.site = b.src
+            p.site_at = n.at
+        } else {
+            p.site = p.current.site
+            p.site_at = p.current.site_at
+        }
+        return instantiate(p, d, found.args)
+    }
+    // A mistake inside an argument explains the failure better.
+    var param = d.n.a
+    var item = n.a
+    while item != null {
+        var given = item
+        if n.kind == K.Record {
+            given = item.a
+        }
+        if not is_none(b, given) and given.kind != K.Null {
+            let v = value(b, given, null)
+            if n.kind == K.Call and param != null and param.a.kind == K.SliceType and v.ty.kind == T.Array {
+                reject(b.src, given.at, cat3(b.mem, "expected a slice, found ", v.ty.name, ". Slice it with [..]"))
+            }
+        }
+        if param != null {
+            param = param.next
+        }
+        item = item.next
+    }
+    reject(b.src, n.at, cat3(b.mem, "cannot infer the type parameters of '", n.name, "'. Write the type of the result, as in let x List[int] = list()"))
+    return d
+}
+
+// value else other, where other is evaluated only for none.
+fn expr_default(b *Body, n *Node, hint *Type) -> Value {
+    let m = b.mem
+    let v = optional(b, n.a, hint)
+    var result = unwrapped(b, v)
+    line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
+    let other = value(b, n.b, v.ty.inner)
+    line(b, cat4(m, result.code, " = ", other.code, ";"))
+    line(b, "}")
+    if other.origin != result.origin {
+        result.origin = Origin.Unknown
+        if other.origin == Origin.Local or v.origin == Origin.Local {
+            result.origin = Origin.Local
+        }
+    }
+    return result
+}
+
+// Lower a value that must be optional. The hint is the type inside it, for
+// a call whose own type depends on the context.
+fn optional(b *Body, n *Node, hint *Type) -> Value {
+    var want *Type = null
+    if hint != null and hint.kind != T.Option and probe(b, n).ty == null {
+        want = option_type(b.p, hint)
+    }
+    let v = freeze(b, value(b, n, want))
+    if v.ty.kind != T.Option {
+        reject(b.src, n.at, cat3(b.mem, "expected an optional value, found ", v.ty.name, ". Only optionals need unwrapping"))
+    }
+    return v
+}
+
+fn unwrapped(b *Body, v Value) -> Value {
+    var result = temp(b, v.ty.inner, cat3(b.mem, "(", v.code, ").f_value"))
+    result.origin = v.origin
+    return result
 }
 
 fn expr(b *Body, n *Node, hint *Type) -> Value {
@@ -151,19 +478,22 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
     }
     if k == K.Null {
         if hint == null or hint.kind != T.Ptr {
-            fail(b.src, n.at, "null needs a pointer type")
+            reject(b.src, n.at, "null needs a pointer type")
         }
         return plain(hint, cat3(m, "((", hint.c, ")NULL)"))
     }
     if k == K.Name {
         let v = lookup(b, n.name)
         if v.ty == null {
+            if n.name == "none" {
+                reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
+            }
             unknown_name(b, n)
         }
         return v
     }
     if k == K.Call or k == K.Spawn {
-        return expr_call(b, n)
+        return expr_call(b, n, hint)
     }
     if k == K.Unary {
         return expr_unary(b, n, hint)
@@ -194,12 +524,15 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         return expr_array(b, n, hint)
     }
     if k == K.Record {
-        return expr_record(b, n)
+        return expr_record(b, n, hint)
     }
     if k == K.Match {
         return expr_match(b, n, hint)
     }
-    fail(b.src, n.at, "expected an expression")
+    if k == K.Default {
+        return expr_default(b, n, hint)
+    }
+    reject(b.src, n.at, "expected an expression")
     return plain(p.void_ty, "")
 }
 
@@ -222,7 +555,7 @@ fn expr_int(b *Body, at int, magnitude uint, negative bool, hint *Type) -> Value
         limit -= 1
     }
     if (negative and not signed) or magnitude > limit {
-        fail(b.src, at, cat(b.mem, "integer literal out of range for ", ty.name))
+        reject(b.src, at, cat(b.mem, "integer literal out of range for ", ty.name))
     }
     let digits = decimal(b.mem, magnitude)
     if negative {
@@ -249,7 +582,7 @@ fn expr_float(b *Body, n *Node, hint *Type) -> Value {
     memcpy(&bits as *byte, &x as *byte, 8)
     let exponent = (bits >> 52) as int
     if exponent >= 2047 or (ty.bits == 32 and x >= 3.4028235677973366e38) {
-        fail(b.src, n.at, cat(b.mem, "literal out of range for ", ty.name))
+        reject(b.src, n.at, cat(b.mem, "literal out of range for ", ty.name))
     }
     var out = buffer(b.mem)
     put(&out, "((")
@@ -299,7 +632,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
     let ty = v.ty
     if op == "&" {
         if not writable(v) {
-            fail(b.src, n.at, "taking an address requires a mutable place")
+            reject(b.src, n.at, "taking an address requires a mutable place")
         }
         var result = plain(pointer(b.p, ty), cat3(b.mem, "(&(", v.code, "))"))
         if v.storage == Storage.Local {
@@ -316,7 +649,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
     if ((op == "+" or op == "-") and numeric(ty)) or op == "!" or (op == "~" and integer(ty)) {
         return temp(b, ty, cat4(b.mem, op, "(", v.code, ")"))
     }
-    fail(b.src, n.at, cat4(b.mem, "cannot apply '", op, "' to ", ty.name))
+    reject(b.src, n.at, cat4(b.mem, "cannot apply '", op, "' to ", ty.name))
     return v
 }
 
@@ -339,7 +672,7 @@ fn expr_cast(b *Body, n *Node) -> Value {
         (s.kind == T.Ptr and t.kind == T.Ptr) or
         (integer(t) and (s.kind == T.Bool or s.kind == T.Ptr or s.kind == T.Enum)) or
         (integer(s) and (t.kind == T.Bool or t.kind == T.Ptr))) {
-        fail(b.src, n.at, cat4(m, "cannot cast ", s.name, " to ", t.name))
+        reject(b.src, n.at, cat4(m, "cannot cast ", s.name, " to ", t.name))
     }
     if s.kind == T.Float and integer(t) {
         var power = t.bits
@@ -376,6 +709,24 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
         line(b, "}")
         return result
     }
+    if (op == "==" or op == "!=") and (is_none(b, n.a) or is_none(b, n.b)) {
+        var given = n.a
+        if is_none(b, given) {
+            given = n.b
+        }
+        if is_none(b, given) {
+            reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
+        }
+        let v = value(b, given, null)
+        if v.ty.kind != T.Option {
+            reject(b.src, given.at, cat(m, "only an optional can be none, found ", v.ty.name))
+        }
+        var sign = "!"
+        if op == "!=" {
+            sign = ""
+        }
+        return temp(b, b.p.bool_ty, cat4(m, sign, "(", v.code, ").f_some"))
+    }
     var want = hint
     if expr_compare(op) {
         want = null
@@ -390,9 +741,13 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
 
 fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if op == "+" and ty.kind == T.Str {
-        fail(b.src, at, "operator '+' is not defined for str. Use concat(a, b), or pass several values to print")
+        reject(b.src, at, "operator '+' is not defined for str. Use concat(a, b), or pass several values to print")
     }
-    fail(b.src, at, cat4(b.mem, "operator '", op, "' is not defined for ", ty.name))
+    let msg = cat4(b.mem, "operator '", op, "' is not defined for ", ty.name)
+    if ty.kind == T.Option {
+        reject(b.src, at, cat(b.mem, msg, ". Unwrap it with (value else default) or if let x = value { }"))
+    }
+    reject(b.src, at, msg)
 }
 
 fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
@@ -410,6 +765,9 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
             head = "!py_str_eq("
         }
         return temp(b, b.p.bool_ty, cat5(m, head, a, ", ", c, ")"))
+    }
+    if expr_compare(op) and ty.kind == T.Str {
+        return temp(b, b.p.bool_ty, cat5(m, cat3(m, "py_str_cmp(", a, ", "), c, ") ", op, " 0"))
     }
     if not numeric(ty) and not (eq and (ty.kind == T.Bool or ty.kind == T.Ptr or ty.kind == T.Enum)) {
         expr_unsupported(b, at, op, ty)
@@ -460,7 +818,7 @@ fn expr_field(b *Body, n *Node) -> Value {
         if d != null and d.n.kind == K.Enum {
             let variant = member(d.ty, n.name)
             if variant == null {
-                fail(b.src, n.at, cat5(m, "unknown variant '", n.a.name, ".", n.name, "'"))
+                reject(b.src, n.at, cat5(m, "unknown variant '", n.a.name, ".", n.name, "'"))
             }
             return discriminant(d.ty, number(m, variant.index))
         }
@@ -468,9 +826,12 @@ fn expr_field(b *Body, n *Node) -> Value {
     var base = value(b, n.a, null)
     if base.ty.kind == T.Ptr {
         if b.constant {
-            fail(b.src, n.at, "cannot dereference a pointer in a constant expression")
+            reject(b.src, n.at, "cannot dereference a pointer in a constant expression")
         }
         base = expr_deref(b, n.at, base)
+    }
+    if base.ty.kind == T.Option {
+        reject(b.src, n.at, cat(m, base.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))
     }
     let field = member(base.ty, n.name)
     if base.ty.kind != T.Record or field == null {
@@ -480,7 +841,7 @@ fn expr_field(b *Body, n *Node) -> Value {
             consider(&g, f.name)
             f = f.next
         }
-        fail(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", did_you_mean(m, &g)))
+        reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", did_you_mean(m, &g)))
     }
     var result = plain(field.ty, cat4(m, "(", base.code, ").f_", n.name))
     result.storage = base.storage
@@ -529,7 +890,7 @@ fn expr_sequence(b *Body, n *Node) -> Value {
     var element = ty.inner
     if ty.kind == T.Array {
         if n.kind == K.Slice and not writable(seq) {
-            fail(b.src, n.at, "a writable slice requires a var array")
+            reject(b.src, n.at, "a writable slice requires a var array")
         }
         length = number(m, ty.count)
     } else if ty.kind == T.Slice or ty.kind == T.Str {
@@ -543,7 +904,7 @@ fn expr_sequence(b *Body, n *Node) -> Value {
             element = b.p.byte_ty
         }
     } else {
-        fail(b.src, n.at, cat(m, "cannot index ", ty.name))
+        reject(b.src, n.at, cat(m, "cannot index ", ty.name))
     }
     if n.kind == K.Index {
         let idx = value(b, n.b, int_ty)
@@ -587,7 +948,7 @@ fn expr_sequence(b *Body, n *Node) -> Value {
 fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     if n.a == null {
-        fail(b.src, n.at, "fixed arrays cannot be empty")
+        reject(b.src, n.at, "fixed arrays cannot be empty")
     }
     var want *Type = null
     if hint != null and hint.kind == T.Array {
@@ -630,22 +991,23 @@ fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     return temporary(ty, name)
 }
 
-fn expr_record(b *Body, n *Node) -> Value {
+fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
-    let d = global(b.p, n.name)
+    var d = global(b.p, n.name)
     if d == null or d.n.kind != K.Struct {
-        fail(b.src, n.at, cat3(m, "unknown struct '", n.name, "'"))
+        reject(b.src, n.at, cat3(m, "unknown struct '", n.name, "'"))
     }
+    d = instance(b, n, d, hint)
     let result = temp(b, d.ty, "{0}")
     let seen = view(take(m, d.ty.count), d.ty.count)
     var item = n.a
     while item != null {
         let field = member(d.ty, item.name)
         if field == null {
-            fail(b.src, item.a.at, cat4(m, n.name, " has no field '", item.name, "'"))
+            reject(b.src, item.a.at, cat4(m, n.name, " has no field '", item.name, "'"))
         }
         if seen[field.index] != 0 {
-            fail(b.src, item.a.at, cat3(m, "duplicate field '", item.name, "'"))
+            reject(b.src, item.a.at, cat3(m, "duplicate field '", item.name, "'"))
         }
         seen[field.index] = 1
         let v = value(b, item.a, field.ty)
@@ -656,7 +1018,7 @@ fn expr_record(b *Body, n *Node) -> Value {
     var f = d.ty.fields
     while f != null {
         if seen[f.index] == 0 {
-            fail(b.src, n.at, cat4(m, "missing field '", f.name, "' for ", n.name))
+            reject(b.src, n.at, cat4(m, "missing field '", f.name, "' for ", n.name))
         }
         f = f.next
     }
@@ -702,7 +1064,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     var origin = Origin.View
     while arm != null {
         if wildcard {
-            fail(b.src, arm.b.at, "unreachable arm after '_'")
+            reject(b.src, arm.b.at, "unreachable arm after '_'")
         }
         if arm.a == null {
             wildcard = true
@@ -711,7 +1073,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
             let pat = value(b, arm.a, subject.ty)
             if pat.storage == Storage.Expression or pat.storage == Storage.Discriminant {
                 if not expr_pattern(seen, pat.code) {
-                    fail(b.src, arm.a.at, "duplicate match pattern")
+                    reject(b.src, arm.a.at, "duplicate match pattern")
                 }
                 if pat.storage == Storage.Discriminant {
                     covered += 1
@@ -737,13 +1099,13 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     (subject.ty.kind == T.Enum and covered == subject.ty.count)
     if not wildcard {
         if not exhaustive {
-            fail(b.src, n.at, "non-exhaustive match, add a '_ => ...' arm")
+            reject(b.src, n.at, "non-exhaustive match, add a '_ => ...' arm")
         }
         line(b, cat3(m, "py_fail(", loc(b, n.at), ", \"invalid match value\");"))
     }
     line(b, "} while (0);")
     if ty == null {
-        fail(b.src, n.at, "empty match")
+        reject(b.src, n.at, "empty match")
     }
     let body = content(&b.out)
     b.out = saved

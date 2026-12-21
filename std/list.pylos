@@ -1,0 +1,46 @@
+// A growable array. The list owns its storage. Release it with list_free.
+struct List[T] {
+    items []T
+    count int
+}
+
+fn list[T]() -> List[T] {
+    let empty *T = null
+    return List { items: view(empty, 0), count: 0 }
+}
+
+fn list_reserve[T](xs *List[T], capacity int) {
+    if capacity <= len(xs.items) {
+        return
+    }
+    let bigger = alloc(T, capacity)
+    for i in 0..xs.count {
+        bigger[i] = xs.items[i]
+    }
+    free(xs.items)
+    xs.items = bigger
+}
+
+fn list_push[T](xs *List[T], item T) {
+    if xs.count == len(xs.items) {
+        list_reserve(xs, 2 * xs.count + 8)
+    }
+    xs.items[xs.count] = item
+    xs.count += 1
+}
+
+fn list_pop[T](xs *List[T]) -> ?T {
+    if xs.count == 0 {
+        return none
+    }
+    xs.count -= 1
+    return xs.items[xs.count]
+}
+
+// Borrow the elements. Adding to the list can move them.
+fn list_view[T](xs *List[T]) -> []T => xs.items[..xs.count]
+
+fn list_free[T](xs *List[T]) {
+    free(xs.items)
+    *xs = list()
+}

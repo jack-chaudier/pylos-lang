@@ -15,6 +15,17 @@ impl Drop for Scratch {
     }
 }
 
+const NEWER: [&str; 8] = [
+    "bench/sort.pylos",
+    "bench/wordfreq.pylos",
+    "std/io.pylos",
+    "std/list.pylos",
+    "std/map.pylos",
+    "std/sort.pylos",
+    "std/text.pylos",
+    "tests/std.pylos",
+];
+
 fn collect(dir: &Path, sources: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
@@ -27,6 +38,8 @@ fn collect(dir: &Path, sources: &mut Vec<PathBuf>) {
             ) {
                 collect(&path, sources);
             }
+        } else if NEWER.iter().any(|name| path.ends_with(name)) {
+            // The seed does not read optionals or generics.
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "pylos") {
             sources.push(path);
         }

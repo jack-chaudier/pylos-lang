@@ -35,6 +35,7 @@ enum K {
     Ptr,
     SliceType,
     ArrayType,
+    OptionType,
     Let,
     Var,
     Assign,
@@ -68,12 +69,16 @@ enum K {
     Arm,
     Alloc,
     SizeOf,
-    Spawn
+    Spawn,
+    Default
 }
 
 // One arena node per construct. Linked siblings keep lists in source order.
 // a..d are children in grammatical order. Fn has parameters/result/body,
-// Range has lo/hi/step/body. Missing children and empty lists are null.
+// Range has lo/hi/step/body. A generic declaration keeps its type parameters
+// in d. A named type keeps its arguments in a. Let and var use c for an else
+// block, marked by flag. If and while with a name unwrap
+// an optional into it. Missing children and empty lists are null.
 struct Node {
     kind K
     at int
@@ -85,6 +90,10 @@ struct Node {
     c *Node
     d *Node
     next *Node
+    // The type found by probing this expression in one body.
+    probe *byte
+    probe_body int
+    probe_firm bool
 }
 
 struct Source {
@@ -96,6 +105,8 @@ struct Source {
     id str
     active bool
     root *Node
+    // Set once lowering begins, when an error no longer ends the check.
+    program *byte
     next *Source
 }
 
@@ -192,7 +203,7 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
     let column = number(mem, indent.size + 1)
     var out = buffer(mem)
     if src.json {
-        put(&out, "{\"ok\":false,\"diagnostics\":[{\"file\":")
+        put(&out, "{\"file\":")
         json_string(&out, src.path)
         put(&out, ",\"line\":")
         put(&out, line)
@@ -200,7 +211,7 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
         put(&out, column)
         put(&out, ",\"message\":")
         json_string(&out, msg)
-        put(&out, "}]}")
+        push_byte(&out, '}')
         return content(&out)
     } else {
         put(&out, display_text(mem, src.path))
@@ -229,10 +240,14 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
     }
 }
 
+fn json_report(mem *Arena, entries str) -> str {
+    return cat3(mem, "{\"ok\":false,\"diagnostics\":[", entries, "]}\n")
+}
+
 fn fail(src *Source, at int, msg str) {
     let report = diagnostic(src, at, msg)
     if src.json {
-        stdout(cat(src.mem, report, "\n"))
+        stdout(json_report(src.mem, report))
     } else {
         stderr(report)
         stderr("\n")
@@ -244,7 +259,7 @@ test "diagnostics clamp to UTF-8 boundaries and render arbitrary paths" {
     var mem = arena()
     defer drop_arena(&mem)
     let end = source(&mem, "bad\xff", "X", true)
-    assert(diagnostic(end, 2, "error") == "{\"ok\":false,\"diagnostics\":[{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\"}]}")
+    assert(diagnostic(end, 2, "error") == "{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\"}")
     let mid = source(&mem, "a", "πX", false)
     assert(diagnostic(mid, 1, "error") == "a:1:1: error: error\n  |\n1 | πX\n  | ^")
     assert(diagnostic(mid, -1, "error") == diagnostic(mid, 0, "error"))

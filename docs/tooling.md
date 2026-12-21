@@ -29,7 +29,7 @@ Try `echo 'let x = name' | ./pylos check --json -`. The process exits with statu
 {"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}]}
 ```
 
-- The checker reports the first failure. Fix it and check again. A path can refer to an imported file or a built-in module such as `<std/math>`.
+- `diagnostics` holds one error for each broken function or test and one for the top-level statements, up to 20. A syntax, import, constant or signature error is reported alone. Entries can be out of line order. A path can refer to an imported file or a built-in module such as `<std/math>`.
 - Positions are one-based. Columns count Unicode scalar values. For UTF-16 editors, convert the prefix of the reported line into UTF-16 code units.
 - A failure without a source position, such as a missing entry file, has null values for `file`, `line` and `column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.

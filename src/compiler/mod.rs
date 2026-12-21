@@ -366,7 +366,7 @@ fn lower(files: &[Source], tests: bool, checking: bool) -> Result<String, Diagno
         for (i, label) in test_names.iter().enumerate() {
             writeln!(
                 entry,
-                "    py_out_str({});\n    fflush(stdout);\n    pytest_{i}();\n    puts(\"ok\");",
+                "    py_test_label({});\n    fflush(stdout);\n    pytest_{i}();\n    puts(\"ok\");",
                 string_literal(format!("test {label} ... ").as_bytes())
             )
             .unwrap();

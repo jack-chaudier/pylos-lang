@@ -308,16 +308,12 @@ if op == "decimal" { println(parse_int("9223372036854775808")) }
 
 #[test]
 fn examples_stay_formatted_and_type_checked() {
-    for folder in ["examples", "bench", "std"] {
-        for entry in fs::read_dir(folder).unwrap() {
-            let p = entry.unwrap().path();
-            if p.extension().is_some_and(|s| s == "pylos") {
-                let src = fs::read_to_string(&p).unwrap();
-                assert_eq!(pylos::fmt::format(&src).unwrap(), src, "{}", p.display());
-                let files = source::load(&p, src).unwrap();
-                compiler::compile(&files, false).unwrap();
-            }
-        }
+    for entry in fs::read_dir("examples").unwrap() {
+        let p = entry.unwrap().path();
+        let src = fs::read_to_string(&p).unwrap();
+        assert_eq!(pylos::fmt::format(&src).unwrap(), src, "{}", p.display());
+        let files = source::load(&p, src).unwrap();
+        compiler::compile(&files, false).unwrap();
     }
 }
 
@@ -384,20 +380,6 @@ for i in 1..100 by 101 { print(xs[i]) }
                 && String::from_utf8_lossy(&output.stderr).contains("index out of bounds"),
             "{arg}"
         );
-    }
-}
-
-#[test]
-fn documentation_examples_compile() {
-    for (path, text) in [
-        ("README.md", include_str!("../README.md")),
-        ("docs/language.md", include_str!("../docs/language.md")),
-    ] {
-        for section in text.split("```pylos\n").skip(1) {
-            let (code, _) = section.split_once("```").expect("unclosed code block");
-            let files = source::load(Path::new(path), code.to_string()).unwrap();
-            compiler::compile(&files, false).unwrap();
-        }
     }
 }
 

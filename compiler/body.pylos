@@ -41,6 +41,7 @@ struct Scope {
     count int
     defers *Cleanup
     loop bool
+    broken bool
     index str
     start str
     stop str
@@ -58,6 +59,7 @@ struct Body {
     constant bool
     script bool
     serial int
+    id int
     path str
 }
 
@@ -72,6 +74,8 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     let b = take(mem, sizeof(Body)) as *Body
     b.mem = mem
     b.p = p
+    p.body_id += 1
+    b.id = p.body_id
     b.src = src
     b.ret = ret
     b.out = buffer(mem)
@@ -231,13 +235,13 @@ fn unknown_name(b *Body, n *Node) {
     var item = b.p.script
     while item != null and not b.script {
         if (item.kind == K.Let or item.kind == K.Var) and item.name == n.name {
-            fail(b.src, n.at, cat(m, prefix, ", a top-level variable is only visible to top-level statements. Pass it as an argument or declare a const"))
+            reject(b.src, n.at, cat(m, prefix, ", a top-level variable is only visible to top-level statements. Pass it as an argument or declare a const"))
         }
         item = item.next
     }
     let d = global(b.p, n.name)
     if d != null and d.n.kind == K.Fn {
-        fail(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
+        reject(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
     }
     var g = guess(n.name)
     var s = b.scope
@@ -258,7 +262,7 @@ fn unknown_name(b *Body, n *Node) {
         }
         other = other.next
     }
-    fail(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
+    reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
 fn fresh(b *Body) -> str {

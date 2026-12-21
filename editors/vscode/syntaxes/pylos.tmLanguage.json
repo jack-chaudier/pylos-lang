@@ -149,7 +149,7 @@
         },
         {
           "name": "storage.type.pylos",
-          "match": "(?<=[:(,]\\s|->\\s|\\bas\\s)(?:\\*|\\[\\s*\\d*\\s*\\])?[A-Za-z_][A-Za-z0-9_]*"
+          "match": "(?<=[:(,]\\s|->\\s|\\bas\\s)(?:[*?]|\\[\\s*\\d*\\s*\\])*[A-Za-z_][A-Za-z0-9_]*"
         }
       ]
     },
@@ -173,7 +173,7 @@
       "patterns": [
         {
           "name": "constant.language.pylos",
-          "match": "\\b(?:true|false|null)\\b"
+          "match": "\\b(?:true|false|null|none)\\b"
         }
       ]
     },
@@ -181,7 +181,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.pylos",
-          "match": "\\b(?:print|println|len|assert|panic|join|free|arg|argc|read_file|write_file|stdin|parse_int|format_int|concat|time|sleep|data|view|text)\\b"
+          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|join|free|arg|argc|read_file|write_file|stdin|parse_int|format_int|concat|time|sleep|data|view|text)\\b"
         }
       ]
     },
@@ -189,7 +189,7 @@
       "patterns": [
         {
           "name": "keyword.operator.pylos",
-          "match": "(?:->|=>|:=|\\.\\.=|\\.\\.|\\+\\=|-=|\\*=|/=|%=|==|!=|<=|>=|&&|\\|\\||<<|>>|[+*/%&|^!~<>=-])"
+          "match": "(?:->|=>|:=|\\.\\.=|\\.\\.|\\+\\=|-=|\\*=|/=|%=|==|!=|<=|>=|&&|\\|\\||<<|>>|[+*/%&|^!~<>=?-])"
         }
       ]
     },

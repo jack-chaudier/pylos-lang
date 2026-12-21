@@ -33,9 +33,10 @@ function activate(context) {
     function invalidate(document) {
         const key = document.uri.toString();
         for (const [owner, check] of checks) {
-            if (owner === key || check.target?.toString() === key) {
+            const targets = check.targets ?? [];
+            if (owner === key || targets.some((uri) => uri.toString() === key)) {
                 checks.delete(owner);
-                if (check.target) diagnostics.delete(check.target);
+                for (const uri of targets) diagnostics.delete(uri);
             }
         }
     }
@@ -56,24 +57,30 @@ function activate(context) {
             if (!current()) return;
             const report = JSON.parse(output);
             if (report.ok) return;
-            const { file, line, column, message } = report.diagnostics[0];
-            if (!file || file.startsWith("<std/")) {
-                vscode.window.showErrorMessage(message);
-                return;
+            const found = new Map();
+            for (const { file, line, column, message } of report.diagnostics) {
+                if (!file || file.startsWith("<std/")) {
+                    vscode.window.showErrorMessage(message);
+                    continue;
+                }
+                const uri = vscode.Uri.file(path.resolve(path.dirname(document.fileName), file));
+                const source = await vscode.workspace.openTextDocument(uri);
+                if (!current()) return;
+                if (source.isDirty) continue;
+                // Pylos counts Unicode scalar values. VS Code counts UTF-16 units.
+                const text = source.lineAt(line - 1).text;
+                const offset = Array.from(text).slice(0, column - 1).join("").length;
+                const start = new vscode.Position(line - 1, offset);
+                const width = text.codePointAt(offset) > 0xffff ? 2 : 1;
+                const diagnostic = new vscode.Diagnostic(new vscode.Range(start, start.translate(0, width)),
+                    message, vscode.DiagnosticSeverity.Error);
+                diagnostic.source = "pylos";
+                const entry = found.get(uri.toString()) ?? { uri, items: [] };
+                entry.items.push(diagnostic);
+                found.set(uri.toString(), entry);
             }
-            const uri = vscode.Uri.file(path.resolve(path.dirname(document.fileName), file));
-            const source = await vscode.workspace.openTextDocument(uri);
-            if (!current() || source.isDirty) return;
-            // Pylos counts Unicode scalar values. VS Code counts UTF-16 units.
-            const text = source.lineAt(line - 1).text;
-            const offset = Array.from(text).slice(0, column - 1).join("").length;
-            const start = new vscode.Position(line - 1, offset);
-            const width = text.codePointAt(offset) > 0xffff ? 2 : 1;
-            const diagnostic = new vscode.Diagnostic(new vscode.Range(start, start.translate(0, width)),
-                message, vscode.DiagnosticSeverity.Error);
-            diagnostic.source = "pylos";
-            request.target = uri;
-            diagnostics.set(uri, [diagnostic]);
+            request.targets = [...found.values()].map(({ uri }) => uri);
+            for (const { uri, items } of found.values()) diagnostics.set(uri, items);
         } catch (error) {
             if (current()) vscode.window.showErrorMessage(error.message);
         }

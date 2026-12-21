@@ -34,6 +34,8 @@ For performance changes, keep the original source and paired C control available
 
 The checker and C emitter share a typed lowering pass. `pylos check` validates the same declarations, bodies, type layouts and test blocks as a build. It skips assembling the final C translation unit and suppresses body text. Some intermediate type names and expressions are still constructed. The driver can render the same structured error as a source excerpt or as [JSON](tooling.md).
 
+An error inside a body does not unwind. [reject](../compiler/program.pylos) records it, lowers the remaining declarations on top of the abandoned frame with output suppressed, then exits. A generic declaration is a template. [infer](../compiler/expr.pylos) chooses type arguments without lowering an operand, and [instantiate](../compiler/types.pylos) appends the function to the declaration list, where the same loop reaches it. The seed supports neither generics nor optionals, so `compiler/` cannot use them yet.
+
 The compiler records each constant's incoming dependency count and the list of declarations that use it. Once a declaration is ready, checking it releases each outgoing edge once. This removes repeated scans of unresolved declarations when references point forward. Constants still initialize at program startup.
 
 A generated temporary may supply storage for a new binding. Mutable reads still need snapshots when a later operation could change their value. Even a read through a string can observe mutable bytes through `text`. The [borrow checks](../compiler/expr.pylos) trace a few known sources of views and local addresses through immutable bindings. They stop at mutable assignments, calls into user code and many aggregate boundaries.
