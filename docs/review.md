@@ -45,8 +45,8 @@ Native execution was close to C on four of six rows. Two sieve variants were abo
 
 Yes, the compiler can migrate into Pylos while continuing to emit C11. Writing assembly first is unnecessary. The existing Rust compiler can be the seed compiler. [Rust's own bootstrap guide](https://rustc-dev-guide.rust-lang.org/building/bootstrapping/intro.html) describes its move from an OCaml implementation to building Rust with an earlier Rust compiler.
 
-1. **Start with a differential test.** The [Pylos scanner](../bootstrap/lexer.pylos) already reports the same kinds and byte spans as the Rust lexer across the checked-in corpus, including itself. It assumes valid input. Literal decoding and malformed-input diagnostics remain in Rust.
-2. **Build the front end incrementally.** Add decoded token values and error cases, then a parser with arena-backed nodes addressed by indexes. Compare acceptance, rejection and locations with the Rust implementation. Keep layouts and symbol tables explicit.
+1. **Check the scanner.** The [Pylos lexer](../compiler/lex.pylos) decodes literals and reports the same token kinds and byte spans as the Rust lexer across the source tree.
+2. **Check the front end.** The [parser](../compiler/parse.pylos) builds a tree in an arena. A [differential test](../tests/bootstrap.rs) compares formatting and syntax errors with the Rust implementation.
 3. **Reuse the C backend contract.** Port name resolution, type checking and emission. A Pylos-to-C program can write C to stdout and leave toolchain invocation to a small build script. A shell driver is sufficient during bootstrapping.
 4. **Prove the cycle.** Use the Rust seed to build the Pylos compiler, use that compiler to build its own source, then repeat. Compare normalized C output and independently run the full positive, negative and runtime suites at each stage. Keep the seed available until a clean checkout can reproduce the chain.
 

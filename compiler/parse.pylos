@@ -1,0 +1,620 @@
+// Recursive descent for declarations, statements and types. Expressions use
+// Pratt parsing with independent bounds on recursion and constructed height.
+import "lex"
+
+struct Parser {
+    src *Source
+    tokens []Token
+    i int
+    depth int
+    height int
+}
+
+struct NodeList {
+    first *Node,
+    last *Node
+}
+
+fn append_node(xs *NodeList, item *Node) {
+    if xs.first == null {
+        xs.first = item
+    } else {
+        xs.last.next = item
+    }
+    xs.last = item
+}
+
+// Compact in place. Only the innermost delimiter controls layout, so a match
+// inside a parenthesized argument list still has newline-separated arms.
+fn parse_layout(src *Source) -> []Token {
+    let ts = lex(src)
+    let opens = view(take(src.mem, len(ts)), len(ts))
+    var depth = 0
+    var count = 0
+    for t in ts {
+        if t.kind == TK.LineComment {
+            continue
+        }
+        var kind = t.kind
+        if kind == TK.BlockComment {
+            for c in t.value {
+                if c == '\n' or c == '\r' {
+                    kind = TK.Newline;
+                    break
+                }
+            }
+            if kind == TK.BlockComment {
+                continue
+            }
+        } else if kind == TK.Symbol {
+            let x = t.value
+            if x == "(" or x == "[" or x == "{" {
+                opens[depth] = x[0]
+                depth += 1
+            } else if depth > 0 and (x == ")" or x == "]" or x == "}") {
+                depth -= 1
+            }
+        }
+        if kind == TK.Newline and depth > 0 and opens[depth - 1] != '{' {
+            continue
+        }
+        ts[count] = t
+        ts[count].kind = kind
+        count += 1
+    }
+    return ts[..count]
+}
+
+fn parse_keyword(s str) -> bool =>
+s == "import" or s == "fn" or s == "extern" or s == "test" or
+s == "struct" or s == "enum" or s == "const" or s == "let" or
+s == "var" or s == "return" or s == "defer" or s == "if" or
+s == "else" or s == "while" or s == "for" or s == "in" or
+s == "break" or s == "continue" or s == "match" or s == "spawn" or
+s == "as" or s == "alloc" or s == "sizeof" or s == "true" or
+s == "false" or s == "null" or s == "and" or s == "or" or s == "not"
+
+fn parse_error(p *Parser, msg str) {
+    fail(p.src, p.tokens[p.i].start, msg)
+}
+
+fn parse_enter(p *Parser) {
+    if p.depth >= 64 {
+        parse_error(p, "syntax nesting is too deep")
+    }
+    p.depth += 1
+}
+
+fn parse_word(p *Parser) -> str {
+    let t = p.tokens[p.i]
+    if t.kind == TK.Symbol or t.kind == TK.Ident {
+        return t.value
+    }
+    return ""
+}
+
+fn eat(p *Parser, s str) -> bool {
+    if parse_word(p) != s {
+        return false
+    }
+    p.i += 1
+    return true
+}
+
+fn expect(p *Parser, s str) {
+    if not eat(p, s) {
+        parse_error(p, cat3(p.src.mem, "expected '", s, "'"))
+    }
+}
+
+fn parse_lines(p *Parser) {
+    while p.tokens[p.i].kind == TK.Newline {
+        p.i += 1
+    }
+}
+
+fn parse_separators(p *Parser) -> bool {
+    let start = p.i
+    while p.tokens[p.i].kind == TK.Newline or parse_word(p) == ";" {
+        p.i += 1
+    }
+    return p.i != start
+}
+
+fn statement_end(p *Parser) -> bool {
+    let k = p.tokens[p.i].kind
+    return k == TK.Eof or k == TK.Newline or parse_word(p) == ";" or parse_word(p) == "}"
+}
+
+fn parse_finish(p *Parser) {
+    if not statement_end(p) {
+        parse_error(p, "expected a newline or ';'")
+    }
+    parse_separators(p)
+}
+
+fn parse_name(p *Parser) -> str {
+    let t = p.tokens[p.i]
+    if t.kind != TK.Ident {
+        parse_error(p, "expected an identifier")
+    }
+    if parse_keyword(t.value) {
+        parse_error(p, cat3(p.src.mem, "expected an identifier, found keyword '", t.value, "'"))
+    }
+    p.i += 1
+    return t.value
+}
+
+fn parse_label(p *Parser, what str) -> str {
+    let t = p.tokens[p.i]
+    if t.kind != TK.Str {
+        parse_error(p, cat(p.src.mem, "expected a quoted ", what))
+    }
+    if not valid_utf8(t.value) {
+        parse_error(p, cat(p.src.mem, what, " must be valid UTF-8"))
+    }
+    p.i += 1
+    return t.value
+}
+
+fn parse_length(p *Parser) -> uint {
+    let t = p.tokens[p.i]
+    if t.kind != TK.Int {
+        parse_error(p, "expected an integer array length")
+    }
+    p.i += 1
+    return t.number
+}
+
+fn parse_type(p *Parser) -> *Node {
+    parse_enter(p)
+    let n = node(p.src, K.Named, p.tokens[p.i].start)
+    if eat(p, "*") {
+        n.kind = K.Ptr
+        n.a = parse_type(p)
+    } else if eat(p, "[") {
+        n.kind = K.SliceType
+        if not eat(p, "]") {
+            n.kind = K.ArrayType
+            n.number = parse_length(p)
+            expect(p, "]")
+        }
+        n.a = parse_type(p)
+    } else {
+        if p.tokens[p.i].kind != TK.Ident {
+            parse_error(p, "expected a type")
+        }
+        n.name = parse_name(p)
+    }
+    p.depth -= 1
+    return n
+}
+
+fn parse_item(p *Parser, kind K) -> *Node {
+    if kind == K.Expr {
+        return parse_expr(p)
+    }
+    let item = node(p.src, kind, p.tokens[p.i].start)
+    if kind == K.Arm {
+        if not eat(p, "_") {
+            item.a = parse_expr(p)
+        }
+        expect(p, "=>")
+        item.b = parse_expr(p)
+    } else {
+        item.name = parse_name(p)
+        if kind == K.Param {
+            eat(p, ":")
+            item.a = parse_type(p)
+        } else if kind == K.Init {
+            expect(p, ":")
+            item.a = parse_expr(p)
+        }
+    }
+    return item
+}
+
+fn parse_list(p *Parser, end str, kind K) -> *Node {
+    var xs = NodeList { first: null, last: null }
+    parse_lines(p)
+    while not eat(p, end) {
+        if p.tokens[p.i].kind == TK.Eof {
+            parse_error(p, cat3(p.src.mem, "expected '", end, "'"))
+        }
+        append_node(&xs, parse_item(p, kind))
+        if eat(p, ",") {
+            parse_lines(p)
+        }
+        else if parse_word(p) != end and (end != "}" or not parse_separators(p)) {
+            parse_error(p, cat3(p.src.mem, "expected ',' or '", end, "'"))
+        }
+    }
+    return xs.first
+}
+
+fn parse_binding(p *Parser, n *Node) {
+    n.name = parse_name(p)
+    if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" {
+        n.a = parse_type(p)
+    }
+    expect(p, "=")
+    n.b = parse_expr(p)
+}
+
+fn parse(src *Source) -> *Node {
+    var parser = Parser { src: src, tokens: parse_layout(src), i: 0, depth: 0, height: 0 }
+    let p = &parser
+    var xs = NodeList { first: null, last: null }
+    parse_separators(p)
+    while p.tokens[p.i].kind != TK.Eof {
+        let at = p.tokens[p.i].start
+        let word = parse_word(p)
+        var n *Node = null
+        if eat(p, "import") {
+            n = node(src, K.Import, at)
+            n.name = parse_label(p, "import path")
+        } else if eat(p, "struct") or eat(p, "enum") {
+            n = node(src, K.Struct, at)
+            n.name = parse_name(p)
+            parse_lines(p)
+            expect(p, "{")
+            if word == "enum" {
+                n.kind = K.Enum
+                n.a = parse_list(p, "}", K.Variant)
+            } else {
+                n.a = parse_list(p, "}", K.Param)
+            }
+        } else if eat(p, "const") {
+            n = node(src, K.Const, at)
+            parse_binding(p, n)
+        } else if eat(p, "test") {
+            n = node(src, K.Test, at)
+            n.name = parse_label(p, "test name")
+            n.c = parse_block(p)
+        } else if word == "fn" or word == "extern" {
+            n = parse_function(p)
+        } else {
+            n = parse_statement(p)
+        }
+        append_node(&xs, n)
+        parse_finish(p)
+    }
+    return xs.first
+}
+
+fn parse_function(p *Parser) -> *Node {
+    let n = node(p.src, K.Fn, p.tokens[p.i].start)
+    n.flag = eat(p, "extern")
+    expect(p, "fn")
+    n.name = parse_name(p)
+    expect(p, "(")
+    n.a = parse_list(p, ")", K.Param)
+    if eat(p, "->") {
+        parse_lines(p);
+        n.b = parse_type(p)
+    }
+    if n.flag {
+        if parse_word(p) == "{" or parse_word(p) == "=>" {
+            parse_error(p, "extern functions cannot have bodies")
+        }
+        return n
+    }
+    parse_lines(p)
+    if eat(p, "=>") {
+        let expr = parse_expr(p)
+        n.c = node(p.src, K.Return, expr.at)
+        n.c.a = expr
+    } else {
+        n.c = parse_block(p)
+    }
+    return n
+}
+
+fn parse_block(p *Parser) -> *Node {
+    parse_lines(p)
+    expect(p, "{")
+    var xs = NodeList { first: null, last: null }
+    parse_separators(p)
+    while not eat(p, "}") {
+        if p.tokens[p.i].kind == TK.Eof {
+            parse_error(p, "expected '}' to close block")
+        }
+        append_node(&xs, parse_statement(p))
+        parse_finish(p)
+    }
+    return xs.first
+}
+
+fn parse_assignment(op str) -> bool =>
+op == "=" or op == "+=" or op == "-=" or op == "*=" or op == "/=" or op == "%=" or
+op == "&=" or op == "|=" or op == "^=" or op == "<<=" or op == ">>="
+
+fn parse_statement(p *Parser) -> *Node {
+    parse_enter(p)
+    let t = p.tokens[p.i]
+    let n = node(p.src, K.Expr, t.start)
+    if eat(p, "let") or eat(p, "var") {
+        n.kind = K.Let
+        if t.value == "var" {
+            n.kind = K.Var
+        }
+        parse_binding(p, n)
+    } else if t.kind == TK.Ident and p.tokens[p.i + 1].kind == TK.Symbol and p.tokens[p.i + 1].value == ":=" {
+        n.kind = K.Var
+        n.name = parse_name(p)
+        expect(p, ":=")
+        n.b = parse_expr(p)
+    } else if eat(p, "return") {
+        n.kind = K.Return
+        if not statement_end(p) {
+            n.a = parse_expr(p)
+        }
+    } else if eat(p, "defer") {
+        n.kind = K.Defer
+        n.a = parse_expr(p)
+    } else if eat(p, "break") {
+        n.kind = K.Break
+    }
+    else if eat(p, "continue") {
+        n.kind = K.Continue
+    }
+    else if eat(p, "while") {
+        n.kind = K.While
+        n.a = parse_header(p)
+        n.b = parse_block(p)
+    } else if eat(p, "if") {
+        n.kind = K.If
+        n.a = parse_header(p)
+        n.b = parse_block(p)
+        let checkpoint = p.i
+        parse_lines(p)
+        if eat(p, "else") {
+            parse_lines(p)
+            if parse_word(p) == "if" {
+                n.c = parse_statement(p)
+            }
+            else {
+                n.c = parse_block(p)
+            }
+        } else {
+            p.i = checkpoint
+        }
+    } else if eat(p, "for") {
+        n.name = parse_name(p)
+        expect(p, "in")
+        n.a = parse_header(p)
+        if parse_word(p) == ".." or parse_word(p) == "..=" {
+            n.kind = K.Range
+            n.flag = parse_word(p) == "..="
+            p.i += 1
+            n.b = parse_header(p)
+            if eat(p, "by") {
+                n.c = parse_header(p)
+            }
+            n.d = parse_block(p)
+        } else {
+            n.kind = K.Each
+            n.b = parse_block(p)
+        }
+    } else {
+        n.a = parse_expr(p)
+        let op = parse_word(p)
+        if parse_assignment(op) {
+            n.kind = K.Assign
+            n.name = op
+            p.i += 1
+            n.b = parse_expr(p)
+        }
+    }
+    p.depth -= 1
+    return n
+}
+
+fn parse_expr(p *Parser) -> *Node => pratt(p, 0, true)
+
+// In a header a brace starts the body. Parentheses and calls start a fresh
+// expression context, allowing record literals inside them.
+fn parse_header(p *Parser) -> *Node => pratt(p, 0, false)
+
+fn parse_precedence(op str) -> int {
+    if op == "||" {
+        return 1
+    }
+    if op == "&&" {
+        return 2
+    }
+    if op == "|" {
+        return 3
+    }
+    if op == "^" {
+        return 4
+    }
+    if op == "&" {
+        return 5
+    }
+    if op == "==" or op == "!=" {
+        return 6
+    }
+    if op == "<" or op == "<=" or op == ">" or op == ">=" {
+        return 7
+    }
+    if op == "<<" or op == ">>" {
+        return 8
+    }
+    if op == "+" or op == "-" {
+        return 9
+    }
+    if op == "*" or op == "/" or op == "%" {
+        return 10
+    }
+    return -1
+}
+
+fn parse_grow(p *Parser) {
+    p.height += 1
+    if p.height > 64 {
+        parse_error(p, "expression is too deeply nested")
+    }
+}
+
+fn pratt(p *Parser, minimum int, records bool) -> *Node {
+    parse_enter(p)
+    parse_lines(p)
+    let outer = p.height
+    p.height = 0
+    let at = p.tokens[p.i].start
+    var lhs = parse_prefix(p, records)
+    parse_grow(p)
+    while true {
+        var op = parse_word(p)
+        var n *Node = null
+        if eat(p, ".") {
+            parse_lines(p)
+            n = node(p.src, K.Field, at)
+            n.name = parse_name(p)
+        } else if eat(p, "[") {
+            n = parse_index(p, at)
+        } else if minimum <= 11 and eat(p, "as") {
+            parse_lines(p)
+            n = node(p.src, K.Cast, at)
+            n.b = parse_type(p)
+        } else {
+            if op == "or" {
+                op = "||"
+            }
+            if op == "and" {
+                op = "&&"
+            }
+            let precedence = parse_precedence(op)
+            if precedence < minimum {
+                break
+            }
+            p.i += 1
+            n = node(p.src, K.Binary, at)
+            n.name = op
+            n.b = pratt(p, precedence + 1, records)
+        }
+        n.a = lhs
+        lhs = n
+        parse_grow(p)
+    }
+    if outer > p.height {
+        p.height = outer
+    }
+    p.depth -= 1
+    return lhs
+}
+
+fn parse_prefix(p *Parser, records bool) -> *Node {
+    let t = p.tokens[p.i]
+    if eat(p, "(") {
+        let inner = parse_expr(p)
+        expect(p, ")")
+        return inner
+    }
+    let n = node(p.src, K.Name, t.start)
+    let s = t.value
+    if t.kind == TK.Int {
+        p.i += 1
+        n.kind = K.Int
+        n.number = t.number
+    } else if t.kind == TK.Float or t.kind == TK.Str {
+        p.i += 1
+        n.kind = K.Str
+        if t.kind == TK.Float {
+            n.kind = K.Float
+        }
+        n.name = s
+    } else if eat(p, "[") {
+        parse_array(p, n)
+    } else if s == "-" or s == "+" or s == "!" or s == "~" or s == "&" or s == "*" or s == "not" {
+        p.i += 1
+        n.kind = K.Unary
+        n.name = s
+        if s == "not" {
+            n.name = "!"
+        }
+        n.a = pratt(p, 12, records)
+    } else if t.kind != TK.Ident {
+        parse_error(p, "expected an expression")
+    } else if eat(p, "true") or eat(p, "false") {
+        n.kind = K.Bool
+        n.flag = s == "true"
+    } else if eat(p, "null") {
+        n.kind = K.Null
+    } else if eat(p, "match") {
+        n.kind = K.Match
+        n.a = parse_header(p)
+        parse_lines(p)
+        expect(p, "{")
+        n.b = parse_list(p, "}", K.Arm)
+    } else if eat(p, "spawn") {
+        n.kind = K.Spawn
+        n.name = parse_name(p)
+        expect(p, "(")
+        n.a = parse_list(p, ")", K.Expr)
+    } else if eat(p, "alloc") {
+        n.kind = K.Alloc
+        expect(p, "(")
+        n.a = parse_type(p)
+        expect(p, ",")
+        n.b = parse_expr(p)
+        eat(p, ",")
+        expect(p, ")")
+    } else if eat(p, "sizeof") {
+        n.kind = K.SizeOf
+        expect(p, "(")
+        n.a = parse_type(p)
+        expect(p, ")")
+    } else {
+        n.name = parse_name(p)
+        if eat(p, "(") {
+            n.kind = K.Call
+            n.a = parse_list(p, ")", K.Expr)
+        } else if records and eat(p, "{") {
+            n.kind = K.Record
+            n.a = parse_list(p, "}", K.Init)
+        }
+    }
+    return n
+}
+
+fn parse_array(p *Parser, n *Node) {
+    n.kind = K.Array
+    if eat(p, "]") {
+        return
+    }
+    n.a = parse_expr(p)
+    if eat(p, ";") {
+        n.kind = K.Repeat
+        n.number = parse_length(p)
+        expect(p, "]")
+        return
+    }
+    var tail = n.a
+    while not eat(p, "]") {
+        expect(p, ",")
+        if eat(p, "]") {
+            break
+        }
+        tail.next = parse_expr(p)
+        tail = tail.next
+    }
+}
+
+fn parse_index(p *Parser, at int) -> *Node {
+    let n = node(p.src, K.Index, at)
+    if parse_word(p) != ".." {
+        n.b = parse_expr(p)
+    }
+    if eat(p, "..") {
+        n.kind = K.Slice
+        if parse_word(p) != "]" {
+            n.c = parse_expr(p)
+        }
+    } else if parse_word(p) == "..=" {
+        parse_error(p, "slices use an exclusive '..' upper bound")
+    }
+    expect(p, "]")
+    return n
+}

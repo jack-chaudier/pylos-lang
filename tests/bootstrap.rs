@@ -1,4 +1,4 @@
-//! Compare a scanner written in Pylos with the production Rust lexer.
+//! Differential checks for the Pylos front end against the Rust seed.
 use pylos::lex::{TokenKind, lex};
 use std::{
     fs,
@@ -72,7 +72,7 @@ fn compare(label: &str, source: &str, output: Output) -> usize {
 }
 
 #[test]
-fn pylos_scanner_matches_rust_token_spans() {
+fn pylos_front_end_matches_rust() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
     collect(root, &mut sources);
@@ -80,6 +80,8 @@ fn pylos_scanner_matches_rust_token_spans() {
     let scanner = root.join("bootstrap/lexer.pylos");
     for required in [
         "bootstrap/lexer.pylos",
+        "compiler/parse.pylos",
+        "compiler/fmt.pylos",
         "bench/agents/lines.pylos",
         "bench/agents/runs.pylos",
         "bench/mix.pylos",
@@ -122,6 +124,14 @@ fn pylos_scanner_matches_rust_token_spans() {
             "empty fixture {}",
             path.display()
         );
+        success(Command::new(&exe).arg(path).arg("parse").output().unwrap());
+        let formatted = success(Command::new(&exe).arg(path).arg("fmt").output().unwrap());
+        assert_eq!(
+            formatted,
+            pylos::fmt::format(&source).unwrap(),
+            "{}",
+            path.display()
+        );
         count += compare(
             &path.display().to_string(),
             &source,
@@ -132,6 +142,49 @@ fn pylos_scanner_matches_rust_token_spans() {
         "{} repository sources, {count} tokens including EOF",
         sources.len()
     );
+
+    // The seed and the new parser should point at exactly the same location,
+    // including when earlier text contains multi-byte characters or CRLF.
+    let broken = scratch.0.join("broken.pylos");
+    for source in [
+        "let x 4",
+        "let if = 1",
+        "fn f(a int b int) {}",
+        "fn f() {",
+        "import 1",
+        "x[1..=2]",
+        "spawn task",
+        "/* outer /* nested */",
+        "0x_ff",
+        "1e+_1",
+        "0b12",
+        "18446744073709551616",
+        "let a = \"π\"\r\n\tlet y = )",
+        r#""\xg""#,
+        &"f(".repeat(1000),
+        &"if true {".repeat(1000),
+        &"!".repeat(1000),
+    ] {
+        fs::write(&broken, source).unwrap();
+        let reference = Command::new(env!("CARGO_BIN_EXE_pylos"))
+            .args(["check", "--json"])
+            .arg(&broken)
+            .output()
+            .unwrap();
+        let candidate = Command::new(&exe)
+            .arg(&broken)
+            .arg("parse")
+            .output()
+            .unwrap();
+        assert_eq!(reference.status.code(), Some(1));
+        assert_eq!(candidate.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(candidate.stdout).unwrap(),
+            String::from_utf8(reference.stdout).unwrap(),
+            "{source:?}"
+        );
+        assert!(candidate.stderr.is_empty());
+    }
 
     for (label, source) in [
         ("empty", ""),

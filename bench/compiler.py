@@ -23,7 +23,11 @@ def fixtures():
     yield "hello", (ROOT / "examples/hello.pylos").read_text(), []
     # 0.1.0 requires a return after panic in a value-returning function.
     # These failure paths are outside the valid-input measurement.
-    scanner = (ROOT / "bootstrap/lexer.pylos").read_text()
+    # Keep the original, self-contained measurement fixture pinned in Git.
+    scanner = subprocess.check_output(
+        ["git", "show", "e42ccc41690951a6eb2b64c543d9cfb296085563:bootstrap/lexer.pylos"],
+        cwd=ROOT, text=True,
+    )
     scanner = scanner.replace('    panic("unterminated block comment")', '    return len(s)')
     scanner = scanner.replace('    panic("unterminated literal")', '    return len(s)')
     yield "scanner", scanner, ["scanner.pylos"]

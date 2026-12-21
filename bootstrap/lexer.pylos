@@ -1,165 +1,45 @@
-// Scan valid Pylos source, keeping byte spans for tools that need exact text.
-struct Token {
-    kind str
-    end int
+// A temporary differential test driver for the Pylos front end.
+import "../compiler/parse"
+import "../compiler/fmt"
+
+fn spelling(kind TK) -> str {
+    return match kind {
+        TK.Ident => "Ident",
+        TK.Int => "Int",
+        TK.Float => "Float",
+        TK.Str => "Str",
+        TK.Symbol => "Symbol",
+        TK.Newline => "Newline",
+        TK.LineComment => "LineComment",
+        TK.BlockComment => "BlockComment",
+        TK.Eof => "Eof",
+    }
 }
 
-fn digit(c byte) -> bool => c >= '0' and c <= '9'
-fn letter(c byte) -> bool => c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
-
-fn line_end(s str, start int) -> int {
-    var i = start
-    while i < len(s) and s[i] != '\n' and s[i] != '\r' {
-        i += 1
-    }
-    return i
-}
-
-fn block_end(s str, start int) -> int {
-    var depth = 1
-    var i = start + 2
-    while i + 1 < len(s) {
-        let pair = s[i..i + 2]
-        if pair == "/*" {
-            depth += 1
-            i += 2
-        } else if pair == "*/" {
-            depth -= 1
-            i += 2
-            if depth == 0 {
-                return i
-            }
-        } else {
-            i += 1
-        }
-    }
-    panic("unterminated block comment")
-}
-
-fn quoted_end(s str, start int) -> int {
-    var i = start + 1
-    while i < len(s) {
-        if s[i] == s[start] {
-            return i + 1
-        }
-        if s[i] == '\\' {
-            i += 1
-        }
-        i += 1
-    }
-    panic("unterminated literal")
-}
-
-fn digits_end(s str, start int) -> int {
-    var i = start
-    while i < len(s) and (digit(s[i]) or s[i] == '_') {
-        i += 1
-    }
-    return i
-}
-
-fn number(s str, start int) -> Token {
-    // In a valid prefixed integer the whole alphanumeric run belongs to it.
-    if s[start] == '0' and start + 1 < len(s) {
-        for prefix in "bBoOxX" {
-            if s[start + 1] == prefix {
-                var end = start + 2
-                while end < len(s) and (letter(s[end]) or digit(s[end])) {
-                    end += 1
-                }
-                return Token { kind: "Int", end: end }
-            }
-        }
-    }
-    var i = digits_end(s, start)
-    var kind = "Int"
-    if i + 1 < len(s) and s[i] == '.' and digit(s[i + 1]) {
-        kind = "Float"
-        i = digits_end(s, i + 1)
-    }
-    if i < len(s) and (s[i] == 'e' or s[i] == 'E') {
-        kind = "Float"
-        i += 1
-        if i < len(s) and (s[i] == '+' or s[i] == '-') {
-            i += 1
-        }
-        i = digits_end(s, i)
-    }
-    return Token { kind: kind, end: i }
-}
-
-const long_ops = ["<<=", ">>=", "..="]
-const pairs = ["->", "=>", ":=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
-    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ".."]
-
-fn scan(s str, i int) -> Token {
-    let c = s[i]
-    if letter(c) {
-        var end = i + 1
-        while end < len(s) and (letter(s[end]) or digit(s[end])) {
-            end += 1
-        }
-        return Token { kind: "Ident", end: end }
-    }
-    if digit(c) {
-        return number(s, i)
-    }
-    if c == '"' or c == '\'' {
-        let kind = match c {
-            '"' => "Str"
-            _ => "Int"
-        }
-        return Token { kind: kind, end: quoted_end(s, i) }
-    }
-    if c == '\r' or c == '\n' {
-        var end = i + 1
-        if c == '\r' and end < len(s) and s[end] == '\n' {
-            end += 1
-        }
-        return Token { kind: "Newline", end: end }
-    }
-    if i + 3 <= len(s) {
-        for op in long_ops {
-            if s[i..i + 3] == op {
-                return Token { kind: "Symbol", end: i + 3 }
-            }
-        }
-    }
-    if i + 2 <= len(s) {
-        let pair = s[i..i + 2]
-        if pair == "//" or (i == 0 and pair == "#!") {
-            return Token { kind: "LineComment", end: line_end(s, i + 2) }
-        }
-        if pair == "/*" {
-            return Token { kind: "BlockComment", end: block_end(s, i) }
-        }
-        for op in pairs {
-            if pair == op {
-                return Token { kind: "Symbol", end: i + 2 }
-            }
-        }
-    }
-    return Token { kind: "Symbol", end: i + 1 }
-}
-
-fn input() -> str {
-    if argc() == 0 or arg(0) == "-" {
+fn input(path str) -> str {
+    if path == "-" {
         return stdin()
     }
-    return read_file(arg(0))
+    return read_file(path)
 }
 
-let source = input()
-defer free(source)
-var at = 0
-while at < len(source) {
-    let c = source[at]
-    if c == ' ' or c == '\t' or c == 11 or c == 12 {
-        at += 1
-        continue
+fn main() {
+    var mem = arena()
+    defer drop_arena(&mem)
+    var path = "-"
+    if argc() > 0 {
+        path = arg(0)
     }
-    let token = scan(source, at)
-    println(token.kind, " ", at, " ", token.end)
-    at = token.end
+    let code = input(path)
+    defer free(code)
+    let src = source(&mem, path, code, true)
+    if argc() > 1 and arg(1) == "parse" {
+        parse(src)
+    } else if argc() > 1 and arg(1) == "fmt" {
+        print(format_source(src))
+    } else {
+        for t in lex(src) {
+            println(spelling(t.kind), " ", t.start, " ", t.end)
+        }
+    }
 }
-println("Eof ", at, " ", at)

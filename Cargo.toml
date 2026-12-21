@@ -4,7 +4,7 @@ version = "0.1.1"
 edition = "2024"
 rust-version = "1.91"
 description = "The Pylos compiler and command-line tools"
-include = ["src/**", "runtime/**", "std/**", "README.md", "Cargo.toml", "docs/**", "examples/**", "tests/**", "Makefile", "bench/**", "bootstrap/**", "editors/**"]
+include = ["src/**", "runtime/**", "std/**", "README.md", "Cargo.toml", "docs/**", "examples/**", "tests/**", "Makefile", "bench/**", "bootstrap/**", "compiler/**", "editors/**"]
 
 [profile.release]
 lto = "thin"
