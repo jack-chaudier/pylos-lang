@@ -185,6 +185,10 @@ fn sum_of(xs []int) -> int {
 
 fn tail_of[T](xs []T) -> []T => xs[1..]
 
+fn store_count[T](n *int, xs []T) {
+    *n = len(xs)
+}
+
 test "array literals pass as slices and outlive the block that made them" {
     assert(sum_of([1, 2, 3]) + sum_of([5; 4]) == 26)
     assert(sum_of([1, sum_of([2, 3])]) == 6)
@@ -195,6 +199,14 @@ test "array literals pass as slices and outlive the block that made them" {
         }
         assert(sum_of(tail) == 15 - 14 * i)
     }
+    var pair = tail_of([0, 1, 2])
+    for i in 0..3 {
+        pair = tail_of([0, pair[1], pair[0] + 10])
+    }
+    assert(pair[0] == 12 and pair[1] == 21)
+    var seen = 0
+    join(spawn store_count(&seen, ["x", "y", "z"]))
+    assert(seen == 3)
     let words = tail_of(["a", "b"])
     assert(words[0] == "b")
 }

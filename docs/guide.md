@@ -116,7 +116,7 @@ if name[0] == 'p' and name[1..3] == "yl" and name < "z" { println(len(name)) }
 - `match` is an expression and must cover every case or end with `_`. Each arm has one pattern and one expression. `if` is a statement. A function needs `return`.
 - `fn f(x int) -> int => x * 2` is a one-expression function. Parameters are immutable. Functions are not values.
 - `enum Color { Red, Green }` defines `Color.Red`. Enums and bytes print as numbers, and `4.0` prints as `4`.
-- A function taking `[]T` also accepts an array literal, as in `total([1, 2, 3])`. An array variable needs `xs[..]`.
+- A function taking `[]T` also accepts an array literal, as in `total([1, 2, 3])`. An array variable needs `xs[..]`. The literal lasts until the calling function returns, so use `alloc` for anything that lives longer.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
 - A statement ends at the line break, except inside `(` or `[` and after an operator.
 - `defer call(...)` runs at the end of the block and evaluates its arguments then.

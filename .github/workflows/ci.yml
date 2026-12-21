@@ -27,9 +27,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - run: make check
-      - run: make sanitize
       # Build a changed seed from the one it replaces and the reviewed sources.
+      # Do this first, before anything runs the new seed.
       - name: Reproduce a changed seed
         run: |
           if ! git diff --quiet HEAD^1 -- bootstrap/pylos.c; then
@@ -37,3 +36,5 @@ jobs:
             make seed
             git diff --exit-code --stat -- bootstrap/pylos.c
           fi
+      - run: make check
+      - run: make sanitize
