@@ -39,7 +39,7 @@ fn parse_layout(src *Source) -> []Token {
         if kind == TK.BlockComment {
             for c in t.value {
                 if c == '\n' or c == '\r' {
-                    kind = TK.Newline;
+                    kind = TK.Newline
                     break
                 }
             }
@@ -224,8 +224,7 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
         append_node(&xs, parse_item(p, kind))
         if eat(p, ",") {
             parse_lines(p)
-        }
-        else if parse_word(p) != end and (end != "}" or not parse_separators(p)) {
+        } else if parse_word(p) != end and (end != "}" or not parse_separators(p)) {
             parse_error(p, cat3(p.src.mem, "expected ',' or '", end, "'"))
         }
     }
@@ -290,7 +289,7 @@ fn parse_function(p *Parser) -> *Node {
     expect(p, "(")
     n.a = parse_list(p, ")", K.Param)
     if eat(p, "->") {
-        parse_lines(p);
+        parse_lines(p)
         n.b = parse_type(p)
     }
     if n.flag {
@@ -354,11 +353,9 @@ fn parse_statement(p *Parser) -> *Node {
         n.a = parse_expr(p)
     } else if eat(p, "break") {
         n.kind = K.Break
-    }
-    else if eat(p, "continue") {
+    } else if eat(p, "continue") {
         n.kind = K.Continue
-    }
-    else if eat(p, "while") {
+    } else if eat(p, "while") {
         n.kind = K.While
         n.a = parse_header(p)
         n.b = parse_block(p)
@@ -372,8 +369,7 @@ fn parse_statement(p *Parser) -> *Node {
             parse_lines(p)
             if parse_word(p) == "if" {
                 n.c = parse_statement(p)
-            }
-            else {
+            } else {
                 n.c = parse_block(p)
             }
         } else {

@@ -146,7 +146,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. |
 | `assert(condition)`, `panic(message)` | Exit on a failed assertion or an explicit panic. |
 
-`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. Use `import "helpers.pylos"` to disambiguate. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
+`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
 
 - [std/math](../std/math.pylos) supplies `min`, `max`, `clamp` and nonnegative `gcd` on integers.
 - [std/strings](../std/strings.pylos) supplies `starts_with`, `ends_with`, `find` (−1 on failure), `contains`, `is_space` and `trim`. Whitespace is ASCII. Trim returns a borrowed view.

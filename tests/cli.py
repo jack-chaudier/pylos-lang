@@ -1,0 +1,337 @@
+"""Black-box language, diagnostic, and native driver tests. No Python packages required."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+PYLOS = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else ROOT / "pylos"
+
+
+class Compiler(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "main.pylos"
+
+    def invoke(self, *args, data=b"", status=0, exe=PYLOS, **env):
+        result = subprocess.run([exe, *args], input=data, cwd=self.root, capture_output=True,
+                                env={**os.environ, **env}, timeout=45)
+        self.assertEqual(result.returncode, status, (args, result.stdout, result.stderr))
+        return result
+
+    def script(self, code, expected, *args):
+        self.source.write_text(code)
+        for mode in ("--debug", "--release"):
+            self.assertEqual(self.invoke("run", mode, "main.pylos", *args).stdout, expected)
+
+    def check(self, code, error=None):
+        self.source.write_text(code)
+        result = self.invoke("check", "--json", "main.pylos", status=int(error is not None),
+                             CC="pylos-does-not-need-a-c-compiler-for-check")
+        self.assertEqual(result.stderr, b"")
+        report = json.loads(result.stdout)
+        if error is None:
+            self.assertEqual(report, {"ok": True, "diagnostics": []})
+            return
+        self.assertFalse(report["ok"])
+        diagnostic, = report["diagnostics"]
+        self.assertIn(error, diagnostic["message"])
+        return diagnostic
+
+    def test_layout_height_is_independent_of_declaration_order(self):
+        for count in (129, 130):
+            rows = [f"struct R{i} {{ field R{i + 1} }}" for i in range(count - 1)]
+            rows.append(f"struct R{count - 1} {{ field int }}")
+            for order in (rows, rows[::-1]):
+                self.check("\n".join(order), "nested value type" if count > 129 else None)
+        self.check("struct List { next *List, children []List }")
+        self.check("fn f() -> void {}\nf()")
+        self.check("fn f() -> *void {}", "expected a value type")
+        self.check("let x [0]Missing = 1", "array length")
+        self.check("let x [2147483648][3]void = 1", "array length")
+
+    def test_check_build_and_test_agree_on_rejections(self):
+        cases = [
+            ("let x = 1\nx += 2", "mutable place"),
+            ("var x u8 = 256", "out of range"),
+            ("let x = false + true", "operator"),
+            ("fn f() -> int { if true { return 1 } }", "every path"),
+            ("fn f(x int) {}\nf(true)", "expected i64"),
+            ("fn f() -> int { return }", "expected a return value"),
+            ("struct Bad { next Bad }", "recursive"),
+            ("struct Bad { a [2]Bad }", "recursive"),
+            ("struct Pair { x int }\nlet p = Pair {}", "missing field"),
+            ("let x = match true { true => 2 }", "non-exhaustive"),
+            ("enum D { A, B }\nlet v = match D.A { D.A => 1, D.A => 2, _ => 0 }", "duplicate match"),
+            ("const a = b + b\nconst b = a", "cyclic"),
+            ("const x = time()", "constant expression"),
+            ("let a = [1,2]\nlet s = a[..]", "var array"),
+            ("break", "outside a loop"),
+            ("fn main() {}\nprintln(1)", "top-level"),
+            ("let t = spawn println(1)", "named function"),
+            ("let p = null", "pointer type"),
+            ("var arr = [1,2]\narr[true] = 1", "expected i64"),
+            ("println(sizeof([1073741824][134217728]int))", "too large"),
+            ("println(sizeof([2147483647][2147483647]int))", "too large"),
+            ("struct T { a [2147483647]int }\nprintln(sizeof([2147483647]T))", "too large"),
+            ('var a = [1 as byte]\nfree(match true { true => "lit", false => text(a[..]) })', "borrowed"),
+            ("fn f(b bool) -> *int { var n = 1; return match b { true => &n, false => null } }", "local storage"),
+            ("let a i8 = 0\nlet b i16 = 1\nprintln(a + b)", "expected i8"),
+            ("let a byte = 3\nprintln(-1 < a)", "out of range"),
+            ("let a i32 = 0\nlet xs = [2147483648, a]", "out of range"),
+            ("struct S { a int }\nconst p *S = null\nconst bad = p.a", "dereference"),
+            ("println(match -1 { -1 => 1, -1 => 2, _ => 3 })", "duplicate match"),
+            ('test "invalid" { let x int = true }', "expected i64"),
+            ("fn leak() -> *int { var x = 2; return &x }", "local storage"),
+            ("fn leak() -> []int { var x = [2]; let v = x[..]; return v }", "local storage"),
+            ("fn leak() -> str { var x [1]byte = [2]; return text(x[..]) }", "local storage"),
+            ('let s = "literal"\ndefer free(s)', "borrowed"),
+            ("free(arg(0))", "borrowed"),
+            ("let a = alloc(byte, 2)\nlet s = a[1..]\nfree(s)", "borrowed"),
+            ("var a = 0\nfree(&a)", "borrowed"),
+            ('panic("stop")\nprintln(2)', "unreachable"),
+        ]
+        for code, reason in cases:
+            with self.subTest(code=code):
+                err = self.check(code, reason)
+                self.assertEqual(err["file"], "main.pylos")
+                self.assertGreaterEqual(err["line"], 1)
+                for command in ("build", "test", "emit-c"):
+                    failed = self.invoke(command, "main.pylos", status=1, CC="must-not-run")
+                    self.assertIn(err["message"], failed.stderr.decode())
+                    self.assertIn(b"^", failed.stderr)
+                    self.assertEqual(failed.stdout, b"")
+
+    def test_dynamic_patterns_do_not_prove_coverage(self):
+        pattern = "match true { true => true, false => false }"
+        for expr in (pattern, "[true, true][1]"):
+            self.check("let v = match false { true => 1, " + expr + " => 2 }", "non-exhaustive")
+            self.check("let v = match false { " + expr + " => 0, true => 1, false => 2 }")
+        self.check("enum E { A, B }\nlet v = match E.B { E.A => 1, [E.A][0] => 2 }", "non-exhaustive")
+
+    def test_diagnostics_on_bytes_paths_and_depth(self):
+        for raw in (b"\xe2\x82", b"// \xff\n", b'println("\xff")'):
+            result = self.invoke("check", "--json", "-", data=raw, status=1)
+            self.assertIn("UTF-8", json.loads(result.stdout)["diagnostics"][0]["message"])
+        for expr in ("!" * 1000, "f(" * 1000, "if true {" * 1000, "x" + ".x" * 1000):
+            self.check(expr, "deep")
+        self.check("fn many(x [1000]int) {}\nmany([" + "1," * 1000 + "])")
+        file = self.root / 'a"b.pylos'
+        file.write_text('println("🌊", bad)')
+        failed = self.invoke("check", file.name, "--json", status=1)
+        err = json.loads(failed.stdout)["diagnostics"][0]
+        self.assertEqual((err["file"], err["line"], err["column"]), (file.name, 1, 14))
+        self.assertEqual(self.check('let x = "π"\r\n\tlet y = )', "expression")["column"], 10)
+
+    def test_import_graph_and_tests(self):
+        lib = self.root / "lib.pls"
+        lib.write_text("const x = 0\rconst y = missing\r")
+        err = self.check('import "lib"', "unknown name")
+        self.assertEqual((err["file"], err["line"], err["column"]), ("lib.pls", 2, 11))
+        lib.write_text("println(1)")
+        self.check('import "lib"', "only contain declarations")
+        lib.write_text('import "main"')
+        self.check('import "lib"', "import cycle")
+        lib.write_text('const A = B + 1\nconst B = 41\nfn answer() -> int => A\ntest "imported" { assert(B == 41) }')
+        code = '''import "lib"
+import "./lib.pls"
+import "std/math"
+test "constants" { assert(answer() == 42) }
+println(gcd(answer(), 21))'''
+        self.script(code, b"21\n")
+        out = self.invoke("test", "main.pylos").stdout
+        self.assertIn(b"test imported ... ok", out)
+        self.assertTrue(out.endswith(b"3 passed\n"))
+        self.assertNotIn(b"21\n", out)
+        (self.root / "lib.pyl").write_text("const answer = 5")
+        self.check('import "lib"', "ambiguous import")
+        self.script('import "lib.pyl"\nprintln(answer)', b"5\n")
+        self.invoke("build", "main.pylos", "-o", "sub/../lib.pyl", status=1)
+        self.assertEqual((self.root / "lib.pyl").read_text(), "const answer = 5")
+
+    def test_import_resolution_does_not_fall_back_after_a_bad_link(self):
+        link = self.root / "lib.pylos"
+        short = self.root / "lib.pls"
+        short.write_text("const answer = 42")
+        for target in ("lib.pylos", "missing"):
+            link.symlink_to(target)
+            err = self.check('import "lib"\nprintln(answer)', "unresolved symbolic link")
+            self.assertIn("lib.pylos", err["message"])
+            self.check('import "lib.pls"\nprintln(answer)')
+            link.unlink()
+        for name in ("lib/.", "./lib/.", "lib.pls/.", "lib/./."):
+            self.check(f'import "{name}"\nprintln(answer)')
+        link.symlink_to(short.name)
+        self.check('import "lib"', "ambiguous import")
+        self.check('import "lib.pls"\nimport "lib.pylos"')
+
+    def test_exit_status_arguments_and_staged_output(self):
+        self.source.write_text('fn main() -> int { println(argc(), ":", arg(0), "-", arg(1)); return 37 }')
+        args = ["--help", "with spaces"]
+        run = self.invoke("main.pylos", "--", *args, status=37)
+        self.assertEqual(run.stdout, b"2:--help-with spaces\n")
+        name = "dir with spaces/program"
+        self.invoke("build", "main.pylos", "-o", name)
+        self.assertEqual(self.invoke(*args, exe=self.root / name, status=37).stdout, run.stdout)
+        self.invoke("build", "main.pylos", "-o", name, status=1, CC="missing-pylos-cc")
+        self.assertEqual(self.invoke(*args, exe=self.root / name, status=37).stdout, run.stdout)
+        alias = self.root / "link"
+        alias.symlink_to(self.source)
+        for dest in ("main.pylos", "link"):
+            failed = self.invoke("emit-c", "main.pylos", "-o", dest, status=1)
+            self.assertIn(b"refusing to overwrite", failed.stderr)
+        self.assertFalse(list(self.root.rglob(".pylos-*")))
+
+    def test_flags_and_formatting(self):
+        for cmd in ("run", "check", "build", "test", "fmt", "emit-c"):
+            self.assertEqual(self.invoke(cmd, "--help").stdout, self.invoke("help", cmd).stdout)
+        for flags in ("run --debug --release", "build -o a -o b", "check --release", "fmt --unknown"):
+            self.invoke(*flags.split(), "main.pylos", status=1)
+        src = b'fn f(x int)->int{return x+1}\n'
+        expected = b'fn f(x int) -> int {\n    return x + 1\n}\n'
+        self.assertEqual(self.invoke("fmt", "-", data=src).stdout, expected)
+        self.source.write_bytes(src)
+        self.invoke("fmt", "--check", "main.pylos", status=1)
+        self.assertEqual(self.source.read_bytes(), src)
+        self.invoke("fmt", "main.pylos")
+        self.invoke("fmt", "--check", "main.pylos")
+        self.assertEqual(self.source.read_bytes(), expected)
+
+    def test_long_constant_chain_and_shared_edges(self):
+        rows = ["const result = c500 + c250 + c250"]
+        rows += [f"const c{i} = c{i-1} + 1" for i in range(500, 0, -1)]
+        self.script("\n".join(rows + ["const c0 = 0", "println(result)"]), b"1000\n")
+
+    def test_snapshots_cleanup_and_lazy_evaluation(self):
+        self.script('''fn next(p *int) -> int { *p += 1; return *p }
+var n = 3
+println(n, "-", next(&n), "-", n)
+enum Mode { High, Low }
+struct Config { High int }
+fn edit(b []byte) -> int { b[0] = 'B'; return 0 }
+var bytes [1]byte = ['A']
+let s = text(bytes[..])
+let Mode = Config { High: 42 }
+println(Mode.High, " ", s[0], " ", edit(bytes[..]), " ", s[0])
+var x = 4
+let y = x
+var z = y + 1
+z += 10
+x += 1
+assert(y == 4 and x == 5 and z == 15)''', b"3-4-4\n42 65 0 66\n")
+        self.script('''fn change(p *int) { *p = 99 }
+fn read(p *int) -> int { defer change(p); return *p }
+fn loop_test(exit bool) {
+    defer print(match exit { true => "R", false => "F" })
+    for i in 0..4 {
+        defer print(i)
+        if i == 0 { continue }
+        if i == 1 and exit { return }
+        if i == 2 { break }
+        defer print("x")
+    }
+}
+var x = 7
+println(read(&x), "/", x)
+loop_test(true)
+loop_test(false)''', b"7/99\n01R0x12F")
+        self.script('''fn positive(n int) -> int {
+    if n > 0 { return n }
+    panic("expected a positive number")
+}
+println(positive(3))''', b"3\n")
+
+    def test_runtime_failures_identify_the_original_line(self):
+        cases = [
+            ("negative", "println(a[-1])", "index"),
+            ("high", "println(a[2])", "index"),
+            ("slice", 'println("hi"[2..1])', "slice"),
+            ("pointer", "println(*p)", "null"),
+            ("shift", "println(1 << 64)", "shift"),
+            ("zero", "println(42 / 0)", "zero"),
+            ("overflow", "println(-9223372036854775808 / -1)", "overflow"),
+            ("decimal", 'println(parse_int("9223372036854775808"))', "decimal"),
+            ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
+            ("cast", "println(1e200 as int)", "float outside integer range"),
+        ]
+        lines = ["let op = arg(0)", "let a = [1,2]", "let p *int = null"]
+        lines += [f'if op == "{op}" {{ {code} }}' for op, code, _ in cases]
+        self.source.write_text("\n".join(lines))
+        self.invoke("build", "main.pylos")
+        for line, (op, _, msg) in enumerate(cases, 4):
+            err = self.invoke(op, exe=self.root / "build/main", status=1).stderr.decode()
+            self.assertIn(f"main.pylos:{line}:", err)
+            self.assertIn(msg, err)
+
+    def test_stepped_ranges_and_live_slice_bounds(self):
+        self.script('''var step = 3
+for i in -4..6 by step {
+    step = 1
+    if i == -1 { continue }
+    print(i, " ")
+}
+for i in 6..=0 by -2 { print(i, " ") }
+for i in 0..=6 by -2 { panic("wrong direction") }
+for i in 0..0 by 5 { panic("empty") }
+for i in -1..=-1 by -1 { print(i, " ") }
+for i in 9223372036854775807..=-9223372036854775808 by -9223372036854775808 {
+    print(i, " ")
+}
+let a byte = 249
+for i in a..=255 by 3 { print(i, " ") }''', b"-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 ")
+        self.source.write_text('''var a = [1, 2, 3, 4]
+var xs = a[..]
+let mode = arg(0)
+for i in 0..4 by 2 {
+    if i == 2 and mode == "shrink" { xs = a[..1] }
+    if mode == "offset" { print(xs[i + 2]) }
+    print(xs[i])
+}
+for j in 3..-1 by -1 { print(xs[j]) }
+if mode == "low" { for i in 1..-3 by -2 { print(xs[i]) } }
+for i in 1..100 by 101 { print(xs[i]) }''')
+        self.invoke("build", "main.pylos")
+        exe = self.root / "build/main"
+        self.assertEqual(self.invoke("ok", exe=exe).stdout, b"1343212")
+        for arg in ("shrink", "offset", "low"):
+            self.assertIn(b"index out of bounds", self.invoke(arg, status=1, exe=exe).stderr)
+
+    def test_bytes_roundtrip_across_buffer_boundaries(self):
+        payload = b"\xcf\x80\x00" + bytes(range(256)) * 256
+        self.source.write_text('''let bytes = stdin()
+defer free(bytes)
+write_file("payload.bin", bytes)
+let payload = read_file("payload.bin")
+defer free(payload)
+assert(payload == bytes)
+print(payload)''')
+        self.assertEqual(self.invoke("main.pylos", data=payload).stdout, payload)
+        self.assertEqual((self.root / "payload.bin").read_bytes(), payload)
+
+    def test_examples_in_the_book_and_reference(self):
+        count = 0
+        for chapter in sorted((ROOT / "docs/book").glob("[0-9]*.md")):
+            text = chapter.read_text()
+            listings = re.findall(r"```pylos\n(.*?)```\n\n```text\n(.*?)```", text, re.S)
+            self.assertGreater(len(listings), 0, chapter)
+            self.assertEqual(len(listings), text.count("```pylos\n"), chapter)
+            for code, output in listings:
+                self.source.write_text(code)
+                self.assertEqual(self.invoke("main.pylos").stdout, output.encode(), chapter)
+                if 'test "' in code:
+                    self.invoke("test", "main.pylos")
+                count += 1
+        self.assertGreaterEqual(count, 19)
+        for doc in ("README.md", "docs/language.md"):
+            for code in re.findall(r"```pylos\n(.*?)```", (ROOT / doc).read_text(), re.S):
+                self.check(code)
+
+
+if __name__ == "__main__":
+    unittest.main()

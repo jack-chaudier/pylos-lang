@@ -1,0 +1,210 @@
+// Collect all names before resolving signatures, including those in imports.
+import "stmt"
+
+fn declaration(p *Program, src *Source, n *Node) -> *Decl {
+    let d = take(p.mem, sizeof(Decl)) as *Decl
+    d.src = src
+    d.n = n
+    if p.first == null {
+        p.first = d
+    } else {
+        p.last.next = d
+    }
+    p.last = d
+    if n.kind != K.Test {
+        if builtin_type(p, n.name) != null or intrinsic(n.name) {
+            fail(src, n.at, cat3(p.mem, "'", n.name, "' is a built-in name"))
+        }
+        if global(p, n.name) != null {
+            fail(src, n.at, cat3(p.mem, "duplicate declaration '", n.name, "'"))
+        }
+        let slot = bucket(n.name, len(p.names))
+        d.chain = p.names[slot]
+        p.names[slot] = d
+    }
+    return d
+}
+
+fn collect(p *Program, files *Source) {
+    var script = NodeList { first: null, last: null }
+    var src = files
+    while src != null {
+        var n = src.root
+        while n != null {
+            let k = n.kind
+            if k == K.Fn or k == K.Struct or k == K.Enum or k == K.Test or k == K.Const {
+                let d = declaration(p, src, n)
+                if k == K.Struct {
+                    d.ty = aggregate(p, T.Record, n.name, null)
+                    d.ty.src = src
+                    d.ty.at = n.at
+                } else if k == K.Enum {
+                    if n.a == null {
+                        fail(src, n.at, "an enum needs at least one variant")
+                    }
+                    d.ty = new_type(p, T.Enum, n.name, "int32_t", 4)
+                } else if k == K.Fn and n.name == "main" and (n.flag or src != files) {
+                    fail(src, n.at, "main must be defined in the entry file")
+                }
+            } else if k != K.Import {
+                // Script statements may be interleaved with declarations.
+                let copy = take(p.mem, sizeof(Node)) as *Node
+                *copy = *n
+                copy.next = null
+                append_node(&script, copy)
+            }
+            n = n.next
+        }
+        src = src.next
+    }
+    p.script = script.first
+}
+
+fn members(p *Program, d *Decl) -> *Member {
+    let k = d.n.kind
+    var first *Member = null
+    var last *Member = null
+    var item = d.n.a
+    var count = 0
+    while item != null {
+        var prev = first
+        while prev != null {
+            if prev.name == item.name {
+                var label = "duplicate field '"
+                if k == K.Fn {
+                    label = "duplicate parameter '"
+                }
+                if k == K.Enum {
+                    fail(d.src, d.n.at, cat3(p.mem, "duplicate variant '", item.name, "'"))
+                }
+                fail(d.src, item.at, cat3(p.mem, label, item.name, "'"))
+            }
+            prev = prev.next
+        }
+        let f = take(p.mem, sizeof(Member)) as *Member
+        f.name = item.name
+        f.index = count
+        if k == K.Enum {
+            f.ty = d.ty
+        } else {
+            f.ty = resolve_at(p, d.src, item.a, item.at)
+        }
+        if last == null {
+            first = f
+        } else {
+            last.next = f
+        }
+        last = f
+        count += 1
+        item = item.next
+    }
+    if k != K.Fn {
+        d.ty.count = count
+    }
+    return first
+}
+
+fn parameter_list(out *Buf, params *Member, fields bool) {
+    if params == null {
+        if fields {
+            put(out, "uint8_t dummy")
+        } else {
+            put(out, "void")
+        }
+    }
+    var f = params
+    while f != null {
+        if f != params {
+            if fields {
+                put(out, "; ")
+            } else {
+                put(out, ", ")
+            }
+        }
+        put(out, f.ty.c)
+        put(out, " a")
+        put(out, number(out.mem, f.index))
+        f = f.next
+    }
+}
+
+fn signature(p *Program, d *Decl, prototypes *Buf) {
+    let n = d.n
+    d.params = members(p, d)
+    d.ty = result_type(p, d.src, n.b, n.at)
+    if n.name == "main" and (d.params != null or (d.ty != p.void_ty and d.ty != p.int_ty and d.ty.name != "i32")) {
+        fail(d.src, n.at, "main takes no parameters and returns void, i32 or int")
+    }
+    if p.checking {
+        return
+    }
+    var out = buffer(p.mem)
+    if n.flag {
+        put(&out, "extern ")
+    } else {
+        put(&out, "static ")
+    }
+    put(&out, d.ty.c)
+    put(&out, " pyf_")
+    put(&out, n.name)
+    put(&out, "(")
+    parameter_list(&out, d.params, false)
+    put(&out, ")")
+    d.signature = content(&out)
+    put(prototypes, d.signature)
+    if n.flag {
+        put(prototypes, cat3(p.mem, " __asm__(PY_SYMBOL \"", n.name, "\")"))
+    }
+    put(prototypes, ";\n")
+}
+
+fn signatures(p *Program, files *Source, prototypes *Buf) {
+    collect(p, files)
+    var d = p.first
+    while d != null {
+        let k = d.n.kind
+        if k == K.Struct or k == K.Enum {
+            d.ty.fields = members(p, d)
+        } else if k == K.Fn {
+            signature(p, d, prototypes)
+        } else if k == K.Test {
+            d.ty = p.void_ty
+        }
+        d = d.next
+    }
+    let entry = global(p, "main")
+    if entry != null and entry.n.kind == K.Fn and p.script != null {
+        fail(files, p.script.at, "choose top-level statements or fn main(), not both")
+    }
+}
+
+// A thread receives a copy of its argument packet and releases the packet
+// before calling the user's function. Any pointees still belong to the caller.
+fn wrapper(d *Decl, out *Buf) {
+    let m = out.mem
+    let name = d.n.name
+    let packet = cat(m, "pytask_", name)
+    put(out, "typedef struct { ")
+    parameter_list(out, d.params, true)
+    put(out, cat5(m, "; } ", packet, ";\nstatic void *pyentry_", name, "(void *raw) {\n"))
+    put(out, cat5(m, packet, " v = *(", packet, " *)raw;\nfree(raw);\npyf_", name))
+    put(out, "(")
+    var f = d.params
+    while f != null {
+        if f != d.params {
+            put(out, ", ")
+        }
+        put(out, cat(m, "v.a", number(m, f.index)))
+        f = f.next
+    }
+    put(out, cat3(m, ");\nreturn NULL;\n}\nstatic py_thread pyspawn_", name, "("))
+    parameter_list(out, d.params, false)
+    put(out, cat3(m, ") {\n", packet, " *v = py_alloc(sizeof(*v), 1);\n"))
+    f = d.params
+    while f != null {
+        let i = number(m, f.index)
+        put(out, cat5(m, "v->a", i, " = a", i, ";\n"))
+        f = f.next
+    }
+    put(out, cat3(m, "return py_spawn(pyentry_", name, ", v);\n}\n"))
+}

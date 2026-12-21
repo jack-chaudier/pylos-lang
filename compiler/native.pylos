@@ -1,0 +1,233 @@
+// POSIX driver for Darwin and Linux. Paths and arguments stay byte strings
+// all the way to execvp. Only the compiler child adjusts its environment.
+import "load"
+
+extern fn getenv(name *byte) -> *byte
+extern fn setenv(name *byte, contents *byte, overwrite i32) -> i32
+extern fn uname(info *byte) -> i32
+extern fn mkdir(path *byte, mode u32) -> i32
+extern fn mkdtemp(pattern *byte) -> *byte
+extern fn unlink(path *byte) -> i32
+extern fn rmdir(path *byte) -> i32
+extern fn rename(old *byte, dest *byte) -> i32
+extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
+extern fn perror(prefix *byte)
+extern fn fork() -> i32
+extern fn execvp(file *byte, args **byte) -> i32
+extern fn waitpid(child i32, status *i32, options i32) -> i32
+extern fn _exit(code i32)
+
+fn native_write(mem *Arena, path str, contents str) -> bool {
+    let name = cstr(mem, path)
+    let file = fopen(name, cstr(mem, "wb"))
+    if file == null {
+        perror(name)
+        return false
+    }
+    let count = len(contents) as uint
+    let ok = count == 0 or fwrite(raw(contents), 1, count, file) == count
+    if not ok {
+        perror(name)
+    }
+    if fclose(file) != 0 {
+        perror(name)
+        return false
+    }
+    return ok
+}
+
+fn native_mkdir(mem *Arena, path str) -> bool {
+    for i in 1..=len(path) {
+        if i < len(path) and path[i] != '/' {
+            continue
+        }
+        let dir = cstr(mem, path[..i])
+        if access(dir, 0) != 0 and mkdir(dir, 0o777) != 0 and access(dir, 0) != 0 {
+            perror(dir)
+            return false
+        }
+    }
+    return true
+}
+
+struct Job {
+    mem *Arena,
+    argv []*byte,
+    count int
+}
+
+fn native_job(mem *Arena, capacity int) -> Job {
+    // The arena is zeroed, including the final null argv entry.
+    let argv = view(take(mem, (capacity + 1) * sizeof(*byte)) as **byte, capacity + 1)
+    return Job { mem: mem, argv: argv, count: 0 }
+}
+
+fn native_arg(job *Job, s str) {
+    job.argv[job.count] = cstr(job.mem, s)
+    job.count += 1
+}
+
+// Return a normal exit code or a negative signal number. Keep the two
+// distinct until the caller decides how to report a failed compilation.
+fn native_launch(job *Job, tools bool, failure str) -> int {
+    let msg = cstr(job.mem, failure)
+    let pid = fork()
+    if pid < 0 {
+        perror(msg)
+        return 1
+    }
+    if pid == 0 {
+        if tools {
+            setenv(cstr(job.mem, "DEVELOPER_DIR"), cstr(job.mem, "/Library/Developer/CommandLineTools"), 0)
+        }
+        execvp(job.argv[0], data(job.argv))
+        perror(msg)
+        _exit(127)
+    }
+    var status i32 = 0
+    if waitpid(pid, &status, 0) < 0 {
+        perror(msg)
+        return 1
+    }
+    let signal = (status as int) & 127
+    if signal != 0 {
+        return -signal
+    }
+    return ((status as int) >> 8) & 255
+}
+
+fn native_compile(mem *Arena, source_path str, exe str, release bool, sanitize bool) -> bool {
+    let cc = getenv(cstr(mem, "CC"))
+    var compiler = "cc"
+    if cc != null {
+        compiler = from_c(cc)
+    }
+    var job = native_job(mem, 20)
+    var tools = false
+    // The first utsname field is sysname on both supported platforms.
+    let info = take(mem, 4096)
+    if cc == null and getenv(cstr(mem, "SDKROOT")) == null and uname(info) == 0 and from_c(info) == "Darwin" {
+        tools = getenv(cstr(mem, "DEVELOPER_DIR")) == null and
+        access(cstr(mem, "/Library/Developer/CommandLineTools/usr/bin/clang"), 1) == 0
+        native_arg(&job, "xcrun")
+        native_arg(&job, "--sdk")
+        native_arg(&job, "macosx")
+    }
+    native_arg(&job, compiler)
+    native_arg(&job, "-std=c11")
+    native_arg(&job, "-pthread")
+    native_arg(&job, "-fno-strict-aliasing")
+    native_arg(&job, "-ffp-contract=off")
+    if release {
+        native_arg(&job, "-O3")
+    } else {
+        native_arg(&job, "-O0")
+        native_arg(&job, "-g")
+    }
+    if sanitize {
+        native_arg(&job, "-fsanitize=address,undefined")
+        native_arg(&job, "-fno-sanitize-recover=all")
+        native_arg(&job, "-fno-omit-frame-pointer")
+    }
+    native_arg(&job, source_path)
+    native_arg(&job, "-lm")
+    native_arg(&job, "-o")
+    native_arg(&job, exe)
+    let msg = cat3(mem, "could not run \"", compiler, "\". Install a C11 compiler or set CC")
+    let status = native_launch(&job, tools, msg)
+    if status == 0 {
+        return true
+    }
+    if status < 0 {
+        stderr(cat3(mem, "native compilation failed (signal: ", number(mem, -status), ")\n"))
+    } else {
+        stderr(cat3(mem, "native compilation failed (exit status: ", number(mem, status), ")\n"))
+    }
+    return false
+}
+
+fn native_cleanup(mem *Arena, dir str, c str, exe str) {
+    unlink(cstr(mem, c))
+    unlink(cstr(mem, exe))
+    if rmdir(cstr(mem, dir)) != 0 {
+        // Debug builds on macOS leave a nested .dSYM bundle. Clean only the
+        // private, absolute mkdtemp directory, never a caller-supplied path.
+        var job = native_job(mem, 3)
+        native_arg(&job, "/bin/rm")
+        native_arg(&job, "-rf")
+        native_arg(&job, dir)
+        native_launch(&job, false, "cannot clean temporary directory")
+    }
+}
+
+fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, sanitize bool,
+    publish bool, output str, start int) -> int {
+    var parent = "/tmp"
+    if publish {
+        // Creating a missing parent can make paths such as new/../src
+        // resolve to an existing source. Check identity after mkdir.
+        parent = parent_dir(output)
+        if not native_mkdir(mem, parent) {
+            return 1
+        }
+        let dest = canonical(mem, output)
+        var file = files
+        while file != null {
+            if dest != "" and dest == file.id {
+                stderr(cat3(mem, "refusing to overwrite source '", output, "'\n"))
+                return 1
+            }
+            file = file.next
+        }
+    } else {
+        let tmp = getenv(cstr(mem, "TMPDIR"))
+        if tmp != null {
+            parent = from_c(tmp)
+        }
+    }
+    // Staging on the destination filesystem makes publication a single
+    // rename. Absolute paths cannot be mistaken for compiler options.
+    let base = canonical(mem, parent)
+    if base == "" {
+        stderr(cat3(mem, "cannot stage output in '", parent, "'\n"))
+        return 1
+    }
+    let pattern = cstr(mem, join_path(mem, base, ".pylos-XXXXXX"))
+    let stage = mkdtemp(pattern)
+    if stage == null {
+        perror(cstr(mem, cat3(mem, "cannot stage output in '", base, "'")))
+        return 1
+    }
+    let dir = from_c(stage)
+    let c = join_path(mem, dir, "program.c")
+    let exe = join_path(mem, dir, "program")
+    defer native_cleanup(mem, dir, c, exe)
+    if not native_write(mem, c, code) {
+        return 1
+    }
+    if not emit_c and not native_compile(mem, c, exe, release, sanitize) {
+        return 1
+    }
+    if publish {
+        var result = exe
+        if emit_c {
+            result = c
+        }
+        let msg = cstr(mem, cat3(mem, "cannot write '", output, "'"))
+        if rename(cstr(mem, result), cstr(mem, output)) != 0 {
+            perror(msg)
+            return 1
+        }
+        return 0
+    }
+    var job = native_job(mem, argc() - start + 1)
+    native_arg(&job, exe)
+    for i in start..argc() {
+        native_arg(&job, arg(i))
+    }
+    let status = native_launch(&job, false, "cannot run program")
+    if status < 0 {
+        return 128 - status
+    }
+    return status
+}

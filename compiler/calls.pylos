@@ -1,0 +1,243 @@
+// Evaluate arguments before the call, in source order. Printing likewise
+// captures every argument before acquiring the stream lock.
+import "expr"
+
+fn intrinsic(name str) -> bool =>
+name == "print" or name == "println" or name == "assert" or name == "panic" or
+name == "len" or name == "argc" or name == "arg" or name == "join" or
+name == "free" or name == "read_file" or name == "write_file" or name == "stdin" or
+name == "parse_int" or name == "format_int" or name == "concat" or name == "time" or
+name == "sleep" or name == "data" or name == "view" or name == "text"
+
+fn call_invoke(b *Body, ty *Type, code str) -> Value {
+    if ty.kind != T.Void {
+        return temp(b, ty, code)
+    }
+    line(b, cat(b.mem, code, ";"))
+    return plain(ty, "")
+}
+
+fn call_arity(b *Body, n *Node, want int) {
+    let got = expr_count(n.a)
+    if got != want {
+        let m = b.mem
+        let prefix = cat3(m, "'", n.name, "' expects ")
+        fail(b.src, n.at, cat4(m, prefix, number(m, want), " arguments, got ", number(m, got)))
+    }
+}
+
+fn call_named(b *Body, n *Node) -> Value {
+    let d = global(b.p, n.name)
+    if d == null or d.n.kind != K.Fn {
+        fail(b.src, n.at, cat3(b.mem, "unknown function '", n.name, "'"))
+    }
+    var count = 0
+    var param = d.params
+    while param != null {
+        count += 1
+        param = param.next
+    }
+    call_arity(b, n, count)
+    var out = buffer(b.mem)
+    if n.kind == K.Spawn {
+        put(&out, "pyspawn_")
+    } else {
+        put(&out, "pyf_")
+    }
+    put(&out, n.name)
+    put(&out, "(")
+    param = d.params
+    var arg_node = n.a
+    while param != null {
+        let v = freeze(b, value(b, arg_node, param.ty))
+        if param != d.params {
+            put(&out, ", ")
+        }
+        put(&out, v.code)
+        param = param.next
+        arg_node = arg_node.next
+    }
+    put(&out, ")")
+    if n.kind == K.Spawn {
+        if d.ty.kind != T.Void {
+            fail(b.src, n.at, "spawn expects a function returning void")
+        }
+        d.spawned = true
+        return temp(b, b.p.thread_ty, content(&out))
+    }
+    return call_invoke(b, d.ty, content(&out))
+}
+
+fn call_print(b *Body, n *Node) -> Value {
+    let m = b.mem
+    let count = expr_count(n.a)
+    let args = view(take(m, count * sizeof(Value)) as *Value, count)
+    var x = n.a
+    for i in 0..count {
+        args[i] = freeze(b, value(b, x, null))
+        x = x.next
+    }
+    line(b, "flockfile(stdout);")
+    for v in args {
+        let k = v.ty.kind
+        var start = ""
+        var end = "));"
+        if k == T.Str {
+            start = "py_out_str("
+            end = ");"
+        } else if k == T.Bool {
+            start = "fputs("
+            end = " ? \"true\" : \"false\", stdout);"
+        } else if k == T.Float {
+            start = "printf(\"%.15g\", (double)("
+        } else if k == T.Unsigned {
+            start = "printf(\"%\" PRIu64, (uint64_t)("
+        } else if k == T.Signed {
+            start = "printf(\"%\" PRId64, (int64_t)("
+        } else if k == T.Ptr {
+            start = "printf(\"%p\", (void *)("
+        } else if k == T.Enum {
+            start = "printf(\"%d\", (int)("
+        } else {
+            fail(b.src, n.at, cat(m, "cannot print ", v.ty.name))
+        }
+        line(b, cat3(m, start, v.code, end))
+    }
+    if n.name == "println" {
+        line(b, "putchar('\\n');")
+    }
+    line(b, "funlockfile(stdout);")
+    return plain(b.p.void_ty, "")
+}
+
+fn expr_call(b *Body, n *Node) -> Value {
+    let name = n.name
+    if not intrinsic(name) {
+        return call_named(b, n)
+    }
+    if n.kind == K.Spawn {
+        fail(b.src, n.at, "spawn expects a named function")
+    }
+    if name == "print" or name == "println" {
+        return call_print(b, n)
+    }
+    let p = b.p
+    let m = b.mem
+    let where = loc(b, n.at)
+    if name == "argc" or name == "stdin" or name == "time" {
+        call_arity(b, n, 0)
+        if name == "argc" {
+            return temp(b, p.int_ty, "(int64_t)py_argc - 1")
+        }
+        if name == "time" {
+            return temp(b, p.float_ty, "py_time()")
+        }
+        return temp(b, p.str_ty, cat3(m, "py_read(stdin, ", where, ")"))
+    }
+    var first *Type = null
+    var second *Type = null
+    if name == "arg" or name == "format_int" {
+        first = p.int_ty
+    }
+    if name == "panic" or name == "read_file" or name == "parse_int" {
+        first = p.str_ty
+    }
+    if name == "concat" or name == "write_file" {
+        first = p.str_ty
+        second = p.str_ty
+    }
+    if name == "assert" {
+        first = p.bool_ty
+    }
+    if name == "sleep" {
+        first = p.float_ty
+    }
+    if name == "join" {
+        first = p.thread_ty
+    }
+    if name == "view" {
+        second = p.int_ty
+    }
+    if name == "text" {
+        first = slice_type(p, p.byte_ty)
+    }
+    if second == null {
+        call_arity(b, n, 1)
+    } else {
+        call_arity(b, n, 2)
+    }
+    let input = value(b, n.a, first)
+    let ty = input.ty
+    if name == "len" and ty.kind == T.Array {
+        return plain(p.int_ty, cat3(m, "INT64_C(", number(m, ty.count), ")"))
+    }
+    let a = freeze(b, input).code
+    var c = ""
+    if second != null {
+        c = freeze(b, value(b, n.a.next, second)).code
+    }
+    if name == "free" and input.origin != Origin.Unknown {
+        fail(b.src, n.a.at, "cannot free borrowed storage, free the original allocation")
+    }
+    var ret = p.void_ty
+    var code = ""
+    var origin = Origin.Unknown
+    if name == "arg" or name == "read_file" or name == "parse_int" or name == "panic" or name == "sleep" or name == "join" {
+        if name == "arg" or name == "read_file" {
+            ret = p.str_ty
+        }
+        if name == "arg" {
+            origin = Origin.View
+        }
+        if name == "parse_int" {
+            ret = p.int_ty
+        }
+        code = cat5(m, "py_", name, "(", a, cat3(m, ", ", where, ")"))
+    } else if name == "write_file" {
+        code = cat5(m, "py_write_file(", a, ", ", c, cat3(m, ", ", where, ")"))
+    } else if name == "concat" {
+        ret = p.str_ty
+        code = cat5(m, "py_concat(", a, ", ", c, ")")
+    } else if name == "format_int" {
+        ret = p.str_ty
+        code = cat3(m, "py_format_int(", a, ")")
+    } else if name == "assert" {
+        code = cat5(m, "if (!(", a, ")) py_fail(", where, ", \"assertion failed\")")
+    } else if name == "len" and (ty.kind == T.Str or ty.kind == T.Slice) {
+        ret = p.int_ty
+        code = cat3(m, "(", a, ").len")
+    } else if name == "free" and ty.kind == T.Ptr {
+        code = cat3(m, "free(", a, ")")
+    } else if name == "free" and (ty.kind == T.Str or ty.kind == T.Slice) {
+        code = cat3(m, "free((void *)(", a, ").data)")
+    } else if name == "data" {
+        if ty.kind != T.Slice {
+            fail(b.src, n.at, "data expects a slice")
+        }
+        ret = pointer(p, ty.inner)
+        origin = input.origin
+        code = cat3(m, "(", a, ").data")
+    } else if name == "view" or name == "text" {
+        origin = Origin.View
+        if input.origin == Origin.Local {
+            origin = Origin.Local
+        }
+        if name == "text" {
+            ret = p.str_ty
+            code = cat5(m, "(py_str){(", a, ").data, (", a, ").len}")
+        } else {
+            if ty.kind != T.Ptr {
+                fail(b.src, n.at, "view expects a pointer and a length")
+            }
+            ret = slice_type(p, ty.inner)
+            let test_code = cat5(m, "if (", c, " < 0 || (", c, " && !(")
+            line(b, cat5(m, test_code, a, "))) py_fail(", where, ", \"invalid view\");"))
+            code = cat5(m, cat3(m, "(", ret.c, "){"), a, ", ", c, "}")
+        }
+    } else {
+        fail(b.src, n.at, cat4(m, "cannot apply '", name, "' to ", ty.name))
+    }
+    var result = call_invoke(b, ret, code)
+    result.origin = origin
+    return result
+}

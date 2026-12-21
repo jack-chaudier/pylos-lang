@@ -1,0 +1,279 @@
+// Resolve local imports relative to the spelling used by the importer.
+// Canonical paths identify modules, while diagnostics retain the spelling.
+import "parse"
+import "../target/bootstrap/embedded"
+
+extern fn access(path *byte, mode i32) -> i32
+extern fn readlink(path *byte, bytes *byte, capacity uint) -> int
+extern fn realpath(path *byte, resolved *byte) -> *byte
+extern fn fopen(path *byte, mode *byte) -> *byte
+extern fn fclose(file *byte) -> i32
+extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint
+extern fn ferror(file *byte) -> i32
+extern fn read(fd i32, bytes *byte, count uint) -> int
+extern fn opendir(path *byte) -> *byte
+extern fn closedir(dir *byte) -> i32
+
+// A link occupies a module name even if its target cannot be resolved.
+// Never silently load a different extension after a broken or looping link.
+fn module_present(src *Source, at int, path str) -> bool {
+    let name = cstr(src.mem, path)
+    if access(name, 0) == 0 {
+        return true
+    }
+    var first byte = 0
+    if readlink(name, &first, 1) >= 0 {
+        fail(src, at, cat3(src.mem, "cannot import '", path, "': unresolved symbolic link"))
+    }
+    return false
+}
+
+fn canonical(mem *Arena, path str) -> str {
+    let resolved = realpath(cstr(mem, path), null)
+    if resolved == null {
+        return ""
+    }
+    let result = cat(mem, from_c(resolved), "")
+    free(resolved)
+    return result
+}
+
+fn parent_dir(s str) -> str {
+    var i = len(s)
+    while i > 0 {
+        i -= 1
+        if s[i] == '/' {
+            if i == 0 {
+                return "/"
+            }
+            return s[..i]
+        }
+    }
+    return "."
+}
+
+fn join_path(mem *Arena, base str, file str) -> str {
+    if len(base) == 0 or (len(file) != 0 and file[0] == '/') {
+        return file
+    }
+    if base[len(base) - 1] == '/' {
+        return cat(mem, base, file)
+    }
+    return cat3(mem, base, "/", file)
+}
+
+fn load_reason(mem *Arena, path str) -> str {
+    let name = cstr(mem, path)
+    if access(name, 0) != 0 {
+        return "No such file or directory (os error 2)"
+    }
+    if access(name, 4) != 0 {
+        return "Permission denied (os error 13)"
+    }
+    let dir = opendir(name)
+    if dir != null {
+        closedir(dir)
+        return "Is a directory (os error 21)"
+    }
+    return "could not read source file"
+}
+
+fn load_error(mem *Arena, path str, json bool, importer *Source, at int, why str) {
+    if importer != null {
+        let prefix = cat3(mem, "cannot read '", path, "': ")
+        fail(importer, at, cat(mem, prefix, why))
+    }
+    if path == "-" {
+        fatal(json, why)
+    }
+    fatal(json, cat3(mem, path, ": ", why))
+}
+
+// Read into arena storage directly. Streams and files with an inaccurate
+// reported size work too, without a preliminary seek or a final full copy.
+fn load_read(mem *Arena, path str, id str, json bool, importer *Source, at int) -> str {
+    var out = buffer(mem)
+    if importer == null and path == "-" {
+        while true {
+            reserve(&out, 1)
+            let space = len(out.bytes) - out.size
+            let n = read(0, data(out.bytes[out.size..]), space as uint)
+            if n < 0 {
+                fatal(json, "could not read standard input")
+            }
+            if n == 0 {
+                break
+            }
+            out.size += n
+        }
+        return content(&out)
+    }
+    let file = fopen(cstr(mem, id), cstr(mem, "rb"))
+    if file == null {
+        load_error(mem, path, json, importer, at, load_reason(mem, id))
+    }
+    reserve(&out, 4096)
+    while true {
+        reserve(&out, 1)
+        let space = len(out.bytes) - out.size
+        let n = fread(data(out.bytes[out.size..]), 1, space as uint, file) as int
+        out.size += n
+        if n < space {
+            break
+        }
+    }
+    let failed = ferror(file) != 0
+    if fclose(file) != 0 or failed {
+        load_error(mem, path, json, importer, at, load_reason(mem, id))
+    }
+    let code = content(&out)
+    if importer != null and not valid_utf8(code) {
+        load_error(mem, path, json, importer, at, "stream did not contain valid UTF-8")
+    }
+    return code
+}
+
+fn read_source(mem *Arena, path str, json bool) -> str => load_read(mem, path, path, json, null, 0)
+
+fn load_extension(path str) -> bool {
+    var start = 0
+    var has = false
+    for i in 0..len(path) {
+        if path[i] == '/' {
+            start = i + 1
+            has = false
+        } else if path[i] == '.' and i > start {
+            has = true
+        }
+    }
+    return has
+}
+
+fn load_path(src *Source, item *Node) -> str {
+    let mem = src.mem
+    var name = item.name
+    while len(name) > 2 and name[len(name) - 2..] == "/." {
+        name = name[..len(name) - 2]
+    }
+    if len(name) == 0 or name[len(name) - 1] == '/' or name == "." or name == ".." {
+        fail(src, item.at, "expected a module name or file path")
+    }
+    var base = parent_dir(src.path)
+    if base == "." and (len(src.path) < 2 or src.path[..2] != "./") {
+        base = ""
+    }
+    let path = join_path(mem, base, name)
+    let explicit = load_extension(path)
+    for c in name {
+        if c == 0 {
+            var display = path
+            if not explicit {
+                display = cat(mem, path, ".pylos")
+            }
+            fail(src, item.at, cat3(mem, "cannot import '", display, "': file name contained an unexpected NUL byte"))
+        }
+    }
+    if explicit {
+        return path
+    }
+    var found = ""
+    for ext in [".pylos", ".pls", ".pyl"] {
+        let candidate = cat(mem, path, ext)
+        if module_present(src, item.at, candidate) {
+            if found != "" {
+                fail(src, item.at, cat3(mem, "ambiguous import '", name, "', include the file extension"))
+            }
+            found = candidate
+        }
+    }
+    if found == "" {
+        fail(src, item.at, cat3(mem, "cannot import '", name, "' (tried .pylos, .pls and .pyl)"))
+    }
+    return found
+}
+
+struct Loader {
+    first *Source,
+    last *Source
+}
+
+fn load_import(loader *Loader, src *Source, item *Node, depth int) {
+    let mem = src.mem
+    if depth >= 128 {
+        fail(src, item.at, "import nesting exceeds 128 files")
+    }
+    let name = item.name
+    var path = ""
+    var id = ""
+    var code = ""
+    let builtin = len(name) >= 4 and name[..4] == "std/"
+    if builtin {
+        if name == "std/math" {
+            code = std_math
+        } else if name == "std/strings" {
+            code = std_strings
+        } else {
+            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'"))
+        }
+        path = cat3(mem, "<", name, ">")
+        id = path
+    } else {
+        path = load_path(src, item)
+        id = canonical(mem, path)
+        if id == "" {
+            let prefix = cat3(mem, "cannot import '", path, "': ")
+            fail(src, item.at, cat(mem, prefix, load_reason(mem, path)))
+        }
+    }
+    var seen = loader.first
+    while seen != null {
+        if seen.id == id {
+            if seen.active {
+                fail(src, item.at, cat3(mem, "import cycle through '", name, "'"))
+            }
+            return
+        }
+        seen = seen.next
+    }
+    if not builtin {
+        code = load_read(mem, path, id, src.json, src, item.at)
+    }
+    let child = source(mem, path, code, src.json)
+    child.id = id
+    loader.last.next = child
+    loader.last = child
+    load_visit(loader, child, depth + 1)
+}
+
+fn load_visit(loader *Loader, src *Source, depth int) {
+    src.active = true
+    src.root = parse(src)
+    var item = src.root
+    if depth > 1 {
+        while item != null {
+            let k = item.kind
+            if k != K.Import and k != K.Struct and k != K.Enum and k != K.Fn and k != K.Const and k != K.Test {
+                fail(src, item.at, "imported files may only contain declarations and tests")
+            }
+            item = item.next
+        }
+    }
+    item = src.root
+    while item != null {
+        if item.kind == K.Import {
+            load_import(loader, src, item, depth)
+        }
+        item = item.next
+    }
+    src.active = false
+}
+
+fn load(mem *Arena, path str, json bool) -> *Source {
+    let root = source(mem, path, read_source(mem, path, json), json)
+    if path != "-" {
+        root.id = canonical(mem, path)
+    }
+    var loader = Loader { first: root, last: root }
+    load_visit(&loader, root, 1)
+    return root
+}

@@ -1,0 +1,285 @@
+import "calls"
+
+fn leave(b *Body) {
+    b.scope = b.scope.prev
+    line(b, "}")
+}
+
+// Bind names at the defer site. Emit the call at each way out of its
+// scope, in reverse order, so variables are read at cleanup time.
+fn defer_call(b *Body, n *Node) {
+    if n.a.kind != K.Call {
+        fail(b.src, n.a.at, "defer expects a call")
+    }
+    let saved = b.out
+    b.out = buffer(b.mem)
+    line(b, "{")
+    expr(b, n.a, null)
+    line(b, "}")
+    let item = take(b.mem, sizeof(Cleanup)) as *Cleanup
+    item.code = content(&b.out)
+    item.next = b.scope.defers
+    b.scope.defers = item
+    b.out = saved
+}
+
+fn cleanup(b *Body, stop *Scope) {
+    var s = b.scope
+    while s != stop {
+        var item = s.defers
+        while item != null {
+            put(&b.out, item.code)
+            item = item.next
+        }
+        s = s.prev
+    }
+}
+
+fn binding(b *Body, n *Node) {
+    if local(b.scope, n.name) != null {
+        fail(b.src, n.at, cat3(b.mem, "duplicate local '", n.name, "'"))
+    }
+    var hint *Type = null
+    if n.a != null {
+        hint = resolve_at(b.p, b.src, n.a, n.at)
+    }
+    let v = value(b, n.b, hint)
+    var place = v
+    if v.storage != Storage.Temporary {
+        place = temp(b, v.ty, v.code)
+    }
+    if n.kind == K.Var {
+        place.storage = Storage.Local
+        // A later assignment, including through a pointer, may change it.
+        place.origin = Origin.Unknown
+    } else {
+        place.storage = Storage.Immutable
+        place.origin = v.origin
+    }
+    bind(b, n.name, place)
+}
+
+fn assign(b *Body, n *Node) {
+    let place = value(b, n.a, null)
+    if not writable(place) {
+        fail(b.src, n.a.at, "assignment requires a mutable place, use var")
+    }
+    var rhs = plain(null, "")
+    if n.name == "=" {
+        rhs = value(b, n.b, place.ty)
+    } else {
+        let old = freeze(b, place)
+        let v = value(b, n.b, place.ty)
+        rhs = binary(b, n.at, n.name[..len(n.name) - 1], old, v)
+    }
+    line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
+}
+
+fn return_value(b *Body, n *Node) {
+    var code = "return;"
+    if b.ret.kind == T.Void {
+        if n.a != null {
+            let v = expr(b, n.a, null)
+            if v.ty != b.ret {
+                mismatch(b.src, n.a.at, b.ret, v.ty)
+            }
+        }
+    } else {
+        if n.a == null {
+            fail(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
+        }
+        let v = value(b, n.a, b.ret)
+        if v.origin == Origin.Local {
+            fail(b.src, n.a.at, "cannot return a reference to local storage")
+        }
+        code = cat3(b.mem, "return ", freeze(b, v).code, ";")
+    }
+    cleanup(b, null)
+    line(b, code)
+}
+
+// Compute distance and stride in unsigned arithmetic, even for INT_MIN.
+// A full-width inclusive loop can visit 2^64 values, so only the exclusive
+// case converts distance to a trip count. The update also runs on continue.
+fn stepped(b *Body, n *Node, index str, lo Value, hi Value, step Value) -> str {
+    let m = b.mem
+    let a = lo.code
+    let z = hi.code
+    let d = step.code
+    let dir = fresh(b)
+    let more = fresh(b)
+    let stride = fresh(b)
+    let dist = fresh(b)
+    var cmp = " < "
+    if n.flag {
+        cmp = " <= "
+    }
+    line(b, cat5(m, "if (", d, " == 0) py_fail(", loc(b, n.c.at), ", \"zero range step\");"))
+    line(b, cat5(m, "bool ", dir, " = ", d, " > 0;"))
+    let condition = cat5(m, dir, " ? ", cat3(m, a, cmp, z), " : ", cat3(m, z, cmp, a))
+    line(b, cat5(m, "bool ", more, " = ", condition, ";"))
+    let distance = cat3(m, "(uint64_t)", z, cat(m, " - (uint64_t)", a))
+    let reverse = cat3(m, "(uint64_t)", a, cat(m, " - (uint64_t)", z))
+    let head = cat5(m, "uint64_t ", stride, " = ", dir, " ? (uint64_t)")
+    line(b, cat5(m, head, d, " : 0 - (uint64_t)", d, ";"))
+    let start = cat5(m, "uint64_t ", dist, " = ", dir, " ? ")
+    line(b, cat5(m, start, distance, " : ", reverse, ";"))
+    let cast = cat5(m, index, " = (", lo.ty.c, ")((uint64_t)", index)
+    let advance = cat4(m, cast, " + (uint64_t)", d, ")) {")
+    let init = cat5(m, "for (", lo.ty.c, " ", index, cat3(m, " = ", a, "; "))
+    if n.flag {
+        let check = cat5(m, init, more, "; ", more, " = ")
+        let next = cat5(m, check, stride, " <= ", dist, ", ")
+        line(b, cat5(m, next, dist, " -= ", stride, cat(m, ", ", advance)))
+    } else {
+        let count = cat5(m, dist, " = ", more, " ? (", dist)
+        line(b, cat4(m, count, " - 1) / ", stride, " + 1 : 0;"))
+        line(b, cat5(m, init, dist, "; --", dist, cat(m, ", ", advance)))
+    }
+    return dir
+}
+
+fn range_loop(b *Body, n *Node) {
+    let m = b.mem
+    var hint *Type = null
+    if known_type(b, n.a) == null {
+        let t = known_type(b, n.b)
+        if integer(t) {
+            hint = t
+        }
+    }
+    let lo = freeze(b, value(b, n.a, hint))
+    if not integer(lo.ty) {
+        fail(b.src, n.a.at, "range bounds must be integers")
+    }
+    let hi = freeze(b, value(b, n.b, lo.ty))
+    let i = fresh(b)
+    var dir = ""
+    if n.c != null {
+        let step = freeze(b, value(b, n.c, lo.ty))
+        if b.emit {
+            dir = stepped(b, n, i, lo, hi, step)
+        }
+    } else if b.emit {
+        let head = cat5(m, "for (", lo.ty.c, " ", i, cat3(m, " = ", lo.code, "; "))
+        if n.flag {
+            let more = fresh(b)
+            let cmp = cat3(m, lo.code, " <= ", hi.code)
+            line(b, cat5(m, "bool ", more, " = ", cmp, ";"))
+            let test_code = cat5(m, head, more, "; ", more, " = ")
+            let advance = cat5(m, i, " != ", hi.code, ", ", i)
+            line(b, cat5(m, test_code, advance, " += ", more, ") {"))
+        } else {
+            let cmp = cat3(m, i, " < ", hi.code)
+            line(b, cat5(m, head, cmp, "; ++", i, ") {"))
+        }
+    }
+    enter(b, true)
+    if dir != "" and not n.flag and lo.ty == b.p.int_ty {
+        b.scope.index = i
+        b.scope.start = lo.code
+        b.scope.stop = hi.code
+        b.scope.forward = dir
+    }
+    var index = plain(lo.ty, i)
+    index.storage = Storage.Immutable
+    bind(b, n.name, index)
+    statements(b, n.d)
+    leave(b)
+}
+
+fn each_loop(b *Body, n *Node) {
+    let m = b.mem
+    let seq = freeze(b, value(b, n.a, null))
+    let ty = seq.ty
+    var elem = ty.inner
+    var size = cat3(m, "(", seq.code, ").len")
+    if ty.kind == T.Str {
+        elem = b.p.byte_ty
+    } else if ty.kind == T.Array {
+        size = number(m, ty.count)
+    } else if ty.kind != T.Slice {
+        fail(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
+    }
+    let i = fresh(b)
+    let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
+    line(b, cat5(m, head, size, "; ++", i, ") {"))
+    enter(b, true)
+    var v = temp(b, elem, cat5(m, "(", seq.code, ").data[", i, "]"))
+    v.storage = Storage.Immutable
+    bind(b, n.name, v)
+    statements(b, n.b)
+    leave(b)
+}
+
+// True means every path leaves this block.
+fn statements(b *Body, first *Node) -> bool {
+    var n = first
+    var exits = false
+    while n != null {
+        if exits {
+            fail(b.src, n.at, "unreachable statement")
+        }
+        let k = n.kind
+        if k == K.Let or k == K.Var {
+            binding(b, n)
+        } else if k == K.Assign {
+            assign(b, n)
+        } else if k == K.Expr {
+            if n.a.kind != K.Call and n.a.kind != K.Spawn {
+                fail(b.src, n.a.at, "expected a call or assignment")
+            }
+            expr(b, n.a, null)
+            exits = n.a.kind == K.Call and n.a.name == "panic"
+        } else if k == K.Defer {
+            defer_call(b, n)
+        } else if k == K.Return {
+            return_value(b, n)
+            exits = true
+        } else if k == K.If {
+            let cond = value(b, n.a, b.p.bool_ty)
+            line(b, cat3(b.mem, "if (", cond.code, ") {"))
+            enter(b, false)
+            let left = statements(b, n.b)
+            leave(b)
+            if n.c != null {
+                line(b, "else {")
+                enter(b, false)
+                let right = statements(b, n.c)
+                leave(b)
+                exits = left and right
+            }
+        } else if k == K.While {
+            line(b, "for (;;) {")
+            enter(b, true)
+            let cond = value(b, n.a, b.p.bool_ty)
+            line(b, cat3(b.mem, "if (!(", cond.code, ")) break;"))
+            statements(b, n.b)
+            leave(b)
+        } else if k == K.Range {
+            range_loop(b, n)
+        } else if k == K.Each {
+            each_loop(b, n)
+        } else {
+            var s = b.scope
+            while s != null and not s.loop {
+                s = s.prev
+            }
+            if s == null {
+                fail(b.src, n.at, "loop control outside a loop")
+            }
+            cleanup(b, s.prev)
+            if k == K.Break {
+                line(b, "break;")
+            } else {
+                line(b, "continue;")
+            }
+            exits = true
+        }
+        n = n.next
+    }
+    if not exits {
+        cleanup(b, b.scope.prev)
+    }
+    return exits
+}
