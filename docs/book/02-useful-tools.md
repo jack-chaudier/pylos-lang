@@ -86,7 +86,7 @@ for n in 9..=1 by -2 {
 
 ## Choose a width
 
-Whole numbers default to the signed 64-bit `int`. A `byte` holds 0 to 255. A literal must fit its type, but arithmetic wraps at the edge.
+Whole numbers default to the signed 64-bit `int`. A `byte` holds 0 to 255. A literal must fit its type. Arithmetic on a `byte` or another unsigned type wraps at the edge. On an `int` or another signed type it stops the program there, unless the program is optimized.
 
 ```pylos
 var level byte = 255

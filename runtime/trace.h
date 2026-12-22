@@ -172,3 +172,10 @@ PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t
     }
     py_trace(f, pc, frame, high);
 }
+
+/* Debug builds stop where signed arithmetic does not fit. */
+PY_COLD _Noreturn void py_overflow(int64_t a, const char *op, int64_t b, const char *advice, const char *file, int line) {
+    char text[192];
+    snprintf(text, sizeof(text), "%lld %s %lld%s", (long long)a, op, (long long)b, advice);
+    py_fail(file, line, text);
+}

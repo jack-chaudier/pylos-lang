@@ -22,6 +22,8 @@ struct Value {
     code str
     storage Storage
     origin Origin
+    // The integer that a constant expression makes, as its 64 bits.
+    exact ?int
 }
 
 struct Binding {
@@ -103,17 +105,17 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
 }
 
 fn plain(ty *Type, code str) -> Value {
-    return Value { ty: ty, code: code, storage: Storage.Expression, origin: Origin.Unknown }
+    return Value { ty: ty, code: code, storage: Storage.Expression, origin: Origin.Unknown, exact: none }
 }
 
 // Only a literal boolean or an enum variant proves coverage of a case.
 // A temporary holding the same type may compute either value at runtime.
 fn discriminant(ty *Type, code str) -> Value {
-    return Value { ty: ty, code: code, storage: Storage.Discriminant, origin: Origin.Unknown }
+    return Value { ty: ty, code: code, storage: Storage.Discriminant, origin: Origin.Unknown, exact: none }
 }
 
 fn temporary(ty *Type, name str) -> Value {
-    return Value { ty: ty, code: name, storage: Storage.Temporary, origin: Origin.Unknown }
+    return Value { ty: ty, code: name, storage: Storage.Temporary, origin: Origin.Unknown, exact: none }
 }
 
 fn writable(v Value) -> bool => v.storage == Storage.Local or v.storage == Storage.Indirect
@@ -212,6 +214,7 @@ fn lookup(b *Body, name str) -> Value {
     if d != null and d.n.kind == K.Const and d.ty != null {
         var v = plain(d.ty, cat(b.mem, "pyc_", name))
         v.storage = Storage.Immutable
+        v.exact = d.exact
         if d.ty == b.p.str_ty {
             v.origin = Origin.View
         }

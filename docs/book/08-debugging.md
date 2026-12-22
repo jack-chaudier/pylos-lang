@@ -136,6 +136,7 @@ Remove the length test and the first call stops with `runtime error: index 0 is 
 | `runtime error: index 3 is out of bounds for length 3` | The last index is one less than the length. A slice range has a similar message. |
 | `runtime error: Workout.Rest has no field 'laps'` | You read a field of another case. Test with `==` or `match` first. |
 | `runtime error: null pointer` | You followed a `null` pointer. |
+| `runtime error: 9223372036854775807 + 1 overflows int. ...` | The result does not fit. The rest of the message shows how to wrap on purpose. An optimized program wraps silently. |
 | `runtime error: division by zero` | Integer division or remainder by zero. |
 | `runtime error: assertion failed: n == 3 (2 == 3)` | An `assert` was false. The values are in parentheses. |
 | `runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:52)` | The library checked an argument. The error starts with your line that called it. |

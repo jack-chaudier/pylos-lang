@@ -73,6 +73,8 @@ struct Decl {
     src *Source
     n *Node
     ty *Type
+    // The value of an integer constant.
+    exact ?int
     params *Member
     spawned bool
     signature str

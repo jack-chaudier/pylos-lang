@@ -81,6 +81,7 @@ fn constants(p *Program, globals *Buf, init *Buf) {
         b.constant = true
         let v = value(b, n.b, hint)
         d.ty = v.ty
+        d.exact = v.exact
         if not p.checking {
             put(globals, cat5(&mem, "static ", v.ty.c, " pyc_", n.name, ";\n"))
             put(init, "{\n")

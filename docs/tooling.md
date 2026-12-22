@@ -89,7 +89,7 @@ timed out: waits for the reply
 - The output of a failing test, stdout and stderr together, is cut to its last 20 lines and 2,000 bytes. If AddressSanitizer reports a mistake, the start of its report is shown instead. After ten failures only the size is shown. The output of a passing test is not shown.
 - Output goes through memory and never to a file. A test that prints more than 64 MB is stopped. A file it writes can reach 256 MB, and it leaves no core dump. Memory is not limited.
 - A process that a test starts through C is not stopped with it.
-- `--release` tests the optimized program. Errors then name only the line that failed, and a crash or timeout only the test.
+- `--release` tests the optimized program, where signed integers wrap. Errors then name only the line that failed, and a crash or timeout only the test.
 
 `--json` writes one object to stdout, after the last test.
 
