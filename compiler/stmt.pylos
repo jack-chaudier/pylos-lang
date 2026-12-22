@@ -47,9 +47,18 @@ fn cleanup(b *Body, stop *Scope) {
 
 fn call_like(n *Node) -> bool => n.kind == K.Call or n.kind == K.Method or n.kind == K.Spawn
 
+fn type_parameter(f *Node, ty *Node) -> bool {
+    var item = f.d
+    while item != null and item.name != ty.name {
+        item = item.next
+    }
+    return item != null
+}
+
 // A call as a statement. An owned result has to reach a free. An optional or an
 // enum can report a failure, and so can the bool of a standard function, so a
-// program may not overlook them. What a generic function hands back is an item.
+// program may not overlook them. A T or ?T of a generic function is an item, as
+// from xs.pop(), and not wanting it hides nothing.
 fn run_call(b *Body, n *Node, deferred bool) {
     if n.kind == K.Call and n.name == "concat" {
         reject(b.src, n.at, "concat returns an owned str, which this drops. Write let s = concat(...) and free(s)")
@@ -67,7 +76,7 @@ fn run_call(b *Body, n *Node, deferred bool) {
     }
     let d = global(b.p, call)
     let declared = match ty.kind {
-        T.Option => d.n.b.kind == K.OptionType,
+        T.Option => d.n.b.kind == K.OptionType and not type_parameter(d.n, d.n.b.a),
         T.Bool => standard(d.src) and d.n.b.name == "bool",
         _ => d.n.b.name == owner_name(ty)
     }

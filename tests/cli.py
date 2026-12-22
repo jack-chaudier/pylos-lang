@@ -939,13 +939,12 @@ let maybe ?int = 1
                 ("save()", "Saved", "save", "let result = save() and test it"),
                 ("load(1)", "Result[int]", "load", "let result = load(1) and test it"),
                 ('find("1")', "?int", "find", 'if let x = find("1") { ... }'),
-                ('m.remove("a")', "?int", "m.remove", 'if let x = m.remove("a") { ... }'),
                 ('io_read("a")', "?str", "io_read", 'if let x = io_read("a") { ... }')):
             with self.subTest(call=call):
                 self.check(own + call, f"nothing uses the {ty} that {name} returns. Write {use}, or let _ = {call} to ignore it")
                 self.check(own + use.replace("...", "").replace(" and test it", "") + f"\nlet _ = {call}")
         self.check(own + "fn f() { defer save() }", "nothing uses the Saved that save returns. Defer a function of your own")
-        self.check(own + "same(Saved.No)\nsame(maybe)")
+        self.check(own + 'same(Saved.No)\nsame(maybe)\nm.remove("a")\nfn f(m *Map[str, int]) { defer m.remove("a") }')
         self.check(pre + """let _ = io_write("/none/a", "b")
 let _ = io_flush()
 if not io_flush() { }
@@ -1707,7 +1706,7 @@ xs[0] = grow(&xs) // the target is evaluated after the value
 xs.push(xs[0])
 let kept = xs.view()
 xs[1] = 7 // a change of an element moves nothing
-let _ = xs.pop()
+xs.pop()
 println(kept[0], " ", kept[1])
 for x in xs { // a loop that ends with its change is fine
     if x == 7 {
