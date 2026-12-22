@@ -1,6 +1,15 @@
 // Expressions lower left to right. Freeze a mutable place before lowering
 // anything that could change the value it denotes.
+import "ast"
+import "body"
+import "calls"
+import "core"
 import "enums"
+import "lex"
+import "methods"
+import "program"
+import "stmt"
+import "types"
 
 extern fn strtod(s *byte, end **byte) -> float
 extern fn strtof(s *byte, end **byte) -> f32
@@ -17,7 +26,7 @@ fn expr_count(first *Node) -> int {
 
 // `none` is an ordinary name, so a program can still use it for its own.
 fn is_none(b *Body, n *Node) -> bool {
-    return n.kind == K.Name and n.name == "none" and lookup(b, n.name).ty == null
+    return n.kind == K.Name and n.name == "none" and lookup(b, n).ty == null
 }
 
 fn optional_value(b *Body, n *Node, hint *Type) -> Value {
@@ -315,7 +324,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
     let p = b.p
     let unknown = Probe { ty: null, firm: false }
     if k == K.Name {
-        return firm(lookup(b, op).ty)
+        return firm(lookup(b, n).ty)
     }
     if k == K.Held {
         return firm((n.call as *Value).ty)
@@ -356,7 +365,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
         return probe_intrinsic(b, n)
     }
     if k == K.Call or k == K.Record {
-        let d = global(p, op)
+        let d = global(p, n)
         if d == null or (k == K.Call and d.n.kind != K.Fn) or (k == K.Record and d.n.kind != K.Struct) {
             return unknown
         }
@@ -416,8 +425,8 @@ fn probe_node(b *Body, n *Node) -> Probe {
         }
         return Probe { ty: array_type(p, null, 0, count, best.ty), firm: best.firm }
     }
-    if k == K.Field and n.a.kind == K.Name and lookup(b, n.a.name).ty == null {
-        let d = global(p, n.a.name)
+    if k == K.Field and n.a.kind == K.Name and lookup(b, n.a).ty == null {
+        let d = global(p, n.a)
         if d != null and d.n.kind == K.Enum {
             return firm(d.ty)
         }
@@ -517,7 +526,7 @@ fn unify(b *Body, d *Decl, args *TypeArg, pattern *Node, ty *Type) -> *TypeArg {
             }
             return append_argument(b.p, args, param.name, ty)
         }
-        if ty.generic == null or ty.generic.n.name != pattern.name {
+        if ty.generic == null or ty.generic != global(b.p, pattern) {
             return args
         }
         var found = args
@@ -724,7 +733,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         if n.name == "_" {
             reject(b.src, n.at, "_ drops a value, so it cannot be read. Give the value a name, or drop it with let _ = value")
         }
-        let v = lookup(b, n.name)
+        let v = lookup(b, n)
         if v.ty == null {
             if n.name == "none" {
                 if hint != null and hint.kind == T.Ptr {
@@ -732,7 +741,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
                 }
                 reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
             }
-            let module = module_with(p, cat(m, "struct ", n.name))
+            let module = module_with(p, "\nstruct ", n.name)
             if module != "" {
                 reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
             }
@@ -1291,6 +1300,10 @@ fn pointee(ty *Type) -> *Type => match ty.kind {
     _ => ty,
 }
 
+fn method(b *Body, ty *Type, name str) -> *Decl {
+    return find(b.p, b.src, cat3(b.mem, owner_name(ty), ".", name), type_decl(ty), -1)
+}
+
 // Find a method that a loop, an index or len can call by itself, on a record or
 // a pointer to one. Nothing is lowered. A null method means there is none.
 fn accessor(b *Body, ty *Type, name str) -> Accessor {
@@ -1300,7 +1313,7 @@ fn accessor(b *Body, ty *Type, name str) -> Accessor {
     if owner.kind != T.Record {
         return found
     }
-    let d = global(p, cat3(b.mem, owner_name(owner), ".", name))
+    let d = method(b, owner, name)
     if d == null or expr_count(d.n.a) != 1 {
         return found
     }
@@ -1410,16 +1423,16 @@ fn written(b *Body, n *Node) -> str {
 fn reject_key(b *Body, n *Node, ty *Type) {
     let m = b.mem
     let label = owner_name(pointee(ty))
-    let get = global(b.p, cat(m, label, ".get"))
+    let get = method(b, pointee(ty), "get")
     if get == null or get.n.a == null or get.n.a.next == null {
         return
     }
-    if get.n.a.next.a.name == "int" and global(b.p, cat(m, label, ".set")) == null {
+    if get.n.a.next.a.name == "int" and method(b, pointee(ty), "set") == null {
         return
     }
     let name = written(b, n.a)
     var repair = cat5(m, "a ", label, " has no index. Read with ", name, ".get(key)")
-    if global(b.p, cat(m, label, ".at")) != null {
+    if method(b, pointee(ty), "at") != null {
         repair = cat5(m, repair, ", write with ", name, ".set(key, value) or count with *", cat(m, name, ".at(key) += 1"))
     }
     reject(b.src, n.at, repair)
@@ -1427,8 +1440,8 @@ fn reject_key(b *Body, n *Node, ty *Type) {
 
 fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
-    if n.a.kind == K.Name and lookup(b, n.a.name).ty == null {
-        let d = global(b.p, n.a.name)
+    if n.a.kind == K.Name and lookup(b, n.a).ty == null {
+        let d = global(b.p, n.a)
         if has_fields(d) {
             return expr_case(b, n, hint)
         }
@@ -1661,7 +1674,7 @@ fn array_literal(n *Node) -> bool => n.kind == K.Array or n.kind == K.Repeat
 // variable declared just before the statement. Only a parameter written as a
 // slice takes one, so xs.push([1]) cannot quietly keep a view of it.
 fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
-    if declared.kind != K.SliceType or not array_literal(n) or n.a == null or constructed(global(b.p, call.name).n) != null {
+    if declared.kind != K.SliceType or not array_literal(n) or n.a == null or constructed(global(b.p, call).n) != null {
         return freeze(b, value(b, n, ty))
     }
     if call.kind == K.Spawn {
@@ -1733,7 +1746,7 @@ fn expr_array(b *Body, n *Node, hint *Type) -> Value {
 
 fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
-    var d = global(b.p, n.name)
+    var d = global(b.p, n)
     if d == null or d.n.kind != K.Struct {
         reject(b.src, n.at, cat3(m, "unknown struct '", n.name, "'"))
     }
@@ -1831,7 +1844,7 @@ fn match_arm(b *Body, subject Value, arm *Node, cases *Cases) {
         if subject.ty != b.p.bool_ty and x.kind == K.Binary and (x.name == "|" or x.name == "||") {
             reject(b.src, x.at, "patterns cannot be joined with | or 'or'. Separate them with a comma, as in 1, 2 => ...")
         }
-        if x.kind == K.Name and lookup(b, x.name).ty == null and find_variant(cases.ty.variants, x.name) == null {
+        if x.kind == K.Name and find_variant(cases.ty.variants, x.name) == null and lookup(b, x).ty == null {
             reject(b.src, x.at, cat3(b.mem, "unknown name '", x.name, "'. A pattern binds nothing. Write _ for the remaining cases"))
         }
         var found = ""

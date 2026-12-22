@@ -1,4 +1,12 @@
-import "explain"
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "enums"
+import "expr"
+import "methods"
+import "program"
+import "types"
 
 fn leave(b *Body) {
     b.scope = b.scope.prev
@@ -49,15 +57,14 @@ fn run_call(b *Body, n *Node, deferred bool) {
         return
     }
     let m = b.mem
-    var name = n.name
+    var call = n
     var shown = n.name
     if n.kind == K.Method {
-        name = method_call(b, n).name
+        call = method_call(b, n)
         shown = cat3(m, source_of(b, n.a), ".", n.name)
     }
-    let d = global(b.p, name)
-    let from = d.src.id
-    if from == "" or from[0] != '<' or d.n.b.name != "bool" {
+    let d = global(b.p, call)
+    if not standard(d.src) or d.n.b.name != "bool" {
         return
     }
     let msg = cat3(m, "nothing uses the bool that ", shown, " returns. ")
@@ -166,7 +173,7 @@ fn inert(b *Body, n *Node) -> bool {
         let ty = probe(b, n.a).ty
         if ty != null {
             let d = elements(b, ty).method
-            if d != null and (d.src.id == "" or d.src.id[0] != '<') {
+            if d != null and not standard(d.src) {
                 return false
             }
         }

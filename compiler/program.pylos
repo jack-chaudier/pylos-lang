@@ -1,6 +1,14 @@
 // Lower all declarations before publishing any C. Checking travels the same
 // paths as building, including tests, constant dependencies and type layouts.
+import "ast"
+import "body"
 import "constants"
+import "core"
+import "decl"
+import "enums"
+import "expr"
+import "stmt"
+import "types"
 import "../target/bootstrap/embedded"
 
 // Leave out each line entry that repeats the one before it. Only the finished
@@ -142,6 +150,11 @@ fn finish_errors(p *Program) {
 // exiting. The abandoned body stays on the stack, so nothing has to unwind
 // and a broken body cannot cause errors in the next.
 fn reject(src *Source, at int, msg str) {
+    report(src, at, msg)
+    resume(src.program as *Program)
+}
+
+fn report(src *Source, at int, msg str) {
     let p = src.program as *Program
     if p == null {
         fail(src, at, msg)
@@ -178,7 +191,6 @@ fn reject(src *Source, at int, msg str) {
         }
         p.errors += 1
     }
-    resume(p)
 }
 
 fn resume(p *Program) {
@@ -216,10 +228,10 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     if p.errors > 0 {
         finish_errors(p)
     }
-    let main_fn = global(p, "main")
     if p.checking or p.tests {
         return
     }
+    let main_fn = find(p, files, "main", null, -1)
     if main_fn != null and main_fn.n.kind == K.Fn {
         if main_fn.ty == p.void_ty {
             put(entry, "pyf_main();\n")

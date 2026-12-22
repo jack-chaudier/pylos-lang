@@ -1,5 +1,11 @@
 // Collect all names before resolving signatures, including those in imports.
-import "stmt"
+import "ast"
+import "calls"
+import "core"
+import "enums"
+import "parse"
+import "program"
+import "types"
 
 // A method is a function named after its type. Give it the type's own name,
 // so int.half and i64.half are the same method, and a symbol C can spell.
@@ -23,9 +29,23 @@ fn method_owner(p *Program, d *Decl) {
         return
     }
     let owner = d.n.name[..dot]
-    let ty = global(p, owner)
-    if owner == "void" or builtin_type(p, owner) == null and (ty == null or (ty.n.kind != K.Struct and ty.n.kind != K.Enum)) {
+    if builtin_type(p, owner) == null {
+        d.owner = use(p, d.src, owner, null, d.n.at)
+    }
+    if owner == "void" or builtin_type(p, owner) == null and (d.owner == null or (d.owner.n.kind != K.Struct and d.owner.n.kind != K.Enum)) {
         reject(d.src, d.n.at, cat3(p.mem, "unknown type '", owner, "'"))
+    }
+}
+
+// A file cannot declare a name that it also imports. The new declaration would
+// quietly take over the calls that meant the other one.
+fn only_one(p *Program, d *Decl) {
+    var other = p.names[bucket(d.n.name, len(p.names))]
+    while other != null and not standard(d.src) and not private(d.src, d.n) {
+        if other.src != d.src and other.n.name == d.n.name and other.owner == d.owner and in_view(d.src, other) and not added_later(other) and first_declared(other) != first_declared(d) {
+            duplicate(p, d, other)
+        }
+        other = other.chain
     }
 }
 
@@ -34,15 +54,14 @@ fn method_owner(p *Program, d *Decl) {
 fn duplicate(p *Program, d *Decl, other *Decl) {
     var mine = d
     var first = other
-    if d.src.path[0] == '<' {
+    if standard(d.src) {
         mine = other
         first = d
     }
     let name = cat3(p.mem, "'", mine.n.name, "'")
-    let path = display_text(p.mem, first.src.path)
-    if path[0] == '<' {
-        let module = path[1..len(path) - 1]
-        reject(mine.src, mine.n.at, cat4(p.mem, "duplicate declaration ", name, cat3(p.mem, ", ", module, " already defines it"), ". Choose another name"))
+    let path = file_name(p, first.src)
+    if standard(first.src) {
+        reject(mine.src, mine.n.at, cat4(p.mem, "duplicate declaration ", name, cat3(p.mem, ", ", path, " already defines it"), ". Choose another name"))
     }
     let place = cat3(p.mem, path, ":", number(p.mem, location(first.src, first.n.at)))
     reject(mine.src, mine.n.at, cat4(p.mem, "duplicate declaration ", name, ", first declared at ", place))
@@ -82,16 +101,23 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
         if builtin_type(p, n.name) != null or intrinsic(n.name) {
             reject(src, n.at, cat3(p.mem, "'", n.name, "' is a built-in name"))
         }
-        let other = global(p, n.name)
-        if other != null and other.n.kind == K.Fn and other.n.flag and n.kind == K.Fn and n.flag {
-            // Files may declare the same C function. Compare the types later.
-            d.declared = other
-            return d
-        }
-        if other != null {
-            duplicate(p, d, other)
-        }
         let slot = bucket(n.name, len(p.names))
+        var other = p.names[slot]
+        while other != null {
+            if other.n.name == n.name {
+                if other.n.kind == K.Fn and other.n.flag and n.kind == K.Fn and n.flag and standard(other.src) == standard(src) {
+                    // Files may declare the same C function. Compare the types later.
+                    d.declared = first_declared(other)
+                } else if other.src == src {
+                    duplicate(p, d, other)
+                } else if d.symbol == n.name {
+                    // Another file has the name, so C needs a different one.
+                    p.type_id += 1
+                    d.symbol = c_symbol(p, n.name, p.type_id)
+                }
+            }
+            other = other.chain
+        }
         d.chain = p.names[slot]
         p.names[slot] = d
     }
@@ -109,6 +135,7 @@ fn collect(p *Program, files *Source) {
                 let d = declaration(p, src, n)
                 if k == K.Struct and n.d == null {
                     d.ty = aggregate(p, T.Record, n.name, null)
+                    d.ty.decl = d
                     d.ty.src = src
                     d.ty.at = n.at
                 } else if k == K.Enum {
@@ -119,12 +146,14 @@ fn collect(p *Program, files *Source) {
                         declare_cases(p, src, n)
                         if n.d == null {
                             d.ty = aggregate(p, T.Tagged, n.name, null)
+                            d.ty.decl = d
                             d.ty.src = src
                             d.ty.at = n.at
                         }
                     } else {
                         d.ty = new_type(p, T.Enum, n.name, "int32_t", 4)
                         d.ty.variants = n.a
+                        d.ty.decl = d
                     }
                 } else if k == K.Fn and n.name == "main" and (n.flag or n.d != null or src != files) {
                     reject(src, n.at, "main must be an ordinary function defined in the entry file")
@@ -308,9 +337,16 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
     var d = p.first
     p.prototypes = prototypes
     while d != null {
-        let k = d.n.kind
-        if k == K.Fn {
+        if d.n.kind == K.Fn {
             method_owner(p, d)
+        }
+        d = d.next
+    }
+    d = p.first
+    while d != null {
+        let k = d.n.kind
+        if k != K.Test {
+            only_one(p, d)
         }
         if (d.n.d != null and (k == K.Struct or k == K.Enum or k == K.Fn)) or d.args != null {
             // Instances resolve their own members when they are created.
@@ -326,7 +362,7 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
         }
         d = d.next
     }
-    let entry = global(p, "main")
+    let entry = find(p, files, "main", null, -1)
     if entry != null and entry.n.kind == K.Fn and p.script != null {
         reject(files, p.script.at, "choose top-level statements or fn main(), not both")
     }

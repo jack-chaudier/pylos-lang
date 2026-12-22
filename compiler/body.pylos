@@ -1,5 +1,11 @@
 // A function owns temporary code strings, lexical scopes and local names.
 // Only canonical types and declarations outlive that function's arena.
+import "ast"
+import "core"
+import "enums"
+import "expr"
+import "parse"
+import "program"
 import "types"
 
 enum Storage {
@@ -201,18 +207,18 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))
 }
 
-fn lookup(b *Body, name str) -> Value {
+fn lookup(b *Body, n *Node) -> Value {
     var s = b.scope
     while s != null {
-        let item = local(s, name)
+        let item = local(s, n.name)
         if item != null {
             return item.v
         }
         s = s.prev
     }
-    let d = global(b.p, name)
+    let d = global(b.p, n)
     if d != null and d.n.kind == K.Const and d.ty != null {
-        var v = plain(d.ty, cat(b.mem, "pyc_", name))
+        var v = plain(d.ty, cat(b.mem, "pyc_", d.symbol))
         v.storage = Storage.Immutable
         v.exact = d.exact
         if d.ty == b.p.str_ty {
@@ -299,7 +305,16 @@ fn unknown_name(b *Body, n *Node) {
         }
         item = item.next
     }
-    let d = global(b.p, n.name)
+    var file = b.src.imports
+    while file != null and n.end < len(b.src.text) and b.src.text[n.end] == '.' {
+        let path = cat(m, "/", import_name(b.p, b.src, file.file))
+        let end = cat(m, "/", n.name)
+        if len(path) >= len(end) and path[len(path) - len(end)..] == end {
+            reject(b.src, n.at, cat5(m, "'", n.name, "' is a file. Write its names alone, as in f(x) and not ", n.name, ".f(x)"))
+        }
+        file = file.next
+    }
+    let d = global(b.p, n)
     if d != null and d.n.kind == K.Struct and d.n.d == null {
         reject(b.src, n.at, cat4(m, prefix, ", it is a type. Create a value with ", n.name, " { ... }"))
     }
@@ -330,10 +345,10 @@ fn unknown_name(b *Body, n *Node) {
     }
     var other = b.p.first
     while other != null {
-        if other.n.kind == K.Const or other.n.kind == K.Enum {
+        if (other.n.kind == K.Const or other.n.kind == K.Enum) and visible(b.src, other) {
             consider(&g, other.n.name)
         }
-        if other.n.kind == K.Enum and find_variant(other.n.a, n.name) != null {
+        if other.n.kind == K.Enum and visible(b.src, other) and find_variant(other.n.a, n.name) != null {
             reject(b.src, n.at, cat5(m, prefix, ". It is a case of ", other.n.name, ", written ", cat3(m, other.n.name, ".", n.name)))
         }
         other = other.next

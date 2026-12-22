@@ -3,8 +3,7 @@
 
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 extern fn strtod(s *byte, end **byte) -> float
-// Internal. The C memchr.
-extern fn byte.memchr(p *byte, value i32, size uint) -> *byte
+extern fn memchr(p *byte, value i32, size uint) -> *byte
 
 // Whether c is 0 to 9.
 fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'
@@ -132,7 +131,7 @@ fn str.to_float(s str) -> ?float {
 }
 
 // The pieces of a str between separator bytes, made by s.split.
-struct Split {
+struct _Split {
     rest str
     separator byte
     done bool
@@ -141,17 +140,17 @@ struct Split {
 // The pieces of s between separator bytes, for a for loop or next.
 // Empty pieces are kept, so ",a," gives "", "a" and "", and an empty s gives one empty
 // piece. The pieces borrow s.
-fn str.split(s str, separator byte) -> Split => Split { rest: s, separator: separator, done: false }
+fn str.split(s str, separator byte) -> _Split => _Split { rest: s, separator: separator, done: false }
 
 // The next piece, or none after the last.
 // The piece borrows the text being split.
-fn Split.next(it *Split) -> ?str {
+fn _Split.next(it *_Split) -> ?str {
     if it.done {
         return none
     }
     let s = it.rest
     if len(s) > 0 {
-        let found = byte.memchr(data(s), it.separator as i32, len(s) as uint)
+        let found = memchr(data(s), it.separator as i32, len(s) as uint)
         if found != null {
             let i = (found as int) - (data(s) as int)
             it.rest = s[i + 1..]
@@ -163,18 +162,18 @@ fn Split.next(it *Split) -> ?str {
 }
 
 // The words of a str, made by s.words.
-struct Words {
+struct _Words {
     rest str
 }
 
 // The runs of bytes in s that are not space, for a for loop or next.
 // Space is what trim removes. There are no empty words, so empty or all-space text has
 // none. The words borrow s.
-fn str.words(s str) -> Words => Words { rest: s }
+fn str.words(s str) -> _Words => _Words { rest: s }
 
 // The next word, or none after the last.
 // The word borrows the text being split.
-fn Words.next(it *Words) -> ?str {
+fn _Words.next(it *_Words) -> ?str {
     let s = it.rest.trim()
     if len(s) == 0 {
         return none
@@ -188,20 +187,20 @@ fn Words.next(it *Words) -> ?str {
 }
 
 // The lines of a str, made by s.lines.
-struct Lines {
-    pieces Split
+struct _Lines {
+    pieces _Split
 }
 
 // The lines of s without their \n or \r\n, for a for loop or next.
 // A final newline starts no extra line and an empty s has no lines, but "a\n\n" has an
 // empty second line. A \r with no \n after it stays. The lines borrow s.
-fn str.lines(s str) -> Lines {
-    return Lines { pieces: Split { rest: s, separator: '\n', done: len(s) == 0 } }
+fn str.lines(s str) -> _Lines {
+    return _Lines { pieces: _Split { rest: s, separator: '\n', done: len(s) == 0 } }
 }
 
 // The next line, or none after the last.
 // The line borrows the text being split.
-fn Lines.next(it *Lines) -> ?str {
+fn _Lines.next(it *_Lines) -> ?str {
     let line = it.pieces.next() else {
         return none
     }

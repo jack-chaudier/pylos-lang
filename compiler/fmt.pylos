@@ -1,5 +1,7 @@
 // Format the original token spans. Newlines can end a statement, so a
 // formatter may expand a block but must never join separate source lines.
+import "ast"
+import "core"
 import "lex"
 
 enum Group {

@@ -6,16 +6,14 @@ extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn ferror(file *byte) -> i32
 extern fn fflush(file *byte) -> i32
-// Internal. Seek in an open file.
-extern fn byte.fseek(file *byte, offset int, whence i32) -> i32
-// Internal. The position in an open file.
-extern fn byte.ftell(file *byte) -> int
+extern fn fseek(file *byte, offset int, whence i32) -> i32
+extern fn ftell(file *byte) -> int
 extern fn getchar_unlocked() -> i32
 extern fn getenv(name *byte) -> *byte
 extern fn strlen(s *byte) -> uint
 
-// Internal. C strings end at the first zero byte, so a name containing one is invalid.
-fn io_name(s str) -> ?[]byte {
+// C strings end at the first zero byte, so a name containing one is invalid.
+fn _io_name(s str) -> ?[]byte {
     for c in s {
         if c == 0 {
             return none
@@ -28,9 +26,9 @@ fn io_name(s str) -> ?[]byte {
     return name
 }
 
-// Internal. Open a file for reading or writing bytes, or none.
-fn io_open(path str, mode byte) -> ?*byte {
-    let name = io_name(path) else {
+// Open a file for reading or writing bytes, or none.
+fn _io_open(path str, mode byte) -> ?*byte {
+    let name = _io_name(path) else {
         return none
     }
     defer free(name)
@@ -42,16 +40,16 @@ fn io_open(path str, mode byte) -> ?*byte {
     return file
 }
 
-// Internal. How much to read at first. A regular file knows its size, and one more byte
+// How much to read at first. A regular file knows its size, and one more byte
 // shows that it ended. A pipe cannot seek. A directory can claim any size.
-fn io_size(file *byte) -> int {
+fn _io_size(file *byte) -> int {
     // An inherited stream such as /dev/stdin can start in the middle.
-    let start = byte.ftell(file)
-    if start < 0 or byte.fseek(file, 0, 2) != 0 {
+    let start = ftell(file)
+    if start < 0 or fseek(file, 0, 2) != 0 {
         return 4096
     }
-    let size = byte.ftell(file) - start
-    if byte.fseek(file, start, 0) != 0 or size < 4096 or size > 1 << 32 {
+    let size = ftell(file) - start
+    if fseek(file, start, 0) != 0 or size < 4096 or size > 1 << 32 {
         return 4096
     }
     return size + 1
@@ -61,11 +59,11 @@ fn io_size(file *byte) -> int {
 // A missing file, a directory or an empty path gives none, and an empty file gives "".
 // The result is owned, so free it.
 fn io_read(path str) -> ?str {
-    let file = io_open(path, 'r') else {
+    let file = _io_open(path, 'r') else {
         return none
     }
     defer fclose(file)
-    var bytes = alloc(byte, io_size(file))
+    var bytes = alloc(byte, _io_size(file))
     var count = 0
     while true {
         let space = len(bytes) - count
@@ -122,7 +120,7 @@ fn io_read_line() -> ?str {
 // False means it could not be opened, as in a directory that does not exist, or is
 // incomplete. It creates no directories.
 fn io_write(path str, s str) -> bool {
-    let file = io_open(path, 'w') else {
+    let file = _io_open(path, 'w') else {
         return false
     }
     let count = len(s) as uint
@@ -142,7 +140,7 @@ fn io_env(name str) -> ?str {
     if not named {
         return none
     }
-    let key = io_name(name) else {
+    let key = _io_name(name) else {
         return none
     }
     defer free(key)

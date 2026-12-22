@@ -172,6 +172,7 @@ fn even(n int) -> bool {
     return odd(n - LOW)
 }''')
         (self.root / "odd.pylos").write_text('''import "even"
+import "main"
 const STEP = LOW
 fn odd(n int) -> bool {
     if n == 0 { return not base() }
@@ -181,6 +182,190 @@ fn odd(n int) -> bool {
         self.script(code + 'fn main() { println(even(7), " ", even(8)) }', b"false true\n")
         found = self.check(code + "println(1)", "only contain declarations")
         self.assertEqual((found["file"], found["line"]), ("main.pylos", 3))
+
+    def files(self, **sources):
+        for name, code in sources.items():
+            (self.root / f"{name}.pylos").write_text(code)
+
+    def test_each_file_has_its_own_names(self):
+        same = "enum Mode { Off, On }\nconst LIMIT = %s\nfn helper() -> int => LIMIT * 10\nfn Node.show(n Node) -> int => n.v + %s\n" \
+               'fn work(out *int) { *out = helper() }\ntest "%s" { assert(helper() == %s0) }\n'
+        self.files(a="struct Node { v int }\nfn make_a() -> Node => Node { v: helper() }\n" + same % (3, 1, "a", 3),
+                   b="struct Node { v int, w str }\nfn make_b() -> Node => Node { v: helper(), w: \"\" }\n"
+                     "fn thread_b() -> int {\nvar n = 0\nlet t = spawn work(&n)\njoin(t)\nreturn n\n}\n" + same % (4, 2, "b", 4))
+        both = 'import "a"\nimport "b"\n'
+        self.script(both + 'println(make_a().show(), " ", make_b().show(), " ", thread_b())', b"31 42 40\n")
+        self.assertTrue(self.invoke("test", "main.pylos").stdout.endswith(b"2 passed\n"))
+        for use, name in (("println(helper())", "helper"), ("println(LIMIT)", "LIMIT"), ("fn f(n Node) {}", "Node"),
+                          ("let n = Node { v: 1 }", "Node"), ("println(Mode.On)", "Mode"), ("fn Node.f() {}", "Node")):
+            self.assertRegex(self.check(both + use, f"'{name}' is in both")["message"], r"[ab].pylos and [ab].pylos. Rename one$")
+        self.check(both + "var n = make_a()\nn = make_b()", "expected Node in a.pylos, found Node in b.pylos")
+        # Otherwise a new declaration would quietly take over calls.
+        self.check('import "a"\nfn helper() -> int => 9', "'helper', first declared at a.pylos:5")
+        self.check('import "a"\nfn Node.show(n Node) -> int => 9', "'Node.show', first declared at a.pylos:6")
+        self.files(a="fn _helper() -> int => 3\nfn from_a() -> int => _helper()")
+        self.script('import "a"\nfn _helper() -> int => 9\nprintln(from_a(), _helper())', b"39\n")
+        self.check('import "a"\nfn f() -> int => _helper()', "'_helper' is in a.pylos and stays there")
+
+    def test_one_check_names_every_missing_import(self):
+        (self.root / "sub").mkdir()
+        self.files(**{"leaf": 'import "std/text"\nstruct Leaf { v int }\nconst SIZE = 2\nfn Leaf.new() -> Leaf => Leaf { v: 1 }\n'
+                              'fn Leaf.size(x Leaf) -> int => SIZE + ("1".to_int() else 0)\nfn str.shout(s str) -> str => s',
+                      "sub/deep": "fn deep(x Leaf) -> int => x.v + SIZE + only_in_main(x)"})
+        code = 'import "leaf"\nimport "sub/deep"\nfn only_in_main(x Leaf) -> int => x.size()\n'
+        self.source.write_text(code + 'fn main() { println(deep(Leaf.new()), "a".trim()) }')
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+        self.assertCountEqual([(x["file"], x["message"]) for x in report], [
+            ("sub/deep.pylos", "'Leaf' is in leaf.pylos. Add import \"../leaf\""),
+            ("sub/deep.pylos", "'only_in_main' is in main.pylos. Add import \"../main\""),
+            ("main.pylos", "'str.trim' is in std/text. Add import \"std/text\"")])
+        # Advice is right however a file was reached, and following it once is enough.
+        (self.root / "sub/more").mkdir()
+        self.files(**{"base": "fn base() -> int => deepest() + 1", "v1.2": "fn dotted() -> int => 5",
+                      "sub/deep": 'import "../base"\nimport "./more/end"\nfn deep() -> int => base()',
+                      "sub/more/end": "fn deepest() -> int => top() + dotted() + aside()", "sub/aside": "fn aside() -> int => 0",
+                      "top": "fn top() -> int => 3"})
+        code = 'import "./sub/../sub/deep"\nimport "top"\nimport "v1.2.pylos"\nimport "sub/aside"\nfn main() { println(deep()) }'
+        self.source.write_text(code)
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+        advice = [(Path(os.path.normpath(x["file"])), re.search('Add (import ".*")', x["message"])[1]) for x in report]
+        self.assertCountEqual([line for _, line in advice], ['import "sub/more/end"', 'import "../../top"', 'import "../../v1.2.pylos"', 'import "../aside"'])
+        for file, line in advice:
+            path = self.root / file
+            path.write_text(f"{line}\n{path.read_text()}")
+        self.assertEqual(self.invoke("run", "main.pylos").stdout, b"9\n")
+        self.files(mid='import "leaf"\nfn mid() -> Leaf => Leaf.new()')
+        # The methods beside a type come with it. Others need their file.
+        self.script('import "mid"\nprintln(mid().size(), mid().v)', b"31\n")
+        for use in ("fn f(x Leaf) {}", "let x = Leaf { v: 1 }", "println(SIZE)", "let x = Leaf.new()", "fn Leaf.f() {}",
+                    'println("a".shout())', "var x = 1\nx = SIZE"):
+            self.check(f'import "mid"\n{use}', 'in leaf.pylos. Add import "leaf"')
+        self.files(mid="fn mid() -> int => base()")
+        self.check('import "mid"\nfn base() -> int => 1\nprintln(mid())', "top-level statements, so no file can import it")
+        # pad is only known inside print, unless the file itself declares it.
+        self.files(mid="fn pad(n int, w int) -> int => 9\nfn mid() -> int => pad(1, 2)", leaf="fn leaf() { println(pad(1, 3)) }")
+        self.script('import "leaf"\nimport "mid"\nleaf()\nprintln(mid())', b"  1\n9\n")
+
+    def test_the_library_and_a_program_share_names(self):
+        self.script("""import "std/map"
+import "std/io"
+import "std/list"
+import "std/text"
+struct Entry { x int }
+struct Lines { n int }
+extern fn strlen(s *byte) -> int
+fn io_name() -> int => 7
+fn min(a int, b int) -> int => a
+fn List.last[T](xs List[T]) -> T => xs[len(xs) - 1]
+fn key(e MapEntry[str, Entry]) -> str => e.key
+var m Map[str, Entry] = Map.new()
+m.set("k", Entry { x: 5 })
+for e in m { println(key(e), e.value.x, strlen(data("abc\\0")), io_name(), min(2, 1)) }
+m.free()
+var xs List[int] = List.new()
+xs.push(4)
+println(xs.last(), Lines { n: 1 }.n)
+xs.free()""", b"k5372\n41\n")
+        for code, module in (('fn min(a int, b int) -> int => a', "math"), ("struct Map { x int }", "map"),
+                             ("fn List.push[T](xs List[T], x int) {}", "list"), ("fn str.trim(s str) -> str => s", "text"),
+                             ("fn byte.is_digit(c byte) -> bool => true", "text")):
+            found = self.check(f'println(1)\nimport "std/{module}"\n{code}', f"std/{module} already defines it")
+            self.assertEqual((found["file"], found["line"]), ("main.pylos", 3))
+        self.files(own="fn min(a int, b int) -> int => a")
+        both = 'import "own"\nimport "std/math"\n'
+        self.script(both + "println(max(1, 2))", b"2\n")
+        self.check(both + "println(min(1, 2))", "'min' is in both ")
+        for name in ("strlen(null)", "merge(1)"):
+            self.assertNotIn(". ", self.check(f'import "std/io"\nimport "std/sort"\n{name}', "unknown function")["message"])
+
+    def test_private_helpers_of_one_name_do_not_meet(self):
+        self.files(lib="""// Doubles.
+fn _step(n int) -> int => n * 2
+fn double(n int) -> int => _step(n)
+enum _Kind { None, Held(x int) }
+struct Point { x int }
+fn Point._half(p Point) -> int => p.x / 2
+fn Point.half(p Point) -> int => p._half()
+enum Shape { Circle(r int), Dot }
+test "kind" {
+    let k = _Kind.Held(3)
+    assert(k.x == 3 and _step(2) == 4)
+}
+""")
+        code = """import "lib"
+// Adds one.
+fn _step(n int) -> int => n + 1
+enum _Kind { None(y int), Other }
+test "kind" {
+    let k = _Kind.None(9)
+    assert(k == _Kind.None and k.y == 9)
+    assert(_step(1) == 3)
+}
+fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
+"""
+        self.script(code, b"853\n")
+        report = self.invoke("test", "main.pylos", status=1).stdout.decode()
+        self.assertIn("main.pylos:8: assertion failed: _step(1) == 3 (2 == 3)", report)
+        self.assertIn("1 passed, 1 failed", report)
+        self.assertEqual(self.doc("lib.pylos", "_step"), "lib.pylos:2\n// Doubles.\nfn _step(n int) -> int\n")
+        self.assertEqual(self.doc("main.pylos", "_step"), "main.pylos:3\n// Adds one.\nfn _step(n int) -> int\n")
+        # Two types of one name are told apart by their files.
+        self.files(shapes="enum Shape { Dot, Box(x int) }\nfn shape() -> Shape => Shape.Dot", between='import "shapes"\nfn found() -> Shape => shape()')
+        own = 'import "between"\nenum Shape { Dot, Box(y int) }\n'
+        self.check(own + "match found() { Shape.Dot => {}, _ => {} }", "expected a case of Shape in shapes.pylos, found one of Shape in main.pylos")
+        self.check(own + "println(found() == Shape.Dot)", "cannot compare Shape in shapes.pylos with Shape in main.pylos")
+        # A hint names only what the file can use.
+        seen = 'import "lib"\nimport "std/io"\nimport "std/time"\n'
+        for use, message in (
+            ("_stop(1)", "unknown function '_stop'"), ("_half(Point { x: 1 })", "unknown function '_half'"),
+            ("Held(1)", "unknown function 'Held'"), ("_io_open", "'_io_open' is in std/io and stays there, because it starts with _"),
+            ("Point { x: 1 }.half_()", "Point has no method 'half_', did you mean 'half'?"),
+            ("Dot", "unknown name 'Dot'. It is a case of Shape, written Shape.Dot"),
+            ("Point { x: 1 }._half()", "'Point._half' is in lib.pylos and stays there, because it starts with _"),
+            ("clock_gettime(0, null)", "unknown function 'clock_gettime'"),
+        ):
+            with self.subTest(use=use):
+                self.assertEqual(self.check(f"{seen}println({use})", message)["message"], message)
+        for use in ("_io_open", "Date._floor", "clock_gettime", "Entry", "_SortSpan.skip"):
+            with self.subTest(doc=use):
+                error = self.invoke("doc", use, status=1).stderr.decode()
+                self.assertNotIn("did you mean", error)
+        # These are in the library too, but importing it would not help.
+        for code in ("struct Date { x int }\nprintln(Date { x: 1 }.days())", "println(fabs(1.0))", "let x _Split = 1"):
+            self.assertNotIn("import", self.check(code, "")["message"])
+
+    def test_a_file_is_not_a_prefix(self):
+        self.files(shapes="const SIDES = 4\nstruct Shape { n int }\nfn area() -> int => 1")
+        for use in ("math.min(1, 2)", "shapes.area()", "shapes.SIDES"):
+            self.check(f'import "std/math"\nimport "shapes"\nprintln({use})', f"is a file. Write its names alone, as in f(x)")
+        self.check('import "shapes"\nfn f(x shapes.Shape) {}', "write a type alone")
+        self.check('import "std/list"\nprintln(len(list))', "unknown name 'list'")
+        self.script('import "shapes"\nlet shapes = Shape { n: 3 }\nprintln(shapes.n)', b"3\n")
+
+    def test_generic_code_uses_the_names_of_its_own_file(self):
+        self.files(lib="fn scale() -> int => 10\nfn twice[T](x T) -> int => x.size() * scale()\n"
+                       "struct Box[T] { item T }\nfn Box.of[T](x T) -> Box[T] => Box { item: x }",
+                   other="struct T { n int }\nstruct Box[T] { a T, b T }\nfn Box.size[T](b Box[T]) -> int => 3\n"
+                         "fn pair() -> Box[int] => Box { a: 1, b: 2 }")
+        code = 'import "lib"\nimport "other"\nstruct P { n int }\nfn P.size(p P) -> int => p.n\n'
+        self.script(code + 'println(twice(P { n: 4 }), " ", twice(pair()))', b"40 30\n")
+        found = self.check('import "lib"\nfn int.size(n int) -> int => n\nfn f() -> int => twice(4)', "is in main.pylos")
+        self.assertIn("twice[int] needed at main.pylos:3", found["message"])
+
+    def test_sorting_falls_back_to_merging(self):
+        # Nothing outside the module can reach the fallback, so test a copy.
+        self.files(copy=(ROOT / "std/sort.pylos").read_text() + """
+test "a span that keeps choosing bad pivots" {
+    var keys = [5, 1, 4, 1, 3, 0, 2]
+    var order = [0, 1, 2, 3, 4, 5, 6]
+    var spare = [0; 7]
+    var spare_order = [0; 7]
+    let span = _SortSpan { keys: &keys[0], spare: &spare[0], order: &order[0], spare_order: &spare_order[0], paired: true }
+    span.merge(7)
+    assert(keys[0] == 0 and keys[1] == 1 and keys[6] == 5 and order[1] == 1 and order[2] == 3 and order[6] == 0)
+}
+""")
+        self.assertTrue(self.invoke("test", "copy.pylos").stdout.endswith(b"1 passed\n"))
 
     def test_import_resolution_does_not_fall_back_after_a_bad_link(self):
         link = self.root / "lib.pylos"
@@ -762,7 +947,17 @@ fn change(v *Value) -> int {
         self.assertIn(b"main.pylos:13: runtime error: null pointer", self.invoke("run", "main.pylos", status=1).stderr)
 
     def test_a_place_is_found_after_what_can_move_it(self):
-        self.script("""import "std/list"
+        # Each letter in turn.
+        feed = """struct Feed { letters str, at int }
+fn Feed.next(f *Feed) -> ?str {
+    f.at += 1
+    if f.at > len(f.letters) {
+        return none
+    }
+    return f.letters[f.at - 1..f.at]
+}
+"""
+        self.script(feed + """import "std/list"
 import "std/text"
 struct Node { kids List[int], name str }
 struct Tree { nodes List[Node], all []Node }
@@ -815,7 +1010,7 @@ both(&grid[grid.move(1)], grid.move(2), &grid[grid.move(3)], grid.move(4))
 all(&grid)[say(1)][say(0)] = say(5)
 grid[i].push(next(&i))
 println("| ", grid[1][0], grid[1][1], grid[3][0], grid[0][0])
-struct Reader { words Words, left int }
+struct Reader { words Feed, left int }
 struct Desk { readers List[Reader], first List[int] }
 fn Reader.next(r *Reader) -> ?str {
     r.left -= 1
@@ -827,15 +1022,15 @@ struct Walk {
 }
 struct Twig {
     kids List[int],
-    words Words,
+    words Feed,
     next *Twig
 }
 fn Walk.child(t *Walk) -> int { // the next index and a new current twig
     t.cur = t.cur.next
     return 7
 }
-var leaf = Twig { kids: List.new(), words: "y z".words(), next: null }
-var stem = Twig { kids: List.new(), words: "a b".words(), next: &leaf }
+var leaf = Twig { kids: List.new(), words: Feed { letters: "yz", at: 0 }, next: null }
+var stem = Twig { kids: List.new(), words: Feed { letters: "ab", at: 0 }, next: &leaf }
 var tree = Walk { cur: &stem, root: &stem }
 tree.cur.kids.push(tree.child())
 print(len(stem.kids), len(leaf.kids), " ")
@@ -848,13 +1043,13 @@ for word in twig.words {
 }
 println()
 var desk = Desk { readers: List.new(), first: List.new() }
-desk.readers.push(Reader { words: "a b c d".words(), left: 9 })
+desk.readers.push(Reader { words: Feed { letters: "abcd", at: 0 }, left: 9 })
 i = 0
 for word in desk.readers[say(i)] {
     print(word)
     i += 5
     for j in 0..9 {
-        desk.readers.push(Reader { words: "x".words(), left: 0 })
+        desk.readers.push(Reader { words: Feed { letters: "x", at: 0 }, left: 0 })
     }
     if word == "b" {
         break
@@ -872,7 +1067,7 @@ enum Kind {
     Number(number int, more [6]int),
     Items(items List[int]),
     Out(out Builder),
-    Words(words Words)
+    Words(words Feed)
 }
 fn change(k *Kind) -> int {
     *k = Kind.Number(4096, [4096; 6])
@@ -883,12 +1078,12 @@ fn change(k *Kind) -> int {
             ("var k = Kind.Items(List.new())\nk.items.push(change(&k))", b"", "items"),
             ("var k = Kind.Items(List.new())\nk.items.insert(change(&k), 2)", b"", "items"),
             ('var k = Kind.Out(Builder.new())\nk.out.add("a", change(&k))', b"", "out"),
-            ('var k = Kind.Words("1 b".words())\nfor w in k.words { println(w); change(&k) }', b"1\n", "words"),
+            ('var k = Kind.Words(Feed { letters: "1b", at: 0 })\nfor w in k.words { println(w); change(&k) }', b"1\n", "words"),
             # A view that the program wrote is a call like any other.
             ("struct Own { kind *Kind, xs [1]int }\nfn Own.view(o *Own) -> []int { change(o.kind); return o.xs[..] }\n"
              "var k = Kind.Items(List.new())\nvar own = Own { kind: &k, xs: [1] }\nk.items.push(own[0])", b"", "items"),
         ):
-            self.source.write_text(kinds + code + "\n")
+            self.source.write_text(kinds + code + "\n" + feed)
             for mode in ("--debug", "--release", "--sanitize"):
                 with self.subTest(code=code, mode=mode):
                     result = self.invoke("run", mode, "main.pylos", status=1)
@@ -1501,6 +1696,7 @@ println(stale(&xs))
         for code in ("println(zebra)", "let a = b\nlet b = 1", "println(" + "x" * 500 + ")"):
             self.assertNotIn("did you mean", self.check(code, "unknown name")["message"])
 
+
     def test_a_suggested_repair_compiles(self):
         text = 'import "std/text"\n'
         parse = text + 'fn f(s str) -> int {\n    REPAIR\n}\nprintln(f("1"))'
@@ -1721,9 +1917,7 @@ match switch {
 }
 """)
 
-    def test_a_name_from_a_standard_module_is_reported_in_the_program(self):
-        found = self.check('import "std/map"\nstruct Entry { x int }', "std/map already defines it")
-        self.assertEqual((found["file"], found["line"]), ("main.pylos", 2))
+    def test_repeated_signs_are_two_operators(self):
         # Repeated signs with a space between them are still two operators.
         self.check("let x = 1\nlet y = 3 - -\n    x\nprintln(y, 1 - -1)")
 
@@ -1839,7 +2033,7 @@ fn long(n int) {
     def test_syntax_errors_have_exact_positions(self):
         cases = [
             ('let x 4', 1, 7, "expected '='"),
-            ('let if = 1', 1, 5, "expected an identifier, found keyword 'if'"),
+            ('let if = 1', 1, 5, "expected an identifier, found keyword 'if'. Choose another name"),
             ('fn f(a int b int) {}', 1, 12, "expected ',' or ')'"),
             ('fn f() {', 1, 8, "this '{' is never closed"),
             ('import 1', 1, 8, 'expected a quoted import path'),

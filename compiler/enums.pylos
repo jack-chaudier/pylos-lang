@@ -1,7 +1,15 @@
 // An enum whose cases have fields is a tag followed by storage that the cases
 // share. A field name has one type and one place in the whole enum, so reading
 // a field is a member access after a test of the tag.
+import "ast"
 import "body"
+import "core"
+import "decl"
+import "expr"
+import "methods"
+import "parse"
+import "program"
+import "types"
 
 fn has_fields(d *Decl) -> bool => d != null and d.n.kind == K.Enum and d.n.flag
 
@@ -76,7 +84,8 @@ fn named_constructor(p *Program, n *Node) -> bool {
     if n.a.kind != K.Name {
         return false
     }
-    let d = global(p, cat3(p.mem, n.a.name, ".", n.name))
+    let owner = global(p, n.a)
+    let d = find(p, n.src, cat3(p.mem, n.a.name, ".", n.name), owner, -1)
     return d != null and constructed(d.n) != null
 }
 
@@ -191,11 +200,11 @@ fn enum_layout(p *Program, t *Type, out *Buf) {
 
 // The case that Value.Text names, or null when n is something else.
 fn named_case(b *Body, n *Node) -> *Node {
-    if n.kind != K.Field or n.a.kind != K.Name {
+    if n.kind != K.Field or n.a.kind != K.Name or lookup(b, n.a).ty != null {
         return null
     }
-    let d = global(b.p, n.a.name)
-    if not has_fields(d) or lookup(b, n.a.name).ty != null {
+    let d = global(b.p, n.a)
+    if not has_fields(d) {
         return null
     }
     let variant = find_variant(d.n.a, n.name)
@@ -242,7 +251,7 @@ fn case_flags(b *Body, ty *Type) -> []bool => view(take(b.mem, ty.count) as *boo
 fn expr_case(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     let variant = named_case(b, n)
-    let d = global(b.p, n.a.name)
+    let d = global(b.p, n.a)
     let label = cat4(m, "'", d.n.name, ".", cat(m, variant.name, "'"))
     if variant.a != null {
         reject(b.src, n.at, cat4(m, label, " has fields. To make one, write ", cat(m, d.n.name, "."), cat(m, variant.name, "(...)")))
@@ -297,7 +306,12 @@ fn compare_case(b *Body, n *Node) -> Value {
         code = cat(m, code, ".f_value")
         ty = ty.inner
     }
-    if ty.variants != global(b.p, name.a.name).n.a {
+    let wanted = global(b.p, name.a)
+    let found = type_decl(ty)
+    if found != null and found != wanted and found.n.name == wanted.n.name {
+        reject(b.src, n.at, cat4(m, "cannot compare ", placed(b.p, found), " with ", placed(b.p, wanted)))
+    }
+    if found != wanted {
         reject(b.src, n.at, cat5(m, "cannot compare ", v.ty.name, " with ", name.a.name, cat(m, ".", variant.name)))
     }
     var sign = ""
@@ -358,7 +372,7 @@ fn match_subject(b *Body, n *Node, cases *Cases) -> Value {
     let root = path_root(n)
     if root != null {
         cases.subject = n
-        cases.root = lookup(b, root.name).code
+        cases.root = lookup(b, root).code
         cases.fixed = v.storage == Storage.Immutable
     }
     return temp(b, builtin_type(b.p, "i32"), cat3(b.mem, "(", v.code, ").tag"))
@@ -369,8 +383,11 @@ fn case_pattern(b *Body, n *Node, tag Value, cases *Cases) -> str {
     let m = b.mem
     let ty = cases.ty
     var variant = named_case(b, n)
-    if variant == null or global(b.p, n.a.name).n.a != ty.variants {
+    if variant == null or global(b.p, n.a) != type_decl(ty) {
         let owner = owner_name(ty)
+        if variant != null and n.a.name == owner {
+            reject(b.src, n.at, cat4(m, "expected a case of ", placed(b.p, type_decl(ty)), ", found one of ", placed(b.p, global(b.p, n.a))))
+        }
         variant = null
         if n.kind == K.Method or n.kind == K.Call or n.kind == K.Name {
             variant = find_variant(ty.variants, n.name)
@@ -446,7 +463,7 @@ fn check_case(b *Body, n *Node, base Value, field *Member) {
     }
     let root = path_root(n.a)
     var arm = b.narrow
-    while arm != null and (root == null or not same_path(arm.subject, n.a) or lookup(b, root.name).code != arm.root) {
+    while arm != null and (root == null or not same_path(arm.subject, n.a) or lookup(b, root).code != arm.root) {
         arm = arm.prev
     }
     if arm != null {

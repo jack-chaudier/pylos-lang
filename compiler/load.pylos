@@ -1,5 +1,7 @@
 // Resolve local imports relative to the spelling used by the importer.
 // Canonical paths identify modules, while diagnostics retain the spelling.
+import "ast"
+import "core"
 import "parse"
 import "../target/bootstrap/embedded"
 
@@ -205,6 +207,10 @@ fn load_path(src *Source, item *Node) -> str {
 
 const standard_modules = ["std/io", "std/list", "std/map", "std/math", "std/sort", "std/text", "std/time"]
 
+// The names of the library in 1.0. A program that also declares one gets an
+// error. Names added later give way to it, so no release breaks a program.
+const first_names = " io_read io_read_line io_write io_env io_flush List List.new List.reserve List.push List.pop List.insert List.remove List.clear List.view List.free MapEntry Map Map.new Map.at Map.set Map.get Map.has Map.remove Map.view Map.entries Map.free float.sqrt float.floor float.ceil float.sin float.cos float.exp float.log float.pow float.abs min max clamp gcd sort sort_by reverse byte.is_digit byte.is_letter byte.is_space byte.to_lower str.starts_with str.ends_with str.find str.contains str.trim str.to_int str.to_float str.split str.words str.lines Builder Builder.new Builder.add Builder.add_byte Builder.add_int Builder.add_float Builder.view Builder.take Builder.clear Builder.free Date unix_time Date.today Date.days Date.from_days str.to_date Builder.add_date "
+
 fn standard_source(name str) -> str {
     return match name {
         "std/io" => std_io,
@@ -223,7 +229,7 @@ struct Loader {
     last *Source
 }
 
-fn load_import(loader *Loader, src *Source, item *Node, depth int) {
+fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
     let mem = src.mem
     if depth >= 128 {
         fail(src, item.at, "import nesting exceeds 128 files")
@@ -242,7 +248,14 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
         id = path
     } else {
         path = load_path(src, item)
-        id = canonical(mem, path)
+        var known = loader.first
+        while known != null and known.path != path {
+            known = known.next
+        }
+        id = match known == null {
+            true => canonical(mem, path),
+            false => known.id
+        }
         if id == "" {
             let prefix = cat3(mem, "cannot import '", path, "': ")
             fail(src, item.at, cat(mem, prefix, load_reason(mem, path)))
@@ -253,7 +266,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
         if seen.id == id {
             // Files may import each other, and one of them can be the entry file.
             only_declares(seen)
-            return
+            return seen
         }
         seen = seen.next
     }
@@ -265,6 +278,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
     loader.last.next = child
     loader.last = child
     load_visit(loader, child, depth + 1)
+    return child
 }
 
 fn only_declares(src *Source) {
@@ -286,7 +300,7 @@ fn load_visit(loader *Loader, src *Source, depth int) {
     var item = src.root
     while item != null {
         if item.kind == K.Import {
-            load_import(loader, src, item, depth)
+            add_import(src, load_import(loader, src, item, depth))
         }
         item = item.next
     }

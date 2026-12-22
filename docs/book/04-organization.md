@@ -151,7 +151,7 @@ Go back to the first listing. Move `Reading`, `Goal`, `classify` and the test in
 ./pylos try.pylos
 ```
 
-The checker follows imports, and `test` runs imported tests too. An imported file holds declarations and tests, not statements. All files share one set of names, so pick distinct ones.
+The checker follows imports, and `test` runs imported tests too. An imported file holds declarations and tests, not statements. A file sees the names of the files it imports, but not what those import. Start a name with `_` to keep it in its file.
 
 ## Use a standard module
 

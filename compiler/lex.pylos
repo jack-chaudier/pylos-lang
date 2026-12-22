@@ -1,6 +1,7 @@
 // Tokens borrow the source except when escapes or digit separators need decoding.
 // Layout stays intact here so the formatter sees the same lexical boundaries.
 import "ast"
+import "core"
 
 struct Lexer {
     src *Source

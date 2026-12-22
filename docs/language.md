@@ -420,7 +420,15 @@ A failure prints the file, line and a message on stderr and exits with status 1.
 
 ## Imports and the standard library
 
-`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and may form cycles. A name starting with `std/` is always the embedded module, which is written in Pylos.
+`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Each file loads once per canonical path. Files may import each other, but not one with top-level statements. A name starting with `std/` is always the embedded module, which is written in Pylos.
+
+A name stands for what the file itself declares, or else for what a file it imports declares.
+
+- Imports are not passed on. If `a` imports `b` and `b` imports `c`, `a` does not see the names of `c`. `check` lists every missing import between the files of a program at once. A method declared in the file of its type needs no import.
+- A name that starts with `_` is visible only in its file. This covers functions, types, constants and methods, but not fields.
+- Declaring a name that an import also declares is an error, and so is using one that two imports declare. Neither can silently change what a call means. A name that a standard module gains after 1.0 is the exception. It gives way to the names of the program, so a new release does not break one.
+- Generic code uses the names of the file it is written in.
+- C has a single set of names, so all files that declare a C function must agree on its types. The C functions of the standard modules are hidden and need not match.
 
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
@@ -431,7 +439,6 @@ The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
 - `List.insert` and `List.remove` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order.
-- Importing a module takes all its names, including its helpers and the C functions it declares, such as `strlen` with `std/io` and `memcpy` with `std/text`.
 
 ## Threads, C and tests
 
