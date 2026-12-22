@@ -32,9 +32,7 @@
           "pylos"
         ],
         "extensions": [
-          ".pylos",
-          ".pls",
-          ".pyl"
+          ".pylos"
         ],
         "firstLine": "^#!.*\\bpylos(?:\\s|$)",
         "configuration": "./language-configuration.json"

@@ -1,5 +1,7 @@
 // Same sieve, explicitly giving up bounds checks for raw pointer indexing.
-let n = parse_int(arg(0))
+import "std/text"
+
+let n = arg(0).to_int() else return
 let storage = alloc(byte, n)
 defer free(storage)
 let composite = data(storage)

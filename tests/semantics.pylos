@@ -188,9 +188,9 @@ test "integer limits, inclusive loops and the C ABI" {
     assert(count == 2)
     assert(sizeof([3]u32) == 12)
     assert(sqrt(81.0) == 9.0)
-    let digits = format_int(lo)
+    let digits = concat(lo)
     defer free(digits)
-    assert(parse_int(digits) == lo)
+    assert(digits.to_int() == lo)
     assert(0b1010 + 0o10 + 0x2 == 20)
 }
 

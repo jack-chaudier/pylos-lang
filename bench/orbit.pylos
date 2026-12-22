@@ -1,4 +1,6 @@
 // Escape iterations on a square grid, using double precision.
+import "std/text"
+
 fn escape(cx float, cy float) -> int {
     var x = 0.0
     var y = 0.0
@@ -12,7 +14,7 @@ fn escape(cx float, cy float) -> int {
     return i
 }
 
-let n = parse_int(arg(0))
+let n = arg(0).to_int() else return
 let step = 3.0 / (n as float)
 var total = 0
 for row in 0..n {

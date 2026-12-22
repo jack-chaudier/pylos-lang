@@ -99,8 +99,6 @@ test "empty input" {
 
 Run it on this repository's `README.md`, then on a file that does not exist. `eprintln` writes to stderr, so the message stays out of the output that a pipe reads.
 
-The built-in `read_file` stops the program when it fails. That suits a throwaway script. Use `io_read` when you want to report the problem yourself.
-
 ## Read a pipe
 
 `stdin()` reads all of standard input into a string that you release. The repository's [word counter](../../examples/words.pylos) takes a path or reads a pipe.

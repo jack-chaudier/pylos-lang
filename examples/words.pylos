@@ -1,5 +1,6 @@
 #!/usr/bin/env pylos
 // Count words from a file or a pipeline.
+import "std/io"
 import "std/text"
 
 fn words(s str) -> int {
@@ -15,9 +16,13 @@ fn words(s str) -> int {
     return count
 }
 
-let input = match argc() {
-    0 => stdin(),
-    _ => read_file(arg(0)),
+var input = ""
+if argc() == 0 {
+    input = stdin()
+} else {
+    input = io_read(arg(0)) else {
+        panic("cannot read the file")
+    }
 }
 defer free(input)
 println(words(input))

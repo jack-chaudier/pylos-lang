@@ -2,9 +2,7 @@
   "name": "Pylos",
   "scopeName": "source.pylos",
   "fileTypes": [
-    "pylos",
-    "pls",
-    "pyl"
+    "pylos"
   ],
   "patterns": [
     {
@@ -203,7 +201,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.pylos",
-          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|join|free|arg|argc|read_file|write_file|stdin|parse_int|format_int|format_float|concat|fixed|pad|time|sleep|data|view|text)\\b(?=\\s*\\()"
+          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|join|free|arg|argc|stdin|concat|fixed|pad|time|sleep|data|view|text)\\b(?=\\s*\\()"
         }
       ]
     },

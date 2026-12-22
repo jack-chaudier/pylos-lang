@@ -1,4 +1,6 @@
 // Build and walk an unbalanced binary search tree of small allocations.
+import "std/text"
+
 struct Node {
     key int
     left *Node
@@ -37,7 +39,7 @@ fn release(n *Node) {
     }
 }
 
-let count = parse_int(arg(0))
+let count = arg(0).to_int() else return
 var root *Node = null
 var x = 42
 for i in 0..count {

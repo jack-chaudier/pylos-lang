@@ -8,13 +8,16 @@ A file can contain declarations and top-level statements. A bare `return` among 
 
 ```pylos
 import "std/math"
+import "std/text"
 
 fn main() -> int {
     if argc() != 2 {
         println("usage: gcd A B")
         return 2
     }
-    println(gcd(parse_int(arg(0)), parse_int(arg(1))))
+    let a = arg(0).to_int() else return 2
+    let b = arg(1).to_int() else return 2
+    println(gcd(a, b))
     return 0
 }
 ```
@@ -406,10 +409,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one `{}` or `{:...}` for each value after it is rejected, unless it contains a quote or a brace after a parenthesis, which look like JSON or code. To write such text, split it, as in `"{", "}"`. Strings, numbers, bools, enums without fields (as numbers) and pointers can be printed. Floats use as many digits as it takes to read back the same value. |
 | `fixed(x, places)`, `pad(value, width)`, `pad(value, width, fill)` | How `print`, `concat` and `Builder.add` write one argument. They have no value of their own. `fixed` takes a float and 0 to 100 places, rounded from the exact value. `pad` fills up to `width` characters before the value, or after it for a negative width, with spaces or the byte `fill`. Zeros go after a minus sign. The value can be a `fixed`. A program that declares its own function with one of these names gets that one. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. An index out of range fails. |
-| `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. A file that cannot be read fails. |
-| `write_file(path, s)` | Create or truncate the named file and write all bytes, or fail. |
-| `parse_int(s)`, `format_int(n)` | Signed decimal conversion. The whole string must be an `int` in range, or the program fails. A leading `+` or zero is accepted. Formatting returns an owned string. |
-| `format_float(x, places)` | Owned string with 0 to 100 digits after the decimal point, rounded from the exact value. Other counts fail. |
+| `stdin()` | Read all of standard input into an owned string. Use `defer free(s)` with the original result. |
 | `concat(...)` | New owned string of everything `print` would write. A lone byte is rejected, because it could mean a character or a number. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum without fields. It may change between versions. |
 | `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
@@ -420,7 +420,7 @@ A failure prints the file, line and a message on stderr and exits with status 1.
 
 ## Imports and the standard library
 
-`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Each file loads once per canonical path. Files may import each other, but not one with top-level statements. A name starting with `std/` is always the embedded module, which is written in Pylos.
+`import "helpers"` loads `helpers.pylos`, relative to the importing file. `import "helpers.pylos"` does the same. Imported files contain declarations and tests only. Each file loads once per canonical path. Files may import each other, but not one with top-level statements. A name starting with `std/` is always the embedded module, which is written in Pylos.
 
 A name stands for what the file itself declares, or else for what a file it imports declares.
 

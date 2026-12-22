@@ -1,7 +1,11 @@
 // Compile the runtime templates and standard modules into the compiler so
 // the resulting executable can be moved without a companion directory.
+import "std/io"
+
 fn embed(name str, path str) {
-    let input = read_file(path)
+    let input = io_read(path) else {
+        panic(concat("cannot read ", path))
+    }
     defer free(input)
     let hex = "0123456789abcdef"
     print("const ", name, " = \"")

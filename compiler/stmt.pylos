@@ -50,8 +50,8 @@ fn call_like(n *Node) -> bool => n.kind == K.Call or n.kind == K.Method or n.kin
 // declared to return bool reports a failure or answers a question, so a program
 // may not overlook it.
 fn run_call(b *Body, n *Node, deferred bool) {
-    if n.kind == K.Call and (n.name == "concat" or n.name == "format_int" or n.name == "format_float") {
-        reject(b.src, n.at, cat5(b.mem, n.name, " returns an owned str, which this drops. Write let s = ", n.name, "(...) and free(s)", ""))
+    if n.kind == K.Call and n.name == "concat" {
+        reject(b.src, n.at, "concat returns an owned str, which this drops. Write let s = concat(...) and free(s)")
     }
     if expr(b, n, null).ty != b.p.bool_ty {
         return
