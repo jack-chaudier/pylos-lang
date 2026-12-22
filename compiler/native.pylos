@@ -242,8 +242,11 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
 fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
     var job = compiler
     native_arg(&job, source_path)
-    // Apple's C library contains libm, and naming it costs the linker time.
-    if not native_darwin(mem) {
+    // Apple's C library contains libm, and naming it costs the linker time. The size
+    // of the main thread's stack is PY_STACK_SIZE, which Linux programs set themselves.
+    if native_darwin(mem) {
+        native_arg(&job, "-Wl,-stack_size,0x10000000")
+    } else {
         native_arg(&job, "-lm")
     }
     native_arg(&job, "-o")

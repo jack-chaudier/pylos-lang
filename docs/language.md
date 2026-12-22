@@ -452,7 +452,7 @@ join(t)
 assert(result == 42)
 ```
 
-Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. The program does not wait for a thread that is never joined. A thread has the system's default stack, which on macOS is much smaller than the main thread's. See [parallel.pylos](../examples/parallel.pylos).
+Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. The program does not wait for a thread that is never joined. See [parallel.pylos](../examples/parallel.pylos).
 
 ```pylos
 extern fn sqrt(x float) -> float
@@ -501,4 +501,5 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each default in `a else b else c`. A chain of `else if` can be any length.
 - An expression tree is at most 64 high, so a chain of 65 terms joined by `+` or `or` is too long. Split it.
 - Imports nest at most 128 files deep. Types nest at most 128 levels by value, and type arguments 32. A generic declaration has at most 10,000 instances.
+- The main thread and every other thread can use 256 MB of stack, enough for a tree walker with a `match` of 20 arms to go more than 30,000 calls deep in a script or test. On Linux, a hard limit from `ulimit -s` still applies to the main thread.
 - A stack overflow is reported once the program's output is written. If it happens inside a C function that is printing, or while another thread is stuck printing, some output can be lost. Files opened through C are not flushed. A thread started by a C library has no such report and ends the program with a signal. With an unlimited stack size, as after `ulimit -s unlimited`, an overflow is not recognized.

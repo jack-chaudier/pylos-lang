@@ -111,10 +111,12 @@ int sigaction(int, const struct sigaction *, struct sigaction *);
 int sigaltstack(const stack_t *, stack_t *);
 void (*signal(int, void (*)(int)))(int);
 int pthread_attr_init(pthread_attr_t *);
-int pthread_attr_getstacksize(const pthread_attr_t *, size_t *);
+int pthread_attr_setstacksize(pthread_attr_t *, size_t);
 int pthread_attr_destroy(pthread_attr_t *);
 int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 int pthread_join(pthread_t, void **);
+pthread_t pthread_self(void);
+size_t pthread_get_stacksize_np(pthread_t);
 #else
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
@@ -137,6 +139,10 @@ typedef struct { const uint8_t *data; int64_t len; } py_str;
 typedef pthread_t py_thread;
 static int py_argc;
 static char **py_argv;
+
+/* How much stack each thread may use. It takes memory only once a program needs
+ * it. On macOS native.pylos also tells the linker, for the main thread. */
+#define PY_STACK_SIZE ((size_t)1 << 28)
 
 /* Using up the stack raises SIGSEGV or SIGBUS with no room to handle it, so
  * each thread has a spare stack for signals. The record in front of it says
@@ -301,7 +307,7 @@ static void py_fault(int number, siginfo_t *info, void *context) {
         py_spare *spare = (py_spare *)((char *)used.ss_sp - __builtin_offsetof(py_spare, stack));
         // Nothing else faults in the stack or just below it. A function with
         // large arrays can skip over the guard page.
-        overflow = memory && at < spare->top && spare->top - at < spare->size * 2;
+        overflow = memory && at < spare->top && spare->size && spare->top - at < spare->size + (1 << 23);
 #ifdef PY_TRACED
         own = py_trace_signal(&f, context, memory ? at : 0, spare->top);
 #endif
@@ -361,10 +367,21 @@ static inline void py_use_spare(py_spare *spare, void *top, uint64_t size) {
 static inline void py_catch_overflow(void *top) {
 #ifndef PY_SANITIZED
     static py_spare spare;
-    struct rlimit limit;
     struct sigaction action = {0};
+#if defined(__APPLE__)
+    py_use_spare(&spare, top, pthread_get_stacksize_np(pthread_self()));
+#else
+    // Linux reads the limit whenever the stack grows, so raising it helps this
+    // process too. The space below the stack stays free for at least 128 MB.
+    struct rlimit limit;
     if (getrlimit(RLIMIT_STACK, &limit)) return;
+    if (limit.rlim_cur < PY_STACK_SIZE && limit.rlim_cur < limit.rlim_max) {
+        limit.rlim_cur = limit.rlim_max < PY_STACK_SIZE ? limit.rlim_max : PY_STACK_SIZE;
+        setrlimit(RLIMIT_STACK, &limit);
+        getrlimit(RLIMIT_STACK, &limit);
+    }
     py_use_spare(&spare, top, limit.rlim_cur);
+#endif
     action.sa_sigaction = py_fault;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGSEGV, &action, NULL);
@@ -380,13 +397,8 @@ static inline void py_catch_overflow(void *top) {
 static inline py_spare *py_enter(void *top) {
     py_spare *spare = NULL;
 #ifndef PY_SANITIZED
-    pthread_attr_t attributes;
-    size_t size = 0;
-    if (pthread_attr_init(&attributes)) return NULL;
-    pthread_attr_getstacksize(&attributes, &size);
-    pthread_attr_destroy(&attributes);
     spare = malloc(sizeof(*spare));
-    if (spare) py_use_spare(spare, top, size);
+    if (spare) py_use_spare(spare, top, PY_STACK_SIZE);
 #endif
     return spare;
 }
@@ -906,7 +918,15 @@ static inline void py_sleep(double seconds, const char *file, int line) {
 }
 static inline py_thread py_spawn(void *(*fn)(void *), void *arg) {
     pthread_t t;
-    int error = pthread_create(&t, NULL, fn, arg);
+    pthread_attr_t attributes;
+    int error = pthread_attr_init(&attributes);
+    if (!error) {
+        pthread_attr_setstacksize(&attributes, PY_STACK_SIZE);
+        error = pthread_create(&t, &attributes, fn, arg);
+        pthread_attr_destroy(&attributes);
+    }
+    // A limit on address space can leave room for the usual size only.
+    if (error) error = pthread_create(&t, NULL, fn, arg);
     if (error) py_fail("spawn", 0, strerror(error));
     return t;
 }
