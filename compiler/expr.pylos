@@ -768,7 +768,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         }
         let v = lookup(b, n)
         if v.ty == null {
-            let module = module_with(p, "\nstruct ", n.name)
+            let module = module_with_type(p, n.name)
             if module != "" {
                 reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
             }

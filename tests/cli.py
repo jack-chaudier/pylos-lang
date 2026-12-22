@@ -2148,6 +2148,8 @@ println(stale(&xs))
             ("println((2.0).sqrt())", 'Add import "std/math"'),
             ("var xs List[int] = List.new()", 'Add import "std/list"'),
             ("let b = Builder.new()", 'Add import "std/text"'),
+            ("fn f(d *JsonDoc) {}", 'Add import "std/json"'),
+            ("let v = Json.Null", 'Add import "std/json"'),
             ("import \"std/list\"\nvar x List[int] = new()", "Call it as List.new(...)"),
             ("struct P { x int }\nprintln(P { x: 1 })", "Print its parts"),
             ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\np.shfit()", "did you mean 'shift'"),

@@ -110,6 +110,14 @@ fn module_with(p *Program, kind str, name str) -> str {
     return ""
 }
 
+fn module_with_type(p *Program, name str) -> str {
+    let module = module_with(p, "\nstruct ", name)
+    return match module {
+        "" => module_with(p, "\nenum ", name),
+        _ => module
+    }
+}
+
 fn imported(p *Program, module str) -> bool {
     var src = p.files
     while src != null {
@@ -136,7 +144,7 @@ fn declares(code str, declaration str) -> bool {
 
 fn unknown_type(p *Program, src *Source, n *Node, at int) {
     let msg = cat3(p.mem, "unknown type '", n.name, "'")
-    let module = module_with(p, "\nstruct ", n.name)
+    let module = module_with_type(p, n.name)
     if module != "" {
         reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
     }
