@@ -4,6 +4,7 @@ extern fn fclose(file *byte) -> i32
 extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn ferror(file *byte) -> i32
+extern fn fflush(file *byte) -> i32
 extern fn getenv(name *byte) -> *byte
 extern fn strlen(s *byte) -> uint
 
@@ -85,3 +86,7 @@ fn io_env(name str) -> ?str {
     }
     return text(view(found, strlen(found) as int))
 }
+
+// Output to a file or pipe is held back until a buffer fills or the program
+// ends. Send it now, so a waiting process can read it.
+fn io_flush() -> bool => fflush(null) == 0

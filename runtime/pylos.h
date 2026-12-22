@@ -53,11 +53,11 @@ static _Noreturn void py_panic(py_str msg, const char *file, int line) {
     fputc('\n', stderr);
     exit(1);
 }
-static inline void *py_alloc(size_t size, int64_t count) {
+static inline void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
-        py_fail("alloc", 0, "invalid allocation size");
+        py_fail(file, line, "invalid allocation size");
     void *p = calloc(count ? (size_t)count : 1, size);
-    if (!p) py_fail("alloc", 0, "out of memory");
+    if (!p) py_fail(file, line, "out of memory");
     return p;
 }
 static inline uint64_t py_load64(const uint8_t *p) {
@@ -216,9 +216,9 @@ static inline py_str py_arg(int64_t i, const char *file, int line) {
     const char *s = py_argv[i + 1];
     return (py_str){(const uint8_t *)s, (int64_t)strlen(s)};
 }
-static inline py_str py_concat(py_str a, py_str b) {
-    if (a.len > INT64_MAX - b.len) py_fail("concat", 0, "string too long");
-    uint8_t *buf = py_alloc(1, a.len + b.len);
+static inline py_str py_concat(py_str a, py_str b, const char *file, int line) {
+    if (a.len > INT64_MAX - b.len) py_fail(file, line, "string too long");
+    uint8_t *buf = py_alloc(1, a.len + b.len, file, line);
     if (a.len) memcpy(buf, a.data, (size_t)a.len);
     if (b.len) memcpy(buf + a.len, b.data, (size_t)b.len);
     return (py_str){buf, a.len + b.len};
@@ -237,14 +237,14 @@ static inline int64_t py_parse_int(py_str s, const char *file, int line) {
     if (neg && n == limit) return INT64_MIN;
     return neg ? -(int64_t)n : (int64_t)n;
 }
-static inline py_str py_format_int(int64_t n) {
-    char *buf = py_alloc(1, 22);
+static inline py_str py_format_int(int64_t n, const char *file, int line) {
+    char *buf = py_alloc(1, 22, file, line);
     int len = snprintf(buf, 22, "%" PRId64, n);
     return (py_str){(uint8_t *)buf, len};
 }
 static py_str py_read(FILE *in, const char *file, int line) {
     size_t n = 0, cap = 8192;
-    uint8_t *buf = py_alloc(1, cap);
+    uint8_t *buf = py_alloc(1, cap, file, line);
     for (;;) {
         n += fread(buf + n, 1, cap - n, in);
         if (ferror(in)) py_fail(file, line, "read failed");
@@ -266,7 +266,7 @@ static py_str py_read(FILE *in, const char *file, int line) {
 static inline FILE *py_open(py_str path, const char *mode, const char *file, int line) {
     if (!path.len || path.len == INT64_MAX || memchr(path.data, 0, (size_t)path.len))
         py_fail(file, line, "invalid file path");
-    char *name = py_alloc(1, path.len + 1);
+    char *name = py_alloc(1, path.len + 1, file, line);
     memcpy(name, path.data, (size_t)path.len);
     FILE *fp = fopen(name, mode);
     if (!fp) {

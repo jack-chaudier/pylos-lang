@@ -492,6 +492,9 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         let v = lookup(b, n.name)
         if v.ty == null {
             if n.name == "none" {
+                if hint != null and hint.kind == T.Ptr {
+                    reject(b.src, n.at, cat3(m, "none is for optionals. Use null for a ", hint.name, " that points to nothing"))
+                }
                 reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
             }
             for module in standard_modules {
@@ -539,7 +542,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         let count = freeze(b, value(b, n.b, p.int_ty)).code
         let ty = slice_type(p, t)
         let head = cat5(m, "(", ty.c, "){py_alloc(sizeof(", t.c, "), ")
-        return temp(b, ty, cat5(m, head, count, "), ", count, "}"))
+        return temp(b, ty, cat5(m, head, count, cat3(m, ", ", loc(b, n.at), "), "), count, "}"))
     }
     if k == K.Field {
         return expr_field(b, n)

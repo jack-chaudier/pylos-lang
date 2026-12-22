@@ -500,6 +500,9 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             ('import "std/list"\nvar xs List[int] = []', "List.new()"),
             ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs[0])', "value.view()"),
             ('import "std/list"\nvar xs List[int] = List.new()\nfor x in xs { println(x) }', "value.view()"),
+            ("extern fn getenv(name *byte) -> ?*byte", "C has no optionals"),
+            ("extern fn strlen(s ?*byte) -> uint", "C has no optionals"),
+            ("let p *int = none", "Use null"),
             ("fn a() {}\nfn a() {}", "first declared at main.pylos:1"),
         ]
         for code, hint in cases:
@@ -690,6 +693,7 @@ println(positive(3))''', b"3\n")
             ("decimal", 'println(parse_int("9223372036854775808"))', "decimal"),
             ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
             ("cast", "println(1e200 as int)", "float outside integer range"),
+            ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
         lines = ["let op = arg(0)", "let a = [1,2]", "let p *int = null"]
         lines += [f'if op == "{op}" {{ {code} }}' for op, code, _ in cases]

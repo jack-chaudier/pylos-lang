@@ -308,10 +308,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         code = cat5(m, "py_write_file(", a, ", ", c, cat3(m, ", ", where, ")"))
     } else if name == "concat" {
         ret = p.str_ty
-        code = cat5(m, "py_concat(", a, ", ", c, ")")
+        code = cat5(m, "py_concat(", a, ", ", c, cat3(m, ", ", where, ")"))
     } else if name == "format_int" {
         ret = p.str_ty
-        code = cat3(m, "py_format_int(", a, ")")
+        code = cat5(m, "py_format_int(", a, ", ", where, ")")
     } else if name == "len" and (ty.kind == T.Str or ty.kind == T.Slice) {
         ret = p.int_ty
         code = cat3(m, "(", a, ").len")

@@ -382,5 +382,6 @@ fn ends_with_text(s str) -> bool => s[len(s) - 13..] == "[a][][b][]101"
 test "failed file access is a value" {
     assert(io_read("/no/such/file") == none and io_read("a\0b") == none and io_read("/") == none)
     assert(not io_write("/no/such/file", "x"))
+    assert(io_flush())
     assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
 }
