@@ -106,8 +106,8 @@ println(size)
 - `enum Color { Red, Green }` defines `Color.Red`. Such enums and bytes print as numbers, and `4.0` prints as `4`.
 - A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`, which lasts until the enclosing block ends. An array variable needs `xs[..]` and must be a `var`, even if it is only read.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
-- A statement ends at the line break, except inside `(` or `[` and after an operator. `test`, `try` and `in` are keywords.
-- Everything runs from left to right, except that an assignment runs its value before its target.
+- A statement ends at the line break, except inside `(` or `[` and after an operator. `test`, `try`, `yield` and `in` are keywords.
+- Everything runs from left to right, except that an assignment runs its value before its target, and `x[f()]` reads `x` after `f`.
 - `defer call(...)` runs at the end of the block, the last one first. It evaluates its arguments then, after the return value.
 
 ## Enums with fields

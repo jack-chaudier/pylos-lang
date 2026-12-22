@@ -51,7 +51,7 @@ count *= fixed
 let ratio = (count as float) / 4.0
 ```
 
-- `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. `let _ = value` evaluates the value and drops it. `try` is reserved and cannot be a name. Parameters and loop variables are immutable. Each block has a scope.
+- `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. `let _ = value` evaluates the value and drops it. `try` and `yield` are reserved for later and cannot be names. Parameters and loop variables are immutable. Each block has a scope.
 - `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records, enum cases and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
 - Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. An integer literal is never a float, so write `1.0`. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
