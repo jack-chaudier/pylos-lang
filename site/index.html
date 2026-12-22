@@ -26,6 +26,7 @@ dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
 dt { font-weight: 650; } dd { margin: 0; color: var(--soft); }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { padding: .4rem 0; border-bottom: 1px solid var(--line); text-align: right; font-weight: 400; }
+td { padding-left: .6rem; }
 th:first-child { text-align: left; }
 thead th { color: var(--soft); font-size: .85rem; }
 .note { color: var(--soft); font-size: .9rem; }
@@ -40,6 +41,7 @@ thead th { color: var(--soft); font-size: .85rem; }
 <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/docs/guide.md">One-page guide</a>
 <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/docs/book/README.md">Book</a>
 <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/docs/language.md">Reference</a>
+<a href="https://github.com/jack-chaudier/pylos-lang/releases/latest">Release notes</a>
 </nav>
 <pre class="code"><span class="k">import</span> <span class="s">"std/text"</span>
 
@@ -64,10 +66,12 @@ thead th { color: var(--soft); font-size: .85rem; }
 <pre class="output">3,4,8 averages 5
 3,x,8 has a bad number</pre>
 <dl>
-<div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary. <code>check --json</code> reports errors in milliseconds.</dd></div>
+<div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary. <code>check --json</code> reports errors in milliseconds and often gives the code to write.</dd></div>
 <div><dt>Quick to run</dt><dd>An unchanged script starts in about 5 ms. The first run after an edit takes about 90 ms.</dd></div>
-<div><dt>Failure is a value</dt><dd>A function that can fail returns an optional, and the compiler makes you unwrap it.</dd></div>
+<div><dt>Failure is a value</dt><dd>A function that can fail returns an optional, or an enum with the reason. The compiler rejects a result that you ignore.</dd></div>
+<div><dt>Memory mistakes have a line</dt><dd>Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines. Optimized builds carry no checks.</dd></div>
 <div><dt>Self-hosted</dt><dd>The compiler is written in Pylos and emits C11. There is no VM or garbage collector.</dd></div>
+<div><dt>Stable from 1.0</dt><dd>A program written for 1.0 keeps working in every 1.x release. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#what-10-promises">What 1.0 promises</a></dd></div>
 </dl>
 <h2>Next to Rust</h2>
 <table>
@@ -92,8 +96,8 @@ name=pylos-$os-$arch
 url=https://github.com/jack-chaudier/pylos-lang/releases
 curl -fL $url/latest/download/$name.tar.gz | tar xz
 ./$name/pylos guide</pre>
-<p class="note">For <code>macos-arm64</code>, <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. A release can be behind these pages, and <code>pylos guide</code> describes the one you have. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#install">Install and build from source</a></p>
-<p class="note">Pylos is experimental. Memory is managed by hand and the compiler cannot prove it safe.</p>
+<p class="note">For <code>macos-arm64</code>, <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. <code>pylos guide</code> describes the version you have. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#install">Install and build from source</a></p>
+<p class="note">The checks find most memory mistakes in the code that runs, not all of them. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/docs/tooling.md#memory-checks">What they miss</a></p>
 </main>
 </body>
 </html>
