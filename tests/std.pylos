@@ -330,7 +330,7 @@ test "loops over lines, words and split" {
         }
         out.add("/")
     }
-    for cell in "1,,2".split(',') {
+    for cell in "1,,2".split(",") {
         out.add("[", cell, "]")
     }
     var rows = "title\nx\ny".lines()
@@ -774,7 +774,7 @@ test "numbers parse exactly or not at all" {
 test "text splits, iterates and builds" {
     var joined = Builder.new()
     defer joined.free()
-    var cells = "a,,b,".split(',')
+    var cells = "a,,b,".split(",")
     while let cell = cells.next() {
         joined.add_byte('[')
         joined.add(cell)
@@ -888,7 +888,7 @@ test "edge cases that pylos doc states" {
     for line in "".lines() {
         count += 1
     }
-    for piece in "".split(',') {
+    for piece in "".split(",") {
         count += 1
     }
     assert(count == 3)
@@ -1075,4 +1075,16 @@ test "insert and remove move records at both ends" {
     assert(xs[0].value == 19 and xs[19].value == 0 and xs[20].key == "end")
     assert(xs.remove(20).value == 20 and xs.remove(0).value == 19 and xs.remove(9).value == 9)
     assert(len(xs) == 18 and xs[8].value == 10 and xs[9].value == 8 and xs[17].value == 0)
+}
+
+test "split takes a separator of any length" {
+    var out = Builder.new()
+    defer out.free()
+    for s in ["a, b,, c", ", ", "", "a,b", ",, ,", "a, "] {
+        for piece in s.split(", ") {
+            out.add("[", piece, "]")
+        }
+        out.add(" ")
+    }
+    assert(out.view() == "[a][b,][c] [][] [] [a,b] [,][,] [a][] ")
 }

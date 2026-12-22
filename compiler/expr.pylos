@@ -61,7 +61,8 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
     }
     if hint != null and hint != v.ty {
         if hint == b.p.str_ty and quoted(b, n) {
-            reject(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
+            let given = source_of(b, n)
+            reject(b.src, n.at, cat3(b.mem, "expected str, found a byte literal. Use double quotes, as in \"", given[1..len(given) - 1], "\""))
         }
         if hint == b.p.byte_ty and n.kind == K.Str {
             reject(b.src, n.at, "expected byte, found str. A byte has single quotes, as in ','")
