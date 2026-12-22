@@ -65,9 +65,207 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
         if whole.method != null and whole.result == hint {
             reject(b.src, n.at, cat5(b.mem, "expected ", hint.name, ", found ", v.ty.name, ". Slice it with [..]"))
         }
-        mismatch(b.src, n.at, hint, v.ty)
+        wrong_type(b, n, hint, v)
     }
     return v
+}
+
+// A mismatch whose repair depends on the expression or on the function.
+fn wrong_type(b *Body, n *Node, want *Type, v Value) {
+    let m = b.mem
+    let got = v.ty
+    if got.kind == T.Option and got.inner == want {
+        let leave = match b.ret.kind {
+            T.Void => "return",
+            T.Option => "return none",
+            _ => "return ..."
+        }
+        let msg = cat4(m, "expected ", want.name, ", found ", got.name)
+        reject(b.src, n.at, cat5(m, msg, ". Unwrap it with (value else default), if let x = value { ... }, or let x = value else { ", leave, " }", ""))
+    }
+    if got.kind == T.Array and want.kind == T.Slice and got.inner == want.inner {
+        need_slice(b, n, v, cat4(m, "expected ", want.name, ", found ", got.name))
+    }
+    // A number that does not fit an optional does not fit the type inside it.
+    var target = want
+    if want.kind == T.Option and numeric(want.inner) and numeric(got) {
+        target = want.inner
+    }
+    if integer(target) and got.kind == T.Float and only_literals(n) {
+        // 0.5 as int would compile and be 0.
+        reject(b.src, n.at, cat5(m, "expected ", target.name, ", found ", got.name, ". Write a whole number, or make what receives it a float"))
+    }
+    mismatch(b.src, n.at, target, got, n, cat(m, operand(b, n), " "))
+}
+
+fn need_slice(b *Body, n *Node, v Value, msg str) {
+    if v.ty.kind == T.Array and not writable(v) {
+        need_mutable(b, n.at, n, cat5(b.mem, msg, ". Slicing it with ", operand(b, n), "[..]", ""))
+    }
+    reject(b.src, n.at, cat5(b.mem, msg, ". Slice it with ", operand(b, n), "[..]", ""))
+}
+
+// The source of an expression on one line, without comments. Its tokens stay as
+// they are, so a literal keeps its spaces.
+fn source_of(b *Body, n *Node) -> str {
+    var l = Lexer { src: b.src, s: b.src.text, i: n.at }
+    var out = buffer(b.mem)
+    var last = n.at
+    while true {
+        let t = lex_next(&l)
+        if t.kind == TK.Eof or t.start >= n.end {
+            break
+        }
+        if t.kind != TK.Newline and t.kind != TK.LineComment and t.kind != TK.BlockComment {
+            if t.start > last {
+                push_byte(&out, ' ')
+            }
+            put(&out, b.src.text[t.start..t.end])
+            last = t.end
+        }
+    }
+    let whole = content(&out)
+    var end = 120
+    if len(whole) <= end {
+        return whole
+    }
+    while (whole[end] & 0xc0) == 0x80 {
+        end -= 1
+    }
+    return cat(b.mem, whole[..end], "...")
+}
+
+// The source of an expression, ready to be followed by as or [..].
+fn operand(b *Body, n *Node) -> str {
+    let text = source_of(b, n)
+    let k = n.kind
+    if k == K.Binary or k == K.Default or k == K.Unary or k == K.Cast or k == K.Match {
+        return cat3(b.mem, "(", text, ")")
+    }
+    return text
+}
+
+// How to write an operand as another number type.
+fn converted(b *Body, n *Node, ty *Type) -> str {
+    if n.kind == K.Int and ty.kind == T.Float {
+        return cat(b.mem, decimal(b.mem, n.number), ".0")
+    }
+    return cat3(b.mem, operand(b, n), " as ", ty.name)
+}
+
+// Whether only literals make up an expression, which settles its kind.
+fn only_literals(n *Node) -> bool =>
+n.kind == K.Int or n.kind == K.Float or (n.kind == K.Unary and only_literals(n.a)) or
+(n.kind == K.Binary and only_literals(n.a) and only_literals(n.b))
+
+// A / with no other / inside it, so converting its two sides keeps every fraction.
+// What feeds %, shifts and bit operators is meant to be an int.
+fn inner_division(n *Node) -> *Node {
+    if n.kind != K.Unary and (n.kind != K.Binary or n.name == "%" or n.name == "&" or n.name == "|" or n.name == "^" or n.name == "<<" or n.name == ">>") {
+        return null
+    }
+    var found = inner_division(n.a)
+    if found == null and n.kind == K.Binary {
+        found = inner_division(n.b)
+        if found == null and n.name == "/" {
+            found = n
+        }
+    }
+    return found
+}
+
+fn reject_division(b *Body, at int, msg str, division *Node, from str, ty *Type) {
+    let m = b.mem
+    var repair = convert_inside(m, division, from, ty)
+    if not wraps(division.a) and not wraps(division.b) {
+        repair = cat4(m, ". Write ", converted(b, division.a, ty), " / ", converted(b, division.b, ty))
+    }
+    reject(b.src, at, cat3(m, msg, ". / on ints drops the fraction", repair))
+}
+
+// A side that mixes types itself has no known type, so that mix is reported first.
+fn mixed_inside(b *Body, n *Node) -> bool {
+    if n.kind == K.Unary {
+        return mixed_inside(b, n.a)
+    }
+    if n.kind != K.Binary {
+        return false
+    }
+    let x = probe(b, n.a)
+    let y = probe(b, n.b)
+    // A float literal does not adapt to an int, nor an int literal to a float.
+    let known = (x.firm or only_literals(n.a)) and (y.firm or only_literals(n.b))
+    return (known and numeric(x.ty) and numeric(y.ty) and x.ty != y.ty and
+        ((x.firm and y.firm) or integer(x.ty) != integer(y.ty))) or mixed_inside(b, n.a) or mixed_inside(b, n.b)
+}
+
+// Say how to mix numbers before the operands are typed, because a repair made
+// one operand at a time can compile and compute something else.
+fn check_numbers(b *Body, n *Node, want *Type) {
+    let x = probe(b, n.a)
+    let y = probe(b, n.b)
+    // A literal keeps its kind, but a generic call can still become either.
+    if not (x.firm or only_literals(n.a)) or not (y.firm or only_literals(n.b)) {
+        return
+    }
+    let m = b.mem
+    var wanted = want
+    if wanted != null and wanted.kind == T.Option {
+        wanted = wanted.inner
+    }
+    let float_want = wanted != null and wanted.kind == T.Float
+    if float_want and integer(x.ty) and integer(y.ty) {
+        // Two ints make an int, so a / among them has lost its fraction.
+        let division = inner_division(n)
+        if division != null and not mixed_inside(b, n.a) and not mixed_inside(b, n.b) {
+            reject_division(b, n.at, cat4(m, "expected ", wanted.name, ", found ", x.ty.name), division, x.ty.name, wanted)
+        }
+        return
+    }
+    if not numeric(x.ty) or not numeric(y.ty) or x.ty == y.ty or mixed_inside(b, n.a) or mixed_inside(b, n.b) {
+        return
+    }
+    // Convert the int beside a float, or else the int the other type can hold.
+    var side = n.a
+    var other = n.b
+    var from = x.ty
+    var to = y.ty
+    if x.ty.kind == T.Float or (integer(y.ty) and keeps(y.ty, x.ty)) {
+        side = n.b
+        other = n.a
+        from = y.ty
+        to = x.ty
+    }
+    // %, & and the like take no float, so converting to one would not help.
+    if not integer(from) or (to.kind == T.Float and (n.name == "%" or n.name == "&" or n.name == "|" or n.name == "^")) {
+        return
+    }
+    let msg = cat5(m, "'", n.name, "' cannot mix ", from.name, cat(m, " and ", to.name))
+    if to.kind == T.Float {
+        if float_want and only_literals(other) {
+            to = wanted
+        }
+        let division = inner_division(side)
+        if division != null {
+            reject_division(b, n.at, msg, division, from.name, to)
+        }
+    } else if not (x.firm and y.firm) {
+        return
+    } else if not keeps(from, to) {
+        // Neither holds the other, but int holds both when both are narrower.
+        if from.bits == 64 or to.bits == 64 {
+            reject(b.src, n.at, cat(m, msg, ". Neither holds every value of the other, so check the range before converting one"))
+        }
+        if wraps(n.a) or wraps(n.b) {
+            reject(b.src, n.at, cat(m, msg, convert_inside(m, n, "number", b.p.int_ty)))
+        }
+        let repair = cat5(m, converted(b, n.a, b.p.int_ty), " ", n.name, " ", converted(b, n.b, b.p.int_ty))
+        reject(b.src, n.at, cat3(m, msg, ". Write ", repair))
+    }
+    if wraps(side) {
+        reject(b.src, n.at, cat(m, msg, convert_inside(m, side, from.name, to)))
+    }
+    reject(b.src, n.at, cat3(m, msg, ". Write ", converted(b, side, to)))
 }
 
 fn expr_compare(op str) -> bool =>
@@ -442,7 +640,7 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
             let whole = elements(b, v.ty)
             let slices = v.ty.kind == T.Array or (whole.method != null and whole.result.kind == T.Slice)
             if n.kind == K.Call and param != null and param.a.kind == K.SliceType and slices {
-                reject(b.src, given.at, cat3(b.mem, "expected a slice, found ", v.ty.name, ". Slice it with [..]"))
+                need_slice(b, given, v, cat(b.mem, "expected a slice, found ", v.ty.name))
             }
         }
         if param != null {
@@ -515,7 +713,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
     }
     if k == K.Null {
         if hint == null or hint.kind != T.Ptr {
-            reject(b.src, n.at, "null needs a pointer type")
+            reject(b.src, n.at, "null needs a pointer type. For a missing optional, write none")
         }
         return plain(hint, cat3(m, "((", hint.c, ")NULL)"))
     }
@@ -697,7 +895,11 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
         want = b.p.bool_ty
     }
     if op == "-" or op == "~" or op == "+" {
-        want = hint
+        // -a as int negates before it converts, so let the mismatch be about -a.
+        let natural = probe(b, n.a)
+        if not numeric(hint) or not natural.firm or not numeric(natural.ty) or natural.ty == hint {
+            want = hint
+        }
     }
     let v = value(b, n.a, want)
     let ty = v.ty
@@ -788,7 +990,22 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
     if expr_compare(op) {
         return comparison(b, n, false).holds
     }
-    let sides = operands(b, n, hint)
+    var want = hint
+    if op != "<<" and op != ">>" {
+        check_numbers(b, n, want)
+    }
+    if numeric(want) {
+        // Converting one operand at a time would narrow before the arithmetic,
+        // or make a float of what %, & and the like take, so let the mismatch
+        // be about the whole expression.
+        let natural = better(probe(b, n.a), probe(b, n.b))
+        if integer(want) and numeric(natural.ty) and natural.ty != want and (natural.ty.kind == T.Float or natural.firm and want.bits <= natural.ty.bits) {
+            want = null
+        } else if not integer(want) and (op == "%" or op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>") {
+            want = null
+        }
+    }
+    let sides = operands(b, n, want)
     return binary(b, n.at, op, sides.left, sides.right)
 }
 
@@ -845,6 +1062,7 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
             return compare_optional(b, n, optional_left, right)
         }
     }
+    check_numbers(b, n, null)
     let sides = operands(b, n, null)
     var right = sides.right
     if keep {
@@ -912,7 +1130,7 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     let m = b.mem
     let ty = left.ty
     if ty != right.ty {
-        mismatch(b.src, at, ty, right.ty)
+        mismatch(b.src, at, ty, right.ty, null, "")
     }
     let a = left.code
     let c = right.code
@@ -1086,8 +1304,11 @@ fn written(b *Body, n *Node) -> str {
     if n.kind == K.Name {
         return n.name
     }
-    if n.kind == K.Field and (n.a.kind == K.Name or n.a.kind == K.Field) {
-        return cat3(b.mem, written(b, n.a), ".", n.name)
+    if n.kind == K.Field {
+        let base = written(b, n.a)
+        if base != "value" or n.a.kind == K.Name {
+            return cat3(b.mem, base, ".", n.name)
+        }
     }
     return "value"
 }
@@ -1519,6 +1740,9 @@ fn match_arm(b *Body, subject Value, arm *Node, cases *Cases) {
     var cond = ""
     var x = arm.a
     while x != null {
+        if subject.ty != b.p.bool_ty and x.kind == K.Binary and (x.name == "|" or x.name == "||") {
+            reject(b.src, x.at, "patterns cannot be joined with | or 'or'. Separate them with a comma, as in 1, 2 => ...")
+        }
         if x.kind == K.Name and lookup(b, x.name).ty == null and find_variant(cases.ty.variants, x.name) == null {
             reject(b.src, x.at, cat3(b.mem, "unknown name '", x.name, "'. A pattern binds nothing. Write _ for the remaining cases"))
         }

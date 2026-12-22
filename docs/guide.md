@@ -5,6 +5,7 @@ Pylos is a statically typed language that compiles to native code through C. Mem
 ## Loop
 
 ```sh
+pylos doc NAME            # exact behavior and ownership. Ask before writing a probe. Also doc FILE
 pylos check --json FILE   # types only
 pylos FILE ARGS...        # run without optimizing, cached when unchanged
 pylos test FILE           # run the test blocks, also those in imports
@@ -249,14 +250,14 @@ println(c.count)
 
 `value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. `fn int.even(n int) -> bool` adds a method to `int`, and `fn List.push[T](xs *List[T], item T)` is generic.
 
-A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`, `len(x)` and `for`. A type whose `next` method returns an optional works with `for`.
+A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`, `len(x)` and `for`. `for` also works with a `next` that takes a pointer and returns an optional, not of that same pointer type.
 
 ## Standard modules
 
 | Import | Adds |
 | --- | --- |
-| `std/text` | On `str`: `s.trim()` of spaces, tabs and line ends, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
-| `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. |
+| `std/text` | On `str`: `s.trim()` of ASCII whitespace, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
+| `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. Lowering `xs.count` drops the last items. |
 | `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `for e in m` with `e.key` and `e.value`. There is no `m[k]`. `m.view()` is a `[]Entry[K, V]`, where changing a key or the order breaks the map unchecked, and `m.entries()` is an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
 | `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of input, **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. A server must flush, because output to a pipe is held back. |

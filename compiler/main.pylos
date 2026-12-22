@@ -1,8 +1,9 @@
 import "native"
 import "program"
 import "fmt"
+import "doc"
 
-const driver_help = "Pylos — scripts and native programs\n\n  pylos guide                      Learn the whole language on one page. Start here\n  pylos FILE [ARGS...]             Run a script\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
+const driver_help = "Pylos — scripts and native programs\n\n  pylos guide                      Learn the whole language on one page. Start here\n  pylos doc [NAME|FILE [NAME]]     Look up a signature, its behavior and its import\n  pylos FILE [ARGS...]             Run a script\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
 
 fn driver_usage(cmd str) -> str {
     if cmd == "run" {
@@ -22,6 +23,9 @@ fn driver_usage(cmd str) -> str {
     }
     if cmd == "emit-c" {
         return "pylos emit-c FILE [-o PATH]\nWrite self-contained C11 to stdout or PATH."
+    }
+    if cmd == "doc" {
+        return "pylos doc [NAME] | FILE [NAME]\nPrint what a function, method, type, std module or built-in does, or the declarations in FILE."
     }
     if cmd == "guide" {
         return "pylos guide\nPrint a one-page guide to the language, library and tools as Markdown."
@@ -150,7 +154,7 @@ fn driver(mem *Arena) -> int {
     if driver_usage(cmd) == "" {
         if not driver_option(cmd) and cmd != "-" and method_dot(cmd) < 0 and parent_dir(cmd) == "." and access(cstr(mem, cmd), 0) != 0 {
             var g = guess(cmd)
-            for name in ["run", "check", "build", "test", "fmt", "emit-c", "guide", "help", "version"] {
+            for name in ["run", "check", "build", "test", "fmt", "emit-c", "guide", "doc", "help", "version"] {
                 consider(&g, name)
             }
             return driver_error(cat4(mem, "unknown command '", cmd, "'", did_you_mean(mem, &g)), "Run a script with pylos FILE, or see pylos --help.")
@@ -169,6 +173,9 @@ fn driver(mem *Arena) -> int {
         }
         stdout(language_guide)
         return 0
+    }
+    if cmd == "doc" {
+        return doc_command(mem, i, usage)
     }
     if cmd == "fmt" {
         return driver_format(mem, i, usage)

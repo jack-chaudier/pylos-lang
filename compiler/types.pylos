@@ -231,26 +231,26 @@ fn new_program(mem *Arena, size int, tests bool, checking bool) -> *Program {
     scalar(p, T.Unsigned, "u16", "uint16_t", 2)
     scalar(p, T.Unsigned, "u32", "uint32_t", 4)
     scalar(p, T.Float, "f32", "float", 4)
-    p.float_ty = scalar(p, T.Float, "f64", "double", 8)
-    p.uint_ty = scalar(p, T.Unsigned, "u64", "uint64_t", 8)
-    p.byte_ty = scalar(p, T.Unsigned, "u8", "uint8_t", 1)
+    p.float_ty = scalar(p, T.Float, "float", "double", 8)
+    p.uint_ty = scalar(p, T.Unsigned, "uint", "uint64_t", 8)
+    p.byte_ty = scalar(p, T.Unsigned, "byte", "uint8_t", 1)
     p.bool_ty = scalar(p, T.Bool, "bool", "bool", 1)
     p.str_ty = scalar(p, T.Str, "str", "py_str", 16)
-    p.int_ty = scalar(p, T.Signed, "i64", "int64_t", 8)
+    p.int_ty = scalar(p, T.Signed, "int", "int64_t", 8)
     return p
 }
 
 fn builtin_type(p *Program, name str) -> *Type {
-    if name == "int" {
+    if name == "int" or name == "i64" {
         return p.int_ty
     }
-    if name == "byte" {
+    if name == "byte" or name == "u8" {
         return p.byte_ty
     }
-    if name == "uint" {
+    if name == "uint" or name == "u64" {
         return p.uint_ty
     }
-    if name == "float" {
+    if name == "float" or name == "f64" {
         return p.float_ty
     }
     var t = p.scalars
@@ -618,16 +618,66 @@ fn result_type(p *Program, src *Source, n *Node, at int) -> *Type {
     return resolve_at(p, src, n, at)
 }
 
-fn mismatch(src *Source, at int, expected *Type, got *Type) {
-    let msg = cat4(src.mem, "expected ", expected.name, ", found ", got.name)
-    if got.kind == T.Option and got.inner == expected {
-        reject(src, at, cat(src.mem, msg, ". Unwrap it with let x = value else { return }, let x = value else default, or if let x = value { }"))
+// Whether to holds every value of from, give or take the precision of a float.
+fn keeps(from *Type, to *Type) -> bool {
+    if to.kind == T.Float {
+        return from.kind != T.Float or from.bits <= to.bits
     }
-    if got.kind == T.Array and expected.kind == T.Slice and got.inner == expected.inner {
-        reject(src, at, cat(src.mem, msg, ". Slice it with [..]"))
+    return from.kind != T.Float and from.bits < to.bits and (from.kind == T.Unsigned or to.kind == T.Signed)
+}
+
+// Whether arithmetic in n may wrap or round, so converting its result is too late.
+fn wraps(n *Node) -> bool {
+    if n.kind == K.Binary {
+        return n.name == "+" or n.name == "-" or n.name == "*" or n.name == "<<" or wraps(n.a) or wraps(n.b)
     }
+    if n.kind == K.Unary {
+        // ~ loses nothing, since its width is what was asked for.
+        return (n.name == "-" and n.a.kind != K.Int and n.a.kind != K.Float) or wraps(n.a)
+    }
+    return n.kind == K.Match or (n.kind == K.Default and (wraps(n.a) or wraps(n.b)))
+}
+
+// Whether converting the values in n would change what an operator does: ~
+// depends on the width, and a float has no %, shifts or bit operators.
+fn needs_width(n *Node, floating bool) -> bool {
+    if n.kind == K.Unary {
+        return n.name == "~" or needs_width(n.a, floating)
+    }
+    if n.kind != K.Binary {
+        return false
+    }
+    let op = n.name
+    return (floating and (op == "%" or op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>")) or
+    needs_width(n.a, floating) or needs_width(n.b, floating)
+}
+
+// What to say when n has to be converted value by value, if that can be said.
+// The parentheses keep -x as float from negating before it converts.
+fn convert_inside(mem *Arena, n *Node, from str, to *Type) -> str {
+    if n.kind == K.Default or needs_width(n, to.kind == T.Float) {
+        return ""
+    }
+    return cat5(mem, ". Write each ", from, " x in it as (x as ", to.name, ")")
+}
+
+// given is the expression that has the wrong type, when there is one, and shown is
+// how to repeat it. An operand can start where the whole expression does.
+fn mismatch(src *Source, at int, expected *Type, got *Type, given *Node, shown str) {
+    let m = src.mem
+    let msg = cat4(m, "expected ", expected.name, ", found ", got.name)
     if numeric(expected) and numeric(got) {
-        reject(src, at, cat3(src.mem, msg, ". Convert with as ", expected.name))
+        let cast = cat3(m, shown, "as ", expected.name)
+        if integer(expected) and got.kind == T.Float {
+            reject(src, at, cat4(m, msg, ". Keep it a float, or convert with ", cast, ", which drops the fraction"))
+        }
+        if not keeps(got, expected) {
+            reject(src, at, cat5(m, msg, ". ", expected.name, " cannot hold every ", cat5(m, got.name, ". Use ", got.name, " there, or write ", cat(m, cast, " where the value is sure to fit"))))
+        }
+        if given != null and wraps(given) {
+            reject(src, at, cat(m, msg, convert_inside(m, given, got.name, expected)))
+        }
+        reject(src, at, cat3(m, msg, ". Convert with ", cast))
     }
     reject(src, at, msg)
 }
@@ -761,7 +811,7 @@ test "type names are canonical and compound types are interned" {
     assert(pointer(p, t) != pointer(p, p.uint_ty))
     let a = array_type(p, null, 0, 3, slice_type(p, t))
     assert(a == array_type(p, null, 0, 3, slice_type(p, t)))
-    assert(a.name == "[3][]i64")
+    assert(a.name == "[3][]int")
     var out = buffer(&mem)
     definitions(p, &out)
     assert(a.size == 48 and a.align == 8 and out.size == 0)

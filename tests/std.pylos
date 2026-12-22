@@ -668,3 +668,26 @@ test "dates convert both ways and reject what is not a date" {
     let age = unix_time() / 86400 - Date.today().days()
     assert(Date.today().year >= 2026 and age >= 0 and age <= 1)
 }
+
+test "edge cases that pylos doc states" {
+    assert("\x0b\x0c x\t\r\n".trim() == "x" and "\x00".trim() == "\x00")
+    var count = 0
+    for line in "a\r".lines() {
+        assert(line == "a\r")
+    }
+    for line in "a\n\n".lines() {
+        count += 1
+    }
+    for line in "".lines() {
+        count += 1
+    }
+    for piece in "".split(',') {
+        count += 1
+    }
+    assert(count == 3)
+    assert("".find("") == 0 and "".find("a") == none)
+    assert("+5".to_int() == 5 and " 5".to_int() == none and "5\n".to_int() == none)
+    assert("5.".to_float() == 5.0 and "1e-999".to_float() == 0.0 and "0x1".to_float() == none)
+    let nan = 0.0 / 0.0
+    assert(min(1.0, nan) == 1.0 and max(1.0, nan) == 1.0 and min(nan, 1.0) != min(nan, 1.0))
+}

@@ -38,9 +38,13 @@ fn cleanup(b *Body, stop *Scope) {
 
 fn call_like(n *Node) -> bool => n.kind == K.Call or n.kind == K.Method or n.kind == K.Spawn
 
-// A call as a statement. A standard function declared to return bool reports a
-// failure or answers a question, so a program may not overlook it.
+// A call as a statement. An owned result has to reach a free. A standard function
+// declared to return bool reports a failure or answers a question, so a program
+// may not overlook it.
 fn run_call(b *Body, n *Node, deferred bool) {
+    if n.kind == K.Call and (n.name == "concat" or n.name == "format_int" or n.name == "format_float") {
+        reject(b.src, n.at, cat5(b.mem, n.name, " returns an owned str, which this drops. Write let s = ", n.name, "(...) and free(s)", ""))
+    }
     if expr(b, n, null).ty != b.p.bool_ty {
         return
     }
@@ -49,7 +53,7 @@ fn run_call(b *Body, n *Node, deferred bool) {
     var shown = n.name
     if n.kind == K.Method {
         name = method_call(b, n).name
-        shown = cat3(m, written(b, n.a), ".", n.name)
+        shown = cat3(m, source_of(b, n.a), ".", n.name)
     }
     let d = global(b.p, name)
     let from = d.src.id
@@ -71,7 +75,7 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
     }
     let v = optional(b, n.b, hint)
     if hint != null and v.ty.inner != hint {
-        mismatch(b.src, n.b.at, hint, v.ty.inner)
+        mismatch(b.src, n.b.at, hint, v.ty.inner, null, "")
     }
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) {"))
     enter(b, false)
@@ -125,9 +129,29 @@ fn binding(b *Body, n *Node) {
         place.storage = Storage.Immutable
         place.origin = v.origin
     }
-    if n.name != "_" {
+    if n.name == "_" {
+        return
+    }
+    let from = n.b.kind
+    if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
+        bind_fixed(b, n.name, place, copy_advice(b, n, place.ty.kind))
+    } else {
         bind(b, n.name, place)
     }
+}
+
+// A struct, enum or array read from a place is a copy. Which was meant cannot be told,
+// so name both repairs.
+fn copy_advice(b *Body, n *Node, kind T) -> str {
+    let m = b.mem
+    let place = source_of(b, n.b)
+    // A pointer to an array does not index its items, but a slice of it does.
+    var shared = cat(m, "&", place)
+    if kind == T.Array {
+        shared = cat(m, operand(b, n.b), "[..]")
+    }
+    let own = cat5(m, "a copy of ", place, ". Write var ", n.name, cat(m, " = ", place))
+    return cat5(m, own, " to change only the copy, or let ", n.name, cat3(m, " = ", shared, " to change "), place)
 }
 
 // Whether evaluating a place runs none of the program's own code.
@@ -178,6 +202,11 @@ fn assign(b *Body, n *Node) {
             rhs = some(b, place.ty, rhs)
         }
     } else {
+        // n *= 0.9 as int would compile and multiply by 0.
+        let from = probe(b, n.b)
+        if n.name != "=" and integer(place.ty) and from.ty != null and from.ty.kind == T.Float and (from.firm or only_literals(n.b)) {
+            reject(b.src, n.b.at, cat5(b.mem, "expected ", place.ty.name, ", found ", from.ty.name, ". Keep the target a float, or assign the converted result with ="))
+        }
         rhs = value(b, n.b, place.ty)
     }
     if not inert(b, n.a) {
@@ -196,7 +225,7 @@ fn return_value(b *Body, n *Node) {
         if n.a != null {
             let v = expr(b, n.a, null)
             if v.ty != b.ret {
-                mismatch(b.src, n.a.at, b.ret, v.ty)
+                mismatch(b.src, n.a.at, b.ret, v.ty, null, "")
             }
         }
     } else {

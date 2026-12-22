@@ -12,6 +12,7 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
 | Assemble | [program](../compiler/program.pylos), [embed](../bootstrap/embed.pylos) | Compose the translation unit with the [runtime](../runtime/pylos.h), the [line table](../runtime/trace.h) and the [test runner](../runtime/test.h) |
 | Drive | [main](../compiler/main.pylos), [native](../compiler/native.pylos) | Parse options, stage outputs, invoke the toolchain and run programs |
 | Format | [fmt](../compiler/fmt.pylos) | Preserve tokens, comments and statement boundaries |
+| Look up | [doc](../compiler/doc.pylos) | Print signatures and comments from the standard modules or a file, and describe built-ins |
 
 ## Invariants
 
@@ -32,10 +33,10 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
 
 | Change | Places |
 | --- | --- |
-| Built-in function | `intrinsics` and `expr_call` in [calls](../compiler/calls.pylos), its result type in `probe_intrinsic` in [expr](../compiler/expr.pylos), any C in the [runtime](../runtime/pylos.h), the [guide](guide.md), the [reference](language.md) and the [editor grammar](../editors/vscode/syntaxes/pylos.tmLanguage.json) |
+| Built-in function | `intrinsics` and `expr_call` in [calls](../compiler/calls.pylos), its result type in `probe_intrinsic` in [expr](../compiler/expr.pylos), any C in the [runtime](../runtime/pylos.h), the [guide](guide.md), the [reference](language.md), `builtin_docs` in [doc](../compiler/doc.pylos) and the [editor grammar](../editors/vscode/syntaxes/pylos.tmLanguage.json) |
 | How `print`, `concat` and `Builder.add` write a value | `Piece`, `pieces` and `write_piece` in [calls](../compiler/calls.pylos), and the `py_out` functions in the [runtime](../runtime/pylos.h) |
 | Syntax | [lex](../compiler/lex.pylos), [parse](../compiler/parse.pylos) and its `parse_keyword`, node kinds in [ast](../compiler/ast.pylos), probing and lowering in [expr](../compiler/expr.pylos) or [stmt](../compiler/stmt.pylos), [constants](../compiler/constants.pylos), [fmt](../compiler/fmt.pylos), the editor grammar, the guide and the reference |
-| Standard function | Its file in `std/` and that module's row in the guide |
+| Standard function | Its file in `std/`, with a comment that `pylos doc` prints, and that module's row in the guide. Start the comment with `Internal.` to keep a helper out of both |
 | Standard module | A file in `std/`, `standard_modules`, `standard_source` and the unknown-module message in [load](../compiler/load.pylos), a line in [embed](../bootstrap/embed.pylos), a row in the guide, the list in the [reference](language.md) and the [import snippet](../editors/vscode/snippets/pylos.json) |
 | Command or option | `driver_help`, `driver_usage` and `driver` in [main](../compiler/main.pylos), [native](../compiler/native.pylos), the [tooling page](tooling.md) and, for a command, the README |
 

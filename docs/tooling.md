@@ -13,6 +13,22 @@ The final command prints `3`. Passing tests show only what they check, so run a 
 
 An agent that has never seen Pylos can start with `pylos guide`. It prints [one page](guide.md) covering the language, library and tools from the binary alone.
 
+## Look something up
+
+`pylos doc` says what something does, so that nobody has to write a program to find out. It reads the standard modules inside the binary, needs no C compiler and answers in milliseconds.
+
+```sh
+pylos doc trim                    # every function or method of that name
+pylos doc io_read                 # also str.trim, List.push, println, alloc or spawn
+pylos doc Map get                 # the same as Map.get, unless a file is named Map
+pylos doc Builder                 # a type and its methods, also str
+pylos doc std/map                 # one line for each declaration in a module
+pylos doc examples/words.pylos    # the declarations in a file, with line numbers
+pylos doc examples/words.pylos count_words
+```
+
+A full entry is the import it needs, the comment with its edge cases and who owns the result, and the declaration as written, without a function's body. A list shows the first line of each. A file only has to parse, so this works while it still fails `check`. In your own file, the comment directly above a declaration is its entry, and the first line is the summary in the list. An unknown name exits with status 1 and suggests a close one. The output is plain text in a stable layout, so there is no `--json`.
+
 ## Install, update and remove
 
 The [README](../README.md#install) has the install commands. Each release also has a `SHA256SUMS` file. To check a download before unpacking it, set `name` as the README does and run:

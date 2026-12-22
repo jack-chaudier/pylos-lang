@@ -74,13 +74,137 @@ s == "break" or s == "continue" or s == "match" or s == "spawn" or
 s == "as" or s == "alloc" or s == "sizeof" or s == "true" or
 s == "false" or s == "null" or s == "and" or s == "or" or s == "not" or s == "try"
 
+// What to write instead of another language's syntax, at a place that is
+// already an error. Callers choose the words that make sense where they are.
+fn foreign(word str) -> str => match word {
+    "def" => "functions are written fn name(x int) -> int",
+    "func" => "functions are written fn name(x int) -> int",
+    "function" => "functions are written fn name(x int) -> int",
+    "class" => "there are no classes. Use struct, with methods as fn Name.method(value Name)",
+    "impl" => "there is no impl. Write each method at file level, as in fn Name.method(value Name)",
+    "switch" => "there is no switch. Use match x { 1 => ..., _ => ... }",
+    "case" => "a match arm has no case. Write 1 => ..., and _ => ... for the rest",
+    "elif" => "write else if",
+    "try" => "there are no exceptions. Failure is an optional: let x = f() else return none",
+    "raise" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
+    "throw" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
+    "pub" => "remove pub. Every declaration is visible to importers",
+    "async" => "there is no async. Use spawn and join",
+    "loop" => "write while true { }",
+    "use" => "write import with the path in quotes, as in import \"std/text\"",
+    "from" => "write import and the quoted path alone, as in import \"std/text\". It adds every name in the module",
+    "nil" => "write none, or null for a pointer",
+    "None" => "write none",
+    "Some" => "there is no Some. A ?T takes a plain value, so write x instead of Some(x)",
+    "open" => "there is no open. Use io_read(path) or io_write(path, data) from std/io",
+    "malloc" => "there is no malloc. Use alloc(T, count), which returns []T",
+    _ => ""
+}
+
+// No statement starts with two words or with a word and a brace, so one that
+// does comes from another language.
+fn parse_habit(p *Parser) {
+    let first = p.tokens[p.i]
+    if first.kind != TK.Ident {
+        return
+    }
+    let next = p.tokens[p.i + 1]
+    let word = next.kind == TK.Ident and next.value != "as" and next.value != "and" and next.value != "or"
+    if word or next.kind == TK.Str or next.value == "{" {
+        let repair = foreign(first.value)
+        if repair != "" {
+            parse_error(p, repair)
+        }
+    }
+}
+
+// The indentation of the line a token is on, where parentheses do not end a line.
+fn parse_indent(p *Parser, i int) -> int {
+    var first = i
+    while first > 0 and p.tokens[first - 1].kind != TK.Newline {
+        first -= 1
+    }
+    let at = p.tokens[first].start
+    return at - p.src.lines[location(p.src, at) - 1]
+}
+
+// A missing closer shows up far from its opener, so point at the opener.
+fn parse_unclosed(p *Parser) {
+    let ts = p.tokens
+    let opens = view(take(p.src.mem, len(ts) * sizeof(int)) as *int, len(ts))
+    var depth = 0
+    var inner = -1
+    // The first block closed by a brace that is indented for an outer one.
+    var outdented = -1
+    var closer = 0
+    for i in 0..len(ts) {
+        if i == p.i and depth > 0 {
+            inner = opens[depth - 1]
+        }
+        if ts[i].kind != TK.Symbol {
+            continue
+        }
+        let x = ts[i].value
+        if x == "(" or x == "[" or x == "{" {
+            opens[depth] = i
+            depth += 1
+            continue
+        }
+        let opener = match x {
+            ")" => "(",
+            "]" => "[",
+            "}" => "{",
+            _ => ""
+        }
+        if depth > 0 and ts[opens[depth - 1]].value == opener {
+            depth -= 1
+            if x == "}" and outdented < 0 and ts[i - 1].kind == TK.Newline and parse_indent(p, i) < parse_indent(p, opens[depth]) {
+                outdented = opens[depth]
+                closer = i
+            }
+        }
+    }
+    var open = -1
+    for k in 0..depth {
+        if opens[k] == inner and ts[inner].value != "{" {
+            open = inner
+        }
+    }
+    // A block runs on to the end of the file, or into the next declaration.
+    let at = ts[p.i]
+    if open < 0 and depth > 0 and (at.kind == TK.Eof or (parse_keyword(at.value) and parse_indent(p, p.i) == 0)) {
+        open = opens[depth - 1]
+        // A badly indented block before this one is not what stayed open.
+        if outdented > open {
+            open = outdented
+        }
+    }
+    if open >= 0 {
+        var msg = cat3(p.src.mem, "this '", ts[open].value, "' is never closed")
+        if open == outdented {
+            let row = number(p.src.mem, location(p.src, ts[closer].start))
+            msg = cat(p.src.mem, msg, cat3(p.src.mem, ". The '}' on line ", row, " is indented for an outer block"))
+        }
+        fail(p.src, ts[open].start, msg)
+    }
+}
+
 fn parse_error(p *Parser, msg str) {
     let at = p.tokens[p.i].start
     if parse_word(p) == "else" and leaving(p.tokens[p.i + 1]) {
         let word = p.tokens[p.i + 1].value
         fail(p.src, at, cat4(p.src.mem, "else ", word, " ends a let, var or assignment and stays on its line, as in let x = value else ", word))
     }
-    fail(p.src, at, msg)
+    var text = msg
+    if parse_word(p) == "?" {
+        // A ternary, ??, a postfix ? or a type written int? all end up here.
+        text = "? only marks an optional type, as in ?int. Write (value else other) for a default, let x = value else return none to pass none on, or match cond { true => a, false => b } for a choice"
+    } else if parse_word(p) == "elif" {
+        text = foreign("elif")
+    } else if len(msg) > 8 and msg[..8] == "expected" {
+        parse_unclosed(p)
+    }
+    fail(p.src, at, text)
 }
 
 // Whether a statement that leaves the block starts here.
@@ -243,6 +367,10 @@ fn parse_item(p *Parser, kind K) -> *Node {
         if parse_word(p) == "else" {
             fail(p.src, p.tokens[p.i].start, "write _ for the remaining cases")
         }
+        let after = p.tokens[p.i + 1].kind
+        if parse_word(p) == "case" and (after == TK.Int or after == TK.Str or after == TK.Ident) {
+            parse_error(p, foreign("case"))
+        }
         if not eat(p, "_") {
             var patterns = NodeList { first: null, last: null }
             append_node(&patterns, parse_expr(p))
@@ -330,13 +458,30 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
     return xs.first
 }
 
+// var xs List[int] asks for an empty one.
+fn parse_empty(p *Parser, name str, from int) {
+    let head = p.tokens[from].value
+    if head == "List" or head == "Map" or head == "Builder" {
+        let ty = p.src.text[p.tokens[from].start..p.tokens[p.i - 1].end]
+        parse_error(p, cat5(p.src.mem, "a variable needs a value. Write var ", name, " ", ty, cat3(p.src.mem, " = ", head, ".new()")))
+    }
+}
+
 fn parse_binding(p *Parser, n *Node) {
     if parse_word(p) == "mut" and p.tokens[p.i + 1].kind == TK.Ident {
         parse_error(p, "write var instead of let mut")
     }
     n.name = parse_name(p)
+    var typed = 0
     if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" or parse_word(p) == "?" {
+        typed = p.i
         n.a = parse_type(p)
+    }
+    if statement_end(p) {
+        if n.a != null {
+            parse_empty(p, n.name, typed)
+        }
+        parse_error(p, "a variable needs a value. Add = and the value")
     }
     expect(p, "=")
     n.b = parse_expr(p)
@@ -553,8 +698,12 @@ fn parse_statement(p *Parser) -> *Node {
             n.b = parse_block(p)
         }
     } else {
+        parse_habit(p)
         n.a = parse_expr(p)
         let op = parse_word(p)
+        if op == "{" and n.a.kind == K.Call and n.a.name == "switch" {
+            parse_error(p, foreign("switch"))
+        }
         if parse_assignment(op) {
             n.kind = K.Assign
             n.name = op

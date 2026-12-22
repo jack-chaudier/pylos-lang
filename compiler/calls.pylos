@@ -68,6 +68,10 @@ fn unknown_function(b *Body, n *Node) {
     if module != "" {
         reject(b.src, n.at, cat5(m, prefix, ". Add import \"", module, "\"", ""))
     }
+    let habit = foreign(n.name)
+    if habit != "" {
+        reject(b.src, n.at, cat3(m, prefix, ", ", habit))
+    }
     var g = guess(n.name)
     for name in intrinsics {
         consider(&g, name)

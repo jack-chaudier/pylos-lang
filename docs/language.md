@@ -96,7 +96,7 @@ for n in 5..=1 by -2 {
 }
 ```
 
-Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. The subject needs `==`, so no pattern can match a record, an array or an optional. An arm can list several patterns separated by commas, as in `1, 2 => "few"`, and runs when any of them is equal. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
+Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. The subject needs `==`, so no pattern can match a record, an array or an optional. An arm can list several patterns separated by commas, as in `1, 2 => "few"`, and runs when any of them is equal. `|` and `or` between patterns are rejected. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
 
 As a statement, each arm holds one statement or a block, and `break` and `continue` apply to the loop around the match. When every arm leaves the function, no return is needed after it.
 
@@ -425,7 +425,7 @@ A failure prints the file, line and a message on stderr and exits with status 1.
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
 - Free the results of `io_read`, `io_read_line`, `Map.entries` and `Builder.take`. Call `free` on a `List`, `Map` or `Builder` when done with it.
-- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` and `Map.at` borrow the collection until its next addition. A map also borrows its string keys.
+- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition. `Map.view` and `Map.at` also end when a key is removed, which can leave a zeroed entry at the end of an old view. A map also borrows its string keys.
 - Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.

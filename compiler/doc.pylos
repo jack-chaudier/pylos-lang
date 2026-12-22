@@ -1,0 +1,422 @@
+// pylos doc answers what something does without a probe program. Library text is
+// read from the standard modules in this binary, so it matches this version.
+// Built-ins have their entries here. In a module, a comment that starts with
+// Internal hides a declaration.
+import "load"
+import "body"
+
+// Each entry is its comment and then its signature, as pylos doc prints it.
+const builtin_docs = [
+    "// Write the values to stdout in order, with no spaces, newline or {} placeholders.\n// Writes str, numbers, bool, byte and enum (both as numbers) and pointers. fixed and pad format one.\n// Records, arrays, slices and optionals cannot be printed. A pipe or file gets a buffer at a time.\nprint(...)",
+    "// The same as print, then a newline.\nprintln(...)",
+    "// The same as print on stderr, unbuffered and after any held stdout.\neprint(...)",
+    "// The same as eprint, then a newline.\neprintln(...)",
+    "// The values as print writes them, joined into a new str. The result is owned, so free it.\n// It takes at least one value and rejects a byte, which could mean a character or a number.\n// concat(s) copies s.\nconcat(...) -> str",
+    "// Only inside print, concat and Builder.add: the float x with 0 to 100 decimal places.\n// It rounds the exact binary value, ties to even: fixed(2.5, 0) is 2 and fixed(2.675, 2) is 2.67.\nfixed(x, places)",
+    "// Only inside print, concat and Builder.add: spaces, or the fill byte, before value up to width\n// characters, or after it for a negative width. Longer values are not cut.\n// pad(-7, 4, '0') writes -007.\npad(value, width, fill)",
+    "// Stop with status 1 and the source line on stderr when cond is false, in every build.\n// A failed comparison such as a == b also shows both values when they can be printed.\nassert(cond)",
+    "// Write the source line and msg to stderr and stop with status 1. Deferred calls do not run.\npanic(msg)",
+    "// The number of elements of an array, slice or type with a view method, such as List or Map.\n// For str it counts bytes, so len(\"π\") is 2.\nlen(x) -> int",
+    "// The number of arguments after the program name.\nargc() -> int",
+    "// Argument i, counting from 0 after the program name. Another i stops the program.\n// The result is borrowed, so do not free it.\narg(i) -> str",
+    "// Run f(...) on a new thread. f is a named function or method that returns nothing.\n// Arguments are copied, but what they point to is shared and there are no locks.\n// A thread still running when the program ends is cut off, so join it.\nspawn f(...) -> thread",
+    "// Wait for thread t to finish. Join each thread once.\njoin(t)",
+    "// Release an owned str or slice, or a pointer from alloc. Pass the whole original, once.\n// A null pointer is allowed. For List, Map and Builder, call their free method.\nfree(x)",
+    "// The whole file. A missing or unreadable file or a directory stops the program.\n// The result is owned, so free it. Use io_read from std/io to handle failure.\nread_file(path) -> str",
+    "// Create or replace the file with s. Failure stops the program.\n// Use io_write from std/io to handle it.\nwrite_file(path, s)",
+    "// The rest of standard input, byte for byte, or \"\" at its end. The result is owned, so free it.\nstdin() -> str",
+    "// The int that all of s spells, with an optional + or - and leading zeros.\n// Anything else, such as a space, a newline or a value out of range, stops the program.\n// Use s.to_int() from std/text to handle bad input.\nparse_int(s) -> int",
+    "// n in decimal. The result is owned, so free it.\nformat_int(n) -> str",
+    "// The float x with 0 to 100 decimal places, rounded as fixed rounds. The result is owned, so free it.\nformat_float(x, places) -> str",
+    "// Seconds on a clock that only moves forward, to measure elapsed time. It is not the date.\ntime() -> float",
+    "// Pause this thread for that many seconds, a float such as 0.5. A negative value stops the program.\nsleep(seconds)",
+    "// A new slice of n zeroed values of T. The result is owned, so free it.\n// n may be 0. A negative n stops the program. data(alloc(T, 1)) is a *T to one value.\nalloc(T, n) -> []T",
+    "// The size of type T in bytes.\nsizeof(T) -> int",
+    "// A pointer to the start of a slice or str. It borrows x and nothing checks its bounds.\n// A str has no zero byte at its end, and data(\"\") is null.\ndata(x) -> *T",
+    "// The n elements starting at pointer p, as a slice that borrows that memory.\n// A negative n, or a null p with n above 0, stops the program.\nview(p, n) -> []T",
+    "// The []byte as a str, without copying. It borrows bytes, so it changes and dies with them.\ntext(bytes) -> str",
+    "// A hash of a str, integer, bool or enum. Equal values give equal hashes.\n// It is unseeded, so keys can be chosen to collide.\nhash_of(x) -> uint"
+]
+
+struct DocItem {
+    name str
+    kind K
+    origin str
+    row str
+    comment str
+    signature str
+    next *DocItem
+}
+
+fn doc_is_comment(src *Source, t Token) -> bool => t.kind == TK.BlockComment or (t.kind == TK.LineComment and src.text[t.start] == '/')
+
+// The comment block directly above token i.
+fn doc_comment(src *Source, tokens []Token, i int) -> str {
+    var first = i
+    while first >= 2 and tokens[first - 1].kind == TK.Newline and doc_is_comment(src, tokens[first - 2]) and
+    (first == 2 or tokens[first - 3].kind == TK.Newline) {
+        first -= 2
+    }
+    var out = buffer(src.mem)
+    for j in first..i by 2 {
+        put(&out, src.text[tokens[j].start..tokens[j].end])
+        push_byte(&out, '\n')
+    }
+    return content(&out)
+}
+
+// The first line of a comment that has words, without its markers.
+fn doc_summary(comment str) -> str {
+    var start = 0
+    while start < len(comment) and (comment[start] == '/' or comment[start] == '*' or comment[start] <= ' ') {
+        start += 1
+    }
+    var end = start
+    while end < len(comment) and comment[end] != '\n' {
+        end += 1
+    }
+    let block = len(comment) > 1 and comment[1] == '*'
+    while end > start and (comment[end - 1] <= ' ' or (block and (comment[end - 1] == '*' or comment[end - 1] == '/'))) {
+        end -= 1
+    }
+    return comment[start..end]
+}
+
+// The declaration that starts at token first, as written, without a function's body.
+fn doc_signature(src *Source, tokens []Token, first int, n *Node) -> str {
+    var end = n.at
+    for t in tokens[first..] {
+        if t.kind == TK.Eof or (n.next != null and t.start >= n.next.at) {
+            break
+        }
+        let s = src.text[t.start..t.end]
+        if (n.kind == K.Fn or n.kind == K.Test) and (s == "{" or s == "=>") {
+            break
+        }
+        if t.kind != TK.Newline and t.kind != TK.LineComment and t.kind != TK.BlockComment and s != ";" {
+            end = t.end
+        }
+    }
+    return src.text[n.at..end]
+}
+
+// The one-line form of a declaration, for a list.
+fn doc_row(mem *Arena, place str, signature str, summary str) -> str {
+    var end = 0
+    while end < len(signature) and signature[end] != '\n' and signature[end] != '\r' {
+        end += 1
+    }
+    var row = cat(mem, place, signature[..end])
+    if end < len(signature) {
+        row = cat(mem, row, " ...")
+    }
+    if summary != "" {
+        row = cat3(mem, row, "  // ", summary)
+    }
+    return row
+}
+
+// Add the declarations of one file after last and return the new last one. A
+// module name marks the standard library.
+fn doc_collect(last *DocItem, src *Source, module str) -> *DocItem {
+    let mem = src.mem
+    var tail = last
+    var n = parse(src)
+    let tokens = lex(src)
+    var i = 0
+    while n != null {
+        let k = n.kind
+        if k == K.Fn or k == K.Struct or k == K.Enum or k == K.Const or k == K.Test {
+            while tokens[i].start < n.at {
+                i += 1
+            }
+            let comment = doc_comment(src, tokens, i)
+            let summary = doc_summary(comment)
+            // A module's C imports and helpers are not for programs.
+            if module == "" or not ((len(summary) >= 8 and summary[..8] == "Internal") or (n.flag and method_dot(n.name) < 0)) {
+                let item = take(mem, sizeof(DocItem)) as *DocItem
+                item.name = n.name
+                item.kind = k
+                item.comment = comment
+                item.signature = doc_signature(src, tokens, i, n)
+                var place = ""
+                if module == "" {
+                    let line = number(mem, location(src, n.at))
+                    item.origin = cat3(mem, display_text(mem, src.path), ":", line)
+                    place = cat(mem, line, ": ")
+                } else {
+                    if n.flag {
+                        item.signature = item.signature[len("extern ")..]
+                    }
+                    item.origin = cat3(mem, "import \"", module, "\"")
+                }
+                item.row = doc_row(mem, place, item.signature, summary)
+                tail.next = item
+                tail = item
+            }
+        }
+        n = n.next
+    }
+    return tail
+}
+
+fn doc_owned_by(item *DocItem, owner str) -> bool => item.kind == K.Fn and method_dot(item.name) == len(owner) and item.name[..len(owner)] == owner
+
+// One row for each method of a type, naming each import once.
+fn doc_methods(out *Buf, first *DocItem, owner str, origin str) {
+    var shown = origin
+    var item = first
+    while item != null {
+        if doc_owned_by(item, owner) {
+            // In a file, the line number already says where.
+            if item.origin != shown and len(item.origin) > 8 and item.origin[..8] == "import \"" {
+                put(out, item.origin)
+                push_byte(out, '\n')
+                shown = item.origin
+            }
+            put(out, item.row)
+            push_byte(out, '\n')
+        }
+        item = item.next
+    }
+}
+
+fn doc_entry(out *Buf, origin str, comment str, signature str) {
+    if out.size > 0 {
+        push_byte(out, '\n')
+    }
+    put(out, origin)
+    push_byte(out, '\n')
+    put(out, comment)
+    put(out, signature)
+    push_byte(out, '\n')
+}
+
+fn doc_builtin_name(entry str) -> str {
+    var start = len(entry)
+    while entry[start - 1] != '\n' {
+        start -= 1
+    }
+    var end = start
+    while entry[end] != '(' and entry[end] != ' ' {
+        end += 1
+    }
+    return entry[start..end]
+}
+
+// Everything called name: a declaration, or a method of any type.
+fn doc_named(out *Buf, first *DocItem, name str) {
+    var item = first
+    while item != null {
+        if item.name == name or (item.kind == K.Fn and item.name[method_dot(item.name) + 1..] == name) {
+            doc_entry(out, item.origin, item.comment, item.signature)
+            if item.kind == K.Struct or item.kind == K.Enum {
+                doc_methods(out, first, item.name, item.origin)
+            }
+        }
+        item = item.next
+    }
+}
+
+// A module's opening comment, which a blank line ends, and a row for each declaration.
+fn doc_module(out *Buf, mem *Arena, module str, first *DocItem) {
+    let origin = cat3(mem, "import \"", module, "\"")
+    put(out, origin)
+    push_byte(out, '\n')
+    let code = standard_source(module)
+    var end = 0
+    while end + 1 < len(code) and (code[end] != '\n' or code[end + 1] != '\n') {
+        end += 1
+    }
+    put(out, code[..end + 1])
+    var item = first
+    while item != null {
+        if item.origin == origin {
+            put(out, item.row)
+            push_byte(out, '\n')
+        }
+        item = item.next
+    }
+}
+
+fn doc_overview(mem *Arena) {
+    var out = buffer(mem)
+    put(&out, "pylos doc NAME        A function, method, type, std module or built-in\npylos doc FILE        The declarations in your file, with line numbers\npylos doc FILE NAME   One of them\nModules:")
+    for module in standard_modules {
+        put(&out, cat(mem, " ", module))
+    }
+    put(&out, "\nBuilt in:")
+    for entry in builtin_docs {
+        put(&out, cat(mem, " ", doc_builtin_name(entry)))
+    }
+    put(&out, "\n")
+    stdout(content(&out))
+}
+
+fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
+    var g = guess(name)
+    if file == "" {
+        for entry in builtin_docs {
+            consider(&g, doc_builtin_name(entry))
+        }
+        for module in standard_modules {
+            consider(&g, module)
+        }
+    }
+    let dot = method_dot(name)
+    var owner = ""
+    var item = first
+    while item != null {
+        consider(&g, item.name)
+        consider(&g, item.name[method_dot(item.name) + 1..])
+        if dot > 0 and doc_owned_by(item, name[..dot]) {
+            owner = name[..dot]
+        }
+        item = item.next
+    }
+    var where = ""
+    var place = ""
+    if file != "" {
+        where = cat(mem, " in ", file)
+        place = cat(mem, file, " ")
+    }
+    var hint = did_you_mean(mem, &g)
+    if hint == "" and owner != "" {
+        hint = cat4(mem, ". List the methods with pylos doc ", place, owner, "")
+    } else if hint == "" {
+        hint = match file {
+            "" => ". Run pylos doc for the modules and built-ins",
+            _ => cat(mem, ". List its declarations with pylos doc ", file)
+        }
+    }
+    let message = cat4(mem, "unknown name '", name, "'", where)
+    stderr(display_text(mem, cat3(mem, message, hint, "\n")))
+    return 1
+}
+
+// Whether a path names something to read, which a directory is not.
+fn doc_is_file(mem *Arena, path str) -> bool {
+    let name = cstr(mem, path)
+    let dir = opendir(name)
+    if dir != null {
+        closedir(dir)
+        return false
+    }
+    return access(name, 0) == 0
+}
+
+// Print what name means in the file, or in the library when there is no file.
+// A file without a name lists its declarations.
+fn doc_show(mem *Arena, file str, asked str) -> int {
+    var name = asked
+    if file == "" {
+        // The library declares methods on a type under its short name.
+        let dot = method_dot(asked)
+        var head = asked
+        if dot >= 0 {
+            head = asked[..dot]
+        }
+        let short = match head {
+            "u8" => "byte",
+            "f64" => "float",
+            "i64" => "int",
+            "u64" => "uint",
+            _ => head
+        }
+        name = cat(mem, short, asked[len(head)..])
+    }
+    let head = take(mem, sizeof(DocItem)) as *DocItem
+    if file != "" {
+        doc_collect(head, source(mem, file, read_source(mem, file, false), false), "")
+    } else {
+        var last = head
+        for module in standard_modules {
+            last = doc_collect(last, source(mem, module, standard_source(module), false), module)
+        }
+    }
+    let first = head.next
+    var out = buffer(mem)
+    if file != "" and name == "" {
+        var item = first
+        while item != null {
+            put(&out, item.row)
+            push_byte(&out, '\n')
+            item = item.next
+        }
+        if first == null {
+            put(&out, "no declarations\n")
+        }
+    } else {
+        if file == "" {
+            for entry in builtin_docs {
+                if doc_builtin_name(entry) == name {
+                    doc_entry(&out, "built in", "", entry)
+                }
+            }
+        }
+        doc_named(&out, first, name)
+        // str, byte and float have methods and no declaration.
+        if out.size == 0 {
+            doc_methods(&out, first, name, "")
+        }
+        if out.size == 0 and file == "" {
+            for module in standard_modules {
+                if module == name or module[len("std/")..] == name {
+                    doc_module(&out, mem, module, first)
+                }
+            }
+        }
+        if out.size == 0 {
+            // A script need not have an extension.
+            if file == "" and doc_is_file(mem, asked) {
+                return doc_show(mem, asked, "")
+            }
+            // Keywords and most types have no entry of their own.
+            if file == "" and (parse_keyword(name) or scalar_name(name) or name == "none") {
+                stdout(cat(mem, name, " is part of the language, not the library. Run pylos guide.\n"))
+                return 0
+            }
+            return doc_unknown(mem, first, name, file)
+        }
+    }
+    stdout(content(&out))
+    return 0
+}
+
+fn doc_command(mem *Arena, start int, usage str) -> int {
+    let count = argc() - start
+    for i in start..argc() {
+        if driver_option(arg(i)) {
+            return driver_error(cat3(mem, "unknown option '", arg(i), "'"), usage)
+        }
+    }
+    if count > 2 {
+        return driver_error(cat3(mem, "unexpected argument '", arg(start + 2), "'"), usage)
+    }
+    if count == 0 {
+        doc_overview(mem)
+        return 0
+    }
+    let first = arg(start)
+    let file = first == "-" or (len(first) > 6 and first[len(first) - 6..] == ".pylos")
+    if count == 1 {
+        if file {
+            return doc_show(mem, first, "")
+        }
+        return doc_show(mem, "", first)
+    }
+    // pylos doc std/text trim asks for trim.
+    if len(first) > 4 and first[..4] == "std/" {
+        for module in standard_modules {
+            if module == first {
+                return doc_show(mem, "", arg(start + 1))
+            }
+        }
+        return doc_show(mem, "", first)
+    }
+    if file or doc_is_file(mem, first) {
+        return doc_show(mem, first, arg(start + 1))
+    }
+    // pylos doc Map get asks for Map.get.
+    return doc_show(mem, "", cat3(mem, first, ".", arg(start + 1)))
+}

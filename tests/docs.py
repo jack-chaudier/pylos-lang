@@ -78,6 +78,28 @@ def intrinsics():
     return re.findall(r'"(\w+)"', re.search(r"const intrinsics = \[(.*?)\]", source, re.S)[1])
 
 
+def declarations(file):
+    """Yield the name and comment of each function and type in a standard module."""
+    comment = []
+    for line in file.read_text().split("\n"):
+        if line.startswith("//"):
+            comment.append(line[3:])
+            continue
+        match = re.match(r"(extern )?(?:fn|struct|enum|const) (\w+(?:\.\w+)?)", line)
+        # A plain extern is a C function that the module uses itself.
+        if match and not (match[1] and "." not in match[2]):
+            yield match[2], comment
+        comment = []
+
+
+def internal(comment):
+    return bool(comment) and comment[0].startswith("Internal")
+
+
+def pylos_doc(name):
+    return subprocess.run([PYLOS, "doc", name], check=True, capture_output=True, text=True).stdout
+
+
 def prose(text):
     return re.sub(r"```.*?```", "", text, flags=re.S)
 
@@ -159,6 +181,27 @@ class Docs(unittest.TestCase):
                 with self.subTest(page=page, name=name):
                     self.assertRegex(text, rf"(?<![\w.]){name}\(")
 
+    def test_pylos_doc_explains_every_builtin(self):
+        for name in [*intrinsics(), "alloc", "sizeof", "spawn", "fixed", "pad"]:
+            with self.subTest(name=name):
+                self.assertRegex(pylos_doc(name), r"\Abuilt in\n(// .+\n)+", "add it to builtin_docs in compiler/doc.pylos")
+
+    def test_pylos_doc_explains_every_library_function(self):
+        for file in (ROOT / "std").glob("*.pylos"):
+            listing = pylos_doc(f"std/{file.stem}")
+            for name, comment in declarations(file):
+                with self.subTest(module=file.stem, name=name):
+                    row = re.search(rf"^(?:fn|struct|enum|const) {re.escape(name)}\b.*$", listing, re.M)
+                    if internal(comment):
+                        self.assertIsNone(row)
+                        continue
+                    self.assertTrue(comment and comment[0].endswith("."),
+                                    "say what it does in a comment whose first line is a sentence, or start it with Internal.")
+                    self.assertIn(f"  // {comment[0]}", row[0])
+                    # Say who owns a result that points at memory.
+                    if re.search(r"\) -> .*(str|\[\]|\*|List|Map|Builder|Split|Words|Lines)", row[0]):
+                        self.assertRegex(" ".join(comment), r"(?i)\b(own|borrow|free)", "say whether the result is owned or borrowed")
+
     def test_the_guide_lists_each_standard_module(self):
         guide = (ROOT / "docs/guide.md").read_text()
         for file in (ROOT / "std").glob("*.pylos"):
@@ -166,7 +209,8 @@ class Docs(unittest.TestCase):
             with self.subTest(module=file.stem):
                 self.assertIsNotNone(row, "add a row under Standard modules in docs/guide.md")
             names = re.findall(r"^(?:extern )?fn (\w+\.\w+|(?<!extern fn )\w+)", file.read_text(), re.M)
-            for name in set(names) - INTERNAL:
+            hidden = OLD | {name for name, comment in declarations(file) if internal(comment)}
+            for name in set(names) - hidden:
                 owner, _, method = name.rpartition(".")
                 pattern = rf"\.{method}\b" if owner and owner != "byte" else rf"\b{method}\b"
                 with self.subTest(module=file.stem, name=name):
@@ -203,14 +247,8 @@ class Docs(unittest.TestCase):
         self.assertLessEqual(set(re.findall(r'"(\w+)"', keywords)), words)
 
 
-INTERNAL = {
-    # Kept for older programs. Builder.add takes numbers too.
-    "Builder.add_int", "Builder.add_float",
-    "float.fabs", "byte.memset", "byte.memchr", "byte.fseek", "byte.ftell", "Date.time", "Date.floor",
-    "io_name", "io_open", "io_size", "Map.slot", "Map.grow", "sort_start", "sort_middle", "sort_least",
-    "SortSpan.skip", "SortSpan.quick", "SortSpan.pivot", "SortSpan.partition", "SortSpan.partition_equal",
-    "SortSpan.insert", "SortSpan.merge",
-}
+# Kept for older programs. Builder.add takes numbers too.
+OLD = {"Builder.add_int", "Builder.add_float"}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
