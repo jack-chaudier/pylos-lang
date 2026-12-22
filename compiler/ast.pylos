@@ -55,6 +55,7 @@ enum K {
     Str,
     Bool,
     Null,
+    None,
     Name,
     Unary,
     Binary,

@@ -91,7 +91,7 @@ fn literal_node(n *Node) -> bool {
     if k == K.Unary and n.name == "-" {
         return literal_node(n.a)
     }
-    return k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null
+    return k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.None
 }
 
 fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Witness) {

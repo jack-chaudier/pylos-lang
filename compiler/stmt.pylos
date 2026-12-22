@@ -188,7 +188,7 @@ fn inert(b *Body, n *Node) -> bool {
     if k == K.Array or k == K.Repeat or k == K.Record {
         return all_inert(b, n.a)
     }
-    return k == K.Name or k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.SizeOf or k == K.Held
+    return k == K.Name or k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.None or k == K.SizeOf or k == K.Held
 }
 
 // The value runs before the place, so it cannot move the storage the place

@@ -25,13 +25,8 @@ fn expr_count(first *Node) -> int {
     return count
 }
 
-// `none` is an ordinary name, so a program can still use it for its own.
-fn is_none(b *Body, n *Node) -> bool {
-    return n.kind == K.Name and n.name == "none" and lookup(b, n).ty == null
-}
-
 fn optional_value(b *Body, n *Node, hint *Type) -> Value {
-    if is_none(b, n) {
+    if n.kind == K.None {
         return plain(hint, cat3(b.mem, "((", hint.c, "){0})"))
     }
     var want = hint.inner
@@ -645,7 +640,7 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
         if n.kind == K.Record {
             given = item.a
         }
-        if not is_none(b, given) and given.kind != K.Null {
+        if given.kind != K.None and given.kind != K.Null {
             let v = value(b, given, null)
             let whole = elements(b, v.ty)
             let slices = v.ty.kind == T.Array or (whole.method != null and whole.result.kind == T.Slice)
@@ -733,6 +728,12 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         }
         return plain(hint, cat3(m, "((", hint.c, ")NULL)"))
     }
+    if k == K.None {
+        if hint != null and hint.kind == T.Ptr {
+            reject(b.src, n.at, cat3(m, "none is for optionals. Use null for a ", hint.name, " that points to nothing"))
+        }
+        reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
+    }
     if k == K.Held {
         return *(n.call as *Value)
     }
@@ -742,12 +743,6 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         }
         let v = lookup(b, n)
         if v.ty == null {
-            if n.name == "none" {
-                if hint != null and hint.kind == T.Ptr {
-                    reject(b.src, n.at, cat3(m, "none is for optionals. Use null for a ", hint.name, " that points to nothing"))
-                }
-                reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
-            }
             let module = module_with(p, "\nstruct ", n.name)
             if module != "" {
                 reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
@@ -1068,12 +1063,12 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
     let op = n.name
     let m = b.mem
     let equality = op == "==" or op == "!="
-    if equality and (is_none(b, n.a) or is_none(b, n.b)) {
+    if equality and (n.a.kind == K.None or n.b.kind == K.None) {
         var given = n.a
-        if is_none(b, given) {
+        if given.kind == K.None {
             given = n.b
         }
-        if is_none(b, given) {
+        if given.kind == K.None {
             reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
         }
         var v = value(b, given, null)

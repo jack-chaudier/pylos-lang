@@ -148,27 +148,12 @@ fn binder(at *Statement, name str) -> *Statement {
     return null
 }
 
-fn parameter_named(d *Decl, name str) -> bool {
-    var param = d.n.a
-    while param != null and param.name != name {
-        param = param.next
-    }
-    return param != null
-}
-
-// Whether a result is none itself and not a variable or constant of that name.
-fn returns_none(t *Trace, at *Statement) -> bool {
-    let n = at.n.a
-    return n != null and n.kind == K.Name and n.name == "none" and binder(at, "none") == null and
-    not parameter_named(t.d, "none") and global(t.p, n) == null
-}
-
 fn trace_results(t *Trace) -> bool {
     var results = 0
     var item = t.first
     while item != null {
         // Only a value can be freed, so none says nothing about borrowing.
-        if item.n.kind == K.Return and not (t.name == "" and returns_none(t, item)) {
+        if item.n.kind == K.Return and not (t.name == "" and item.n.a != null and item.n.a.kind == K.None) {
             if item.n.a == null or not trace_value(t, item, item.n.a) {
                 return false
             }

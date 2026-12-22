@@ -285,7 +285,7 @@ fn global(p *Program, n *Node) -> *Decl {
     if bound != null and bound.ty.kind == T.Function {
         return bound.ty.decl
     }
-    if n.name == "none" or bound != null {
+    if bound != null {
         return find(p, n.src, n.name, null, n.at)
     }
     let d = use(p, n.src, n.name, null, n.at)

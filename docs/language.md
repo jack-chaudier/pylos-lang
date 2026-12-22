@@ -55,7 +55,7 @@ let ratio = (count as float) / 4.0
 - `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records, enum cases and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
 - Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. An integer literal is never a float, so write `1.0`. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
-- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255. Quoted bytes and strings accept the escapes `\n \r \t \0 \\ \" \'` and `\xNN`, and end on the line where they start.
+- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A decimal number cannot start with an extra zero, as in `010`. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255. Quoted bytes and strings accept the escapes `\n \r \t \0 \\ \" \'` and `\xNN`, and end on the line where they start.
 - Arithmetic operators are `+ - * / %`, bit operators are `& | ^ ~ << >>` and each binary one has a compound assignment such as `+=`. There is no `++`. `+` does not join strings.
 - Addition, subtraction, negation and multiplication of unsigned integers wrap at the declared width. On signed integers, a result that does not fit fails `check` between integer literals and named constants, and otherwise stops a program built without optimization. An optimized program wraps, with `--sanitize` too. Compute in the unsigned type where wrapping is meant, as in `(x as uint * 31) as int`. `<<` and `as` drop high bits in every build. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. A shift count has the type of the shifted value and must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment, and `%` is for integers only.
 - `as` converts between any two numeric types, between pointer types and between a pointer and an integer. It turns `bool` and values of an enum without fields into integers and integers into `bool`. An integer keeps its low bits when narrowed. A float truncates toward zero and fails for NaN or a value outside the target's range. The range is checked before truncating, so `-0.5 as uint` fails. No integer converts to an enum.
@@ -65,7 +65,7 @@ An annotation, function signature or typed peer can set a literal's width. For e
 
 ## Expression order
 
-From tightest to loosest, field access and indexing bind first, followed by prefix operators, then `as`, then the binary levels below. Binary operators at the same level group from the left. As in C, comparisons bind tighter than `&`, `^` and `|`, so write `(x & 4) != 0`. `not` is a prefix operator, so write `not (a == b)`.
+From tightest to loosest, field access and indexing bind first, followed by prefix operators, then `as`, then the binary levels below. Binary operators at the same level group from the left. As in C, comparisons bind tighter than `&`, `^` and `|`, so write `(x & 4) != 0`. `not` is a prefix operator, so write `not (a == b)`. `-x.floor()` negates the result. On a number, as in `-7.5.floor()`, that is an error, so write `(-7.5).floor()` or `-(7.5.floor())`.
 
 1. `*`, `/`, `%`
 2. `+`, `-`
@@ -208,7 +208,7 @@ let n = "oops".to_int() else 0
 assert(n == 0 and quarter(6) == none)
 ```
 
-`?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
+`?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` needs a known optional type.
 
 - `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
 - `else return`, `else return result`, `else break` and `else continue` stand for a block with that one statement. They end a `let`, `var` or assignment and stay on its line, so they cannot be used inside brackets, in a header or after an expression that is a statement or a `return` value. The result can have a default of its own: `let x = a else return b else 0` returns `b else 0`. `fmt` keeps the form that was written.

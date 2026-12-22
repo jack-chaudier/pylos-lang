@@ -845,7 +845,7 @@ fn d() -> int => missing""")
         for code, reason in cases:
             with self.subTest(code=code):
                 self.check(pre + code, reason)
-        self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32\nlet none = 4\nprintln(none + 1)")
+        self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32")
 
     def test_one_statement_can_follow_else(self):
         source = """import "std/text"
@@ -1433,12 +1433,11 @@ fn Box.pick(b Box, xs []int) -> []int => alloc(int, b.n)
                            "fn g(ys []int) -> []int => f([1, 2], ys, true)\nlet ys = alloc(int, 3)\nprintln(len(g(ys)))\nfree(ys)")
         for name, body in {
             "parameter": 'if c { let s = "note"; println(s) }\n    return s',
-            "none": 'let none = s\n    if c { return none }\n    return "literal"',
             "constant": 'if c { let s = r; println(s) }\n    return s',
         }.items():
             with self.subTest(name=name):
                 self.script(pre + f'fn f(s str, c bool) -> str {{\n    {body}\n}}\nlet s = f(concat("a", "b"), true)\nprintln(s)\nfree(s)',
-                            {"parameter": b"note\nab\n", "none": b"ab\n", "constant": b"a constant\nab\n"}[name])
+                            {"parameter": b"note\nab\n", "constant": b"a constant\nab\n"}[name])
         self.script(pre + """fn name(s str) -> str {
     if len(s) > 3 { let r = s[..3]; println(r) }
     return r
@@ -2248,6 +2247,12 @@ println(stale(&xs))
              "enum E { A, B }\nlet n = match E.A {\n    E.A, E.B => 1\n}"),
             ('concat("a", "b")', "Write let s = concat(...) and free(s)", 'let s = concat("a", "b")\nfree(s)'),
             ("println(7 // 2)", "is never closed", "println(7 / 2)"),
+            ("let n = 010", "Write 10, or 0o10 for octal", "assert(10 != 0o10)"),
+            ("let n = 0_08", "0_08 has a leading zero. Write 8", "let n = 8"),
+            ("let x = 00.5e1", "Write 0.5e1", "let x = 0.5e1 + 0.0 + 1e05"),
+            (text + "let x = -7.5.abs().sqrt()", "Write (-7.5).abs().sqrt() or -(7.5.abs().sqrt())",
+             text + 'import "std/math"\nlet n = 7.5\nassert((-7.5).abs().sqrt() == -(-(7.5.abs().sqrt())) and -n.abs() == -7.5)'),
+            ("let none = 1", "found keyword 'none'", "let n = 1"),
             # A repair must mean what was meant when it is pasted in.
             ('import "std/map"\nvar m Map[str, int] = Map.new()\nm.set("a", m.get("a") + 1)',
              "Unwrap it with (value else default)",
