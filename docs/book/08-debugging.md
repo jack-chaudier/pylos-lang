@@ -39,23 +39,24 @@ The [tooling guide](../tooling.md) describes the fields.
 
 ## Common compile errors
 
-Messages use the full type names, so `int` appears as `i64` and `float` as `f64`.
+Messages say `int`, `uint`, `byte` and `float`, even where a program writes `i64`, `u64`, `u8` or `f64`.
 
 | Message | What to do |
 | --- | --- |
-| `expected bool, found i64` | Write a condition such as `count > 0`. |
-| `expected i32, found i64. Convert with as i32` | Choose the width of the calculation and convert with `as`. |
-| `operator '+' is not defined for ?i64. Unwrap it with (value else default) or if let x = value { }` | Unwrap the optional first. |
-| `cannot print ?i64. Print its parts` | Unwrap an optional, or print a record's fields one by one. |
+| `expected bool, found int` | Write a condition such as `count > 0`. |
+| `expected i32, found int. i32 cannot hold every int. Use int there, or write n as i32 where the value is sure to fit` | Widen what receives the value, or check its range and convert with `as`. |
+| `operator '+' is not defined for ?int. Unwrap it with (value else default) or if let x = value { }` | Unwrap the optional first. |
+| `cannot print ?int, which may be none. Unwrap it first, as in if let x = value { ... }` | Do what it says. |
+| `cannot print Point. Print its parts` | Print a record's fields one by one. |
 | `unknown name 'cont', did you mean 'count'?` | Check the spelling and the scope. |
 | `unknown name 'Map'. Add import "std/map"` | Add the import. |
 | `unknown name 'total', a top-level variable is only visible to top-level statements. Pass it as an argument or declare a const` | Do what it says. |
 | `assignment requires a mutable place. Declare it with var` | Change `let` to `var`. |
-| `expected []i64, found [2]i64. Slice it with [..]` | Pass `xs[..]`. |
-| `a writable slice requires a var array` | Declare the array with `var` before you slice it. |
+| `expected []int, found [2]int. Slice it with xs[..]` | Pass `xs[..]`. |
+| `slicing an array requires a mutable place. Declare it with var` | Declare the array with `var` before you slice it. |
 | `non-exhaustive match, add Goal.Below, or end with '_ => ...'` | Add an arm for each case it names, or a `_` arm. |
 | `'laps' is a field of Workout.Swim, but this arm matches Workout.Walk` | Read the field in the arm of its own case. |
-| `'f' must return i64 on every path` | Add a `return` for the remaining path. |
+| `'f' must return int on every path` | Add a `return` for the remaining path. |
 | `ambiguous import 'helpers', include the file extension` | Write `import "helpers.pylos"`. |
 
 A misspelt `extern` function passes `check`, because Pylos cannot see the C library. The build then fails in the linker and ends with `native compilation failed`.

@@ -1,17 +1,20 @@
 // File and environment access that reports failure instead of stopping.
+
 extern fn fopen(path *byte, mode *byte) -> *byte
 extern fn fclose(file *byte) -> i32
 extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn ferror(file *byte) -> i32
 extern fn fflush(file *byte) -> i32
+// Internal. Seek in an open file.
 extern fn byte.fseek(file *byte, offset int, whence i32) -> i32
+// Internal. The position in an open file.
 extern fn byte.ftell(file *byte) -> int
 extern fn getchar_unlocked() -> i32
 extern fn getenv(name *byte) -> *byte
 extern fn strlen(s *byte) -> uint
 
-// C strings end at the first zero byte, so a name containing one is invalid.
+// Internal. C strings end at the first zero byte, so a name containing one is invalid.
 fn io_name(s str) -> ?[]byte {
     for c in s {
         if c == 0 {
@@ -25,6 +28,7 @@ fn io_name(s str) -> ?[]byte {
     return name
 }
 
+// Internal. Open a file for reading or writing bytes, or none.
 fn io_open(path str, mode byte) -> ?*byte {
     let name = io_name(path) else {
         return none
@@ -38,7 +42,7 @@ fn io_open(path str, mode byte) -> ?*byte {
     return file
 }
 
-// How much to read at first. A regular file knows its size, and one more byte
+// Internal. How much to read at first. A regular file knows its size, and one more byte
 // shows that it ended. A pipe cannot seek. A directory can claim any size.
 fn io_size(file *byte) -> int {
     // An inherited stream such as /dev/stdin can start in the middle.
@@ -53,7 +57,9 @@ fn io_size(file *byte) -> int {
     return size + 1
 }
 
-// The whole file, or none when it cannot be read. Free the result.
+// The whole file as it is, or none when it cannot be opened or read.
+// A missing file, a directory or an empty path gives none, and an empty file gives "".
+// The result is owned, so free it.
 fn io_read(path str) -> ?str {
     let file = io_open(path, 'r') else {
         return none
@@ -82,9 +88,10 @@ fn io_read(path str) -> ?str {
     return text(bytes[..count])
 }
 
-// The next line of standard input without its line end, or none after the last.
-// A closed input or a read error also gives none. Free each line. Reading does
-// not lock, so only one thread may read.
+// The next line of standard input without its \n or \r\n, or none at the end.
+// The last line needs no newline, and a \r with no \n after it stays. A closed input or a
+// read error looks like the end. Each line is owned, so free it. Reading does not lock, so
+// only one thread may read.
 fn io_read_line() -> ?str {
     var c = getchar_unlocked()
     if c < 0 {
@@ -111,7 +118,9 @@ fn io_read_line() -> ?str {
     return text(bytes[..count])
 }
 
-// Replace a file. False means it may be missing or incomplete.
+// Create or replace a file with s, and report whether every byte was written.
+// False means it could not be opened, as in a directory that does not exist, or is
+// incomplete. It creates no directories.
 fn io_write(path str, s str) -> bool {
     let file = io_open(path, 'w') else {
         return false
@@ -121,8 +130,18 @@ fn io_write(path str, s str) -> bool {
     return fclose(file) == 0 and wrote
 }
 
-// An environment variable, borrowed from the process.
+// The value of an environment variable, or none when it is not set.
+// A variable set to nothing gives "", and an empty name or one with = gives none. The
+// result borrows the process environment, so do not free it.
 fn io_env(name str) -> ?str {
+    // getenv can take a name with = for a shorter one and part of its value.
+    var named = len(name) > 0
+    for c in name {
+        named = named and c != '='
+    }
+    if not named {
+        return none
+    }
     let key = io_name(name) else {
         return none
     }
@@ -134,6 +153,6 @@ fn io_env(name str) -> ?str {
     return text(view(found, strlen(found) as int))
 }
 
-// Output to a file or pipe is held back until a buffer fills or the program
-// ends. Send it now, so a waiting process can read it.
+// Write held output now, and return false if that failed.
+// Output to a pipe or file is otherwise held until a buffer fills or the program ends.
 fn io_flush() -> bool => fflush(null) == 0

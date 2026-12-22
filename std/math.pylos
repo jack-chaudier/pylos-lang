@@ -1,17 +1,32 @@
-// A foreign method calls the C function named after the dot.
+// Numbers: min, max, clamp, gcd and C math functions as methods on float.
+
+// The square root of x, or NaN when x is negative.
 extern fn float.sqrt(x float) -> float
+// Internal. Use abs.
 extern fn float.fabs(x float) -> float
+// The largest whole number not above x, as a float, so -2.5 gives -3.
 extern fn float.floor(x float) -> float
+// The smallest whole number not below x, as a float, so -2.5 gives -2.
 extern fn float.ceil(x float) -> float
+// The sine of x, an angle in radians.
 extern fn float.sin(x float) -> float
+// The cosine of x, an angle in radians.
 extern fn float.cos(x float) -> float
+// e to the power x, or infinity when that is too large for a float.
 extern fn float.exp(x float) -> float
+// The natural logarithm of x.
+// 0 gives -infinity and a negative x gives NaN.
 extern fn float.log(x float) -> float
+// x to the power y.
+// A negative x with a fractional y gives NaN.
 extern fn float.pow(x float, y float) -> float
 
+// x without its sign.
 fn float.abs(x float) -> float => x.fabs()
 
-// min, max and clamp work for any type that supports <.
+// The smaller of a and b, or a when neither is smaller.
+// For numbers and str, which compares by bytes. A str result borrows the argument. With
+// floats, a NaN in a gives NaN and a NaN in b gives a.
 fn min[T](a T, b T) -> T {
     if b < a {
         return b
@@ -19,6 +34,9 @@ fn min[T](a T, b T) -> T {
     return a
 }
 
+// The larger of a and b, or a when neither is larger.
+// For numbers and str, which compares by bytes. A str result borrows the argument. With
+// floats, a NaN in a gives NaN and a NaN in b gives a.
 fn max[T](a T, b T) -> T {
     if a < b {
         return b
@@ -26,12 +44,15 @@ fn max[T](a T, b T) -> T {
     return a
 }
 
+// x limited to the range from low to high, both included.
+// A high below low stops the program.
 fn clamp[T](x T, low T, high T) -> T {
     assert(not (high < low))
     return min(max(x, low), high)
 }
 
-// The greatest common divisor of two nonnegative integers.
+// The greatest common divisor of two ints that are not negative.
+// gcd(a, 0) is a, so gcd(0, 0) is 0. A negative argument stops the program.
 fn gcd(a int, b int) -> int {
     assert(a >= 0 and b >= 0)
     var x = a

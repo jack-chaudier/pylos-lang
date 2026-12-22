@@ -191,6 +191,9 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
         }
         s = s.prev
     }
+    if s == null and root.kind == K.Name {
+        advice = cat3(b.mem, "'", root.name, "' is a const. Copy it into a var")
+    }
     reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))
 }
 
@@ -259,7 +262,7 @@ struct Guess {
 
 fn guess(name str) -> Guess {
     // Short names are all close to each other. Require more agreement.
-    let distance = match len(name) < 4 {
+    let distance = match len(name) < 5 {
         true => 1,
         false => 2
     }
@@ -303,6 +306,10 @@ fn unknown_name(b *Body, n *Node) {
     }
     if d != null and d.n.kind == K.Fn {
         reject(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
+    }
+    let habit = foreign(n.name)
+    if habit != "" {
+        reject(b.src, n.at, cat3(m, prefix, ", ", habit))
     }
     var g = guess(n.name)
     var s = b.scope

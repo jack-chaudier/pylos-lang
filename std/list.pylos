@@ -1,14 +1,21 @@
-// A growable array. The list owns its storage. Release it with free.
+// Growable arrays.
+
+// A growable array that owns its storage, so release it with free.
+// xs[i], xs[a..b], len(xs) and for x in xs work on it. A copy of the value shares its items.
 struct List[T] {
     items []T
     count int
 }
 
+// An empty list, which allocates nothing until an item is added.
+// Release it with free.
 fn List.new[T]() -> List[T] {
     let empty *T = null
     return List { items: view(empty, 0), count: 0 }
 }
 
+// Make room for capacity items without changing len.
+// It never shrinks. Growing moves the items, so earlier views and pointers into them die.
 fn List.reserve[T](xs *List[T], capacity int) {
     if capacity <= len(xs.items) {
         return
@@ -21,6 +28,9 @@ fn List.reserve[T](xs *List[T], capacity int) {
     xs.items = bigger
 }
 
+// Add an item at the end.
+// Growing moves the items, so earlier views and pointers into them die. The list copies
+// the item, so a str or slice in it still borrows its bytes.
 fn List.push[T](xs *List[T], item T) {
     if xs.count == len(xs.items) {
         xs.reserve(2 * xs.count + 8)
@@ -29,6 +39,8 @@ fn List.push[T](xs *List[T], item T) {
     xs.count += 1
 }
 
+// Take off and return the last item, or none when the list is empty.
+// The storage is kept. Nothing is freed, so what the item owns is now yours.
 fn List.pop[T](xs *List[T]) -> ?T {
     if xs.count == 0 {
         return none
@@ -37,7 +49,8 @@ fn List.pop[T](xs *List[T]) -> ?T {
     return xs.items[xs.count]
 }
 
-// Put an item before position at, or at the end when at equals count.
+// Put an item before position at, or at the end when at equals len.
+// Any other position stops the program. Growing moves the items.
 fn List.insert[T](xs *List[T], at int, item T) {
     assert(at >= 0 and at <= xs.count)
     xs.push(item)
@@ -47,7 +60,9 @@ fn List.insert[T](xs *List[T], at int, item T) {
     xs.items[at] = item
 }
 
-// Take out the item at a position and close the gap.
+// Take out and return the item at a position, shifting later items down.
+// A position outside 0..len stops the program. Nothing is freed, so what the item owns is
+// now yours.
 fn List.remove[T](xs *List[T], at int) -> T {
     assert(at >= 0 and at < xs.count)
     let item = xs.items[at]
@@ -59,14 +74,18 @@ fn List.remove[T](xs *List[T], at int) -> T {
 }
 
 // Drop every item and keep the storage for the next ones.
+// It does not free what the items own.
 fn List.clear[T](xs *List[T]) {
     xs.count = 0
 }
 
-// Borrow the elements. Adding to the list can move them. xs[i], xs[a..b],
-// len(xs) and for x in xs all go through here.
+// The items as a slice that borrows the list.
+// Adding can move them. xs[i], xs[a..b], len(xs) and for x in xs use it, so an index
+// outside 0..len stops the program.
 fn List.view[T](xs List[T]) -> []T => xs.items[..xs.count]
 
+// Release the storage and leave an empty list that can be used again.
+// It does not free what the items own.
 fn List.free[T](xs *List[T]) {
     free(xs.items)
     *xs = List.new()

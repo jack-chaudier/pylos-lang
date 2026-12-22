@@ -71,7 +71,7 @@ class Compiler(Commands):
             ("var x u8 = 256", "out of range"),
             ("let x = false + true", "operator"),
             ("fn f() -> int { if true { return 1 } }", "every path"),
-            ("fn f(x int) {}\nf(true)", "expected i64"),
+            ("fn f(x int) {}\nf(true)", "expected int"),
             ("fn f() -> int { return }", "expected a return value"),
             ("struct Bad { next Bad }", "recursive"),
             ("struct Bad { a [2]Bad }", "recursive"),
@@ -85,18 +85,18 @@ class Compiler(Commands):
             ("fn main() {}\nprintln(1)", "top-level"),
             ("let t = spawn println(1)", "named function"),
             ("let p = null", "pointer type"),
-            ("var arr = [1,2]\narr[true] = 1", "expected i64"),
+            ("var arr = [1,2]\narr[true] = 1", "expected int"),
             ("println(sizeof([1073741824][134217728]int))", "too large"),
             ("println(sizeof([2147483647][2147483647]int))", "too large"),
             ("struct T { a [2147483647]int }\nprintln(sizeof([2147483647]T))", "too large"),
             ('var a = [1 as byte]\nfree(match true { true => "lit", false => text(a[..]) })', "borrowed"),
             ("fn f(b bool) -> *int { var n = 1; return match b { true => &n, false => null } }", "local storage"),
-            ("let a i8 = 0\nlet b i16 = 1\nprintln(a + b)", "expected i8"),
+            ("let a i8 = 0\nlet b i16 = 1\nprintln(a + b)", "cannot mix i8 and i16"),
             ("let a byte = 3\nprintln(-1 < a)", "out of range"),
             ("let a i32 = 0\nlet xs = [2147483648, a]", "out of range"),
             ("struct S { a int }\nconst p *S = null\nconst bad = p.a", "dereference"),
             ("println(match -1 { -1 => 1, -1 => 2, _ => 3 })", "duplicate match"),
-            ('test "invalid" { let x int = true }', "expected i64"),
+            ('test "invalid" { let x int = true }', "expected int"),
             ("fn leak() -> *int { var x = 2; return &x }", "local storage"),
             ("fn leak() -> []int { var x = [2]; let v = x[..]; return v }", "local storage"),
             ("fn leak() -> str { var x [1]byte = [2]; return text(x[..]) }", "local storage"),
@@ -483,8 +483,8 @@ let x = fine()
 println(y)""")
         result = self.invoke("check", "--json", "main.pylos", status=1)
         found = [(d["line"], d["message"]) for d in json.loads(result.stdout)["diagnostics"]]
-        self.assertEqual(sorted(found), [(1, "unknown name 'missing'"), (2, "unknown name 'other', in b[i64] needed at main.pylos:3"),
-                                 (5, "expected bool, found i64"), (7, "unknown name 'y'")])
+        self.assertEqual(sorted(found), [(1, "unknown name 'missing'"), (2, "unknown name 'other', in b[int] needed at main.pylos:3"),
+                                 (5, "expected bool, found int"), (7, "unknown name 'y'")])
         human = self.invoke("check", "main.pylos", status=1).stderr.decode()
         self.assertEqual(human.count(": error: "), 4)
         # A failed instance is not rebuilt, and its next user is skipped.
@@ -514,19 +514,19 @@ fn d() -> int => missing""")
             ("fn all[T](xs []T) {}\nvar items = [1]\nall(itmes[..])", "did you mean 'items'"),
             ("fn low[T](a T, b T) -> bool => a < b\nprintln(low(true, false))", "in low[bool] needed at main.pylos:5"),
             ("if let x = 3 { println(x) }", "expected an optional value"),
-            ("let x = get(1) else true", "expected i64"),
+            ("let x = get(1) else true", "expected int"),
             ("let x = none", "optional type"),
             ("println(3 == none)", "only an optional"),
-            ("println(get(1) == true)", "expected i64"),
-            ("let x = get(1) + 1", "not defined for ?i64"),
-            ("println(get(1))", "cannot print ?i64"),
+            ("println(get(1) == true)", "expected int"),
+            ("let x = get(1) + 1", "not defined for ?int"),
+            ("println(get(1))", "cannot print ?int"),
             ("var x ??int = none", "another optional"),
             ("struct R { next ?R }", "recursive"),
             ("if let x = get(1) { println(1) } else { println(x) }", "unknown name"),
             ("let x = make()", "cannot infer"),
             ("var b Box = Box { item: 1 }", "type arguments"),
             ("var b Box[int, int] = Box { item: 1 }", "wrong number"),
-            ("var b Box[int] = Box { item: true }", "expected i64"),
+            ("var b Box[int] = Box { item: true }", "expected int"),
             ("var b get[int] = 1", "not a generic struct"),
             ("fn f[T, T](x T) {}", "duplicate type parameter"),
             ("fn grow[T](x T) { grow(Box { item: x }) }\ngrow(1)", "larger generic types"),
@@ -586,7 +586,7 @@ println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
             ("let x = get(1) else return id(2), id(3)\nreturn x", "expected a newline"),
             ("let x = get(1) else break\nreturn x", "loop control outside a loop"),
             ("let x = get(1) else return\nreturn x", "expected a return value"),
-            ("let x = get(1) else return true\nreturn x", "expected i64, found bool"),
+            ("let x = get(1) else return true\nreturn x", "expected int, found bool"),
             ("let x = 1 else return 2\nreturn x", "expected an optional value"),
         ]:
             with self.subTest(body=body):
@@ -596,7 +596,7 @@ println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
     def test_a_reported_failure_is_not_ignored(self):
         pre = 'import "std/io"\nimport "std/map"\nimport "std/text"\nvar m Map[str, int] = Map.new()\n'
         for code, name in [('io_write("a", "b")', "io_write"), ("io_flush()", "io_flush"), ('m.has("a")', "m.has"),
-                           ('"a".starts_with("b")', "value.starts_with"), ("match 1 { 1 => io_flush(), _ => {} }", "io_flush")]:
+                           ('"a".starts_with("b")', '"a".starts_with'), ("match 1 { 1 => io_flush(), _ => {} }", "io_flush")]:
             with self.subTest(code=code):
                 self.check(pre + code, f"nothing uses the bool that {name} returns. Write if not {name}(...) {{ ... }}, or let _ = {name}(...) to ignore it")
         self.check(pre + "fn f() { defer io_flush() }", "nothing uses the bool that io_flush returns. Defer a function of your own that tests it, or has let _ = io_flush(...) to ignore it")
@@ -616,9 +616,10 @@ println(done)""")
             self.check(code, "_ drops a value, so it cannot be read. Give the value a name, or drop it with let _ = value")
 
     def test_try_is_reserved(self):
-        for code in ("let try = 1", "fn try() {}", "fn f(try int) {}", "struct S { try int }", "try f()", "for try in 0..3 {}"):
+        for code in ("let try = 1", "fn try() {}", "fn f(try int) {}", "struct S { try int }", "for try in 0..3 {}"):
             with self.subTest(code=code):
                 self.check(code, "try is a reserved word without a meaning")
+        self.check("try f()", "there are no exceptions. Failure is an optional: let x = f() else return none")
 
     def test_assertions_show_both_sides(self):
         pre = """import "std/text"
@@ -905,7 +906,7 @@ fn change(k *Kind) -> int {
             # A pointer that has to be read before the argument still names the arm's subject.
             ("fn n() -> int => 1\nfn f(w *Value) {\nvar v = w\nmatch v { Value.Null => put(&v.number, n()), _ => {} } }\nfn put(p *int, n int) { *p = n }",
              "'number' is a field of Value.Number, but this arm matches Value.Null. If the case can have changed since, match again"),
-            (arm % "Value.Text | Value.Null => {}", "write a comma between patterns"),
+            (arm % "Value.Text | Value.Null => {}", "patterns cannot be joined with | or 'or'. Separate them with a comma, as in 1, 2 => ..."),
             (arm % "Value.Text => {}, else => {}", "write _ for the remaining cases"),
             (arm % "x => {}", "unknown name 'x'. A pattern binds nothing. Write _ for the remaining cases"),
             ("fn f(n int) { match n { 1 => {}, x => {} } }", "unknown name 'x'. A pattern binds nothing. Write _ for the remaining cases"),
@@ -919,7 +920,7 @@ fn change(k *Kind) -> int {
             ("let v = Value.Text", "'Value.Text' has fields. To make one, write Value.Text(...)"),
             ("let v = Value.Null()", "'Value.Null' has no fields. Write it without parentheses"),
             ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 arguments, got 2"),
-            ("let v = Value.Text(1)", "expected str, found i64"),
+            ("let v = Value.Text(1)", "expected str, found int"),
             ('let v = Value.Text(text: "a")', "arguments have no names. Pass them in order"),
             ('let v = Text("a")', "unknown function 'Text'. It is a case of Value, written Value.Text(...)"),
             ("let v = Null", "unknown name 'Null'. It is a case of Value, written Value.Null"),
@@ -927,8 +928,8 @@ fn change(k *Kind) -> int {
             ("let v = Value.Null\nprintln(v.txt)", "Value has no field 'txt', did you mean 'text'?"),
             ("let v = Value.Null\nprintln(v)", "cannot print Value. Match on it and print its fields"),
             ("let v = Value.Null\nlet same = v == v", "operator '==' is not defined for Value. Test the case with value == Value.Null, or compare fields"),
-            ("let same = 1 == Value.Null", "cannot compare i64 with Value.Null"),
-            ("let n = Value.Null as int", "cannot cast Value to i64"),
+            ("let same = 1 == Value.Null", "cannot compare int with Value.Null"),
+            ("let n = Value.Null as int", "cannot cast Value to int"),
             ("let h = hash_of(Value.Null)", "hash_of expects a string, integer, bool or enum, found Value"),
             ('let v = Value.Text("a")\nv.text = "b"', "assignment requires a mutable place. Declare it with var"),
             ("fn f(v Value) { if let Value.Text(s) = v { println(s) } }",
@@ -962,7 +963,7 @@ fn change(k *Kind) -> int {
             ("enum E { A, B(e E) }", "recursive or excessively nested value type 'E', use a pointer to break cycles"),
             ("struct S { e E }\nenum E { A(s S), B }", "recursive or excessively nested value type 'E', use a pointer to break cycles"),
             (result + "let r = Result.Empty", "cannot infer the type parameters of 'Result.Empty'. Write the type, as in let x Result[int] = Result.Empty"),
-            (result + 'let r Result[int] = Result.Ok("a")', "expected Result[i64], found Result[str]"),
+            (result + 'let r Result[int] = Result.Ok("a")', "expected Result[int], found Result[str]"),
             (result + "let r Result = Result.Ok(1)", "'Result' needs type arguments, such as Result[int]"),
             (result + "let r = Result.Ok(1)\nmatch r { Result.Ok => {} }", "non-exhaustive match, add Result.Error and Result.Empty, or end with '_ => ...'"),
             (result + "let r = Result.Ok(1)\nmatch r { Result.Ok(x) => {}, _ => {} }", "a pattern is only the name of a case. Write Result.Ok => and read r.value"),
@@ -1252,6 +1253,123 @@ println(stale(&xs))
         (self.root / "buld").write_text("println(2)")
         self.assertEqual(self.invoke("buld", "main.pylos").stdout, b"2\n")
 
+    def doc(self, *args, **env):
+        return self.invoke("doc", *args, CC="pylos-does-not-need-a-c-compiler-for-doc", **env).stdout.decode()
+
+    def test_doc_looks_up_the_library_and_built_ins(self):
+        trim = self.doc("str.trim")
+        self.assertRegex(trim, r'\Aimport "std/text"\n// s without .*\n(//.*\n)*fn str\.trim\(s str\) -> str\n\Z')
+        self.assertIn("borrows s", trim)
+        self.assertEqual(self.doc("trim"), trim)
+        self.assertRegex(self.doc("io_read"), r"owned(.|\n)*fn io_read\(path str\) -> \?str\n\Z")
+        # A method name alone lists every type that has it.
+        every = self.doc("free")
+        self.assertTrue(every.startswith("built in\n// Release an owned"), every)
+        for owner in ("List", "Map", "Builder"):
+            self.assertIn(f"fn {owner}.free", every)
+        builder = self.doc("Builder")
+        self.assertIn("\nstruct Builder {\n    bytes []byte\n    count int\n}\nfn Builder.new() -> Builder  // ", builder)
+        self.assertIn('\nimport "std/time"\nfn Builder.add_date(b *Builder, d Date)  // ', builder)
+        self.assertRegex(self.doc("str"), r'(?s)\Aimport "std/text"\n.*fn str\.trim.*\nimport "std/time"\nfn str\.to_date')
+        module = self.doc("std/sort")
+        self.assertRegex(module, r'\Aimport "std/sort"\n// Stable sorting.*\nfn sort\[T\]\(xs \[\]T\)  // ')
+        # A module's C imports and helpers are not listed.
+        self.assertNotIn("SortSpan", module)
+        self.assertNotIn("memchr", self.doc("std/text"))
+        self.assertEqual(self.doc("sort_by").count("fn "), 1)
+        self.assertEqual(self.doc("map"), self.doc("std/map"))
+        self.assertRegex(self.doc("println"), r"\Abuilt in\n// .*\nprintln\(\.\.\.\)\n\Z")
+        for name, line in (("alloc", "alloc(T, n) -> []T"), ("spawn", "spawn f(...) -> thread")):
+            self.assertIn(line, self.doc(name))
+        overview = self.doc()
+        for part in ("pylos doc FILE NAME", "std/io", "std/time", " println "):
+            self.assertIn(part, overview)
+
+    def test_doc_states_the_edge_cases(self):
+        for name, fact in (("free", "A null pointer is allowed."), ("Map.at", "Adding or removing a key can move the value"),
+                           ("sort", "NaN"), ("sort_by", "NaN"), ("concat", "rejects a byte, which")):
+            with self.subTest(name=name):
+                self.assertIn(fact, self.doc(name))
+        self.check("let p *int = null\nfree(p)")
+        self.check("free(null)", "null needs a pointer type")
+
+    def test_doc_reads_the_declarations_of_a_file(self):
+        (self.root / "helper.pylos").write_text("fn helper() {}\n")
+        code = (
+            '#!/usr/bin/env pylos\nimport "helper"\n\n// A point.\n// In pixels.\nstruct Point {\n    x int // across\n    y int\n}\n\n'
+            '// Not about Color.\n\nenum Color { Red, Green }\nconst sizes [2]int = [1,\n    2]\n'
+            '/* Squared length. */\nfn Point.norm(p Point) -> int => p.x * p.x\n'
+            'fn pick[T](\n    a T,\n    b []T\n) -> ?T {\n    return none\n}\n'
+            'extern fn abs(x i32) -> i32\nlet top = 1\ntest "a { point" {}\n')
+        self.source.write_text(code)
+        self.assertEqual(self.doc("main.pylos"), (
+            "6: struct Point { ...  // A point.\n13: enum Color { Red, Green }\n"
+            "14: const sizes [2]int = [1, ...\n17: fn Point.norm(p Point) -> int  // Squared length.\n"
+            '18: fn pick[T]( ...\n24: extern fn abs(x i32) -> i32\n26: test "a { point"\n'))
+        # A full entry is the declaration as written, with the comments inside it.
+        self.assertEqual(self.doc("main.pylos", "pick"),
+                         "main.pylos:18\nfn pick[T](\n    a T,\n    b []T\n) -> ?T\n")
+        point = ("main.pylos:6\n// A point.\n// In pixels.\nstruct Point {\n    x int // across\n    y int\n}\n"
+                 "17: fn Point.norm(p Point) -> int  // Squared length.\n")
+        self.assertEqual(self.doc("main.pylos", "Point"), point)
+        self.assertEqual(self.doc("main.pylos", "norm"), "main.pylos:17\n/* Squared length. */\nfn Point.norm(p Point) -> int\n")
+        self.assertEqual(self.invoke("doc", "-", data=b"fn f() {}\n").stdout, b"1: fn f()\n")
+        # A script need not have an extension, and it need not type check.
+        (self.root / "script").write_text("fn f() -> Missing { return 1 }\n")
+        self.assertEqual(self.doc("script"), "1: fn f() -> Missing\n")
+        (self.root / "empty.pylos").write_text("println(1)\n")
+        self.assertEqual(self.doc("empty.pylos"), "no declarations\n")
+
+    def test_doc_takes_a_type_and_its_method_as_two_words(self):
+        self.assertEqual(self.doc("Map", "get"), self.doc("Map.get"))
+        # A directory is not a file, and a file wins over a type.
+        (self.root / "List").mkdir()
+        self.assertEqual(self.doc("List", "push"), self.doc("List.push"))
+        (self.root / "Map").write_text("fn get() {}\n")
+        self.assertEqual(self.doc("Map", "get"), "Map:1\nfn get()\n")
+
+    def test_io_env_takes_only_names(self):
+        self.source.write_text('import "std/io"\nfor name in ["SETV", "SETV=a", "SETV=", "=", ""] {\n'
+                               '    println(io_env(name) else "none")\n}\n')
+        self.assertEqual(self.invoke("main.pylos", SETV="val").stdout, b"val\nnone\nnone\nnone\nnone\n")
+
+    def test_doc_reports_unknown_names_and_bad_input(self):
+        self.source.write_text("struct Point { x int }\nfn Point.norm(p Point) {}\n")
+        for name in ("match", "defer", "let", "i32", "none"):
+            self.assertEqual(self.doc(name), f"{name} is part of the language, not the library. Run pylos guide.\n")
+        for alias, name in (("u8", "byte"), ("f64", "float")):
+            self.assertEqual(self.doc(alias), self.doc(name))
+        self.assertEqual(self.doc("std/text", "trim"), self.doc("trim"))
+        self.assertEqual(self.doc("u8.is_digit"), self.doc("byte.is_digit"))
+        self.assertIn(b"std/nope", self.invoke("doc", "std/nope", "trim", status=1).stderr)
+        # The short names stand for library types only.
+        (self.root / "own.pylos").write_text("fn i64.dbl(n i64) -> i64 => 2 * n\n")
+        self.assertIn("fn i64.dbl", self.doc("own.pylos", "i64"))
+        # Only an import line is named once before the methods it covers.
+        (self.root / "items.pylos").write_text("struct P { x int }\nfn P.a(p P) {}\nfn P.b(p P) {}\n")
+        self.assertEqual(self.doc("items.pylos", "P"),
+                         "items.pylos:1\nstruct P { x int }\n2: fn P.a(p P)\n3: fn P.b(p P)\n")
+        for args, error in (
+            (["trimm"], b"unknown name 'trimm', did you mean 'trim'?"),
+            (["io.read"], b"did you mean 'io_read'?"),
+            (["std/txt"], b"did you mean 'std/text'?"),
+            (["List.append"], b"unknown name 'List.append'. List the methods with pylos doc List"),
+            (["zzzzzz"], b"Run pylos doc for the modules and built-ins"),
+            (["fopen"], b"unknown name 'fopen'"),
+            (["main.pylos", "nrom"], b"unknown name 'nrom' in main.pylos, did you mean 'norm'?"),
+            (["main.pylos", "Point.zzz"], b"pylos doc main.pylos Point"),
+            (["main.pylos", "println"], b"unknown name 'println' in main.pylos"),
+            (["absent.pylos"], b"absent.pylos: No such file"),
+            (["--json", "trim"], b"unknown option '--json'"),
+            (["a", "b", "c"], b"unexpected argument 'c'"),
+        ):
+            with self.subTest(args=args):
+                result = self.invoke("doc", *args, status=1)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, b"")
+        self.source.write_text("fn (")
+        self.assertIn(b"main.pylos:1:4: error", self.invoke("doc", "main.pylos", status=1).stderr)
+
     def test_errors_go_to_stderr(self):
         self.source.write_text('print("out")\neprintln("bad ", 1, " ", 0.5, " ", true)\neprint("x")\nprintln("!")')
         result = self.invoke("main.pylos")
@@ -1278,7 +1396,7 @@ println(stale(&xs))
             ("fn f(xs []int) {}\njoin(spawn f([1]))", "a thread can outlive"),
             ("fn f() -> int { 3 }", "return before"),
             ("let x = if true { 1 } else { 2 }", "match cond"),
-            ("let x = 1\nx.push(2)", "i64 has no method 'push'"),
+            ("let x = 1\nx.push(2)", "int has no method 'push'"),
             ('println("a".trim())', 'Add import "std/text"'),
             ("let xs = [1]\nprintln(xs.len())", "as len(xs)"),
             ('println("a".len())', "as len(value)"),
@@ -1294,10 +1412,10 @@ println(stale(&xs))
             ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\nshift(&p)", "method of P"),
             ('println(f"x")', "interpolation"),
             ("fn f() -> ?int => 1\nprintln(f() + 1)", "Unwrap it"),
-            ("let a i32 = 1\nlet b int = a", "as i64"),
+            ("let a i32 = 1\nlet b int = a", "as int"),
             ("fn f() -> ?int => 1\nlet x int = f()", "Unwrap it"),
             ("struct P { x int }\nfn f() -> ?P => none\nprintln(f().x)", "may be none"),
-            ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, i64]"),
+            ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, int]"),
             ("fn f(n int) { n += 1 }", "'n' is a parameter"),
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
@@ -1314,13 +1432,13 @@ println(stale(&xs))
             ('import "std/list"\nvar xs List[int] = []', "List.new()"),
             ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs.len())', "as len(xs)"),
             ('import "std/list"\nstruct H { xs List[int] }\nvar h = H { xs: List.new() }\nprintln(h.xs.length)', "Use len(h.xs)"),
-            ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nsort(xs)', "Slice it with [..]"),
+            ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nsort(xs)', "Slice it with xs[..]"),
             ('import "std/list"\nfn f(xs []int) {}\nvar xs List[int] = List.new()\nf(xs)', "Slice it with [..]"),
             ('import "std/list"\nvar xs List[int] = List.new()\nxs.append(1)', "Use push"),
-            ('import "std/list"\nvar xs List[int] = List.new()\nxs[0] = "a"', "expected i64"),
-            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs["a"])', "expected i64"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nxs[0] = "a"', "expected int"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs["a"])', "expected int"),
             ('import "std/list"\nvar xs List[int] = List.new()\nfree(xs[..])', "borrowed"),
-            ('import "std/list"\nfn f(xs List[int]) { xs.push(1) }', "Take a *List[i64]"),
+            ('import "std/list"\nfn f(xs List[int]) { xs.push(1) }', "Take a *List[int]"),
             ('import "std/map"\nvar m Map[str, int] = Map.new()\nprintln(m["a"])', "Read with m.get(key)"),
             ('import "std/map"\nvar m Map[str, int] = Map.new()\nm["a"] = 1', "write with m.set(key, value)"),
             ('import "std/map"\nvar m Map[int, int] = Map.new()\nprintln(m[0])', "a Map has no index"),
@@ -1331,7 +1449,7 @@ println(stale(&xs))
             ("struct S { a int }\nfn S.next(s S) -> ?int => s.a\nfor x in (S { a: 1 }) {}", "must take a *S"),
             ("struct S { a *S }\nfn S.next(s *S) -> ?*S => s.a\nvar s = S { a: null }\nfor x in &s {}", "other than ?*S"),
             ('struct W[T] { x T }\nfn W.view(w W[int]) -> []int => alloc(int, w.x)\nprintln(len(W { x: "a" }))', "cannot apply 'len' to W[str]"),
-            ('struct W[A, B] { a A, b B }\nfn W.view[T](w W[T, int]) -> []T => alloc(T, w.b)\nfor x in (W { a: 1, b: "x" }) {}', "cannot iterate over W[i64, str]"),
+            ('struct W[A, B] { a A, b B }\nfn W.view[T](w W[T, int]) -> []T => alloc(T, w.b)\nfor x in (W { a: 1, b: "x" }) {}', "cannot iterate over W[int, str]"),
             ('import "std/text"\nfor w in "a b".words() { w = "c" }', "a loop variable"),
             ('import "std/text"\nprintln("1".to_int())', "may be none"),
             ('import "std/text"\nprintln(Builder.new())', "Print value.view()"),
@@ -1343,7 +1461,7 @@ println(stale(&xs))
             ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', "double quotes"),
             ("let s = fixed(1.5, 2)", "concat(fixed(x, 2))"),
             ("println(pad(1))", "as in pad(n, 8)"),
-            ("println(fixed(1, 2))", "as f64"),
+            ("println(fixed(1, 2))", "as float"),
             ("println(concat())", "at least one value"),
             ("extern fn getenv(name *byte) -> ?*byte", "C has no optionals"),
             ("extern fn strlen(s ?*byte) -> uint", "C has no optionals"),
@@ -1360,6 +1478,226 @@ println(stale(&xs))
                 self.check(code, hint)
         for code in ("println(zebra)", "let a = b\nlet b = 1", "println(" + "x" * 500 + ")"):
             self.assertNotIn("did you mean", self.check(code, "unknown name")["message"])
+
+    def test_a_suggested_repair_compiles(self):
+        text = 'import "std/text"\n'
+        parse = text + 'fn f(s str) -> int {\n    REPAIR\n}\nprintln(f("1"))'
+        total = 'fn total(v []int) -> int => v[0]\n'
+        cases = [
+            ("let n = 3\nlet x = n * 0.5", "Write n as float",
+             "let n = 3\nlet x = n as float * 0.5"),
+            ("let n = 3\nlet x = 2 * 0.5", "Write 2.0", "let n = 3\nlet x = 2.0 * 0.5"),
+            ("let n = 3\nprintln(n == 1.5)", "'==' cannot mix int and float", "let n = 3\nprintln(n as float == 1.5)"),
+            ("let n = 3\nlet x float = n / 2", "Write n as float / 2.0", "let n = 3\nlet x float = n as float / 2.0"),
+            ("let x float = 1 / 2", "Write 1.0 / 2.0", "let x float = 1.0 / 2.0"),
+            ("let n = 3\nlet x float = n", "Convert with n as float", "let n = 3\nlet x float = n as float"),
+            ("let a byte = 1\nlet b byte = 2\nlet x int = a - b", "Convert with a as int", "let a byte = 1\nlet b byte = 2\nlet x int = a as int - b as int"),
+            ("let a = 1\nlet x = 1.5 * ((a & 3) | a)", "Write ((a & 3) | a) as float", "let a = 1\nlet x = 1.5 * ((a & 3) | a) as float"),
+            ("var a = [1, 2]\nlet p = &a\nlet b = *p\nb[0] = 5", "let b = (*p)[..] to change *p", "var a = [1, 2]\nlet p = &a\nlet b = (*p)[..]\nb[0] = 5"),
+            ("let o ?byte = 3\nlet x int = o else 0", "Convert with (o else 0) as int", "let o ?byte = 3\nlet x int = (o else 0) as int"),
+            ("enum V { N(n int), T }\nlet vs = [V.N(1)]\nlet v = vs[0]\nv.n = 5", "is a copy of vs[0]. Write var v = vs[0] to change only the copy",
+             "enum V { N(n int), T }\nlet vs = [V.N(1)]\nvar v = vs[0]\nv.n = 5"),
+            ("var n = 1\nn += 0.5", "Keep the target a float", "var n = 1.0\nn += 0.5"),
+            ("var n = 10\nn *= 0.9", "or assign the converted result with =", "var n = 10\nn = (n as float * 0.9) as int"),
+            ("println(7 % 1.5)", "Write a whole number", "println(7 % 2)"),
+            ("let n = 7\nlet x float = n % 3", "Convert with (n % 3) as float", "let n = 7\nlet x float = (n % 3) as float"),
+            (parse.replace("REPAIR", "return s.to_int()"), "let x = value else { return ... }",
+             parse.replace("REPAIR", "return s.to_int() else 0")),
+            (parse.replace("REPAIR", "let n int = 0\n    return s.to_int()"), "value else default",
+             parse.replace("REPAIR", "let x = s.to_int() else {\n        return 0\n    }\n    return x")),
+            (text + 'let x int = "1".to_int()', "let x = value else { return }",
+             text + 'let v = "1".to_int()\nlet x = v else {\n    return\n}'),
+            (total + "let xs = [1]\nprintln(total(xs))", "Slicing it with xs[..] requires a mutable place. Declare it with var",
+             total + "var xs = [1]\nprintln(total(xs[..]))"),
+            (total + "var xs = [1]\nprintln(total(xs))", "Slice it with xs[..]", total + "var xs = [1]\nprintln(total(xs[..]))"),
+            ("const A [1]int = [1]\nA[0] = 2", "'A' is a const. Copy it into a var",
+             "const A [1]int = [1]\nvar a = A\na[0] = 2"),
+            (text + 'let s = ",".join(["a"])', "Add the pieces to a Builder",
+             text + 'var b = Builder.new()\nb.add("a")'),
+            ('let s = "a"\ns.push("b", 1)', "str has no method 'push'", 'let s = "a"'),
+            ("fn f(x int) -> ?int {\n    return Some(x)\n}", "write x instead of Some(x)",
+             "fn f(x int) -> ?int {\n    return x\n}"),
+            ("fn f() -> ?int => nil", "write none", "fn f() -> ?int => none"),
+            ("fn f() -> ?int => None", "write none", "fn f() -> ?int => none"),
+            ("fn f() -> ?int => null", "For a missing optional, write none", "fn f() -> ?int => none"),
+            ('let f = open("x")', "Use io_read(path)", 'import "std/io"\nlet f = io_read("x")'),
+            ("let p = malloc(8)\nfree(p)", "Use alloc(T, count)", "let p = alloc(byte, 8)\nfree(p)"),
+            ('fn f() {\n    raise "bad"\n}', "panic(message)", 'fn f() {\n    panic("bad")\n}'),
+            ('raise("bad")', "panic(message)", 'panic("bad")'),
+            ('from "std/text" import trim', 'and the quoted path alone', 'import "std/text"'),
+            ("use std::text", "with the path in quotes", 'import "std/text"'),
+            ("def f(x int) -> int {\n    return x\n}", "fn name(x int) -> int", "fn f(x int) -> int {\n    return x\n}"),
+            ("func f(x int) int {\n    return x\n}", "fn name(x int) -> int", "fn f(x int) -> int {\n    return x\n}"),
+            ("function f() {}", "fn name(x int) -> int", "fn f() {}"),
+            ("class P {\n    x int\n}", "Use struct", "struct P {\n    x int\n}"),
+            ("struct P { x int }\nimpl P {\n}", "fn Name.method(value Name)", "struct P { x int }\nfn P.get(p P) -> int => p.x"),
+            ("let n = 1\nswitch n {\n}", "Use match x", "let n = 1\nmatch n {\n    _ => {}\n}"),
+            ("let n = 1\nswitch (n) {\n}", "Use match x", "let n = 1\nmatch n {\n    _ => {}\n}"),
+            ("match 1 {\n    case 1 => {}\n}", "has no case", "match 1 {\n    1 => {},\n    _ => {}\n}"),
+            ("if true {\n} elif false {\n}", "write else if", "if true {\n} else if false {\n}"),
+            ("if true {\n}\nelif false {\n}", "write else if", "if true {\n}\nelse if false {\n}"),
+            ("try {\n} catch e {\n}", "no exceptions", "fn f() {}"),
+            ("pub fn f() {}", "remove pub", "fn f() {}"),
+            ("async fn f() {}", "Use spawn and join", "fn f() {}"),
+            ("loop {\n    break\n}", "write while true", "while true {\n    break\n}"),
+            ("let n = 1\nlet s = n > 0 ? 1 : 2", "match cond { true => a, false => b }",
+             "let n = 1\nlet s = match n > 0 { true => 1, false => 2 }"),
+            ("println(true ? 1 : 2)", "match cond { true => a, false => b }", "println(match true { true => 1, false => 2 })"),
+            (text + 'let n = "1".to_int() ?? 0', "Write (value else other) for a default", text + 'let n = "1".to_int() else 0'),
+            (text + 'let n = "1".to_int()?', "let x = value else return none to pass none on", text + 'let n = "1".to_int() else 0'),
+            ("fn f(x int?) {}", "as in ?int", "fn f(x ?int) {}"),
+            ("match 1 {\n    1 | 2 => {},\n    _ => {}\n}", "Separate them with a comma",
+             "match 1 {\n    1, 2 => {},\n    _ => {}\n}"),
+            ("enum E { A, B }\nlet n = match E.A {\n    E.A or E.B => 1\n}", "Separate them with a comma",
+             "enum E { A, B }\nlet n = match E.A {\n    E.A, E.B => 1\n}"),
+            ('concat("a", "b")', "Write let s = concat(...) and free(s)", 'let s = concat("a", "b")\nfree(s)'),
+            ("format_int(1)", "returns an owned str", "let s = format_int(1)\nfree(s)"),
+            ("fn f() {\n    format_float(1.0, 2)\n}", "returns an owned str", "fn f() {}"),
+            ("println(7 // 2)", "is never closed", "println(7 / 2)"),
+            # A repair must mean what was meant when it is pasted in.
+            ('import "std/map"\nvar m Map[str, int] = Map.new()\nm.set("a", m.get("a") + 1)',
+             "Unwrap it with (value else default)",
+             'import "std/map"\nvar m Map[str, int] = Map.new()\nm.set("a", (m.get("a") else 0) + 1)'),
+            ("let c = 37\nlet f = c * 9 / 5 + 32.0", "Write each int x in it as (x as float)",
+             "let c = 37\nlet f = c as float * 9.0 / 5.0 + 32.0"),
+            ("let c = 37\nlet f = 1.5 * (c / 3)", "Write c as float / 3.0",
+             "let c = 37\nlet f = 1.5 * (c as float / 3.0)"),
+            ("let n = 3\nlet x = n * -0.5", "Write n as float", "let n = 3\nlet x = n as float * -0.5"),
+            ("let n = 3\nlet x = n * (0.5 + 0.25)", "Write n as float",
+             "let n = 3\nlet x = n as float * (0.5 + 0.25)"),
+            ("let n = 3\nlet x f32 = n * 0.5", "Write n as f32", "let n = 3\nlet x f32 = n as f32 * 0.5"),
+            ("let xs = [3]\nlet x = xs[0] * 0.5", "Write xs[0] as float", "let xs = [3]\nlet x = (xs[0]) as float * 0.5"),
+            (total + "var a = [1]\nlet p = &a\nprintln(total(*p))", "Slice it with (*p)[..]",
+             total + "var a = [1]\nlet p = &a\nprintln(total((*p)[..]))"),
+            ("fn f(n int) -> ?float {\n    return n\n}", "expected float, found int. Convert with n as float",
+             "fn f(n int) -> ?float {\n    return n as float\n}"),
+            ("fn f(n int, m int) -> ?float {\n    return n / m\n}", "Write n as float / m as float",
+             "fn f(n int, m int) -> ?float {\n    return n as float / m as float\n}"),
+            ("let n = 3\nlet small i32 = 1\nlet x = n + small", "Write small as int",
+             "let n = 3\nlet small i32 = 1\nlet x = n + small as int"),
+            ("let n = 3\nlet small i32 = 1\nlet x = small % (n + 1)", "Write small as int",
+             "let n = 3\nlet small i32 = 1\nlet x = small as int % (n + 1)"),
+            ("let n = 3\nlet x i32 = n * 2", "i32 cannot hold every int", "let n = 3\nlet x = n * 2"),
+            ("fn f(x ?int) {\n    let n int = x else 0\n    let y uint = n + 1\n}", "uint cannot hold every int",
+             "fn f(x ?int) {\n    let n int = x else 0\n    let y = n + 1\n}"),
+        ]
+        for wrong, message, repaired in cases:
+            with self.subTest(code=wrong):
+                self.check(wrong, message)
+                self.check(repaired)
+
+    def test_a_repair_for_a_copy_changes_the_original(self):
+        head = ('import "std/list"\nstruct Item { stock int }\nfn Item.add(i *Item) { i.stock += 1 }\n'
+                'struct Shop { item Item }\nfn fill() -> List[Item] {\n    var xs List[Item] = List.new()\n'
+                '    xs.push(Item { stock: 5 })\n    return xs\n}\nlet items = fill()\nvar shop = Shop { item: Item { stock: 5 } }\n'
+                'let at = &shop.item\n')
+        for place in ("items[0]", "items[1 - 1]", "shop.item", "*at"):
+            for change, result in (("item.stock -= 3", b"2\n"), ("item.add()", b"6\n")):
+                with self.subTest(place=place, change=change):
+                    body = f"{change}\nprintln(({place}).stock)"
+                    self.check(f"{head}let item = {place} // one\n{body}",
+                               f"'item' is a copy of {place}. Write var item = {place} to change only the copy, "
+                               f"or let item = &{place} to change {place}")
+                    for repair, printed in ((f"var item = {place}", b"5\n"), (f"let item = &{place}", result)):
+                        self.source.write_text(f"{head}{repair}\n{body}")
+                        self.assertEqual(self.invoke("main.pylos").stdout, printed)
+        # A pointer to an array does not index its items, so an array is sliced.
+        grid = "var grid = [[1, 2], [3, 4]]\n"
+        self.check(grid + "let row = grid[1]\nrow[0] = 9",
+                   "Write var row = grid[1] to change only the copy, or let row = grid[1][..] to change grid[1]")
+        for repair, printed in (("var row = grid[1]", b"3\n"), ("let row = grid[1][..]", b"9\n")):
+            self.source.write_text(f"{grid}{repair}\nrow[0] = 9\nprintln(grid[1][0])")
+            self.assertEqual(self.invoke("main.pylos").stdout, printed)
+        # Nothing else was read from a place, so var is the repair.
+        for code in ("let item = 1\nitem = 2", "struct P { x int }\nlet a = P { x: 1 }\nlet item = a\nitem.x = 2"):
+            self.check(code, "Declare it with var")
+
+    def test_a_repair_keeps_the_value(self):
+        head = "let a byte = 200\nlet b byte = 100\nlet c byte = 1\nlet d byte = 2\nlet n = 57\n"
+        # Converting a result is too late once narrow arithmetic has wrapped.
+        for wrong, message, repaired, printed in (
+            ("println((a + b) / 2.0)", "Write each byte x in it as (x as float)",
+             "println((a as float + b as float) / 2.0)", b"150\n"),
+            ("println(10.0 + (c - d))", "Write each byte x in it", "println(10.0 + (c as float - d as float))", b"9\n"),
+            ("println(a + b + n)", "Write each byte x in it as (x as int)", "println(a as int + b as int + n)", b"357\n"),
+            ("let x float = -c\nprintln(x)", "Write each byte x in it", "let x float = -(c as float)\nprintln(x)", b"-1\n"),
+            ("let x int = -c\nprintln(x)", "Write each byte x in it", "let x int = -(c as int)\nprintln(x)", b"-1\n"),
+            ("let x float = n / 10 % 10\nprintln(x)", "Convert with (n / 10 % 10) as float",
+             "let x float = (n / 10 % 10) as float\nprintln(x)", b"5\n"),
+            ("let s i8 = -1\nprintln(c > s)", "Write c as int > s as int",
+             "let s i8 = -1\nprintln(c as int > s as int)", b"true\n"),
+        ):
+            with self.subTest(code=wrong):
+                self.check(head + wrong, message)
+                self.source.write_text(head + repaired)
+                self.assertEqual(self.invoke("main.pylos").stdout, printed)
+        # A float has no bit operators, and ~ depends on the width, so there is no rewrite to name.
+        for code in ("println((a & 3) + c + 0.5)", "let x float = ~a + c"):
+            self.assertNotIn("(x as", self.check(head + code, "")["message"])
+        # A mix further in is reported first.
+        self.check(head + "println((a >> 1) * (b / 2.5))", "Write b as float")
+        self.check("let x ?i32 = 2.5", "expected i32, found float. Write a whole number")
+        # No type holds both, so there is no conversion to name.
+        for code in ("let u uint = 1\nlet i = -1\nprintln(u > i)", "let u uint = 1\nlet i i32 = -1\nprintln(u == i)"):
+            found = self.check(code, "Neither holds every value of the other")
+            self.assertNotIn(" as ", found["message"])
+
+    def test_a_missing_value_names_the_empty_one(self):
+        for wrong, name, head in (("var xs List[int]", "xs List[int]", "List"), ("let m Map[str, int]", "m Map[str, int]", "Map"),
+                                  ("var b Builder", "b Builder", "Builder")):
+            with self.subTest(code=wrong):
+                imports = f'import "std/{dict(List="list", Map="map", Builder="text")[head]}"\n'
+                repair = f"var {name} = {head}.new()"
+                self.check(imports + wrong, f"Write {repair}")
+                self.check(imports + repair)
+        for wrong in ("var n int", "var n ?int", "var n", "const N int"):
+            self.check(wrong, "a variable needs a value. Add = and the value")
+
+    def test_a_bool_match_takes_any_condition(self):
+        self.check('let x = 7\nprintln(match true { x > 5 or x < 1 => "out", _ => "in" })')
+
+    def test_an_unclosed_bracket_is_reported_where_it_opens(self):
+        cases = [
+            ("fn f(a int) -> int {\n    if a > 0 {\n        return 1\n    return 0\n}\nprintln(f(1))\n",
+             (2, 14, "this '{' is never closed. The '}' on line 5 is indented for an outer block")),
+            ("fn f() {\n    if true {\n    }\n\nfn g() {\n}\n", (1, 8, "this '{' is never closed")),
+            ("struct P {\n    x int\n\nfn g() {\n}\n", (1, 10, "this '{' is never closed")),
+            # An odd indent in an earlier block is not the missing brace.
+            ("fn f() {\n    if true {\n}\n}\nfn g() {\n    f()\n\nfn h() {\n}\n", (5, 8, "this '{' is never closed")),
+            ('fn main() {\n    println("a"\n    println("b")\n}\n', (2, 12, "this '(' is never closed")),
+            ("var xs = [1, 2\nprintln(1)\n", (1, 10, "this '[' is never closed")),
+            # Balanced brackets keep the plain message.
+            ("fn f(a int, b int) {}\nf(1\n    2)\n", (3, 5, "expected ',' or ')'")),
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                found = self.check(code, expected[2])
+                self.assertEqual((found["line"], found["column"], found["message"]), expected)
+
+    def test_messages_use_the_short_type_names(self):
+        for alias, name in (("i64", "int"), ("f64", "float"), ("u64", "uint"), ("u8", "byte")):
+            for spelled in (alias, name):
+                with self.subTest(spelled=spelled):
+                    found = self.check(f'fn f(x {spelled}) {{}}\nf("a")', "expected")
+                    self.assertEqual(found["message"], f"expected {name}, found str")
+
+    def test_words_from_other_languages_stay_usable_names(self):
+        self.check("""
+fn open(from int) -> int => from
+fn loop(def int) -> int => def
+let use = open(1) + loop(2)
+var switch = use
+switch += 1
+let pub = switch as float
+const A = 1
+const B = 2
+const BOTH = A | B
+match switch {
+    BOTH => println(pub),
+    A => {},
+    _ => {}
+}
+""")
 
     def test_a_name_from_a_standard_module_is_reported_in_the_program(self):
         found = self.check('import "std/map"\nstruct Entry { x int }', "std/map already defines it")
@@ -1460,7 +1798,7 @@ for i in 0..9 by s { print(i, " ") }
             ('let x 4', 1, 7, "expected '='"),
             ('let if = 1', 1, 5, "expected an identifier, found keyword 'if'"),
             ('fn f(a int b int) {}', 1, 12, "expected ',' or ')'"),
-            ('fn f() {', 1, 9, "expected '}' to close block"),
+            ('fn f() {', 1, 8, "this '{' is never closed"),
             ('import 1', 1, 8, 'expected a quoted import path'),
             ('x[1..=2]', 1, 4, "slices use an exclusive '..' upper bound"),
             ('spawn task', 1, 11, "expected '('"),
@@ -1471,7 +1809,7 @@ for i in 0..9 by s { print(i, " ") }
             ('18446744073709551616', 1, 1, 'integer literal is out of range'),
             ('let a = "π"\r\n\tlet y = )', 2, 10, 'expected an expression'),
             ('"\\xg"', 1, 4, 'expected a hexadecimal digit'),
-            ('let y = (1', 1, 11, "expected ')'"),
+            ('let y = (1', 1, 9, "this '(' is never closed"),
             ('struct X x int', 1, 10, "expected '{'"),
             ('import "\\xff"', 1, 8, 'import path must be valid UTF-8'),
             ('if x { let y = 2 z() }', 1, 18, "expected a newline or ';'"),
@@ -1539,7 +1877,7 @@ for i in 0..9 by s { print(i, " ") }
             self.assertIn(f"-:1:{column}: error".encode(), result.stderr)
 
     def test_flags_and_formatting(self):
-        for cmd in ("run", "check", "build", "test", "fmt", "emit-c", "guide"):
+        for cmd in ("run", "check", "build", "test", "fmt", "emit-c", "guide", "doc"):
             self.assertEqual(self.invoke(cmd, "--help").stdout, self.invoke("help", cmd).stdout)
         for flags in ("run --debug --release", "build -o a -o b", "check --release", "fmt --unknown"):
             self.invoke(*flags.split(), "main.pylos", status=1)
@@ -1700,8 +2038,10 @@ fn main() {
     }
 }
 """)
+        library = (ROOT / "std/list.pylos").read_text().splitlines()
+        inside = next(i for i, text in enumerate(library, 1) if text.startswith("fn List.remove")) + 1
         cases = [
-            ("library", 1, "main.pylos:3: runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:52)\n"
+            ("library", 1, f"main.pylos:3: runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:{inside})\n"
                            "  called from main.pylos:17 in main\n"),
             ("index", 1, "main.pylos:10: runtime error: index 9 is out of bounds for length 1\n  called from main.pylos:26 in main\n"),
             ("thread", -signal.SIGSEGV, "main.pylos:7: runtime error: invalid memory access at 0x1000. Run it with --sanitize to find the cause\n"),
@@ -1716,7 +2056,7 @@ fn main() {
         self.assertRegex(err, "(?m)^(main.pylos:24: )?runtime error: stopped by the C library")
         # An optimized program has no table of lines.
         err = self.invoke("run", "--release", "main.pylos", "library", status=1).stderr.decode()
-        self.assertEqual(err, "<std/list>:52: runtime error: assertion failed: at < xs.count (9 < 1)\n")
+        self.assertEqual(err, f"<std/list>:{inside}: runtime error: assertion failed: at < xs.count (9 < 1)\n")
         self.assertNotIn(b"PY_LINE", self.invoke("emit-c", "main.pylos").stdout)
 
     def test_positions_in_an_interrupted_context_match_the_headers(self):
@@ -1865,7 +2205,7 @@ timed out: hangs
         self.assertEqual((test["name"], test["output"], test["message"]), ('a"\n', "\ufffd\x01\\é", "panic: one\ntwo"))
         # A program that does not compile gets the answer of check --json.
         broken = self.run_tests('test "a" { assert(1) }', "--json")
-        self.assertEqual(broken, '{"ok":false,"diagnostics":[{"file":"main.pylos","line":1,"column":19,"message":"expected bool, found i64"}]}\n')
+        self.assertEqual(broken, '{"ok":false,"diagnostics":[{"file":"main.pylos","line":1,"column":19,"message":"expected bool, found int"}]}\n')
 
     def test_no_tests_and_no_match_are_failures(self):
         self.source.write_text("println(1)")

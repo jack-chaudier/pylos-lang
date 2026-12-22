@@ -86,13 +86,15 @@ sudo make install   # optional, copies it to /usr/local/bin
 | `pylos fmt [--check] FILE...` | Format source |
 | `pylos emit-c FILE [-o PATH]` | Write self-contained C11 |
 | `pylos guide` | Print the language on one page |
+| `pylos doc [NAME]` | Say what a function, type or built-in does |
 
 Add `--sanitize` to a run, `test` or `build` to find invalid memory use. `pylos help COMMAND` lists a command's options, and `pylos help run` covers running scripts.
 
 A coding agent can learn Pylos from the binary alone. Add this to your project's agent instructions:
 
 ```text
-Run `pylos guide` before writing Pylos. After each edit run `pylos check --json FILE`,
+Run `pylos guide` before writing Pylos, and `pylos doc NAME` when unsure what
+something does. After each edit run `pylos check --json FILE`,
 then `pylos test FILE`. After changing pointer code, run the tests with `--sanitize`.
 ```
 

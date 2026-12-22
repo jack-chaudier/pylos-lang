@@ -1,22 +1,29 @@
-// Dates in the Gregorian calendar and the wall clock, both in UTC. To measure
-// how long something takes, use the built-in time() instead.
+// Dates in the Gregorian calendar and the wall clock, both in UTC.
+// To measure how long something takes, use the built-in time() instead.
+
 import "std/text"
 
+// A calendar date, with month 1 to 12 and day from 1. It owns no memory.
+// Nothing checks the fields of a date you write yourself.
+// s.to_date() reads one from text and b.add_date(d) writes one to a Builder.
 struct Date {
     year int
     month int
     day int
 }
 
+// Internal. The C time function.
 extern fn Date.time(result *int) -> int
 
-// Seconds since the start of 1970.
+// Whole seconds since the start of 1970, UTC.
 fn unix_time() -> int => Date.time(null)
 
+// Today's date in UTC, which can differ from the local date.
 fn Date.today() -> Date => Date.from_days(unix_time() / 86400)
 
-// Days since the start of 1970, for arithmetic and comparison. A month or day
-// past the end carries over.
+// Days from 1970-01-01 to d, negative before it.
+// Subtract two to count the days between them. A month or day out of range carries over,
+// so 2026-02-30 counts as 2026-03-02.
 fn Date.days(d Date) -> int {
     // Count years from March, so a leap day is the last day of its year.
     let months = d.year * 12 + d.month - 3
@@ -25,6 +32,7 @@ fn Date.days(d Date) -> int {
     return year * 365 + Date.floor(year, 4) - Date.floor(year, 100) + Date.floor(year, 400) + start + d.day - 719469
 }
 
+// The date that many days after 1970-01-01, or before it when negative.
 fn Date.from_days(days int) -> Date {
     let shifted = days + 719468
     let era = Date.floor(shifted, 146097)
@@ -39,6 +47,7 @@ fn Date.from_days(days int) -> Date {
     }
 }
 
+// Internal. Division that rounds down.
 fn Date.floor(a int, b int) -> int {
     if a < 0 {
         return -((b - 1 - a) / b)
@@ -46,7 +55,9 @@ fn Date.floor(a int, b int) -> int {
     return a / b
 }
 
-// A real date written as YYYY-MM-DD, or none.
+// The date that s spells as exactly YYYY-MM-DD, or none.
+// A date that does not exist, such as 2026-02-29, spaces, a one-digit month or a time
+// after the date all give none.
 fn str.to_date(s str) -> ?Date {
     if len(s) != 10 or s[4] != '-' or s[7] != '-' {
         return none
@@ -64,7 +75,9 @@ fn str.to_date(s str) -> ?Date {
     return d
 }
 
-// Add a date as YYYY-MM-DD. A year past 9999 takes more digits.
+// Append a date as YYYY-MM-DD.
+// Fields are written as they are, so month 13 stays 13. A year above 9999 takes more
+// digits and a negative year stops the program.
 fn Builder.add_date(b *Builder, d Date) {
     assert(d.year >= 0)
     for place in [1000, 100, 10] {

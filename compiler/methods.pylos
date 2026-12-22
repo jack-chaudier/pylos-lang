@@ -155,14 +155,7 @@ fn unknown_method(b *Body, n *Node) {
         }
     }
     let msg = cat4(m, label, " has no method '", n.name, "'")
-    // Standard sources spell byte and float by those names.
-    var spelling = owner
-    if owner == "u8" {
-        spelling = "byte"
-    } else if owner == "f64" {
-        spelling = "float"
-    }
-    let module = module_with(b, cat4(m, "fn ", spelling, ".", n.name))
+    let module = module_with(b, cat4(m, "fn ", owner, ".", n.name))
     if module != "" {
         reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
     }
@@ -170,8 +163,17 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat(m, msg, ". Use push"))
     }
     let free_fn = global(b.p, n.name)
-    if intrinsic(n.name) or (free_fn != null and free_fn.n.kind == K.Fn) {
-        reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, written(b, n.a), ")")))
+    if n.name == "join" and owner != "thread" {
+        reject(b.src, n.at, cat(m, msg, ". std has no join. Add the pieces to a Builder from std/text"))
+    }
+    // These built-ins take nothing that could be the receiver.
+    let applies = n.name != "time" and n.name != "argc" and n.name != "stdin" and n.name != "arg"
+    if (intrinsic(n.name) and applies) or (free_fn != null and free_fn.n.kind == K.Fn) {
+        var rest = ")"
+        if n.a.next != null {
+            rest = ", ...)"
+        }
+        reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, written(b, n.a), rest)))
     }
     var g = guess(n.name)
     var d = b.p.first

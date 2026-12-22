@@ -79,36 +79,6 @@ fn show(b *Body, out str, v Value) {
     }
 }
 
-// The source of an expression on one line, without comments. Its tokens stay as
-// they are, so a literal keeps its spaces.
-fn source_of(b *Body, n *Node) -> str {
-    var l = Lexer { src: b.src, s: b.src.text, i: n.at }
-    var out = buffer(b.mem)
-    var last = n.at
-    while true {
-        let t = lex_next(&l)
-        if t.kind == TK.Eof or t.start >= n.end {
-            break
-        }
-        if t.kind != TK.Newline and t.kind != TK.LineComment and t.kind != TK.BlockComment {
-            if t.start > last {
-                push_byte(&out, ' ')
-            }
-            put(&out, b.src.text[t.start..t.end])
-            last = t.end
-        }
-    }
-    let whole = content(&out)
-    var end = 120
-    if len(whole) <= end {
-        return whole
-    }
-    while (whole[end] & 0xc0) == 0x80 {
-        end -= 1
-    }
-    return cat(b.mem, whole[..end], "...")
-}
-
 // A value that the source shows already.
 fn literal_node(n *Node) -> bool {
     let k = n.kind

@@ -1,15 +1,21 @@
-// Text is bytes. Character tests and case cover ASCII only. Results borrow the
-// input unless they say otherwise.
+// Text is bytes. Character tests and case cover ASCII only.
+// Results borrow the input unless they say otherwise.
+
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 extern fn strtod(s *byte, end **byte) -> float
+// Internal. The C memchr.
 extern fn byte.memchr(p *byte, value i32, size uint) -> *byte
 
+// Whether c is 0 to 9.
 fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'
 
+// Whether c is an ASCII letter, a to z or A to Z.
 fn byte.is_letter(c byte) -> bool => (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
 
+// Whether c is a space, \t, \n, \v, \f or \r.
 fn byte.is_space(c byte) -> bool => c == ' ' or (c >= '\t' and c <= '\r')
 
+// c in lower case when it is A to Z, and c itself otherwise.
 fn byte.to_lower(c byte) -> byte {
     if c >= 'A' and c <= 'Z' {
         return c + 32
@@ -17,15 +23,18 @@ fn byte.to_lower(c byte) -> byte {
     return c
 }
 
+// Whether s begins with prefix, which an empty prefix always does.
 fn str.starts_with(s str, prefix str) -> bool {
     return len(s) >= len(prefix) and s[..len(prefix)] == prefix
 }
 
+// Whether s ends with suffix, which an empty suffix always does.
 fn str.ends_with(s str, suffix str) -> bool {
     return len(s) >= len(suffix) and s[len(s) - len(suffix)..] == suffix
 }
 
-// The byte offset of the first match.
+// The byte offset of the first needle in s, or none.
+// An empty needle gives 0, even in an empty s. Offsets count bytes, not characters.
 fn str.find(s str, needle str) -> ?int {
     if len(needle) == 0 {
         return 0
@@ -39,9 +48,12 @@ fn str.find(s str, needle str) -> ?int {
     return none
 }
 
+// Whether needle occurs in s, which an empty needle always does.
 fn str.contains(s str, needle str) -> bool => s.find(needle) != none
 
-// The part of s without spaces at either end.
+// s without the spaces, tabs, \n, \v, \f and \r at both ends.
+// Empty or all-space text gives "". Zero bytes and Unicode spaces stay. The result
+// borrows s.
 fn str.trim(s str) -> str {
     var start = 0
     var end = len(s)
@@ -54,7 +66,9 @@ fn str.trim(s str) -> str {
     return s[start..end]
 }
 
-// A signed decimal integer with no surrounding space, or none.
+// The int that all of s spells in decimal, or none.
+// Accepts + or - and leading zeros, as in "+5" and "007". Empty text, any space or line
+// end, "1_000", "0x1f", "1.0", "1e3" or a value out of range gives none, so trim first.
 fn str.to_int(s str) -> ?int {
     if len(s) == 0 {
         return none
@@ -89,7 +103,9 @@ fn str.to_int(s str) -> ?int {
     return -n
 }
 
-// A decimal number such as -2.5 or 1e9 with no surrounding space, or none.
+// The float that all of s spells in decimal, or none.
+// Accepts "+5", "-.5", "5.", "1e3" and "007". Empty text, spaces, "inf", "nan", hex, "1_000"
+// and values too large give none. A value too small to hold becomes 0.
 fn str.to_float(s str) -> ?float {
     var digits = 0
     for i in 0..len(s) {
@@ -115,15 +131,20 @@ fn str.to_float(s str) -> ?float {
     return value
 }
 
+// The pieces of a str between separator bytes, made by s.split.
 struct Split {
     rest str
     separator byte
     done bool
 }
 
-// Pieces borrow the input. An empty string has one empty piece.
+// The pieces of s between separator bytes, for a for loop or next.
+// Empty pieces are kept, so ",a," gives "", "a" and "", and an empty s gives one empty
+// piece. The pieces borrow s.
 fn str.split(s str, separator byte) -> Split => Split { rest: s, separator: separator, done: false }
 
+// The next piece, or none after the last.
+// The piece borrows the text being split.
 fn Split.next(it *Split) -> ?str {
     if it.done {
         return none
@@ -141,13 +162,18 @@ fn Split.next(it *Split) -> ?str {
     return s
 }
 
+// The words of a str, made by s.words.
 struct Words {
     rest str
 }
 
-// Runs of bytes that are not space. There are no empty words.
+// The runs of bytes in s that are not space, for a for loop or next.
+// Space is what trim removes. There are no empty words, so empty or all-space text has
+// none. The words borrow s.
 fn str.words(s str) -> Words => Words { rest: s }
 
+// The next word, or none after the last.
+// The word borrows the text being split.
 fn Words.next(it *Words) -> ?str {
     let s = it.rest.trim()
     if len(s) == 0 {
@@ -161,15 +187,20 @@ fn Words.next(it *Words) -> ?str {
     return s[..end]
 }
 
+// The lines of a str, made by s.lines.
 struct Lines {
     pieces Split
 }
 
-// Lines end at \n or \r\n. A final newline does not start another line.
+// The lines of s without their \n or \r\n, for a for loop or next.
+// A final newline starts no extra line and an empty s has no lines, but "a\n\n" has an
+// empty second line. A \r with no \n after it stays. The lines borrow s.
 fn str.lines(s str) -> Lines {
     return Lines { pieces: Split { rest: s, separator: '\n', done: len(s) == 0 } }
 }
 
+// The next line, or none after the last.
+// The line borrows the text being split.
 fn Lines.next(it *Lines) -> ?str {
     let line = it.pieces.next() else {
         return none
@@ -182,19 +213,22 @@ fn Lines.next(it *Lines) -> ?str {
     return line
 }
 
-// A growable string. It owns its storage. Release it with free.
+// A growable string that owns its storage, so release it with free.
 struct Builder {
     bytes []byte
     count int
 }
 
+// An empty builder, which allocates nothing until text is added.
+// Release it with free.
 fn Builder.new() -> Builder {
     let empty *byte = null
     return Builder { bytes: view(empty, 0), count: 0 }
 }
 
-// s may be a view of this builder. Release the old storage after copying.
-// The compiler also accepts other values and several at once, as print does.
+// Append text, taking what print takes, including several values, fixed and pad.
+// A lone byte is rejected, so use add_byte for a character. Adding a view of the builder
+// itself is safe. Growing moves the text, so earlier views die.
 fn Builder.add(b *Builder, s str) {
     if len(s) == 0 {
         return
@@ -213,6 +247,7 @@ fn Builder.add(b *Builder, s str) {
     }
 }
 
+// Append one byte, such as a character.
 fn Builder.add_byte(b *Builder, c byte) {
     if b.count < len(b.bytes) {
         b.bytes[b.count] = c
@@ -223,6 +258,7 @@ fn Builder.add_byte(b *Builder, c byte) {
     b.add(text(one[..]))
 }
 
+// Append n in decimal. Kept for older programs, since add takes numbers.
 fn Builder.add_int(b *Builder, n int) {
     var digits [20]byte = [0; 20]
     var start = 20
@@ -242,17 +278,20 @@ fn Builder.add_int(b *Builder, n int) {
     b.add(text(digits[start..]))
 }
 
-// Add x with a fixed number of decimal places.
+// Append x with a fixed number of decimal places, from 0 to 100.
+// Kept for older programs, since add takes fixed(x, places).
 fn Builder.add_float(b *Builder, x float, places int) {
     let digits = format_float(x, places)
     defer free(digits)
     b.add(digits)
 }
 
-// Borrow the text. Adding more can move it.
+// The text so far, borrowed from the builder.
+// Adding more can move it, and clear lets later text overwrite it.
 fn Builder.view(b Builder) -> str => text(b.bytes[..b.count])
 
-// Hand over the text, which the caller frees, and start again empty.
+// Hand over the text and leave the builder empty.
+// The result is owned, so free it.
 fn Builder.take(b *Builder) -> str {
     let s = b.view()
     *b = Builder.new()
@@ -260,10 +299,12 @@ fn Builder.take(b *Builder) -> str {
 }
 
 // Empty the builder and keep its storage for the next text.
+// Earlier views will be overwritten.
 fn Builder.clear(b *Builder) {
     b.count = 0
 }
 
+// Release the storage and leave an empty builder that can be used again.
 fn Builder.free(b *Builder) {
     free(b.bytes)
     *b = Builder.new()
