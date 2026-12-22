@@ -2961,6 +2961,22 @@ print(payload)''')
         self.assertEqual(self.invoke("main.pylos", data=payload).stdout, payload)
         self.assertEqual((self.root / "payload.bin").read_bytes(), payload)
 
+    def test_json_calls_in_the_wrong_place_stop_the_program(self):
+        for calls, reason in (
+                ("w.object()\nw.add(1)", "a value in an object needs w.key() first"),
+                ('w.object()\nw.key("a").array()\nw.key("b")', "w.key() belongs in an object"),
+                ('w.object()\nw.key("a")\nw.end()', "w.end() after a key without a value"),
+                ("w.end()", "w.end() without an open array or object"),
+                ("w.add(1)\nw.add(2)", "the JSON already has its one value"),
+                ("w.array()\nprintln(w.view())", "the JSON is not finished"),
+                ("println(w.view())", "the JSON is not finished"),
+                ('let doc = json_parse("[")\nprintln(doc.root == Json.Null)', "JsonDoc.Error has no field 'root'")):
+            with self.subTest(calls=calls):
+                self.source.write_text('import "std/json"\nvar w = JsonWriter.new()\n' + calls)
+                error = self.invoke("main.pylos", status=1).stderr.decode()
+                self.assertRegex(error, rf"\Amain\.pylos:{2 + len(calls.splitlines())}: .*{re.escape(reason)}")
+        self.check('import "std/json"\nlet n int = json_parse("1").root.to_int()', "store this value with let")
+
     def test_examples_in_the_book_and_guide(self):
         count = 0
         for chapter in sorted((ROOT / "docs/book").glob("[0-9]*.md")):
@@ -2989,7 +3005,8 @@ print(payload)''')
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             if 'test "' in code:
                 self.invoke("test", "main.pylos")
-        self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n"])
+        self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n",
+                                       b'{"name":"Ada","totals":[8]}\n'])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)

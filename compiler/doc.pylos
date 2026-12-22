@@ -146,7 +146,7 @@ fn doc_collect(last *DocItem, src *Source, module str) -> *DocItem {
                     item.origin = cat3(mem, display_text(mem, src.path), ":", line)
                     place = cat(mem, line, ": ")
                 } else {
-                    if n.flag {
+                    if k == K.Fn and n.flag {
                         item.signature = item.signature[len("extern ")..]
                     }
                     item.origin = cat3(mem, "import \"", module, "\"")

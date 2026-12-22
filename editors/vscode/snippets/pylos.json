@@ -103,7 +103,7 @@
   "Import": {
     "prefix": "import",
     "body": [
-      "import \"std/${1|io,list,map,math,sort,text,time|}\""
+      "import \"std/${1|io,json,list,map,math,sort,text,time|}\""
     ],
     "description": "Import a standard module"
   },

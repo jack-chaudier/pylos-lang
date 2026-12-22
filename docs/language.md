@@ -431,7 +431,7 @@ A name stands for what the file itself declares, or else for what a file it impo
 - Generic code uses the names of the file it is written in.
 - C has a single set of names, so all files that declare a C function must agree on its types. The C functions of the standard modules are hidden and need not match.
 
-The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
+The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [json](../std/json.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
 - Free the results of `io_read`, `io_read_line`, `Map.entries` and `Builder.take`. Call `free` on a `List`, `Map` or `Builder` when done with it.
 - Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys.
@@ -442,6 +442,59 @@ The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [
 - `List.insert`, `List.remove` and `List.truncate` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order. `sort` puts every NaN at the end.
 - `sort_by(rows, busier)` sorts by a function `fn busier(a Row, b Row) -> bool` that says whether `a` comes before `b`. Only the name of a function can stand there, also of a method or a generic one, as in `Row.busier`. The function must be false for equal items, so compare with `<` or `>`. A function that contradicts itself, as `<` does for NaN or `<=` for equal items, leaves an unspecified order, but every item is still there once and nothing is read outside the slice. The compiler makes a copy of the sort for each function, so a small one costs no call in an optimized program.
+
+### JSON
+
+```pylos
+import "std/json"
+
+// The orders with a new status, and the total of their prices, or none if one has no price.
+fn close_orders(orders []Json) -> ?str {
+    var w = JsonWriter.new()
+    defer w.free()
+    var total = 0.0
+    w.object()
+    w.key("orders").array()
+    for order in orders {
+        total += order.get("price").to_float() else return none
+        let entries = order.to_object() else return none
+        w.object()
+        for e in entries {
+            if e.key != "status" {
+                w.key(e.key).add(e.value)
+            }
+        }
+        w.key("status").add("closed")
+        w.end()
+    }
+    w.end()
+    w.key("total").add(total)
+    w.end()
+    return w.take()
+}
+
+let doc = json_parse("[{\"id\": 7, \"price\": 2.50}, {\"price\": 1, \"status\": null}]")
+defer doc.free()
+assert(doc == JsonDoc.Ok)
+let orders = doc.root.to_array() else return
+let closed = close_orders(orders) else return
+defer free(closed)
+assert(closed == "{\"orders\":[{\"id\":7,\"price\":2.50,\"status\":\"closed\"},{\"price\":1,\"status\":\"closed\"}],\"total\":3.5}")
+
+let bad = json_parse("{\n  \"a\": 01\n}")
+assert(bad == JsonDoc.Error and bad.line == 2 and bad.column == 9)
+println(bad.message)
+```
+
+`json_parse` accepts what RFC 8259 defines and nothing else. Comments, trailing commas, `NaN`, leading zeros, half of a surrogate pair and invalid UTF-8 are errors. It skips a byte order mark at the start. More than 256 arrays and objects inside each other are an error too. The text holds one value, so parse JSON Lines line by line.
+
+- The document has its own copy of the text, so the input can be freed at once. `doc.free()` releases everything read from the document, and nothing else in it needs a `free`. Reading `doc.root` after an error stops the program, so compare with `JsonDoc.Error` first.
+- `get` and `at` give `Json.Null` for a missing key or item and for a value that is not an object or array. The `else` after `to_int` and the others therefore covers a missing value, `null` and the wrong kind. To treat the wrong kind as an error, keep the value of `get` and compare it with `Json.Null` before you use a default. Only a loop over `to_object` tells `null` from a missing key.
+- A number keeps its text. `to_int` is `none` for `1.0`, `1e3` and an integer beyond 64 bits and never rounds. `to_float` gives the nearest float for any number, or `none` when it is too large. `w.add(v)` writes the digits as they were.
+- When a key is repeated, `get` finds the last one, and `to_object` has them all.
+- `get` compares the keys of an object with up to 16. A larger one has an index sorted by key, so many lookups in it stay fast, whatever the keys are.
+- `JsonWriter` stops the program at a call in the wrong place, such as a value without a key in an object or `view` before the last `end`, so what it returns is always valid. It does not notice a repeated key. NaN and infinity are written as `null`, and bytes that are not UTF-8 as U+FFFD. `add` does not take a `byte`, an enum of your own, an optional or a slice. Write an array with `w.array()` and a loop.
+- A document cannot be changed. Write a new one, as above, with the values that stay.
 
 ## Threads, C and tests
 
