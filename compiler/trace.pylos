@@ -42,7 +42,13 @@ fn returns_parameter(p *Program, d *Decl, index int) -> bool {
     if ty.kind == K.Ptr {
         ty = ty.a
     }
-    let collection = ty.kind == K.Named and global(p, cat(p.mem, ty.name, ".view")) != null
+    var collection = ty.kind == K.Named and global(p, cat(p.mem, ty.name, ".view")) != null
+    // So can any type parameter be.
+    var generic = d.n.d
+    while generic != null {
+        collection = collection or (ty.kind == K.Named and ty.name == generic.name)
+        generic = generic.next
+    }
     return traced(p, d, index as uint, param.name, collection)
 }
 

@@ -413,10 +413,14 @@ println("{}", ",")
 println("{\\"a\\": {}", 1)
 println("{} of {}", 1)
 println("100% ", 5, " 50%discount")
+println("http://x/?q%3d", 7)
+println("a%2f 50%d", 7)
+println("fn main() {}\\n", 7)
+println("{:id ", 7)
 println("a", "{}", 1)
 fn pad(n int, width int) -> str => "mine"
 println(pad(1, 2))
-''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\na{}1\nmine\n')
+''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\nhttp://x/?q%3d7\na%2f 50%d7\nfn main() {}\n7\n{:id 7\na{}1\nmine\n')
 
     def test_reading_a_file_starts_where_the_stream_is(self):
         self.source.write_text('''import "std/io"
@@ -673,11 +677,13 @@ struct Box { xs List[int] }
 fn first(xs *List[int]) -> *int => &xs[0]
 fn all(xs List[int]) -> []int => xs[..]
 fn deep(b *Box) -> []int { let xs = &b.xs; return xs[..] }
+fn front[C](c *C) -> *int => &c[0]
 fn a() -> *int { var xs List[int] = List.new(); xs.push(1); return first(&xs) }
+fn d() -> *int { var xs List[int] = List.new(); xs.push(4); return front(&xs) }
 fn b() -> []int { var xs List[int] = List.new(); xs.push(2); return all(xs) }
 fn c() -> []int { var b = Box { xs: List.new() }; b.xs.push(3); return deep(&b) }
-println(*a(), b()[0], c()[0])"""
-        self.script(source, b"123\n")
+println(*a(), b()[0], c()[0], *d())"""
+        self.script(source, b"1234\n")
         self.check("fn id(p *int) -> *int => &p[0]\nfn f() -> *int { var x = 1; return id(&x) }", "local storage")
 
     def test_tracing_finds_the_binding_in_scope(self):
@@ -900,7 +906,8 @@ println(stale(&xs))
             ('import "std/list"\nvar xs List[int] = []', "List.new()"),
             ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs.len())', "as len(xs)"),
             ('import "std/list"\nstruct H { xs List[int] }\nvar h = H { xs: List.new() }\nprintln(h.xs.length)', "Use len(h.xs)"),
-            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs.size())', "as len(xs)"),
+            ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nsort(xs)', "Slice it with [..]"),
+            ('import "std/list"\nfn f(xs []int) {}\nvar xs List[int] = List.new()\nf(xs)', "Slice it with [..]"),
             ('import "std/list"\nvar xs List[int] = List.new()\nxs.append(1)', "Use push"),
             ('import "std/list"\nvar xs List[int] = List.new()\nxs[0] = "a"', "expected i64"),
             ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs["a"])', "expected i64"),
@@ -913,13 +920,17 @@ println(stale(&xs))
             ("struct S { a [2]int }\nfn S.view(s *S) -> []int => s.a[..]\nlet s = S { a: [1, 2] }\nprintln(s[0])", "Declare it with var"),
             ("struct S { a int }\nfn S.view(s S) -> int => s.a\nlet s = S { a: 1 }\nprintln(s[0])", "cannot index S"),
             ("struct S { a int }\nfn S.next(s *S) -> int => s.a\nfor x in (S { a: 1 }) {}", "cannot iterate over S"),
+            ("struct S { a int }\nfn S.next(s S) -> ?int => s.a\nfor x in (S { a: 1 }) {}", "must take a *S"),
+            ("struct S { a *S }\nfn S.next(s *S) -> ?*S => s.a\nvar s = S { a: null }\nfor x in &s {}", "other than ?*S"),
+            ('struct W[T] { x T }\nfn W.view(w W[int]) -> []int => alloc(int, w.x)\nprintln(len(W { x: "a" }))', "cannot apply 'len' to W[str]"),
+            ('struct W[A, B] { a A, b B }\nfn W.view[T](w W[T, int]) -> []T => alloc(T, w.b)\nfor x in (W { a: 1, b: "x" }) {}', "cannot iterate over W[i64, str]"),
             ('import "std/text"\nfor w in "a b".words() { w = "c" }', "a loop variable"),
             ('import "std/text"\nprintln("1".to_int())', "may be none"),
             ('import "std/text"\nprintln(Builder.new())', "Print value.view()"),
             ('println("n = {}", 1)', "no placeholders"),
             ('eprintln("{} of {:.2}!", 1, 2.0)', "no placeholders"),
-            ('let s = concat("hi %s", "Ann")', "no placeholders"),
-            ('import "std/text"\nvar b = Builder.new()\nb.add("%5.1f%%", 1.0)', "no placeholders"),
+            ('let s = concat("hi {}", 1)', "split the text"),
+            ('import "std/text"\nvar b = Builder.new()\nb.add("{:5.1f}", 1.0)', "no placeholders"),
             ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', "add_byte(c) for the character"),
             ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', "double quotes"),
             ("let s = fixed(1.5, 2)", "concat(fixed(x, 2))"),

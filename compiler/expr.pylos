@@ -61,6 +61,10 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
         if hint.kind == T.Slice and array_literal(n) {
             reject(b.src, n.at, cat4(b.mem, "expected ", hint.name, ", found an array. One converts by itself only for a parameter written []T.", " Slice a var with [..], or use alloc if the slice is kept"))
         }
+        let whole = elements(b, v.ty)
+        if whole.method != null and whole.result == hint {
+            reject(b.src, n.at, cat5(b.mem, "expected ", hint.name, ", found ", v.ty.name, ". Slice it with [..]"))
+        }
         mismatch(b.src, n.at, hint, v.ty)
     }
     return v
@@ -432,7 +436,9 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
         }
         if not is_none(b, given) and given.kind != K.Null {
             let v = value(b, given, null)
-            if n.kind == K.Call and param != null and param.a.kind == K.SliceType and v.ty.kind == T.Array {
+            let whole = elements(b, v.ty)
+            let slices = v.ty.kind == T.Array or (whole.method != null and whole.result.kind == T.Slice)
+            if n.kind == K.Call and param != null and param.a.kind == K.SliceType and slices {
                 reject(b.src, given.at, cat3(b.mem, "expected a slice, found ", v.ty.name, ". Slice it with [..]"))
             }
         }
@@ -936,7 +942,7 @@ fn accessor(b *Body, ty *Type, name str) -> Accessor {
         return found
     }
     let d = global(p, cat3(b.mem, owner_name(owner), ".", name))
-    if d == null or expr_count(d.n.a) != 1 or not takes_owner(d.n, owner_name(owner)) {
+    if d == null or expr_count(d.n.a) != 1 {
         return found
     }
     if d.n.d != null {
@@ -946,11 +952,18 @@ fn accessor(b *Body, ty *Type, name str) -> Accessor {
         }
         found.args = type_arguments(b, d, unify(b, d, null, receiver, owner))
     }
+    if d.n.d != null and found.args == null {
+        return found
+    }
+    // A method can be declared for one instance, such as Wrap[int], only.
     let saved = p.args
     p.args = found.args
-    found.result = result_type(p, null, d.n.b, d.n.at)
+    let taken = resolve_at(p, null, d.n.a.a, d.n.at)
+    if taken != null and pointee(taken) == owner {
+        found.result = result_type(p, null, d.n.b, d.n.at)
+    }
     p.args = saved
-    if found.result != null and (d.n.d == null or found.args != null) {
+    if found.result != null {
         found.method = d
     }
     return found
@@ -965,9 +978,6 @@ fn elements(b *Body, ty *Type) -> Accessor {
     }
     return found
 }
-
-fn has_length(b *Body, ty *Type) -> bool =>
-ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Array or elements(b, ty).method != null
 
 // The field that n reads from a parameter, or null.
 fn parameter_field(owner *Type, param *Node, n *Node) -> *Member {
@@ -1033,11 +1043,16 @@ fn written(b *Body, n *Node) -> str {
     return "value"
 }
 
-// A key is not a position, so a collection with a get method has no index.
+// A key is not a position, so a collection that finds values by key has no
+// index. One that only reads by position, with get(i int), has.
 fn reject_key(b *Body, n *Node, ty *Type) {
     let m = b.mem
     let label = owner_name(pointee(ty))
-    if global(b.p, cat(m, label, ".get")) == null {
+    let get = global(b.p, cat(m, label, ".get"))
+    if get == null or get.n.a == null or get.n.a.next == null {
+        return
+    }
+    if get.n.a.next.a.name == "int" and global(b.p, cat(m, label, ".set")) == null {
         return
     }
     let name = written(b, n.a)
@@ -1080,7 +1095,7 @@ fn expr_field(b *Body, n *Node) -> Value {
         }
         var repair = did_you_mean(m, &g)
         if n.name == "len" or n.name == "length" or n.name == "size" {
-            if has_length(b, base.ty) {
+            if base.ty.kind == T.Str or base.ty.kind == T.Slice or base.ty.kind == T.Array or elements(b, base.ty).method != null {
                 repair = cat3(m, ". Use len(", written(b, n.a), ")")
             } else if member(base.ty, "count") != null {
                 repair = ". Use count"
@@ -1117,28 +1132,72 @@ fn expr_index_check(b *Body, at int, idx str, length str) -> str {
 fn expr_sequence(b *Body, n *Node) -> Value {
     let m = b.mem
     let int_ty = b.p.int_ty
+    // An index that calls something can move the storage a collection or an array
+    // is read from. In a chain such as xs[f()].ys[g()], put the indexes in ahead,
+    // from left to right, and hold the reads back until the last one is known.
+    let inner = b.chain == n
+    let calls = inner or not (inert(n.b) and inert(n.c))
+    let saved = b.out
+    let ahead = b.ahead
+    if calls {
+        b.out = buffer(m)
+        if not inner {
+            b.ahead = buffer(m)
+        }
+        b.chain = n.a
+        while b.chain.kind == K.Field or (b.chain.kind == K.Unary and b.chain.name == "*") {
+            b.chain = b.chain.a
+        }
+    }
     var seq = value(b, n.a, null)
-    var low = plain(null, "")
-    var high = low
     let found = elements(b, seq.ty)
-    if found.method != null {
-        reject_key(b, n, seq.ty)
-        // An index can add to the collection, so take the elements after it.
-        if seq.ty.kind == T.Ptr {
+    var reads = ""
+    if calls {
+        // A slice, string or pointer is copied before its index runs.
+        let copied = found.method == null and seq.ty.kind != T.Array
+        if copied {
             seq = freeze(b, seq)
         }
+        reads = content(&b.out)
+        b.out = b.ahead
+        if copied {
+            put(&b.out, reads)
+            reads = ""
+        }
+    }
+    if found.method != null {
+        reject_key(b, n, seq.ty)
+    }
+    var low = plain(null, "")
+    var high = low
+    if calls or found.method != null {
         if n.b != null {
             low = freeze(b, value(b, n.b, int_ty))
         }
         if n.c != null {
             high = freeze(b, value(b, n.c, int_ty))
         }
+    }
+    if calls {
+        b.ahead = b.out
+        b.out = saved
+        if not inner {
+            put(&b.out, content(&b.ahead))
+            b.ahead = ahead
+            b.chain = null
+        }
+        put(&b.out, reads)
+    }
+    if found.method != null {
         seq = call_accessor(b, n.a, found, seq)
     }
     let ty = seq.ty
     if ty.kind == T.Ptr and n.kind == K.Index {
         let ptr = freeze(b, seq)
-        let idx = freeze(b, value(b, n.b, int_ty))
+        if low.ty == null {
+            low = value(b, n.b, int_ty)
+        }
+        let idx = freeze(b, low)
         line(b, cat5(m, "py_nonnull(", ptr.code, ", ", loc(b, n.at), ");"))
         var result = plain(ty.inner, cat5(m, "(", ptr.code, ")[", idx.code, "]"))
         result.storage = Storage.Indirect

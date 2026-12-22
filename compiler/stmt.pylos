@@ -102,6 +102,9 @@ fn binding(b *Body, n *Node) {
 
 // Whether evaluating a place runs none of the program's own code.
 fn inert(n *Node) -> bool {
+    if n == null {
+        return true
+    }
     let k = n.kind
     if k == K.Index or k == K.Binary {
         return inert(n.a) and inert(n.b)
@@ -291,9 +294,16 @@ fn each_loop(b *Body, n *Node) {
         seq = call_accessor(b, n.a, found, seq)
     } else {
         let next = accessor(b, seq.ty, "next")
-        if next.method != null and next.result.kind == T.Option {
-            iterator_loop(b, n, seq, next)
-            return
+        if next.method != null {
+            // A list node often has a next that returns another node. The loop
+            // would call it on the first node every time.
+            let step = next.result.inner
+            if next.method.n.a.a.kind == K.Ptr and next.result.kind == T.Option and (step.kind != T.Ptr or step.inner != pointee(seq.ty)) {
+                iterator_loop(b, n, seq, next)
+                return
+            }
+            let name = pointee(seq.ty).name
+            reject(b.src, n.at, cat5(m, "cannot iterate over ", name, ". Its next must take a *", name, cat(m, " and return an optional other than ?*", name)))
         }
     }
     seq = freeze(b, seq)

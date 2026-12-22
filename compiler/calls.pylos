@@ -204,7 +204,7 @@ fn pieces(b *Body, first *Node, builds bool) -> []Piece {
     let count = expr_count(first)
     let items = view(take(b.mem, count * sizeof(Piece)) as *Piece, count)
     if count > 1 and first.kind == K.Str and (first.name != "{}" or probe(b, first.next).ty != b.p.str_ty) and placeholders(first.name) == count - 1 {
-        reject(b.src, first.at, "there are no placeholders. Values are written in order, as in println(\"n = \", n, \" of \", total)")
+        reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write the braces themselves, split the text, as in \"{\", \"}\"")
     }
     var x = first
     for i in 0..count {
@@ -255,24 +255,23 @@ fn pieces(b *Body, first *Node, builds bool) -> []Piece {
     return items
 }
 
-// Count placeholders such as {}, {:.2}, %d or %.2f, which nothing fills in. Code
-// and JSON can contain {} too, so text with a quote has none.
+// Count placeholders such as {} or {:.2}, which nothing fills in. Text with a
+// quote can be JSON, and braces after a parenthesis are code.
 fn placeholders(s str) -> int {
     var found = 0
+    var last byte = 0
     for i in 0..len(s) {
-        var end = i + 1
-        while s[i] == '%' and end < len(s) and (s[end] == '.' or (s[end] >= '0' and s[end] <= '9')) {
-            end += 1
-        }
-        if s[i] == '"' {
+        if s[i] == '"' or (s[i] == '{' and last == ')') {
             return 0
         }
-        if end == len(s) {
-            continue
+        if s[i] != ' ' {
+            last = s[i]
         }
-        let c = s[end]
-        let word = end + 1 < len(s) and (s[end + 1] | 32) >= 'a' and (s[end + 1] | 32) <= 'z'
-        if (s[i] == '{' and (c == '}' or c == ':')) or (s[i] == '%' and not word and (c == 'd' or c == 's' or c == 'f' or c == 'v')) {
+        var end = i + 1
+        while s[i] == '{' and end < len(s) and s[end] != ' ' and s[end] != '}' and s[i + 1] == ':' {
+            end += 1
+        }
+        if s[i] == '{' and end < len(s) and s[end] == '}' {
             found += 1
         }
     }

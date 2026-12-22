@@ -83,7 +83,8 @@ fn io_read(path str) -> ?str {
 }
 
 // The next line of standard input without its line end, or none after the last.
-// Free each line. Reading does not lock, so only one thread may read.
+// A closed input or a read error also gives none. Free each line. Reading does
+// not lock, so only one thread may read.
 fn io_read_line() -> ?str {
     var c = getchar_unlocked()
     if c < 0 {

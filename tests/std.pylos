@@ -210,6 +210,77 @@ test "lists are indexed in place, through records, pointers and other lists" {
     }
 }
 
+struct Row {
+    cells List[int],
+    fixed [3]int
+}
+
+struct Sheet {
+    rows List[Row],
+    log int
+}
+
+// Move every row, then return n.
+fn Sheet.pick(s *Sheet, n int) -> int {
+    s.log = s.log * 10 + n
+    for i in 0..50 {
+        s.rows.push(Row { cells: List.new(), fixed: [n; 3] })
+    }
+    return n
+}
+
+fn next(n *int) -> int {
+    *n += 1
+    return *n
+}
+
+test "an index that moves the items runs before they are read, from left to right" {
+    var s = Sheet { rows: List.new(), log: 0 }
+    for i in 0..3 {
+        s.rows.push(Row { cells: List.new(), fixed: [i, i + 10, i + 20] })
+        for j in 0..4 {
+            s.rows[i].cells.push(i * 10 + j)
+        }
+    }
+    assert(s.rows[0].cells[s.pick(3)] == 3)
+    assert(s.rows[s.pick(1)].cells[s.pick(2)] == 12 and s.log == 312)
+    s.log = 0
+    s.rows[s.pick(1)].cells[s.pick(2)] += s.pick(3)
+    assert(s.rows[1].cells[2] == 15 and s.log == 312)
+    let part = s.rows[s.pick(2)].cells[s.pick(1)..s.pick(4)]
+    assert(len(part) == 3 and part[0] == 21)
+    assert(s.rows[2].fixed[s.pick(1)] == 12 and s.rows[s.pick(2)].fixed[s.pick(0)..][2] == 22)
+    for row in s.rows {
+        var cells = row.cells
+        cells.free()
+    }
+    s.rows.free()
+
+    let grid = [[1, 2, 3], [4, 5, 6]]
+    var i = -1
+    assert(grid[next(&i)][next(&i)] == 2)
+    i = 0
+    assert(grid[i][next(&i)] == 2 and i == 1)
+}
+
+struct Ring {
+    items List[int]
+}
+
+fn Ring.view(r Ring) -> []int => r.items[..]
+
+fn Ring.get(r Ring, i int) -> ?int => match i < len(r) {
+    true => r[i],
+    false => none,
+}
+
+test "a get by position does not prevent an index" {
+    var r = Ring { items: List.new() }
+    defer r.items.free()
+    r.items.push(4)
+    assert(r[0] == 4 and r.get(0) == 4 and r.get(1) == none)
+}
+
 fn known(m Map[str, int], key str) -> int => m.get(key) else -1
 
 test "maps have a length, loop over entries and can be read from a parameter" {
