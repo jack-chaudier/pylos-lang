@@ -509,7 +509,7 @@ static inline void py_out_open(py_out *out, const char *path, int line) {
     out->line = line;
 }
 /* Calls a write that the compiler would otherwise inline. See write_line. */
-#if defined(__clang__) && __clang_major__ >= 15
+#if defined(__clang__) && __clang_major__ >= 17
 #define PY_CALL [[clang::noinline]]
 #else
 #define PY_CALL
