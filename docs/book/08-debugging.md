@@ -11,7 +11,7 @@ Work from the cheapest check to the most thorough.
 
 ## Read a diagnostic
 
-Try `echo 'let n byte = 256' | ./pylos check -`. The message says that the literal is out of range for `u8`, the type behind `byte`. The caret points to the literal. Decide whether the number is wrong or the type should hold more.
+Try `echo 'let n byte = 256' | ./pylos check -`. The message says that the literal is out of range for `byte`. The caret points to the literal. Decide whether the number is wrong or the type should hold more.
 
 ```pylos
 let n u16 = 256
@@ -137,10 +137,10 @@ Remove the length test and the first call stops with `runtime error: index 0 is 
 | `runtime error: 9223372036854775807 + 1 overflows int. ...` | The result does not fit. The rest of the message shows how to wrap on purpose. An optimized program wraps silently. |
 | `runtime error: division by zero` | Integer division or remainder by zero. |
 | `runtime error: assertion failed: n == 3 (2 == 3)` | An `assert` was false. The values are in parentheses. |
-| `runtime error: assertion failed: at < len(xs) (9 < 1), in List.remove (<std/list>:52)` | The library checked an argument. The error starts with your line that called it. |
+| `runtime error: assertion failed: at < len(xs) (9 < 1), in List.remove (<std/list>:...)` | The library checked an argument. The error starts with your line that called it. |
 | `panic: ...` | Your own `panic`. |
-| `runtime error: stack overflow` | A function kept calling itself, or holds a large array. |
-| `runtime error: invalid memory access at 0x10` | You followed a pointer that is not null but wrong, often to freed memory. See below. An optimized program ends without a message. |
+| `runtime error: stack overflow. ...` | A function kept calling itself, or holds a large array. |
+| `runtime error: invalid memory access at 0x10. ...` | You followed a pointer that is not null but wrong, often to freed memory. See below. An optimized program ends without a message. |
 
 ## Memory errors
 

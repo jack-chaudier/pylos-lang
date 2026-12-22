@@ -24,7 +24,7 @@ pylos doc Map get                 # the same as Map.get, unless a file is named 
 pylos doc Builder                 # a type and its methods, also str
 pylos doc std/map                 # one line for each declaration in a module
 pylos doc examples/words.pylos    # the declarations in a file, with line numbers
-pylos doc examples/words.pylos count_words
+pylos doc examples/words.pylos words
 ```
 
 A full entry is the import it needs, the comment with its edge cases and who owns the result, and the declaration as written, without a function's body. A list shows the first line of each. A file only has to parse, so this works while it still fails `check`. In your own file, the comment directly above a declaration is its entry, and the first line is the summary in the list. An unknown name exits with status 1 and suggests a close one. The output is plain text in a stable layout, so there is no `--json`.
@@ -148,15 +148,3 @@ Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its s
 After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. Memory checks only see code that runs, so cover pointer code with tests.
 
 Running a script or its tests can read files, overwrite data and call foreign code with the process's privileges. Inspect unfamiliar source and use an isolated environment when appropriate. The language has no execution sandbox.
-
-## What agent trials showed
-
-Fresh agents that knew only the compiler and its guide wrote programs, and the results were compared with independent Python versions.
-
-| Trial | Tasks | First drafts that passed `check` | Most repair rounds |
-| --- | --- | ---: | ---: |
-| Before optionals and collections | Four small programs | 0 of 4 | 1 |
-| After | The same four | 4 of 4 | 0 |
-| Harder | Three programs and a change to one | 1 of 4 | 1 |
-
-All programs ended up correct. In the harder trial, four of the five compile errors compared an optional with a plain value, which the language now allows. Each trial used one agent, so these are signs of where the language is awkward and not measures of any model.

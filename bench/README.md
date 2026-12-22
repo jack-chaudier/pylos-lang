@@ -1,6 +1,6 @@
 # Performance
 
-Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93. Lower is faster. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc, measures again and rewrites the samples. `python3 tests/docs.py --write` updates these tables from them.
+Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93. Lower is faster. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc. It measures again and updates the samples, these tables and the front pages.
 
 ## Pylos and Rust
 

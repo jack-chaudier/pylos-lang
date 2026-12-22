@@ -1,6 +1,6 @@
-# Writing Pylos
+# The Pylos language
 
-For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.4.0.
+For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the reference for version 0.4.0.
 
 ## From script to program
 
@@ -431,7 +431,7 @@ A name stands for what the file itself declares, or else for what a file it impo
 - Generic code uses the names of the file it is written in.
 - C has a single set of names, so all files that declare a C function must agree on its types. The C functions of the standard modules are hidden and need not match.
 
-The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [json](../std/json.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
+The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [json](../std/json.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions, and `pylos doc` says what each one does and who owns its result.
 
 - Free the results of `io_read`, `io_read_line`, `Map.entries` and `Builder.take`. Call `free` on a `List`, `Map` or `Builder` when done with it.
 - Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys.
