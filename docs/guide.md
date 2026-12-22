@@ -101,7 +101,7 @@ println(size)
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
 - Widths never mix. Convert with `x as float`. A `bool` or an enum without fields converts to an integer, and nothing converts to an enum. Only a literal takes the width beside it. A named value does not, so write `const port i32 = 80`. An index must be `int`. A shift count has the type of the value it shifts. Write `1.0` for a float.
-- `+ - *` wrap. Integer division by zero or overflow, a shift out of range and a bad index into an array, slice or `str` stop the program in every build.
+- Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Integer division by zero, a shift out of range and a bad index stop every build.
 - `let c = 'a'` makes an `int`. Write `let c byte = 'a'`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Logic is written `and`, `or` and `not`. `and` and `or` short-circuit. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. Strings compare by bytes. `+` does not join strings.
 - `match` must cover every case or end with `_`. An arm takes one pattern or several, as in `1, 2 => ...`. A pattern can be a string or a `const`. In a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` is only a statement. A function needs `return`.

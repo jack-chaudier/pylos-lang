@@ -822,16 +822,19 @@ fn expr_int(b *Body, at int, magnitude uint, negative bool, hint *Type) -> Value
         reject(b.src, at, cat(b.mem, "integer literal out of range for ", ty.name))
     }
     let digits = decimal(b.mem, magnitude)
+    var v = plain(ty, "INT64_MIN")
+    v.exact = magnitude as int
     if negative {
-        if magnitude == 0x8000_0000_0000_0000 {
-            return plain(ty, "INT64_MIN")
+        v.exact = (0 - magnitude) as int
+        if magnitude != 0x8000_0000_0000_0000 {
+            v.code = cat3(b.mem, "(-INT64_C(", digits, "))")
         }
-        return plain(ty, cat3(b.mem, "(-INT64_C(", digits, "))"))
+    } else if signed {
+        v.code = cat3(b.mem, "INT64_C(", digits, ")")
+    } else {
+        v.code = cat3(b.mem, "UINT64_C(", digits, ")")
     }
-    if signed {
-        return plain(ty, cat3(b.mem, "INT64_C(", digits, ")"))
-    }
-    return plain(ty, cat3(b.mem, "UINT64_C(", digits, ")"))
+    return v
 }
 
 // Preserve the parsed binary64 value exactly, including subnormal numbers.
@@ -912,11 +915,21 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
         return expr_deref(b, n.at, v)
     }
     if op == "-" and integer(ty) {
-        return binary(b, n.at, "-", plain(ty, "0"), v)
+        var zero = plain(ty, "0")
+        zero.exact = 0
+        return binary(b, n.at, "-", zero, v)
     }
     if ((op == "+" or op == "-") and numeric(ty)) or op == "!" or (op == "~" and integer(ty)) {
         // C computes in int, so narrow the result here.
-        return temp(b, ty, cat5(b.mem, "((", ty.c, cat3(b.mem, ")", op, "("), v.code, "))"))
+        var result = temp(b, ty, cat5(b.mem, "((", ty.c, cat3(b.mem, ")", op, "("), v.code, "))"))
+        let x = v.exact else {
+            return result
+        }
+        result.exact = match op {
+            "~" => narrowed(~x, ty),
+            _ => x
+        }
+        return result
     }
     reject(b.src, n.at, cat4(b.mem, "cannot apply '", op, "' to ", ty.name))
     return v
@@ -961,6 +974,12 @@ fn expr_cast(b *Body, n *Node) -> Value {
     var result = temp(b, t, cat5(m, "((", t.c, through, v.code, "))"))
     if t.kind == T.Ptr {
         result.origin = v.origin
+    }
+    if integer(t) {
+        let x = v.exact else {
+            return result
+        }
+        result.exact = narrowed(x, t)
     }
     return result
 }
@@ -1121,6 +1140,69 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     reject(b.src, at, msg)
 }
 
+// Keep the bits of x that an integer type has.
+fn narrowed(x int, ty *Type) -> int {
+    let shift = 64 - ty.bits
+    if ty.kind == T.Signed {
+        return x << shift >> shift
+    }
+    return ((x as uint) << (shift as uint) >> (shift as uint)) as int
+}
+
+// What follows the operation in the error for a signed overflow, here or at run time.
+fn overflows(m *Arena, op str, ty *Type) -> str {
+    let wide = match ty.bits {
+        8 => "byte",
+        64 => "uint",
+        _ => cat(m, "u", ty.name[1..])
+    }
+    let sum = cat5(m, cat3(m, "(a as ", wide, " "), op, " b as ", wide, ") as ")
+    return cat5(m, " overflows ", ty.name, ". If it should wrap, as in a hash, compute in ", wide, cat3(m, ": ", sum, ty.name))
+}
+
+// Compute an operation on two integer constants, where a signed overflow is an
+// error. None leaves it to the program, which stops at a bad divisor or shift.
+fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
+    let x = left.exact else {
+        return none
+    }
+    let y = right.exact else {
+        return none
+    }
+    let ty = left.ty
+    let signed = ty.kind == T.Signed
+    let shifts = op == "<<" or op == ">>"
+    let divides = op == "/" or op == "%"
+    if (shifts and (y < 0 or y >= ty.bits)) or (divides and (y == 0 or y == -1)) or (not signed and (x < 0 or y < 0)) {
+        return none
+    }
+    let r = match op {
+        "+" => (x as uint + y as uint) as int,
+        "-" => (x as uint - y as uint) as int,
+        "*" => (x as uint * y as uint) as int,
+        "/" => x / y,
+        "%" => x % y,
+        "&" => x & y,
+        "|" => x | y,
+        "^" => x ^ y,
+        "<<" => x << y,
+        _ => x >> y
+    }
+    let over = match op {
+        "+" => ((x ^ r) & (y ^ r)) < 0,
+        "-" => ((x ^ y) & (x ^ r)) < 0,
+        // Dividing the minimum by -1 would overflow again.
+        "*" => (x == -1 and y < 0 and r < 0) or (x != 0 and x != -1 and r / x != y),
+        _ => false
+    }
+    let result = narrowed(r, ty)
+    if signed and not shifts and (over or result != r) {
+        let m = b.mem
+        reject(b.src, at, cat5(m, number(m, x), cat3(m, " ", op, " "), number(m, y), overflows(m, op, ty), ""))
+    }
+    return result
+}
+
 fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     let m = b.mem
     let ty = left.ty
@@ -1153,6 +1235,19 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
         }
         return temp(b, result, cat5(m, "(", a, cat3(m, ") ", op, " ("), c, ")"))
     }
+    let exact = folded(b, at, op, left, right)
+    if b.p.traced and exact == none and ty.kind == T.Signed and (op == "+" or op == "-" or op == "*") {
+        let result = fresh(b)
+        let name = match op {
+            "+" => "add",
+            "-" => "sub",
+            _ => "mul"
+        }
+        line(b, cat5(m, ty.c, " ", result, ";", ""))
+        line(b, cat5(m, cat5(m, "if (__builtin_", name, "_overflow(", a, ", "), c, ", &", result, "))"))
+        line(b, cat5(m, cat5(m, "py_overflow(", a, ", \"", op, "\", "), c, cat3(m, ", \"", overflows(m, op, ty), "\", "), loc(b, at), ");"))
+        return temporary(ty, result)
+    }
     // Avoid signed overflow and C's narrow-width promotions. Every integer
     // operation narrows the result back to the operand width.
     var code = ""
@@ -1179,7 +1274,9 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     } else {
         expr_unsupported(b, at, op, ty)
     }
-    return temp(b, ty, cat5(m, "(", ty.c, ")(", code, ")"))
+    var result = temp(b, ty, cat5(m, "(", ty.c, ")(", code, ")"))
+    result.exact = exact
+    return result
 }
 
 // A method that takes only its own record, and what it returns.

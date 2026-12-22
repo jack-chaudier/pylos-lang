@@ -2001,6 +2001,28 @@ println(positive(3))''', b"3\n")
             self.assertIn(f"main.pylos:{line}:", err)
             self.assertIn(msg, err)
 
+    def test_signed_overflow_stops_unless_optimized(self):
+        cases = [
+            ("i8", "byte", "a += b", 127, "+", 1, -128),
+            ("i16", "u16", "a = a - b", -32768, "-", 1, 32767),
+            ("i32", "u32", "a *= b", 65536, "*", 65536, 0),
+            ("int", "uint", "a = -b", 0, "-", -2**63, -2**63),
+        ]
+        lines, messages = [], []
+        for ty, wide, code, a, op, b, _ in cases:
+            repair = f"(a as {wide} {op} b as {wide}) as {ty}"
+            messages.append(f"{a} {op} {b} overflows {ty}. If it should wrap, as in a hash, compute in {wide}: {repair}")
+            lines.append(f'if arg(0) == "{ty}" {{ var a {ty} = {a}; let b {ty} = {b}; print({repair}, " "); {code}; print(a) }}')
+            self.check(f"const a {ty} = {a}\nconst b {ty} = {b}\nprintln(a {op} b)", messages[-1])
+        self.source.write_text("\n".join(lines))
+        for *flags, stops in (("--debug", 1), ("--debug", "--sanitize", 1), ("--release", 0), ("--release", "--sanitize", 0)):
+            self.invoke("build", *flags, "main.pylos", "-o", "app")
+            for line, ((ty, *_, wrapped), message) in enumerate(zip(cases, messages), 1):
+                result = self.invoke(ty, exe=self.root / "app", status=stops)
+                self.assertEqual(result.stdout.decode(), f"{wrapped} " if stops else f"{wrapped} {wrapped}")
+                self.assertEqual(result.stderr.decode(), f"main.pylos:{line}: runtime error: {message}\n" if stops else "")
+        self.check("const a uint = 18446744073709551615\nconst b = (a + 1) as int - 9223372036854775807 - 1\nprintln(b, 1 << 63)")
+
     def test_stepped_ranges_and_live_slice_bounds(self):
         self.script('''var step = 3
 for i in -4..6 by step {

@@ -11,8 +11,8 @@ for i in 0..n {
     xs.push(x)
 }
 sort(xs[..])
-var sum = 0
+var sum uint = 0 // wraps
 for item in xs {
-    sum = sum * 31 + item
+    sum = sum * 31 + (item as uint)
 }
-println(sum)
+println(sum as int)

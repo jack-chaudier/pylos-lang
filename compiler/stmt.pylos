@@ -129,6 +129,7 @@ fn binding(b *Body, n *Node) {
         place.storage = Storage.Immutable
         place.origin = v.origin
     }
+    place.exact = none
     if n.name == "_" {
         return
     }
