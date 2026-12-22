@@ -395,9 +395,10 @@ fn loc(b *Body, at int) -> str {
 
 fn line_directive(b *Body, at int) -> str {
     var name = source_name(b)
-    if b.src.path[0] == '<' {
+    let path = b.src.path
+    if len(path) > 6 and path[..5] == "<std/" and path[len(path) - 1] == '>' {
         // Tools take what follows the last slash for the name of the file.
-        name = c_quote(b.mem, cat(b.mem, b.src.path[1..len(b.src.path) - 1], ".pylos"))
+        name = c_quote(b.mem, cat(b.mem, path[1..len(path) - 1], ".pylos"))
     }
     return cat5(b.mem, "#line ", number(b.mem, location(b.src, at)), " ", name, "\n")
 }

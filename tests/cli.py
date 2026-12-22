@@ -571,6 +571,7 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
 
     def test_references_to_local_storage_are_traced_through_calls(self):
         pre = """import "std/io"
+import "std/text"
 struct Node { value int, next *Node }
 fn same(xs []int) -> []int => xs
 fn rest(xs []int) -> []int {
@@ -600,15 +601,28 @@ fn loop(xs []int, n int) -> []int {
 }
 fn label(good bool) -> str => match good { true => "good", false => arg(0) }
 fn maybe(good bool) -> str => match good { true => "good", false => "" }
+fn find(xs []int) -> ?[]int => alloc(int, len(xs))
+fn blocks(xs []int, ys []int) -> []int {
+    let tail = xs[1..]
+    if len(xs) > 9 { let tail = ys; println(len(tail)) } else { let ys = tail; return ys }
+    return tail
+}
+fn letters(r str) -> str {
+    if let r = r.find("x") { println(r) }
+    let r2 = "note"
+    if len(r) > 3 { return r2 }
+    return "literal"
+}
 """
         for code in ("fn f() -> []int => same([1, 2])", "fn f() -> []int => rest([1, 2])",
                      "fn f(xs []int) -> []int => pick(xs, [1, 2])",
+                     "fn f(xs []int) -> []int => blocks([1, 2], xs)",
                      "fn f() -> []int { let xs = same([1]); return xs }",
                      "fn f() -> []int { var a = [1]; return same(a[..]) }",
                      "fn f() -> ?*int { var n = Node { value: 1, next: null }; return value(&n) }"):
             with self.subTest(code=code):
                 self.check(pre + code, "local storage")
-        for code in ('if let home = io_env("HOME") { free(home) }', "free(label(true))"):
+        for code in ('if let home = io_env("HOME") { free(home) }', "free(label(true))", 'free(letters("a"))'):
             with self.subTest(code=code):
                 self.check(pre + code, "cannot free borrowed storage")
         # Each of these is correct for some value of its arguments.
@@ -622,6 +636,49 @@ fn g(xs []int) -> []int => loop(xs, 3)
 free(maybe(false))
 free(copy(same([1])))
 if let home = io_env("HOME") { free(concat(home, "")) }""")
+
+    def test_tracing_finds_the_binding_in_scope(self):
+        # In each function the last xs, or r, is not the view a name also has elsewhere.
+        pre = """import "std/text"
+const r = "a constant"
+struct Box { n int }
+fn find(xs []int) -> ?[]int => alloc(int, len(xs))
+fn Box.pick(b Box, xs []int) -> []int => alloc(int, b.n)
+"""
+        views = {
+            "block": "if c { let got = xs[1..]; println(len(got)) }\n    return got",
+            "sibling": "if c { let v = xs[1..]; println(len(v)) } else { let v = got; return v }\n    return got",
+            "if let": "let v = xs[..]\n    if let v = find(xs) { return v }\n    println(len(v))\n    return got",
+            "while let": "let v = xs[..]\n    while let v = find(xs) { return v }\n    println(len(v))\n    return got",
+            "for": "let v = xs[..]\n    var rows = [got]\n    for v in rows { return v }\n    println(len(v))\n    return got",
+            "arm": "match c { true => { let got = xs[1..]; println(len(got)) }, false => {} }\n    return got",
+            "var": "let v = xs[..]\n    if c { var v = xs; v = got; return v }\n    println(len(v))\n    return got",
+            "later": "if c { let v = got; return v }\n    let v = xs[1..]\n    println(len(v))\n    return got",
+            "parameter": "if c { let xs = got; return xs }\n    return got",
+            "else block": "let v = got\n    let w = find(xs) else { let v = xs[..]; println(len(v)); return got }\n    free(w)\n    return v",
+            "method": "let b = Box { n: len(xs) }\n    if c { return b.pick(xs) }\n    return got",
+        }
+        for name, body in views.items():
+            with self.subTest(name=name):
+                self.check(pre + f"fn f(xs []int, got []int, c bool) -> []int {{\n    {body}\n}}\n"
+                           "fn g(ys []int) -> []int => f([1, 2], ys, true)\nlet ys = alloc(int, 3)\nprintln(len(g(ys)))\nfree(ys)")
+        for name, body in {
+            "parameter": 'if c { let s = "note"; println(s) }\n    return s',
+            "none": 'let none = s\n    if c { return none }\n    return "literal"',
+            "constant": 'if c { let s = r; println(s) }\n    return s',
+        }.items():
+            with self.subTest(name=name):
+                self.script(pre + f'fn f(s str, c bool) -> str {{\n    {body}\n}}\nlet s = f(concat("a", "b"), true)\nprintln(s)\nfree(s)',
+                            {"parameter": b"note\nab\n", "none": b"ab\n", "constant": b"a constant\nab\n"}[name])
+        self.script(pre + """fn name(s str) -> str {
+    if len(s) > 3 { let r = s[..3]; println(r) }
+    return r
+}
+fn f() -> str {
+    var bytes [4]byte = ['a', 'b', 'c', 'd']
+    return name(text(bytes[..]))
+}
+println(f())""", b"abc\na constant\n")
 
     def test_long_else_if_chains(self):
         arms = "".join(f"else if n == {i} {{ return {i * 3} }} " for i in range(1, 3000))
@@ -650,7 +707,7 @@ println(f(0), " ", f(2), " ", f(2999), " ", f(3000), " ", g(0), " ", g(299), " "
 }
 fn wide(n int) -> int {
     var a = [n; 30000]
-    if n == 100000 { return 0 }
+    if n == 1000 { return 0 }
     return wide(n + 1) * 3 + a[n % 3]
 }
 fn start(kind str) {
@@ -672,7 +729,9 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             for kind in ("deep", "wide"):
                 for where in ("main", "thread"):
                     with self.subTest(mode=mode, kind=kind, where=where):
-                        result = self.invoke(kind, where, exe=self.root / "build/main", status=1)
+                        # Without a limit of its own the stack could take gigabytes.
+                        result = self.invoke("-c", 'ulimit -s 8192 && exec "$0" "$@"', "build/main", kind, where,
+                                             exe="/bin/sh", status=1)
                         self.assertIn(b"runtime error: stack overflow", result.stderr)
                         lines = result.stdout.decode().split("\n")
                         self.assertEqual(lines[0], "before")
@@ -717,6 +776,10 @@ println(stale(&xs))
             err = self.invoke("run", "--sanitize", mode, "main.pylos", "x", status=stopped).stderr.decode()
             for place in ("main.pylos:8", "main.pylos:18", "list.pylos:"):
                 self.assertIn(place, err)
+        for name in ("<", "<x.pylos", "<>"):
+            (self.root / name).write_text("let p = alloc(int, 1)\nfree(p)\nprintln(p[0])")
+            self.assertIn(name + ":3", self.invoke("run", "--sanitize", name, status=stopped).stderr.decode())
+            (self.root / name).unlink()
         # Only builds that keep symbols pay for the names of the lines.
         self.assertNotIn(b"\n#line", self.invoke("emit-c", "main.pylos").stdout)
         self.invoke("build", "--debug", "main.pylos", "-o", "app")

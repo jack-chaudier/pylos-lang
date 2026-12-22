@@ -222,7 +222,7 @@ defer free(buf)
 buf[0] = p.x
 ```
 
-Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals, not constants. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, lasts as long as a variable declared just before that statement. Only a parameter written as `[]T` accepts one. A list of slices or a spawned call could keep it for longer, so both reject it. Returning such a literal through a call, as in `return id([1, 2])`, is rejected when every result of `id` is a view of that parameter. If only some of its results are, the compiler accepts the call and the caller can get storage that is already gone.
+Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals, not constants. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, lasts as long as a variable declared just before that statement. Only a parameter written as `[]T` accepts one. A list of slices or a spawned call could keep it for longer, so both reject it. Returning such a literal through a call, as in `return id([1, 2])`, is rejected when the compiler can see that every result of `id` is a view of that parameter. It does not see through a `var`, a record or a method call inside `id`, and it accepts a function that only sometimes returns such a view. The caller can then get storage that is already gone.
 
 | Form | Meaning |
 | --- | --- |
@@ -239,7 +239,7 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 
 Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. Checks cannot detect dangling or forged pointers. A view cannot outlive its storage. Never free a literal, a program argument from `arg`, a subslice or stack memory. A function may free a slice it was passed when it owns the allocation. Avoid copying large arrays onto the stack. Memory management is manual.
 
-The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions that always return a view of a parameter or always return storage nobody may free. Mutable aliases, nested records, other results, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
+The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions whose every result it can trace to one parameter or to storage nobody may free. Mutable aliases, nested records, other results, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
 
 ## Scripts and standard library
 
@@ -302,4 +302,4 @@ Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `f
 - Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each default in `a else b else c`. A chain of `else if` can be any length.
 - An expression tree is at most 64 high, so a chain of 65 terms joined by `+` or `or` is too long. Split it.
 - Imports nest at most 128 files deep. Types nest at most 128 levels by value, and type arguments 32. A generic declaration has at most 10,000 instances.
-- A stack overflow is reported once the program's output is written. If it happens inside a C function that is printing, or while another thread is stuck printing, some output can be lost. Files opened through C are not flushed. A thread started by a C library has no such report and ends the program with a signal.
+- A stack overflow is reported once the program's output is written. If it happens inside a C function that is printing, or while another thread is stuck printing, some output can be lost. Files opened through C are not flushed. A thread started by a C library has no such report and ends the program with a signal. With an unlimited stack size, as after `ulimit -s unlimited`, an overflow is not recognized.
