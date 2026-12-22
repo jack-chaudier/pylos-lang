@@ -496,6 +496,19 @@ fn Stack.view(s *Stack) -> []int => s.items[..]
 fn Stack.len(s Stack) -> int => len(s.items) - s.hidden
 fn List.len[T](xs List[T]) -> int => len(xs)
 
+struct Tree {
+    kids []Tree
+}
+
+fn Tree.view(t Tree) -> []Tree => t.kids
+fn Tree.len(t Tree) -> int {
+    var total = len(t)
+    for kid in t {
+        total += len(kid)
+    }
+    return total
+}
+
 test "len calls a len method before it looks at a view" {
     var s = Stack { items: [1, 2, 3], hidden: 1 }
     var sum = 0
@@ -507,6 +520,9 @@ test "len calls a len method before it looks at a view" {
     defer xs.free()
     xs.push(1)
     assert(len(xs) == 1 and xs.len() == 1)
+    var leaves = [Tree { kids: view(null as *Tree, 0) }; 3]
+    var kids = [Tree { kids: leaves[..] }; 2]
+    assert(len(Tree { kids: kids[..] }) == 8)
 }
 
 test "a view can be an iterator" {

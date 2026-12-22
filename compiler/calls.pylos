@@ -596,8 +596,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     var input = value(b, n.a, first)
     if name == "len" {
         let own = accessor(b, input.ty, "len")
-        // In that method itself, len counts the view.
-        let inside = own.method != null and not p.scripting and p.current != null and p.current.n == own.method.n
+        // In that method itself, len of its parameter counts the view.
+        let inside = own.method != null and not p.scripting and p.current != null and p.current.n == own.method.n and
+        n.a.kind == K.Name and n.a.name == own.method.n.a.name
         if own.method != null and own.result == p.int_ty and not inside {
             return call_accessor(b, n.a, own, input)
         }
