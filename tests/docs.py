@@ -180,7 +180,7 @@ class Docs(unittest.TestCase):
 
     def test_every_builtin_is_documented(self):
         builtins = intrinsics()
-        self.assertGreater(len(builtins), 20)
+        self.assertGreater(len(builtins), 15)
         for page in ("docs/guide.md", "docs/language.md"):
             text = (ROOT / page).read_text()
             # alloc and sizeof take a type, so the parser handles them. fixed and
@@ -214,7 +214,7 @@ class Docs(unittest.TestCase):
             row = re.search(rf"^\| `std/{file.stem}` \|(.*)\|$", guide, re.M)
             with self.subTest(module=file.stem):
                 self.assertIsNotNone(row, "add a row under Standard modules in docs/guide.md")
-            for name in {name for name, _ in declarations(file)} - OLD:
+            for name in {name for name, _ in declarations(file)}:
                 owner, _, method = name.rpartition(".")
                 pattern = rf"\.{method}\b" if owner and owner != "byte" else rf"\b{method}\b"
                 with self.subTest(module=file.stem, name=name):
@@ -256,10 +256,6 @@ class Docs(unittest.TestCase):
         source = (ROOT / "compiler/parse.pylos").read_text()
         keywords = re.search(r"fn parse_keyword.*?\n\n", source, re.S)[0]
         self.assertLessEqual(set(re.findall(r'"(\w+)"', keywords)), words)
-
-
-# Kept for older programs. Builder.add takes numbers too.
-OLD = {"Builder.add_int", "Builder.add_float"}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

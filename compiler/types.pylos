@@ -302,11 +302,7 @@ fn import_name(p *Program, src *Source, other *Source) -> str {
             up = cat(p.mem, "../", up)
         }
     }
-    var end = len(path)
-    if end > 6 and path[end - 6..] == ".pylos" and not load_extension(path[..end - 6]) {
-        end -= 6
-    }
-    return display_text(p.mem, cat(p.mem, up, path[start..end]))
+    return display_text(p.mem, cat(p.mem, up, stem(path[start..])))
 }
 
 fn type_decl(ty *Type) -> *Decl => match ty.generic == null {

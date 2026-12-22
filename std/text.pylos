@@ -257,34 +257,6 @@ fn Builder.add_byte(b *Builder, c byte) {
     b.add(text(one[..]))
 }
 
-// Append n in decimal. Kept for older programs, since add takes numbers.
-fn Builder.add_int(b *Builder, n int) {
-    var digits [20]byte = [0; 20]
-    var start = 20
-    var rest = n as uint
-    if n < 0 {
-        rest = 0 - rest
-    }
-    while start == 20 or rest != 0 {
-        start -= 1
-        digits[start] = '0' + ((rest % 10) as byte)
-        rest /= 10
-    }
-    if n < 0 {
-        start -= 1
-        digits[start] = '-'
-    }
-    b.add(text(digits[start..]))
-}
-
-// Append x with a fixed number of decimal places, from 0 to 100.
-// Kept for older programs, since add takes fixed(x, places).
-fn Builder.add_float(b *Builder, x float, places int) {
-    let digits = format_float(x, places)
-    defer free(digits)
-    b.add(digits)
-}
-
 // The text so far, borrowed from the builder.
 // Adding more can move it, and clear lets later text overwrite it.
 fn Builder.view(b Builder) -> str => text(b.bytes[..b.count])

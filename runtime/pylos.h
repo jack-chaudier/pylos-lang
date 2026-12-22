@@ -86,8 +86,6 @@ int memcmp(const void *, const void *, size_t);
 size_t strlen(const char *);
 int strcmp(const char *, const char *);
 char *strerror(int);
-FILE *fopen(const char *, const char *);
-int fclose(FILE *);
 int fflush(FILE *);
 int ferror(FILE *);
 int feof(FILE *);
@@ -586,29 +584,33 @@ static inline void py_out_pad(py_out *out, py_out *value, int64_t width, uint8_t
     for (; missing > 0; --missing) py_out_byte(out, (char)fill);
     free(value->spill);
 }
-static inline void py_out_digits(py_out *out, uint64_t n, bool neg) {
+/* Write n backwards from end, two digits at a time, and return the first character. */
+static inline char *py_digits(char *end, uint64_t n, bool neg) {
     static const char pairs[] =
         "0001020304050607080910111213141516171819"
         "2021222324252627282930313233343536373839"
         "4041424344454647484950515253545556575859"
         "6061626364656667686970717273747576777879"
         "8081828384858687888990919293949596979899";
-    char buf[21];
-    size_t i = sizeof(buf);
     for (; n >= 100; n /= 100) {
-        i -= 2;
-        memcpy(buf + i, pairs + n % 100 * 2, 2);
+        end -= 2;
+        memcpy(end, pairs + n % 100 * 2, 2);
     }
     if (n >= 10) {
-        i -= 2;
-        memcpy(buf + i, pairs + n * 2, 2);
+        end -= 2;
+        memcpy(end, pairs + n * 2, 2);
     } else {
-        buf[--i] = (char)('0' + n);
+        *--end = (char)('0' + n);
     }
-    if (neg) buf[--i] = '-';
-    size_t size = sizeof(buf) - i;
+    if (neg) *--end = '-';
+    return end;
+}
+static inline void py_out_digits(py_out *out, uint64_t n, bool neg) {
+    char buf[21];
+    char *start = py_digits(buf + sizeof(buf), n, neg);
+    size_t size = (size_t)(buf + sizeof(buf) - start);
     py_out_room(out, size);
-    memcpy(out->text + out->len, buf + i, size);
+    memcpy(out->text + out->len, start, size);
     out->len += size;
 }
 static inline void py_out_int(py_out *out, int64_t n) {
@@ -800,28 +802,10 @@ static inline py_str py_concat(py_str a, py_str b, const char *file, int line) {
     if (b.len) memcpy(buf + a.len, b.data, (size_t)b.len);
     return (py_str){buf, a.len + b.len};
 }
-static inline int64_t py_parse_int(py_str s, const char *file, int line) {
-    bool neg = s.len && s.data[0] == '-';
-    int64_t i = neg || (s.len && s.data[0] == '+');
-    if (i >= s.len) py_fail(file, line, "expected a decimal integer");
-    uint64_t n = 0, limit = (uint64_t)INT64_MAX + neg;
-    for (; i < s.len; ++i) {
-        unsigned digit = (unsigned)s.data[i] - '0';
-        if (digit > 9 || n > (limit - digit) / 10)
-            py_fail(file, line, "invalid or out-of-range decimal integer");
-        n = n * 10 + digit;
-    }
-    if (neg && n == limit) return INT64_MIN;
-    return neg ? -(int64_t)n : (int64_t)n;
-}
 static inline py_str py_copy(const char *start, const char *end, const char *file, int line) {
     char *buf = py_alloc(1, end - start + 1, file, line);
     memcpy(buf, start, (size_t)(end - start));
     return (py_str){(uint8_t *)buf, end - start};
-}
-static inline py_str py_format_int(int64_t n, const char *file, int line) {
-    char buf[24], *end = buf + sizeof(buf);
-    return py_copy(py_decimal(end, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, 0, n < 0), end, file, line);
 }
 /* The longest result has a sign, 309 digits, a point and 100 places. */
 #define PY_FIXED 416
@@ -839,9 +823,15 @@ static inline void py_out_fixed(py_out *out, double x, int64_t places, const cha
     char buf[PY_FIXED];
     py_out_str(out, py_fixed(buf, x, places, file, line));
 }
-static inline py_str py_format_float(double x, int64_t places, const char *file, int line) {
-    char buf[PY_FIXED];
-    py_str s = py_fixed(buf, x, places, file, line);
+/* One int alone needs no py_out. The text is in buf. */
+static inline py_str py_int_text(char buf[24], int64_t n) {
+    char *end = buf + 24;
+    char *start = py_digits(end, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, n < 0);
+    return (py_str){(const uint8_t *)start, end - start};
+}
+static inline py_str py_concat_int(int64_t n, const char *file, int line) {
+    char buf[24];
+    py_str s = py_int_text(buf, n);
     return py_copy((const char *)s.data, (const char *)s.data + s.len, file, line);
 }
 /* Text on the heap already belongs to the caller. */
@@ -873,37 +863,6 @@ static py_str py_read(FILE *in, const char *file, int line) {
         }
     }
     return (py_str){buf, (int64_t)n};
-}
-static inline FILE *py_open(py_str path, const char *mode, const char *file, int line) {
-    if (!path.len || path.len == INT64_MAX || memchr(path.data, 0, (size_t)path.len))
-        py_fail(file, line, "invalid file path");
-    char *name = py_alloc(1, path.len + 1, file, line);
-    memcpy(name, path.data, (size_t)path.len);
-    FILE *fp = fopen(name, mode);
-    if (!fp) {
-        py_out text;
-        const char *reason = strerror(errno);
-        py_out_open(&text, file, line);
-        py_out_str(&text, py_text_of("cannot open '"));
-        py_out_str(&text, path);
-        py_out_str(&text, py_text_of("': "));
-        py_out_str(&text, py_text_of(reason));
-        py_failure f = {.kind = "runtime error: ", .message = py_out_text(&text)};
-        py_stop(&f, file, line);
-    }
-    free(name);
-    return fp;
-}
-static inline py_str py_read_file(py_str path, const char *file, int line) {
-    FILE *fp = py_open(path, "rb", file, line);
-    py_str s = py_read(fp, file, line);
-    fclose(fp);
-    return s;
-}
-static inline void py_write_file(py_str path, py_str s, const char *file, int line) {
-    FILE *fp = py_open(path, "wb", file, line);
-    size_t written = s.len ? fwrite(s.data, 1, (size_t)s.len, fp) : 0;
-    if (fclose(fp) || written != (size_t)s.len) py_fail(file, line, "write failed");
 }
 static inline double py_time(void) {
     struct timespec t;

@@ -484,10 +484,10 @@ fn probe_node(b *Body, n *Node) -> Probe {
 fn probe_intrinsic(b *Body, n *Node) -> Probe {
     let p = b.p
     let name = n.name
-    if name == "len" or name == "argc" or name == "parse_int" {
+    if name == "len" or name == "argc" {
         return firm(p.int_ty)
     }
-    if name == "arg" or name == "stdin" or name == "read_file" or name == "concat" or name == "format_int" or name == "format_float" or name == "text" {
+    if name == "arg" or name == "stdin" or name == "concat" or name == "text" {
         return firm(p.str_ty)
     }
     if name == "time" {

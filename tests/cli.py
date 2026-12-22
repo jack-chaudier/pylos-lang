@@ -139,15 +139,15 @@ class Compiler(Commands):
         self.assertEqual(self.check('let x = "π"\r\n\tlet y = )', "expression")["column"], 10)
 
     def test_import_graph_and_tests(self):
-        lib = self.root / "lib.pls"
+        lib = self.root / "lib.pylos"
         lib.write_text("const x = 0\rconst y = missing\r")
         err = self.check('import "lib"', "unknown name")
-        self.assertEqual((err["file"], err["line"], err["column"]), ("lib.pls", 2, 11))
+        self.assertEqual((err["file"], err["line"], err["column"]), ("lib.pylos", 2, 11))
         lib.write_text("println(1)")
         self.check('import "lib"', "only contain declarations")
         lib.write_text('const A = B + 1\nconst B = 41\nfn answer() -> int => A\ntest "imported" { assert(B == 41) }')
         code = '''import "lib"
-import "./lib.pls"
+import "./lib.pylos"
 import "std/math"
 test "constants" { assert(answer() == 42) }
 println(gcd(answer(), 21))'''
@@ -156,12 +156,10 @@ println(gcd(answer(), 21))'''
         self.assertEqual(out, b"2 passed\n")
         lib.write_text(lib.read_text().replace("B == 41)", "B == 42)"))
         out = self.invoke("test", "main.pylos", status=1).stdout.decode()
-        self.assertEqual(out, "failed: imported\n  lib.pls:4: assertion failed: B == 42 (41 == 42)\n1 passed, 1 failed\n")
-        (self.root / "lib.pyl").write_text("const answer = 5")
-        self.check('import "lib"', "ambiguous import")
-        self.script('import "lib.pyl"\nprintln(answer)', b"5\n")
-        self.invoke("build", "main.pylos", "-o", "sub/../lib.pyl", status=1)
-        self.assertEqual((self.root / "lib.pyl").read_text(), "const answer = 5")
+        self.assertEqual(out, "failed: imported\n  lib.pylos:4: assertion failed: B == 42 (41 == 42)\n1 passed, 1 failed\n")
+        kept = lib.read_text()
+        self.invoke("build", "main.pylos", "-o", "sub/../lib.pylos", status=1)
+        self.assertEqual(lib.read_text(), kept)
 
     def test_files_may_import_each_other(self):
         (self.root / "even.pylos").write_text('''import "odd"
@@ -229,7 +227,7 @@ fn odd(n int) -> bool {
         self.source.write_text(code)
         report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
         advice = [(Path(os.path.normpath(x["file"])), re.search('Add (import ".*")', x["message"])[1]) for x in report]
-        self.assertCountEqual([line for _, line in advice], ['import "sub/more/end"', 'import "../../top"', 'import "../../v1.2.pylos"', 'import "../aside"'])
+        self.assertCountEqual([line for _, line in advice], ['import "sub/more/end"', 'import "../../top"', 'import "../../v1.2"', 'import "../aside"'])
         for file, line in advice:
             path = self.root / file
             path.write_text(f"{line}\n{path.read_text()}")
@@ -367,21 +365,15 @@ test "a span that keeps choosing bad pivots" {
 """)
         self.assertTrue(self.invoke("test", "copy.pylos").stdout.endswith(b"1 passed\n"))
 
-    def test_import_resolution_does_not_fall_back_after_a_bad_link(self):
-        link = self.root / "lib.pylos"
-        short = self.root / "lib.pls"
-        short.write_text("const answer = 42")
-        for target in ("lib.pylos", "missing"):
-            link.symlink_to(target)
-            err = self.check('import "lib"\nprintln(answer)', "unresolved symbolic link")
-            self.assertIn("lib.pylos", err["message"])
-            self.check('import "lib.pls"\nprintln(answer)')
-            link.unlink()
-        for name in ("lib/.", "./lib/.", "lib.pls/.", "lib/./."):
-            self.check(f'import "{name}"\nprintln(answer)')
-        link.symlink_to(short.name)
-        self.check('import "lib"', "ambiguous import")
-        self.check('import "lib.pls"\nimport "lib.pylos"')
+    def test_an_import_looks_only_for_pylos_files(self):
+        for name in ("lib.pls", "v1.2.pylos"):
+            (self.root / name).write_text("const answer = 42")
+        for name in ("lib", "lib.pls"):
+            found = self.check(f'import "{name}"\nprintln(answer)', "cannot import")
+            self.assertEqual(found["message"], f"cannot import '{name}': there is no {name}.pylos")
+        (self.root / "lib.pls").rename(self.root / "lib.pylos")
+        for name in ("lib", "lib.pylos", "lib/.", "./lib/.", "lib.pylos/.", "lib/./.", "v1.2", "v1.2.pylos"):
+            self.script(f'import "{name}"\nprintln(answer)', b"42\n")
 
     def test_exit_status_arguments_and_staged_output(self):
         self.source.write_text('fn main() -> int { println(argc(), ":", arg(0), "-", arg(1)); return 37 }')
@@ -401,7 +393,7 @@ test "a span that keeps choosing bad pivots" {
         self.assertFalse(list(self.root.rglob(".pylos-*")))
 
     def test_output_failure_keeps_a_failing_status(self):
-        self.source.write_text("fn main() -> int { println(1); return parse_int(arg(0)) }")
+        self.source.write_text('import "std/text"\nfn main() -> int { println(1); return (arg(0).to_int() else 1) }')
         self.invoke("build", "main.pylos")
         for status, expected in ((0, 1), (2, 2), (256, 1), (37, 37)):
             with open(os.devnull, "rb") as sink:
@@ -538,7 +530,7 @@ test "a span that keeps choosing bad pivots" {
             finish()
 
     def test_stopping_a_script_stops_its_program(self):
-        self.source.write_text('write_file("ready", "")\nsleep(3.0)\nwrite_file("survived", "")')
+        self.source.write_text('import "std/io"\nlet _ = io_write("ready", "")\nsleep(3.0)\nlet _ = io_write("survived", "")')
         env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}
         run = subprocess.Popen([PYLOS, "main.pylos"], cwd=self.root, env=env)
         deadline = time.monotonic() + 30
@@ -585,9 +577,6 @@ var i = 0
 var rows = s.lines()
 while let row = rows.next() {
     let x = row.to_float() else { panic(row) }
-    let digits = format_float(x, i % 40)
-    let same = concat(fixed(x, i % 40))
-    assert(digits == same)
     print(x, " ", fixed(x, i % 40))
     if x.abs_below(1e38) { print(" ", x as f32) }
     println()
@@ -1591,8 +1580,6 @@ println(stale(&xs))
         self.source.write_text('print("out")\neprintln("bad ", 1, " ", 0.5, " ", true)\neprint("x")\nprintln("!")')
         result = self.invoke("main.pylos")
         self.assertEqual((result.stdout, result.stderr), (b"out!\n", b"bad 1 0.5 true\nx"))
-        self.source.write_text('read_file("absent.txt")')
-        self.assertIn(b"cannot open 'absent.txt'", self.invoke("main.pylos", status=1).stderr)
 
     def test_diagnostics_suggest_a_repair(self):
         cases = [
@@ -1769,8 +1756,6 @@ println(stale(&xs))
             ("enum E { A, B }\nlet n = match E.A {\n    E.A or E.B => 1\n}", "Separate them with a comma",
              "enum E { A, B }\nlet n = match E.A {\n    E.A, E.B => 1\n}"),
             ('concat("a", "b")', "Write let s = concat(...) and free(s)", 'let s = concat("a", "b")\nfree(s)'),
-            ("format_int(1)", "returns an owned str", "let s = format_int(1)\nfree(s)"),
-            ("fn f() {\n    format_float(1.0, 2)\n}", "returns an owned str", "fn f() {}"),
             ("println(7 // 2)", "is never closed", "println(7 / 2)"),
             # A repair must mean what was meant when it is pasted in.
             ('import "std/map"\nvar m Map[str, int] = Map.new()\nm.set("a", m.get("a") + 1)',
@@ -1803,6 +1788,32 @@ println(stale(&xs))
             with self.subTest(code=wrong):
                 self.check(wrong, message)
                 self.check(repaired)
+
+    def test_a_missing_function_names_the_code_to_write(self):
+        head = 'import "std/io"\nimport "std/text"\nvar b = Builder.new()\n'
+        unknown = "unknown function '{}'. Write {}".format
+        method = "Builder has no method '{}'. Write {}".format
+        owned = ", which returns an owned str"
+        cases = [
+            # What does not exist, the message, the advice followed and what that prints.
+            ('write_file("f", "hi")', unknown("write_file", 'if not io_write(path, s) { ... } with import "std/io"'),
+             'if not io_write("f", "hi") { panic("no") }', ""),
+            ('print(read_file("f"))', unknown("read_file", 'let s = io_read(path) else { ... } with import "std/io"'),
+             'let s = io_read("f") else { panic("no") }\nprint(s)', "hi"),
+            ('print(parse_int("+07"))', unknown("parse_int", 'let n = s.to_int() else { ... } with import "std/text"'),
+             'let n = "+07".to_int() else { panic("no") }\nprint(n)', "7"),
+            ("print(format_int(-5))", unknown("format_int", "concat(n)" + owned), "print(concat(-5))", "-5"),
+            ("print(format_float(0.5, 2))", unknown("format_float", "concat(fixed(x, places))" + owned),
+             "print(concat(fixed(0.5, 2)))", "0.50"),
+            ("b.add_int(-7)", method("add_int", "b.add(n)"), "b.add(-7)", "-7"),
+            ("b.add_float(2.5, 0)", method("add_float", "b.add(fixed(x, places))"), "b.add(fixed(2.5, 0))", "2"),
+        ]
+        for wrong, message, repaired, output in cases:
+            with self.subTest(code=wrong):
+                self.assertEqual(self.check(head + wrong, "Write")["message"], message)
+                self.script(head + repaired + "\nprint(b.view())", output.encode())
+        self.script(head + 'fn format_int(n int) -> int => n + 1\nfn Builder.add_int(b *Builder, n int) { b.add("own ", n) }\n'
+                    'b.add_int(format_int(1))\nprint(b.view())', b"own 2")
 
     def test_a_repair_for_a_copy_changes_the_original(self):
         head = ('import "std/list"\nstruct Item { stock int }\nfn Item.add(i *Item) { i.stock += 1 }\n'
@@ -2188,10 +2199,9 @@ println(positive(3))''', b"3\n")
             ("shift", "println(1 << 64)", "shift"),
             ("zero", "println(42 / 0)", "zero"),
             ("overflow", "println(-9223372036854775808 / -1)", "overflow"),
-            ("decimal", 'println(parse_int("9223372036854775808"))', "decimal"),
             ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
             ("cast", "println(1e200 as int)", "float outside integer range"),
-            ("places", "println(format_float(1.0, 101))", "decimal places"),
+            ("places", "println(concat(fixed(1.0, 101)))", "decimal places"),
             ("fixed", "println(fixed(1.0, -1))", "decimal places"),
             ("width", "println(pad(1, 1000001))", "width outside"),
             ("popped", "println(xs[1])", "index 1 is out of bounds for length 1"),
@@ -2350,10 +2360,11 @@ fn main() {
 
     def test_bytes_roundtrip_across_buffer_boundaries(self):
         payload = b"\xcf\x80\x00" + bytes(range(256)) * 256
-        self.source.write_text('''let bytes = stdin()
+        self.source.write_text('''import "std/io"
+let bytes = stdin()
 defer free(bytes)
-write_file("payload.bin", bytes)
-let payload = read_file("payload.bin")
+assert(io_write("payload.bin", bytes))
+let payload = io_read("payload.bin") else { panic("cannot read") }
 defer free(payload)
 assert(payload == bytes)
 print(payload)''')
@@ -2659,9 +2670,10 @@ test "says summary" { println("ERROR: AddressSanitizer\\nx\\nSUMMARY: y"); asser
         self.assertRegex(test["message"], "^cannot start a process: ")
 
     def test_a_stopped_runner_leaves_no_test_behind(self):
-        self.source.write_text("""extern fn getpid() -> i32
+        self.source.write_text("""import "std/io"
+extern fn getpid() -> i32
 test "spins" {
-    write_file("pid", format_int(getpid() as int))
+    assert(io_write("pid", concat(getpid())))
     while true {}
 }""")
         self.invoke("test", "--filter", "none of them", "main.pylos", status=1)

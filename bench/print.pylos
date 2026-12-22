@@ -1,4 +1,6 @@
-let n = parse_int(arg(0))
+import "std/text"
+
+let n = arg(0).to_int() else return
 for i in 0..n {
     println(i, " ", i * 7)
 }

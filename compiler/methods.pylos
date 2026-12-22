@@ -170,6 +170,10 @@ fn unknown_method(b *Body, n *Node) {
     if module != "" and (home == null or standard(home.src)) {
         reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
     }
+    let instead = advice(n.name)
+    if owner == "Builder" and instead != "" {
+        reject(b.src, n.at, cat3(m, msg, ". ", instead))
+    }
     if n.name == "append" and method(b, ty, "push") != null {
         reject(b.src, n.at, cat(m, msg, ". Use push"))
     }

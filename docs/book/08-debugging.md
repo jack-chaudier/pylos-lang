@@ -57,7 +57,6 @@ Messages say `int`, `uint`, `byte` and `float`, even where a program writes `i64
 | `non-exhaustive match, add Goal.Below, or end with '_ => ...'` | Add an arm for each case it names, or a `_` arm. |
 | `'laps' is a field of Workout.Swim, but this arm matches Workout.Walk` | Read the field in the arm of its own case. |
 | `'f' must return int on every path` | Add a `return` for the remaining path. |
-| `ambiguous import 'helpers', include the file extension` | Write `import "helpers.pylos"`. |
 
 A misspelt `extern` function passes `check`, because Pylos cannot see the C library. The build then fails in the linker and ends with `native compilation failed`.
 
@@ -141,10 +140,8 @@ Remove the length test and the first call stops with `runtime error: index 0 is 
 | `runtime error: assertion failed: n == 3 (2 == 3)` | An `assert` was false. The values are in parentheses. |
 | `runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:52)` | The library checked an argument. The error starts with your line that called it. |
 | `panic: ...` | Your own `panic`. |
-| `runtime error: invalid or out-of-range decimal integer` | `parse_int` got bad text. Use `to_int` to handle it. |
 | `runtime error: stack overflow` | A function kept calling itself, or holds a large array. |
 | `runtime error: invalid memory access at 0x10` | You followed a pointer that is not null but wrong, often to freed memory. See below. An optimized program ends without a message. |
-| `runtime error: cannot open 'name': ...` | `read_file` failed. Use `io_read` to handle it. |
 
 ## Memory errors
 

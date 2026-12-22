@@ -1,5 +1,6 @@
 // Advance five bodies under gravity and print the total energy.
 import "std/math"
+import "std/text"
 
 struct Body {
     x float
@@ -53,7 +54,7 @@ fn energy(bodies []Body) -> float {
     return total
 }
 
-let steps = parse_int(arg(0))
+let steps = arg(0).to_int() else return
 let bodies = alloc(Body, 5)
 defer free(bodies)
 for i in 0..5 {

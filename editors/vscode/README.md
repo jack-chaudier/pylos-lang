@@ -11,7 +11,7 @@ ln -s "$PWD/editors/vscode" ~/.vscode/extensions/pylos
 
 Remove that link to uninstall. To work on the extension, open this folder and press F5 to run an Extension Development Host.
 
-Open a `.pylos` file in a trusted workspace. The extension also recognizes short `.pls`, legacy `.pyl` and a Pylos shebang. If another tool uses one of those suffixes, select the desired language mode for that file.
+Open a `.pylos` file in a trusted workspace. The extension also recognizes a Pylos shebang.
 
 Save a file or run **Pylos: Validate Current File** to check its import graph. Check results use the [JSON protocol](../../docs/tooling.md#the-check-protocol). **Format Document** runs `pylos fmt -` on the current buffer and discards stale edits.
 

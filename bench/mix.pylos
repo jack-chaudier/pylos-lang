@@ -1,5 +1,7 @@
 // A serial dependency chain of fixed-width integer operations.
-let n = parse_int(arg(0))
+import "std/text"
+
+let n = arg(0).to_int() else return
 var x uint = 42
 for i in 0..n {
     x ^= x << 13

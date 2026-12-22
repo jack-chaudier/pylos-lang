@@ -273,7 +273,7 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
         let symbol = n.name[method_dot(n.name) + 1..]
         for name in variadic {
             if symbol == name {
-                reject(d.src, n.at, cat3(p.mem, "'", name, "' takes variable arguments, which a declaration cannot express. Use print, format_int or format_float"))
+                reject(d.src, n.at, cat3(p.mem, "'", name, "' takes variable arguments, which a declaration cannot express. Use print or concat"))
             }
         }
         // C has no such type. A mismatched signature would corrupt the call.

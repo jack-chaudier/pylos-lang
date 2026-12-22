@@ -6,7 +6,6 @@ import "parse"
 import "../target/bootstrap/embedded"
 
 extern fn access(path *byte, mode i32) -> i32
-extern fn readlink(path *byte, bytes *byte, capacity uint) -> int
 extern fn getcwd(bytes *byte, size uint) -> *byte
 extern fn realpath(path *byte, resolved *byte) -> *byte
 extern fn fopen(path *byte, mode *byte) -> *byte
@@ -16,20 +15,6 @@ extern fn ferror(file *byte) -> i32
 extern fn read(fd i32, bytes *byte, count uint) -> int
 extern fn opendir(path *byte) -> *byte
 extern fn closedir(dir *byte) -> i32
-
-// A link occupies a module name even if its target cannot be resolved.
-// Never silently load a different extension after a broken or looping link.
-fn module_present(src *Source, at int, path str) -> bool {
-    let name = cstr(src.mem, path)
-    if access(name, 0) == 0 {
-        return true
-    }
-    var first byte = 0
-    if readlink(name, &first, 1) >= 0 {
-        fail(src, at, cat3(src.mem, "cannot import '", path, "': unresolved symbolic link"))
-    }
-    return false
-}
 
 fn canonical(mem *Arena, path str) -> str {
     var full = path
@@ -148,18 +133,12 @@ fn load_read(mem *Arena, path str, id str, json bool, importer *Source, at int) 
 
 fn read_source(mem *Arena, path str, json bool) -> str => load_read(mem, path, path, json, null, 0)
 
-fn load_extension(path str) -> bool {
-    var start = 0
-    var has = false
-    for i in 0..len(path) {
-        if path[i] == '/' {
-            start = i + 1
-            has = false
-        } else if path[i] == '.' and i > start {
-            has = true
-        }
+// The path without the ending that every source has.
+fn stem(path str) -> str {
+    if len(path) > 6 and path[len(path) - 6..] == ".pylos" {
+        return path[..len(path) - 6]
     }
-    return has
+    return path
 }
 
 fn load_path(src *Source, item *Node) -> str {
@@ -175,41 +154,23 @@ fn load_path(src *Source, item *Node) -> str {
     if base == "." and (len(src.path) < 2 or src.path[..2] != "./") {
         base = ""
     }
-    let path = join_path(mem, base, name)
-    let explicit = load_extension(path)
+    let path = cat(mem, stem(join_path(mem, base, name)), ".pylos")
     for c in name {
         if c == 0 {
-            var display = path
-            if not explicit {
-                display = cat(mem, path, ".pylos")
-            }
-            fail(src, item.at, cat3(mem, "cannot import '", display, "': file name contained an unexpected NUL byte"))
+            fail(src, item.at, cat3(mem, "cannot import '", path, "': file name contained an unexpected NUL byte"))
         }
     }
-    if explicit {
-        return path
+    if access(cstr(mem, path), 0) != 0 {
+        fail(src, item.at, cat(mem, cat3(mem, "cannot import '", name, "': there is no "), path))
     }
-    var found = ""
-    for ext in [".pylos", ".pls", ".pyl"] {
-        let candidate = cat(mem, path, ext)
-        if module_present(src, item.at, candidate) {
-            if found != "" {
-                fail(src, item.at, cat3(mem, "ambiguous import '", name, "', include the file extension"))
-            }
-            found = candidate
-        }
-    }
-    if found == "" {
-        fail(src, item.at, cat3(mem, "cannot import '", name, "' (tried .pylos, .pls and .pyl)"))
-    }
-    return found
+    return path
 }
 
 const standard_modules = ["std/io", "std/list", "std/map", "std/math", "std/sort", "std/text", "std/time"]
 
 // The names of the library in 1.0. A program that also declares one gets an
 // error. Names added later give way to it, so no release breaks a program.
-const first_names = " io_read io_read_line io_write io_env io_flush List List.new List.reserve List.push List.pop List.insert List.remove List.clear List.view List.free MapEntry Map Map.new Map.at Map.set Map.get Map.has Map.remove Map.view Map.entries Map.free float.sqrt float.floor float.ceil float.sin float.cos float.exp float.log float.pow float.abs min max clamp gcd sort sort_by reverse byte.is_digit byte.is_letter byte.is_space byte.to_lower str.starts_with str.ends_with str.find str.contains str.trim str.to_int str.to_float str.split str.words str.lines Builder Builder.new Builder.add Builder.add_byte Builder.add_int Builder.add_float Builder.view Builder.take Builder.clear Builder.free Date unix_time Date.today Date.days Date.from_days str.to_date Builder.add_date "
+const first_names = " io_read io_read_line io_write io_env io_flush List List.new List.reserve List.push List.pop List.insert List.remove List.clear List.view List.free MapEntry Map Map.new Map.at Map.set Map.get Map.has Map.remove Map.view Map.entries Map.free float.sqrt float.floor float.ceil float.sin float.cos float.exp float.log float.pow float.abs min max clamp gcd sort sort_by reverse byte.is_digit byte.is_letter byte.is_space byte.to_lower str.starts_with str.ends_with str.find str.contains str.trim str.to_int str.to_float str.split str.words str.lines Builder Builder.new Builder.add Builder.add_byte Builder.view Builder.take Builder.clear Builder.free Date unix_time Date.today Date.days Date.from_days str.to_date Builder.add_date "
 
 fn standard_source(name str) -> str {
     return match name {

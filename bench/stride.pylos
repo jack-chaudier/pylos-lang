@@ -1,5 +1,7 @@
 // Count primes below n using a byte per candidate.
-let n = parse_int(arg(0))
+import "std/text"
+
+let n = arg(0).to_int() else return
 let composite = alloc(byte, n)
 defer free(composite)
 var p = 2

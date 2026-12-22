@@ -1,8 +1,9 @@
 // Sort pseudorandom integers and fold them in order.
 import "std/list"
 import "std/sort"
+import "std/text"
 
-let n = parse_int(arg(0))
+let n = arg(0).to_int() else return
 var x = 42
 var xs List[int] = List.new()
 defer xs.free()

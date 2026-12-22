@@ -59,6 +59,18 @@ fn Date._floor(a int, b int) -> int {
     return a / b
 }
 
+// The number that s spells in digits alone, or -1.
+fn _digits(s str) -> int {
+    var n = 0
+    for c in s {
+        if not c.is_digit() {
+            return -1
+        }
+        n = n * 10 + (c - '0') as int
+    }
+    return n
+}
+
 // The date that s spells as exactly YYYY-MM-DD, or none.
 // A date that does not exist, such as 2026-02-29, spaces, a one-digit month or a time
 // after the date all give none.
@@ -66,12 +78,10 @@ fn str.to_date(s str) -> ?Date {
     if len(s) != 10 or s[4] != '-' or s[7] != '-' {
         return none
     }
-    for i in 0..10 {
-        if i != 4 and i != 7 and not s[i].is_digit() {
-            return none
-        }
+    let d = Date { year: _digits(s[..4]), month: _digits(s[5..7]), day: _digits(s[8..]) }
+    if d.year < 0 or d.month < 0 or d.day < 0 {
+        return none
     }
-    let d = Date { year: parse_int(s[..4]), month: parse_int(s[5..7]), day: parse_int(s[8..]) }
     let real = Date.from_days(d.days())
     if real.month != d.month or real.day != d.day {
         return none
