@@ -39,7 +39,7 @@ A list passed to a function by value shares its items. The function can read and
 
 ## Count word frequencies
 
-`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for entry in counts` visits them in that order.
+`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for entry in counts` visits them in that order. `counts.remove(word)` leaves the others in order. The loop may remove keys but not add any.
 
 ```pylos
 import "std/io"
@@ -53,18 +53,15 @@ fn count_words(s str, counts *Map[str, int]) {
     }
 }
 
+fn more_frequent(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.value > b.value
+
 fn report(s str) {
     var counts Map[str, int] = Map.new()
     defer counts.free()
     count_words(s, &counts)
     let entries = counts.entries()
     defer free(entries)
-    let order = alloc(int, len(entries))
-    defer free(order)
-    for i in 0..len(entries) {
-        order[i] = -entries[i].value
-    }
-    sort_by(order, entries)
+    sort_by(entries, more_frequent)
     for entry in entries {
         println(pad(entry.key, -5), pad(entry.value, 3))
     }
@@ -101,7 +98,7 @@ not    1
 
 `pad` lines up the columns. A negative width puts the spaces after the text.
 
-`sort_by` puts both slices in ascending order of the first. Negating the counts puts the largest first. Sorting is stable, so words with equal counts keep their order.
+`sort_by` takes the name of a function that says whether its first argument comes before its second. Here a word comes first when it has the larger count. Sorting is stable, so words with equal counts keep their order. For plain numbers or strings in ascending order, `sort(xs)` needs no function.
 
 The keys are views into `input`. The map does not copy them, so `input` must live at least as long as the map. Here `report` frees the map before `main` frees the text.
 

@@ -649,8 +649,14 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
             let v = value(b, given, null)
             let whole = elements(b, v.ty)
             let slices = v.ty.kind == T.Array or (whole.method != null and whole.result.kind == T.Slice)
-            if n.kind == K.Call and param != null and param.a.kind == K.SliceType and slices {
-                need_slice(b, given, v, cat(b.mem, "expected a slice, found ", v.ty.name))
+            if n.kind == K.Call and param != null and param.a.kind == K.SliceType {
+                let found = cat(b.mem, "expected a slice, found ", v.ty.name)
+                if slices {
+                    need_slice(b, given, v, found)
+                }
+                if v.ty.src != null and v.ty.src.id == "<std/map>" {
+                    reject(b.src, given.at, cat(b.mem, found, ". Pass m.entries(), a copy to free"))
+                }
             }
         }
         if param != null {
@@ -1162,6 +1168,9 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if ty.kind == T.Tagged {
         reject(b.src, at, cat5(b.mem, msg, ". Test the case with value == ", owner_name(ty), cat(b.mem, ".", ty.variants.name), ", or compare fields"))
     }
+    if b.src.id == "<std/sort>" {
+        reject(b.src, at, cat5(b.mem, msg, ". Use sort_by(xs, first) with a fn first(a ", ty.name, ", b ", cat(b.mem, ty.name, ") -> bool")))
+    }
     reject(b.src, at, msg)
 }
 
@@ -1394,7 +1403,7 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
         }
         code = cat3(m, "(&(", code, "))")
     }
-    // When the method is just xs.items[..xs.count], read the two fields here. Loops
+    // When the method is just xs._items[..xs._count], read the two fields here. Loops
     // index lists, and an unoptimized call is slow.
     var items *Member = null
     var count *Member = null
@@ -1459,6 +1468,56 @@ fn reject_key(b *Body, n *Node, ty *Type) {
     reject(b.src, n.at, repair)
 }
 
+// Whether a field belongs to another file, which src is.
+fn hidden(b *Body, src *Source, field str) -> bool => underscored(field) and src != b.src
+
+// What to write for a field that a type lacks or hides.
+fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
+    let m = b.mem
+    let base = written(b, n.a)
+    let items = elements(b, ty).method != null
+    if name == "len" or name == "length" or name == "size" or name == "count" {
+        if items or accessor(b, ty, "len").method != null or ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Array {
+            var drop = ""
+            if name == "count" and method(b, ty, "truncate") != null {
+                drop = cat3(m, ", or ", base, ".truncate(n) to keep the first n")
+            }
+            return cat4(m, ". Use len(", base, ")", drop)
+        }
+        if name != "count" and member(ty, "count") != null {
+            return ". Use count"
+        }
+    }
+    let d = method(b, ty, name)
+    if d != null {
+        let rest = match d.n.a == null or d.n.a.next == null {
+            true => "()",
+            false => "(...)"
+        }
+        return cat5(m, ". Call ", base, ".", name, rest)
+    }
+    if items and (name == "items" or name == "bytes" or name == "data") {
+        return cat3(m, ". Use ", base, "[..]")
+    }
+    return ""
+}
+
+// A record or case with a hidden field can be made only in its own file.
+fn check_maker(b *Body, n *Node, d *Decl) {
+    var field = d.n.a
+    while field != null {
+        if hidden(b, d.src, field.name) {
+            var repair = ""
+            if find(b.p, b.src, cat(b.mem, d.n.name, ".new"), d, -1) != null {
+                repair = cat3(b.mem, ". Use ", d.n.name, ".new()")
+            }
+            let place = cat4(b.mem, "only ", file_name(b.p, d.src), " can make this ", d.n.name)
+            reject(b.src, n.at, cat5(b.mem, place, ", because its field '", field.name, "' starts with _", repair))
+        }
+        field = field.next
+    }
+}
+
 fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     if n.a.kind == K.Name and lookup(b, n.a).ty == null {
@@ -1490,18 +1549,20 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
         var g = guess(n.name)
         var f = base.ty.fields
         while f != null {
-            consider(&g, f.name)
+            if not hidden(b, base.ty.src, f.name) {
+                consider(&g, f.name)
+            }
             f = f.next
         }
-        var repair = did_you_mean(m, &g)
-        if n.name == "len" or n.name == "length" or n.name == "size" {
-            if base.ty.kind == T.Str or base.ty.kind == T.Slice or base.ty.kind == T.Array or elements(b, base.ty).method != null {
-                repair = cat3(m, ". Use len(", written(b, n.a), ")")
-            } else if member(base.ty, "count") != null {
-                repair = ". Use count"
-            }
+        var repair = instead_of(b, n, base.ty, n.name)
+        if repair == "" {
+            repair = did_you_mean(m, &g)
         }
         reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", repair))
+    }
+    if hidden(b, base.ty.src, n.name) {
+        let place = cat4(m, "'", n.name, "' stays in ", file_name(b.p, base.ty.src))
+        reject(b.src, n.at, cat3(m, place, ", because it starts with _", instead_of(b, n, base.ty, n.name[1..])))
     }
     if base.ty.kind == T.Tagged {
         check_case(b, n, base, field)
@@ -1607,8 +1668,10 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
     let found = elements(b, seq.ty)
     var low = plain(null, "")
     var high = low
-    if found.method != null {
+    if accessor(b, seq.ty, "view").method != null {
         reject_key(b, n, seq.ty)
+    }
+    if found.method != null {
         if n.b != null {
             low = freeze(b, value(b, n.b, int_ty))
         }
@@ -1717,9 +1780,7 @@ fn array_literal(n *Node) -> bool => n.kind == K.Array or n.kind == K.Repeat
 // slice takes one, so xs.push([1]) cannot quietly keep a view of it.
 fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
     if declared.kind != K.SliceType or not array_literal(n) or n.a == null or constructed(global(b.p, call).n) != null {
-        let v = freeze(b, value(b, n, ty))
-        lend_field(b, n, v)
-        return v
+        return freeze(b, value(b, n, ty))
     }
     if call.kind == K.Spawn {
         reject(b.src, n.at, "a thread can outlive an array literal. Pass memory from alloc, or a slice of a var that lives until join")
@@ -1794,6 +1855,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     if d == null or d.n.kind != K.Struct {
         reject(b.src, n.at, cat3(m, "unknown struct '", n.name, "'"))
     }
+    check_maker(b, n, d)
     d = instance(b, n, d, hint)
     let result = temp(b, d.ty, "{0}")
     let seen = view(take(m, d.ty.count), d.ty.count)
@@ -1808,7 +1870,6 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
         }
         seen[field.index] = 1
         let v = value(b, item.a, field.ty)
-        lend_field(b, item.a, v)
         let place = cat3(m, result.code, ".f_", item.name)
         line(b, cat4(m, place, " = ", v.code, ";"))
         item = item.next

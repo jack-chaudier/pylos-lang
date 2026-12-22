@@ -333,6 +333,95 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         for code in ("struct Date { x int }\nprintln(Date { x: 1 }.days())", "println(fabs(1.0))", "let x _Split = 1"):
             self.assertNotIn("import", self.check(code, "")["message"])
 
+    def test_sort_by_takes_only_a_fitting_function(self):
+        pre = """import "std/list"
+import "std/map"
+import "std/sort"
+struct Row { busy int }
+fn busier(a Row, b Row) -> bool => a.busy > b.busy
+fn less(a Row, b Row) -> int => a.busy - b.busy
+fn points(a *Row, b *Row) -> bool => a.busy < b.busy
+fn pair[A, B](a A, b B) -> bool => true
+fn apply[F](f F) {}
+let rows = alloc(Row, 2)
+let keys = alloc(int, 2)
+"""
+        needs = "sort_by needs a function that says whether a comes before b, as in fn "
+        no_name = "sort_by needs the name of a function that compares two items, as in sort_by(users, older)"
+        for code, message in (
+            ("sort_by(rows, less)", needs + "less(a Row, b Row) -> bool"), ("sort_by(rows, points)", needs + "points(a Row, b Row) -> bool"),
+            ("sort_by(keys, busier)", needs + "busier(a int, b int) -> bool"), ("sort_by(rows, pair)", needs + "pair(a Row, b Row) -> bool"),
+            ("sort_by(keys, rows)", no_name), ("sort_by(rows, busier(rows[0], rows[1]))", no_name),
+            ("var m Map[int, int] = Map.new()\nsort_by(m, busier)", "expected a slice, found Map[int, int]. Pass m.entries(), a copy to free"),
+            ("var m Map[int, int] = Map.new()\nsort_by(m.view(), busier)", "expected a slice, found MapView[int, int]. Pass m.entries(), a copy to free"),
+            ("sort(rows)", "operator '<=' is not defined for Row. Use sort_by(xs, first) with a fn first(a Row, b Row) -> bool, in sort[Row]"),
+            ("sort_by(rows, busyer)", "unknown function 'busyer', did you mean 'busier'?"),
+            ("var xs List[Row] = List.new()\nsort_by(xs, busier)", "expected a slice, found List[Row]. Slice it with xs[..]"),
+            ("let f = busier", "unknown name 'busier', functions are not values. Call it with parentheses"),
+            ("apply(busier)", "unknown name 'busier', functions are not values. Call it with parentheses"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(self.check(pre + code, message)["message"], message)
+        self.script(pre + """fn sorted(rows []Row) {
+    defer sort_by(rows, busier)
+    join(spawn sort_by(rows, busier))
+}
+rows[1].busy = 2
+sorted(rows)
+println(rows[0].busy)
+struct Name { text str }
+fn Row.first(a Row, b Row) -> bool => a.busy < b.busy
+fn Name.first(a Name, b Name) -> bool => a.text < b.text
+fn order[T](xs []T) { sort_by(xs, T.first) }
+var names = [Name { text: "b" }, Name { text: "a" }]
+order(rows)
+order(names[..])
+println(rows[0].busy, names[0].text)""", b"2\n0a\n")
+
+    def test_a_private_field_stays_in_its_file(self):
+        self.files(bank="""struct Account { name str, _cents int }
+struct Box[T] { _item T }
+enum Coin { None, Some(_worth int), Fake(name str) }
+fn Account.new(name str) -> Account => Account { name: name, _cents: 5 }
+fn Account.cents(a Account) -> int => a._cents
+fn Account.name_is(a Account, name str) -> bool => a.name == name
+fn Box.new[T](item T) -> Box[T] => Box { _item: item }
+fn Box.item[T](b Box[T]) -> T => b._item
+fn coin() -> Coin => Coin.Some(2)
+fn worth(c Coin) -> int => match c { Coin.Some => c._worth, _ => 0 }
+""")
+        start = 'import "bank"\nimport "std/list"\nimport "std/map"\nimport "std/text"\n'
+        self.script(start + """var a = Account.new("x")
+let b = a
+a.name = "y"
+println(a.name, b.name, b.cents(), Box.new(7).item(), worth(coin()), coin() == Coin.Some, worth(Coin.Fake("z")))
+struct Own { rows List[int], by Map[str, int], out Builder, account Account }
+var own = Own { rows: List.new(), by: Map.new(), out: Builder.new(), account: a }
+own.rows.push(4)
+own.by.set("k", 6)
+own.out.add("hi")
+println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx572true0\n46hiy\n")
+        pre = start + 'var a = Account.new("x")\nvar xs List[int] = List.new()\nlet m Map[int, int] = Map.new()\nlet b = Builder.new()\n'
+        stays = "' stays in bank.pylos, because it starts with _"
+        for code, message in (
+            ("println(a._cents)", "'_cents" + stays + ". Call a.cents()"), ("a._cents = 1", "'_cents" + stays + ". Call a.cents()"),
+            ("println(Box.new(1)._item)", "'_item" + stays + ". Call value.item()"),
+            ("println(a.name_is)", "Account has no field 'name_is'. Call a.name_is(...)"), ("println(a.cent)", "Account has no field 'cent'"), ("println(a.cents)", "Account has no field 'cents'. Call a.cents()"),
+            ('a = Account { name: "", _cents: 1 }', "only bank.pylos can make this Account, because its field '_cents' starts with _. Use Account.new()"),
+            ('a = Account { name: "" }', "only bank.pylos can make this Account, because its field '_cents' starts with _. Use Account.new()"),
+            ("let c = Coin.Some(1)", "only bank.pylos can make this Coin.Some, because its field '_worth' starts with _"),
+            ("let c = coin()\nmatch c { Coin.Some => println(c._worth), _ => {} }", "'_worth" + stays),
+            ("fn peek[T](x T) -> int => x._cents\nprintln(peek(a))", "'_cents" + stays + ". Call x.cents(), in peek[Account] needed at main.pylos:10"),
+            ("println(a == a)", "operator '==' is not defined for Account"), ("println(a)", "cannot print Account. Print its parts"),
+            ("println(xs._count)", "'_count' stays in std/list, because it starts with _. Use len(xs), or xs.truncate(n) to keep the first n"),
+            ("println(xs.count)", "List[int] has no field 'count'. Use len(xs), or xs.truncate(n) to keep the first n"), ("xs.items[0] = 1", "List[int] has no field 'items'. Use xs[..]"),
+            ("println(len(m.entries))", "Map[int, int] has no field 'entries'. Call m.entries()"),
+            ("println(m.count)", "Map[int, int] has no field 'count'. Use len(m)"), ("println(m[1])", "a Map has no index. Read with m.get(key), write with m.set(key, value) or count with *m.at(key) += 1"),
+            ("println(len(b._bytes))", "'_bytes' stays in std/text, because it starts with _. Use b[..]"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(self.check(pre + code, message)["message"], message)
+
     def test_a_file_is_not_a_prefix(self):
         self.files(shapes="const SIDES = 4\nstruct Shape { n int }\nfn area() -> int => 1")
         for use in ("math.min(1, 2)", "shapes.area()", "shapes.SIDES"):
@@ -350,21 +439,6 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         self.script(code + 'println(twice(P { n: 4 }), " ", twice(pair()))', b"40 30\n")
         found = self.check('import "lib"\nfn int.size(n int) -> int => n\nfn f() -> int => twice(4)', "is in main.pylos")
         self.assertIn("twice[int] needed at main.pylos:3", found["message"])
-
-    def test_sorting_falls_back_to_merging(self):
-        # Nothing outside the module can reach the fallback, so test a copy.
-        self.files(copy=(ROOT / "std/sort.pylos").read_text() + """
-test "a span that keeps choosing bad pivots" {
-    var keys = [5, 1, 4, 1, 3, 0, 2]
-    var order = [0, 1, 2, 3, 4, 5, 6]
-    var spare = [0; 7]
-    var spare_order = [0; 7]
-    let span = _SortSpan { keys: &keys[0], spare: &spare[0], order: &order[0], spare_order: &spare_order[0], paired: true }
-    span.merge(7)
-    assert(keys[0] == 0 and keys[1] == 1 and keys[6] == 5 and order[1] == 1 and order[2] == 3 and order[6] == 0)
-}
-""")
-        self.assertTrue(self.invoke("test", "copy.pylos").stdout.endswith(b"1 passed\n"))
 
     def test_an_import_looks_only_for_pylos_files(self):
         for name in ("lib.pls", "v1.2.pylos"):
@@ -1496,11 +1570,16 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("let v = xs.view(); xs.push(9); println(v[0])", "stale view", "changed at main.pylos:LINE by List.push"),
             ("let v = xs[1..]; xs.push(9); println(v[0])", "stale view", "by List.push"),
             ("let p = &xs[0]; xs.push(9); println(*p)", "stale view", "by List.push"),
-            ("let v = xs.items; xs.push(9); println(v[0])", "stale view", "by List.push"),
             ("let p = &xs[0]; xs.remove(1); println(*p)", "stale view", "by List.remove"),
             ("let v = xs.view(); xs.insert(0, 9); println(v[0])", "stale view", "by List.insert"),
             ("for x in xs { xs.push(x) }", "stale view", "by List.push"),
-            ("for e in m { m.remove(e.key) }", "stale view", "by Map.remove"),
+            ("for e in m { m.set(\"c\", 3) }", "stale view", "by Map.set"),
+            ("var it = m.view(); m.set(\"c\", 3); it.next()", "stale view, in MapView.next (<std/map>:", "by Map.set"),
+            ("let p = m.at(\"a\"); m.remove(\"a\"); println(*p)", "use of a removed entry", "Its key was removed from the map"),
+            ("let p = m.at(\"a\"); m.clear(); println(*p)", "stale view", "by Map.clear"),
+            ("for e in m { m.clear() }", "stale view", "by Map.clear"),
+            ("let p = m.at(\"b\"); m.remove(\"b\"); *p = 1", "use of a removed entry", ""),
+            ("let p = &rows.at(\"a\").few[2]; rows.remove(\"a\"); println(*p)", "use of a removed entry", ""),
             ("let p = m.at(\"a\"); m.set(\"c\", 3); println(*p)", "stale view", "by Map.set"),
             ("let p = &rows.at(\"a\").n; rows.at(\"b\").n = 7; *p = 9", "stale view", "by Map.at"),
             ("let v = rows.at(\"a\").few[..]; rows.at(\"b\").n = 7; v[0] = 9", "stale view", "by Map.at"),
@@ -1573,7 +1652,7 @@ extern fn memcpy(to *byte, from *byte, n uint) -> *byte
 extern fn byte.free(p *byte)
 fn grow(xs *List[int]) -> int {
     xs.push(5)
-    return xs.count
+    return len(xs)
 }
 var xs List[int] = List.new()
 xs.push(1)
@@ -1608,6 +1687,21 @@ var m Map[str, int] = Map.new()
 *m.at("a") += 1
 *m.at("b") += *m.at("a")
 println(*m.at("b"))
+let kept_entry = m.at("b") // stays while other keys are removed
+m.remove("a")
+m.set("b", 5)
+println(*kept_entry)
+for i in 0..100 { m.set("abcdefghij"[i % 10..i % 10 + 1], i) }
+for e in m { // a loop may remove keys
+    if e.value % 2 == 0 { m.remove(e.key) }
+}
+var small Map[byte, bool] = Map.new()
+for i in 0..200 { small.set(i as byte, true); small.remove((i / 2) as byte) }
+println(len(m), " ", len(small))
+m.clear()
+m.set("a", 1)
+m.free()
+small.free()
 let p = alloc(int, 4)
 let end = &data(p)[4] // the address past the end, only to compare
 var q = data(p)
@@ -1629,7 +1723,7 @@ big[999999] = 'x'
 println(big[999999], " ", io_env("HOME") == none)
 """)
         result = self.invoke("main.pylos")
-        self.assertEqual(result.stdout, b"2 7\n6\n1\nababba\n1\n4\nhello\n120 false\n")
+        self.assertEqual(result.stdout, b"2 7\n6\n1\nababba\n1\n5\n5 100\n4\nhello\n120 false\n")
         self.assertEqual(result.stderr, b"")
         self.assertEqual(self.invoke("run", "--release", "main.pylos").stdout, result.stdout)
 
@@ -1811,7 +1905,7 @@ println(late())
         self.source.write_text("""import "helper"
 import "std/list"
 fn stale(xs *List[int]) -> int {
-    let p = data(xs.items)
+    let p = data(xs[..])
     xs.reserve(100)
     return match argc() {
         0 => 0,
@@ -1870,7 +1964,7 @@ println(stale(&xs))
         for owner in ("List", "Map", "Builder"):
             self.assertIn(f"fn {owner}.free", every)
         builder = self.doc("Builder")
-        self.assertIn("\nstruct Builder {\n    bytes []byte\n    count int\n}\nfn Builder.new() -> Builder  // ", builder)
+        self.assertIn("\nstruct Builder\nfn Builder.new() -> Builder  // ", builder)
         self.assertIn('\nimport "std/time"\nfn Builder.add_date(b *Builder, d Date)  // ', builder)
         self.assertRegex(self.doc("str"), r'(?s)\Aimport "std/text"\n.*fn str\.trim.*\nimport "std/time"\nfn str\.to_date')
         module = self.doc("std/sort")
@@ -1878,7 +1972,7 @@ println(stale(&xs))
         # A module's C imports and helpers are not listed.
         self.assertNotIn("SortSpan", module)
         self.assertNotIn("memchr", self.doc("std/text"))
-        self.assertEqual(self.doc("sort_by").count("fn "), 1)
+        self.assertEqual(self.doc("sort_by").count("\nfn "), 1)
         self.assertEqual(self.doc("map"), self.doc("std/map"))
         self.assertRegex(self.doc("println"), r"\Abuilt in\n// .*\nprintln\(\.\.\.\)\n\Z")
         for name, line in (("alloc", "alloc(T, n) -> []T"), ("spawn", "spawn f(...) -> thread")):
@@ -1888,7 +1982,7 @@ println(stale(&xs))
             self.assertIn(part, overview)
 
     def test_doc_states_the_edge_cases(self):
-        for name, fact in (("free", "A null pointer is allowed."), ("Map.at", "Adding or removing a key can move the value"),
+        for name, fact in (("free", "A null pointer is allowed."), ("Map.at", "Adding a key can move the value"),
                            ("sort", "NaN"), ("sort_by", "NaN"), ("concat", "rejects a byte, which")):
             with self.subTest(name=name):
                 self.assertIn(fact, self.doc(name))
@@ -2018,6 +2112,7 @@ println(stale(&xs))
             ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, int]"),
             ("fn f(n int) { n += 1 }", "'n' is a parameter"),
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value)"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
             ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue or panic"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
@@ -2604,7 +2699,6 @@ println(positive(3))''', b"3\n")
             ("popping", "println(xs[(xs.pop() else 0) - 1])", "index"),
             ("list", "xs[-1] = 2", "index"),
             ("part", "println(len(xs[..2]))", "slice"),
-            ("count", "xs.count = 9; println(xs[8])", "slice"),
             ("missing", "println(len(gone))", "null"),
             ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
@@ -2696,8 +2790,9 @@ fn main() {
     } else if arg(0) == "thread" {
         join(spawn late(4096 as *int))
     } else if arg(0) == "twice" {
-        free(xs.items)
-        free(xs.items)
+        var p = data(xs[..])
+        free(p)
+        free(p)
     } else {
         println(first(xs.view()))
     }
@@ -2706,11 +2801,11 @@ fn main() {
         library = (ROOT / "std/list.pylos").read_text().splitlines()
         inside = next(i for i, text in enumerate(library, 1) if text.startswith("fn List.remove")) + 1
         cases = [
-            ("library", 1, f"main.pylos:3: runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:{inside})\n"
+            ("library", 1, f"main.pylos:3: runtime error: assertion failed: at < len(xs) (9 < 1), in List.remove (<std/list>:{inside})\n"
                            "  called from main.pylos:17 in main\n"),
-            ("index", 1, "main.pylos:10: runtime error: index 9 is out of bounds for length 1\n  called from main.pylos:26 in main\n"),
-            ("twice", 1, "main.pylos:24: runtime error: second free of the same memory\n"
-                         "  64 bytes allocated at main.pylos:15 by List.push, freed at main.pylos:23\n"),
+            ("index", 1, "main.pylos:10: runtime error: index 9 is out of bounds for length 1\n  called from main.pylos:27 in main\n"),
+            ("twice", 1, "main.pylos:25: runtime error: second free of the same memory\n"
+                         "  64 bytes allocated at main.pylos:15 by List.push, freed at main.pylos:24\n"),
             ("thread", -signal.SIGSEGV, "main.pylos:7: runtime error: invalid memory access at 0x1000. Run it with --sanitize to find the cause\n"),
         ]
         for name, status, expected in cases:
@@ -2720,7 +2815,7 @@ fn main() {
         self.assertRegex(err, r"^main.pylos:[56]: runtime error: stack overflow\. .*\n  called from main.pylos:[56] in \w+(, main.pylos:[56] in \w+)?, main.pylos:19 in main\n$")
         # An optimized program has no table of lines.
         err = self.invoke("run", "--release", "main.pylos", "library", status=1).stderr.decode()
-        self.assertEqual(err, f"<std/list>:{inside}: runtime error: assertion failed: at < xs.count (9 < 1)\n")
+        self.assertEqual(err, f"<std/list>:{inside}: runtime error: assertion failed: at < len(xs) (9 < 1)\n")
         self.assertNotIn(b"PY_LINE", self.invoke("emit-c", "main.pylos").stdout)
 
     def test_positions_in_an_interrupted_context_match_the_headers(self):

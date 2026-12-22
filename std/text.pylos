@@ -132,49 +132,49 @@ fn str.to_float(s str) -> ?float {
 
 // The pieces of a str between separator bytes, made by s.split.
 struct _Split {
-    rest str
-    separator byte
-    done bool
+    _rest str
+    _separator byte
+    _done bool
 }
 
 // The pieces of s between separator bytes, for a for loop or next.
 // Empty pieces are kept, so ",a," gives "", "a" and "", and an empty s gives one empty
 // piece. The pieces borrow s.
-fn str.split(s str, separator byte) -> _Split => _Split { rest: s, separator: separator, done: false }
+fn str.split(s str, separator byte) -> _Split => _Split { _rest: s, _separator: separator, _done: false }
 
 // The next piece, or none after the last.
 // The piece borrows the text being split.
 fn _Split.next(it *_Split) -> ?str {
-    if it.done {
+    if it._done {
         return none
     }
-    let s = it.rest
+    let s = it._rest
     if len(s) > 0 {
-        let found = memchr(data(s), it.separator as i32, len(s) as uint)
+        let found = memchr(data(s), it._separator as i32, len(s) as uint)
         if found != null {
             let i = (found as int) - (data(s) as int)
-            it.rest = s[i + 1..]
+            it._rest = s[i + 1..]
             return s[..i]
         }
     }
-    it.done = true
+    it._done = true
     return s
 }
 
 // The words of a str, made by s.words.
 struct _Words {
-    rest str
+    _rest str
 }
 
 // The runs of bytes in s that are not space, for a for loop or next.
 // Space is what trim removes. There are no empty words, so empty or all-space text has
 // none. The words borrow s.
-fn str.words(s str) -> _Words => _Words { rest: s }
+fn str.words(s str) -> _Words => _Words { _rest: s }
 
 // The next word, or none after the last.
 // The word borrows the text being split.
 fn _Words.next(it *_Words) -> ?str {
-    let s = it.rest.trim()
+    let s = it._rest.trim()
     if len(s) == 0 {
         return none
     }
@@ -182,30 +182,30 @@ fn _Words.next(it *_Words) -> ?str {
     while end < len(s) and not s[end].is_space() {
         end += 1
     }
-    it.rest = s[end..]
+    it._rest = s[end..]
     return s[..end]
 }
 
 // The lines of a str, made by s.lines.
 struct _Lines {
-    pieces _Split
+    _pieces _Split
 }
 
 // The lines of s without their \n or \r\n, for a for loop or next.
 // A final newline starts no extra line and an empty s has no lines, but "a\n\n" has an
 // empty second line. A \r with no \n after it stays. The lines borrow s.
 fn str.lines(s str) -> _Lines {
-    return _Lines { pieces: _Split { rest: s, separator: '\n', done: len(s) == 0 } }
+    return _Lines { _pieces: _Split { _rest: s, _separator: '\n', _done: len(s) == 0 } }
 }
 
 // The next line, or none after the last.
 // The line borrows the text being split.
 fn _Lines.next(it *_Lines) -> ?str {
-    let line = it.pieces.next() else {
+    let line = it._pieces.next() else {
         return none
     }
-    let ended = not it.pieces.done
-    it.pieces.done = it.pieces.done or len(it.pieces.rest) == 0
+    let ended = not it._pieces._done
+    it._pieces._done = it._pieces._done or len(it._pieces._rest) == 0
     if ended and len(line) > 0 and line[len(line) - 1] == '\r' {
         return line[..len(line) - 1]
     }
@@ -214,15 +214,15 @@ fn _Lines.next(it *_Lines) -> ?str {
 
 // A growable string that owns its storage, so release it with free.
 struct Builder {
-    bytes []byte
-    count int
+    _bytes []byte
+    _count int
 }
 
 // An empty builder, which allocates nothing until text is added.
 // Release it with free.
 fn Builder.new() -> Builder {
     let empty *byte = null
-    return Builder { bytes: view(empty, 0), count: 0 }
+    return Builder { _bytes: view(empty, 0), _count: 0 }
 }
 
 // Append text, taking what print takes, including several values, fixed and pad.
@@ -232,27 +232,27 @@ fn Builder.add(b *Builder, s str) {
     if len(s) == 0 {
         return
     }
-    let old = b.bytes
-    if len(s) > len(old) - b.count {
-        b.bytes = alloc(byte, 2 * len(old) + len(s) + 32)
-        if b.count > 0 {
-            memcpy(data(b.bytes), data(old), b.count as uint)
+    let old = b._bytes
+    if len(s) > len(old) - b._count {
+        b._bytes = alloc(byte, 2 * len(old) + len(s) + 32)
+        if b._count > 0 {
+            memcpy(data(b._bytes), data(old), b._count as uint)
         }
     }
-    memcpy(&b.bytes[b.count], data(s), len(s) as uint)
-    b.count += len(s)
-    if data(old) != data(b.bytes) {
+    memcpy(&b._bytes[b._count], data(s), len(s) as uint)
+    b._count += len(s)
+    if data(old) != data(b._bytes) {
         free(old)
     }
-    _renew(&b.bytes)
+    _renew(&b._bytes)
 }
 
 // Append one byte, such as a character.
 fn Builder.add_byte(b *Builder, c byte) {
-    if b.count < len(b.bytes) {
-        _renew(&b.bytes)
-        b.bytes[b.count] = c
-        b.count += 1
+    if b._count < len(b._bytes) {
+        _renew(&b._bytes)
+        b._bytes[b._count] = c
+        b._count += 1
         return
     }
     var one = [c]
@@ -261,7 +261,7 @@ fn Builder.add_byte(b *Builder, c byte) {
 
 // The text so far, borrowed from the builder.
 // Adding more can move it, and clear lets later text overwrite it.
-fn Builder.view(b Builder) -> str => text(b.bytes[..b.count])
+fn Builder.view(b Builder) -> str => text(b._bytes[..b._count])
 
 // Hand over the text and leave the builder empty.
 // The result is owned, so free it.
@@ -274,12 +274,12 @@ fn Builder.take(b *Builder) -> str {
 // Empty the builder and keep its storage for the next text.
 // Earlier views will be overwritten.
 fn Builder.clear(b *Builder) {
-    b.count = 0
+    b._count = 0
 }
 
 // Release the storage and leave an empty builder that can be used again.
 fn Builder.free(b *Builder) {
-    free(b.bytes)
+    free(b._bytes)
     *b = Builder.new()
 }
 

@@ -118,7 +118,7 @@ test "lists grow, shrink and hold any type" {
     names.push("π")
     assert(names[0] == "π")
     names.free()
-    assert(names.count == 0)
+    assert(len(names) == 0)
 }
 
 struct Town {
@@ -352,7 +352,7 @@ test "maps agree with a direct table through collisions and growth" {
         *m.at(x % 997) += i
         direct[x % 997] += i
     }
-    assert(m.count == 997)
+    assert(len(m) == 997)
     for entry in m.view() {
         assert(entry.value == direct[entry.key])
         assert(positive(m.get(entry.key)) == entry.value)
@@ -363,71 +363,150 @@ test "maps agree with a direct table through collisions and growth" {
     for word in ["b", "a", "b", "", "b"] {
         *words.at(word) += 1
     }
-    let entries = words.view()
-    assert(entries[0].key == "b" and entries[0].value == 3 and entries[2].key == "" and len(entries) == 3)
+    var entries = words.view()
+    let first = entries.next() else MapEntry { key: "none", value: 0 }
+    assert(first.key == "b" and first.value == 3 and len(words) == 3)
     let sorted = words.entries()
     defer free(sorted)
-    let order = alloc(str, len(sorted))
-    defer free(order)
-    for i in 0..len(sorted) {
-        order[i] = sorted[i].key
-    }
-    sort_by(order, sorted)
-    assert(sorted[0].key == "" and words.view()[0].key == "b")
+    sort_by(sorted, key_before)
+    assert(sorted[0].key == "" and sorted[2].key == "b")
     words.set("a", 9)
     assert(positive(words.get("a")) == 9)
 }
 
-test "updating a full map leaves its views alone" {
+test "updating a full map moves nothing" {
     var m Map[int, int] = Map.new()
     defer m.free()
     for i in 0..8 {
         m.set(i, i)
     }
-    let before = m.view()
+    let value = m.at(3)
     m.set(3, 30)
-    assert(before[3].value == 30 and data(before) == data(m.view()))
+    m.remove(2)
+    assert(*value == 30 and m.at(3) == value)
 }
 
+struct Player {
+    score int
+    place int
+    name str
+}
+
+fn Player.better(a Player, b Player) -> bool => a.score > b.score
+fn key_before[V](a MapEntry[str, V], b MapEntry[str, V]) -> bool => a.key < b.key
+fn larger[T](a T, b T) -> bool => a > b
+fn always(a Player, b Player) -> bool => true
+fn no_worse(a Player, b Player) -> bool => a.score >= b.score
+fn dice(a Player, b Player) -> bool => hash_of(a.place * 1000 + b.place) % 2 == 0
+
 test "sorting is ordered and stable at every length" {
-    for count in 0..200 {
-        let keys = alloc(int, count)
-        defer free(keys)
-        let order = alloc(int, count)
-        defer free(order)
+    for size in 0..210 {
+        let count = match size < 200 {
+            true => size,
+            _ => 1000 * (size - 199)
+        }
+        let players = alloc(Player, count)
+        defer free(players)
         var x = count + 1
         for i in 0..count {
             x = x * 48271 % 2147483647
-            keys[i] = x % 10
-            order[i] = i
+            players[i] = Player { score: x % (10 + size), place: i, name: "a" }
         }
-        sort_by(keys, order)
+        sort_by(players, Player.better)
         for i in 1..count {
-            assert(keys[i - 1] < keys[i] or (keys[i - 1] == keys[i] and order[i - 1] < order[i]))
+            let a = players[i - 1]
+            let b = players[i]
+            assert(a.score > b.score or (a.score == b.score and a.place < b.place))
+        }
+        // An order that contradicts itself is still an order of the same items.
+        let seen = alloc(bool, count)
+        defer free(seen)
+        for round in 0..3 {
+            match round {
+                0 => sort_by(players, always)
+                1 => sort_by(players, no_worse)
+                _ => sort_by(players, dice)
+            }
+            for p in players {
+                assert(p.name == "a" and seen[p.place] == (round % 2 == 1))
+                seen[p.place] = not seen[p.place]
+            }
         }
     }
-    // NaN has no order. Every item must still survive.
+    var some = [3, 1, 2]
+    sort_by(some[..], larger)
+    assert(some[0] == 3 and some[2] == 1)
+}
+
+// Items whose order is decided while they are compared, so that every pivot is a bad one.
+struct Rival {
+    id int
+    ranks []int
+    ranked *int
+    pivot *int
+}
+
+fn Rival.rank(r Rival) {
+    r.ranks[r.id] = *r.ranked
+    *r.ranked += 1
+}
+
+fn spiteful(a Rival, b Rival) -> bool {
+    let last = len(a.ranks)
+    if a.ranks[a.id] == last and a.ranks[b.id] == last {
+        if a.id == *a.pivot {
+            a.rank()
+        } else {
+            b.rank()
+        }
+    }
+    if a.ranks[a.id] == last {
+        *a.pivot = a.id
+    } else if a.ranks[b.id] == last {
+        *a.pivot = b.id
+    }
+    return a.ranks[a.id] < a.ranks[b.id]
+}
+
+test "sorting survives bad pivots" {
+    let ranks = alloc(int, 3000)
+    defer free(ranks)
+    let rivals = alloc(Rival, len(ranks))
+    defer free(rivals)
+    var counts = [0, 0]
+    for i in 0..len(ranks) {
+        ranks[i] = len(ranks)
+        rivals[i] = Rival { id: i, ranks: ranks, ranked: &counts[0], pivot: &counts[1] }
+    }
+    ranks[0] += 1 // or they would count as sorted
+    sort_by(rivals, spiteful)
+    for i in 1..len(ranks) {
+        assert(not spiteful(rivals[i], rivals[i - 1]))
+    }
+}
+
+test "sort puts NaN at the end" {
     let zero = 0.0
     for count in 0..80 {
         let floats = alloc(float, count)
         defer free(floats)
-        let ids = alloc(int, count)
-        defer free(ids)
-        let seen = alloc(bool, count)
-        defer free(seen)
+        var numbers = count
         for i in 0..count {
-            ids[i] = i
             floats[i] = (i * 7 % 11) as float
             if i % 5 == 0 {
                 floats[i] = zero / zero
+                numbers -= 1
             }
         }
-        sort_by(floats, ids)
-        for id in ids {
-            assert(not seen[id])
-            seen[id] = true
+        sort(floats)
+        for i in 0..count {
+            assert((floats[i] != floats[i]) == (i >= numbers))
+            assert(i == 0 or i >= numbers or floats[i - 1] <= floats[i])
         }
     }
+}
+
+test "sorting numbers and strings" {
     for shape in 0..4 {
         let xs = alloc(int, 5000)
         defer free(xs)
@@ -444,9 +523,6 @@ test "sorting is ordered and stable at every length" {
             assert(xs[i - 1] <= xs[i])
         }
     }
-    var same = [3, 1, 2]
-    sort_by(same[..], same[..])
-    assert(same[0] == 1 and same[2] == 3)
     var names = ["pear", "fig", "apple"]
     sort(names[..])
     assert(names[0] == "apple" and names[2] == "pear")
@@ -481,9 +557,13 @@ test "lists insert and remove anywhere" {
     }
     xs.insert(4, 9)
     xs.insert(2, 7)
-    assert(xs.remove(0) == 3 and xs.remove(4) == 9 and xs.count == 4)
+    assert(xs.remove(0) == 3 and xs.remove(4) == 9 and len(xs) == 4)
     let ys = xs.view()
     assert(ys[0] == 2 and ys[1] == 7 and ys[2] == 1 and ys[3] == 0)
+    xs.truncate(4)
+    xs.truncate(1)
+    assert(len(xs) == 1 and xs.pop() == 2)
+    xs.truncate(0)
 }
 
 test "map removal agrees with a direct table" {
@@ -512,9 +592,137 @@ test "map removal agrees with a direct table" {
                     live += 1
                 }
             }
-            assert(live == m.count)
+            assert(live == len(m))
         }
     }
+}
+
+fn keys(m Map[int, int]) -> int {
+    var digits = 0
+    for e in m.view() {
+        assert(m.get(e.key) == e.value)
+        digits = digits * 10 + e.key
+    }
+    return digits
+}
+
+test "map removal keeps the order" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    assert(keys(m) == 0 and m.remove(1) == none and len(m) == 0)
+    for i in 1..=6 {
+        m.set(i, i)
+    }
+    for e in m {
+        if e.value % 2 == 0 {
+            m.remove(e.key)
+        }
+    }
+    assert(keys(m) == 135 and len(m) == 3)
+    m.set(2, 2)
+    m.set(1, 7)
+    assert(keys(m) == 1352)
+    // The loop does not visit a key that it removed.
+    var seen = 0
+    for e in m {
+        seen = seen * 10 + e.key
+        m.remove(5)
+        *m.at(3) += 1
+    }
+    assert(seen == 132 and keys(m) == 132 and m.get(3) == 6)
+    for e in m {
+        m.remove(e.key)
+    }
+    assert(keys(m) == 0 and len(m) == 0 and not m.has(1))
+    m.set(4, 4)
+    assert(keys(m) == 4)
+}
+
+test "a map agrees with a list of its keys in order" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    var order List[int] = List.new()
+    defer order.free()
+    var x = 7
+    for round in 0..6000 {
+        x = x * 48271 % 2147483647
+        // The size goes up and down, and stays the same for a while.
+        let wanted = [40, 5, 200, 200, 0, 90][round / 1000]
+        if len(order) > wanted or (len(order) == wanted and wanted > 0) {
+            var at = 0
+            if round % 3 > 0 {
+                at = x % len(order)
+            }
+            assert(m.remove(order.remove(at)) != none)
+        }
+        if len(order) <= wanted {
+            order.push(x)
+            m.set(x, round)
+        }
+        assert(len(m) == len(order))
+        if round % 7 == 0 {
+            var at = 0
+            for e in m {
+                assert(e.key == order[at] and m.get(e.key) == e.value)
+                at += 1
+            }
+            let copy = m.entries()
+            assert(at == len(order) and len(copy) == at and (at == 0 or copy[at - 1].key == order[at - 1]))
+            free(copy)
+        }
+    }
+}
+
+// A struct can hand on the view of its map.
+struct Index {
+    by Map[int, int]
+}
+
+fn Index.view(x Index) -> MapView[int, int] => x.by.view()
+
+test "a queue in a map finds its next key at once" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    for i in 0..30000 {
+        m.set(i, i)
+    }
+    // The first key stays, so the removed ones are all behind it.
+    let index = Index { by: m }
+    for i in 1..30000 {
+        for e in index {
+            if e.key > 0 {
+                assert(e.key == i)
+                break
+            }
+        }
+        for e in m {
+            if e.key > 0 {
+                assert(m.remove(e.key) == i)
+                break
+            }
+        }
+    }
+    assert(len(m) == 1 and keys(m) == 0 and m.get(0) == 0)
+}
+
+test "a cleared map starts again" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    m.clear()
+    for round in 0..3 {
+        for i in 1..=20 {
+            assert(*m.at(i) == 0)
+            m.set(i, i)
+        }
+        m.remove(1)
+        m.remove(7)
+        assert(len(m) == 18)
+        m.clear()
+        assert(len(m) == 0 and not m.has(2) and keys(m) == 0)
+    }
+}
+
+test "maps hold optional values" {
     var maybe Map[str, ?int] = Map.new()
     defer maybe.free()
     maybe.set("a", none)
@@ -585,7 +793,7 @@ test "text splits, iterates and builds" {
     for i in 0..6 {
         joined.add(joined.view())
     }
-    assert(joined.count == 13 * 64 and ends_with_text(joined.view()))
+    assert(len(joined) == 13 * 64 and ends_with_text(joined.view()))
     var bare = "a\r".lines()
     let whole = bare.next() else ""
     assert(whole == "a\r")
@@ -614,7 +822,7 @@ test "a builder writes every width of integer" {
     for i in 0..100 {
         b.add_byte('a' + (i % 26) as byte)
     }
-    assert(b.count == 100 and b.view()[26..29] == "abc" and b.view()[99] == 'v')
+    assert(len(b) == 100 and b.view()[26..29] == "abc" and b.view()[99] == 'v')
 }
 
 test "failed file access is a value" {

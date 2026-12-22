@@ -3,6 +3,9 @@ import "std/io"
 import "std/map"
 import "std/sort"
 
+fn more_frequent(a MapEntry[str, int], b MapEntry[str, int]) -> bool =>
+a.value > b.value or (a.value == b.value and a.key < b.key)
+
 let s = io_read(arg(0)) else {
     panic("cannot read the file")
 }
@@ -20,18 +23,7 @@ for i in 0..=len(s) {
 }
 let entries = counts.entries()
 defer free(entries)
-let words = alloc(str, len(entries))
-defer free(words)
-let order = alloc(int, len(entries))
-defer free(order)
-for i in 0..len(entries) {
-    words[i] = entries[i].key
-}
-sort_by(words, entries)
-for i in 0..len(entries) {
-    order[i] = -entries[i].value
-}
-sort_by(order, entries)
+sort_by(entries, more_frequent)
 for i in 0..len(entries) {
     if i == 10 {
         break

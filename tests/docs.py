@@ -216,7 +216,7 @@ class Docs(unittest.TestCase):
                 self.assertIsNotNone(row, "add a row under Standard modules in docs/guide.md")
             for name in {name for name, _ in declarations(file)}:
                 owner, _, method = name.rpartition(".")
-                pattern = rf"\.{method}\b" if owner and owner != "byte" else rf"\b{method}\b"
+                pattern = rf"\.{method}\b" if owner and owner != "byte" and method != "len" else rf"\b{method}\b"
                 with self.subTest(module=file.stem, name=name):
                     self.assertRegex(row[1], pattern, "document it in docs/guide.md, or start it with _")
             known = set(re.findall(r"\bfn (?:\w+\.)?(\w+)", file.read_text())) | set(intrinsics())

@@ -25,7 +25,9 @@ enum T {
     Array,
     Option,
     // An enum with fields.
-    Tagged
+    Tagged,
+    // One named function, as an argument. See pass_order.
+    Function
 }
 
 struct Type {
@@ -100,6 +102,8 @@ struct Decl {
     owner *Decl
     // The next instance in the same bucket.
     sibling *Decl
+    // The type that stands for this function as an argument.
+    passed *Type
     // How many instances a generic declaration has.
     copies int
     // One bit for each parameter that has been traced, and one for each that
@@ -277,7 +281,11 @@ fn global(p *Program, n *Node) -> *Decl {
     if n.target != null {
         return n.target as *Decl
     }
-    if n.name == "none" or type_argument(p.args, n.name) != null {
+    let bound = type_argument(p.args, n.name)
+    if bound != null and bound.ty.kind == T.Function {
+        return bound.ty.decl
+    }
+    if n.name == "none" or bound != null {
         return find(p, n.src, n.name, null, n.at)
     }
     let d = use(p, n.src, n.name, null, n.at)

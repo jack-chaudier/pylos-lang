@@ -131,6 +131,55 @@ fn all_inert(b *Body, first *Node) -> bool {
 // it calls something. The call takes such an address last.
 fn moved(b *Body, call *Node, n *Node) -> bool => n.kind == K.Unary and n.name == "&" and not all_inert(b, call.a.next)
 
+// sort_by(xs, f) takes the name of a function, and the library calls it as F(...). Each
+// function has a type of its own, so it gets its own copy of the library's code.
+fn pass_order(b *Body, n *Node, sort_by *Decl) -> *Decl {
+    var name = n.a.next
+    if name.kind == K.Held {
+        // Another instance of this generic code came first.
+        name = name.a
+    }
+    var f *Decl = null
+    if name.kind == K.Field and named_type(b, name.a) != null {
+        f = method(b, named_type(b, name.a), name.name)
+    } else if name.kind == K.Name and lookup(b, name).ty == null {
+        f = global(b.p, name)
+        if f == null {
+            unknown_function(b, name)
+        }
+    }
+    if f == null or f.n.kind != K.Fn {
+        reject(b.src, name.at, "sort_by needs the name of a function that compares two items, as in sort_by(users, older)")
+    }
+    if f.passed == null {
+        f.passed = new_type(b.p, T.Function, f.n.name, "uint8_t", 1)
+        f.passed.decl = f
+    }
+    let v = take(b.p.mem, sizeof(Value)) as *Value
+    *v = plain(f.passed, "0")
+    let held = node(b.src, K.Held, name.at)
+    held.call = v as *Node
+    held.a = name
+    n.a.next = held
+    let args = infer(b, n, sort_by, null).args
+    if args == null {
+        return instance(b, n, sort_by, null)
+    }
+    let item = type_argument(args, "T").ty
+    if f.n.d != null and f.n.a != null {
+        let found = type_arguments(b, f, unify(b, f, null, f.n.a.a, item))
+        if found != null {
+            f = instantiate_at(b, n.at, f, found)
+        }
+    }
+    let a = f.params
+    if f.ty != b.p.bool_ty or a == null or a.ty != item or a.next == null or a.next.ty != item or a.next.next != null {
+        let shape = cat5(b.mem, f.n.name, "(a ", item.name, ", b ", cat(b.mem, item.name, ") -> bool"))
+        reject(b.src, name.at, cat(b.mem, "sort_by needs a function that says whether a comes before b, as in fn ", shape))
+    }
+    return instantiate_at(b, n.at, sort_by, args)
+}
+
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
     let brief = b.brief
     b.brief = false
@@ -144,8 +193,15 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
             return call_add(b, n, d)
         }
     }
+    if constructed(d.n) != null {
+        check_maker(b, n, d)
+    }
     call_arity(b, n, expr_count(d.n.a))
-    d = instance(b, n, d, hint)
+    if d.n.name == "sort_by" and standard(d.src) {
+        d = pass_order(b, n, d)
+    } else {
+        d = instance(b, n, d, hint)
+    }
     var origin = Origin.Unknown
     let result = d.ty.kind
     let refers = result == T.Str or result == T.Slice or result == T.Ptr or result == T.Option
@@ -459,6 +515,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         renew(b, n)
         return plain(b.p.void_ty, "")
     }
+    if (name == "_expire" or name == "_revive") and library(b.src) {
+        expire(b, n)
+        return plain(b.p.void_ty, "")
+    }
     if not intrinsic(name) {
         return call_named(b, n, hint)
     }
@@ -535,6 +595,13 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     var input = value(b, n.a, first)
     if name == "len" {
+        let own = accessor(b, input.ty, "len")
+        // In that method itself, len of its parameter, a0, counts the view.
+        let inside = own.method != null and not p.scripting and p.current != null and p.current.n == own.method.n and
+        (input.code == "a0" or input.code == "(*a0)")
+        if own.method != null and own.result == p.int_ty and not inside {
+            return call_accessor(b, n.a, own, input)
+        }
         let found = elements(b, input.ty)
         if found.method != null {
             input = call_accessor(b, n.a, found, input)

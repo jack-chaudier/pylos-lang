@@ -36,6 +36,8 @@ fn count_words(s str, counts *Map[str, int]) {
     }
 }
 
+fn more(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.value > b.value
+
 fn main() -> int {
     if argc() == 0 {
         eprintln("usage: words FILE")
@@ -51,12 +53,7 @@ fn main() -> int {
     count_words(s, &counts)
     let entries = counts.entries()
     defer free(entries)
-    let order = alloc(int, len(entries))
-    defer free(order)
-    for i in 0..len(entries) {
-        order[i] = -entries[i].value // for descending order
-    }
-    sort_by(order, entries)
+    sort_by(entries, more)
     for entry in entries {
         println(pad(entry.key, -12), pad(entry.value, 6))
     }
@@ -203,7 +200,7 @@ To pass a failure on as another `Result`, write `return Result.Error(port.messag
 ## Memory
 
 - Free each result marked **owned** below once. Call `free()` on each `List`, `Map` and `Builder`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
-- A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
+- A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. Only a `Map` lets its loop remove keys, and `m.at(k)` lasts while others are removed. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
 - A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. `push` needs a `*List[T]`. `xs[i]` works on both.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
@@ -247,23 +244,23 @@ println(c.count)
 
 `value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. `fn int.even(n int) -> bool` adds a method to `int`, and `fn List.push[T](xs *List[T], item T)` is generic.
 
-A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`, `len(x)` and `for`. `for` also works with a `next` that takes a pointer and returns an optional, not of that same pointer type.
+A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`, `len(x)` and `for`. `for` also works with a `next` that takes a pointer and returns an optional, not of that same pointer type, or with a `view` that returns such an iterator. If `x` has a `len` method, `len(x)` calls that.
 
 ## Standard modules
 
 | Import | Adds |
 | --- | --- |
 | `std/text` | On `str`: `s.trim()` of ASCII whitespace, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
-| `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. Lowering `xs.count` drops the last items. |
-| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `for e in m` with `e.key` and `e.value`. There is no `m[k]`. `m.view()` is a `[]MapEntry[K, V]`, where changing a key or the order breaks the map unchecked, and `m.entries()` is an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
-| `std/sort` | `sort(slice)` ascending, for numbers and `str`, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
+| `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.truncate(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. |
+| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.clear(), m.free()`, `m.remove(k) -> ?V`, `m.at(k) -> *V` (adds a zero), `for e in m` with copies in `e.key` and `e.value`. The loop may remove keys and change values with `set`, but not add a key. There is no `m[k]`. `var it = m.view()`, a `MapView[K, V]`, then `it.next()` gives the oldest entry. `m.entries()` is an **owned** `[]MapEntry[K, V]` to sort. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/sort` | `sort(slice)` ascending, for numbers and `str`. `sort_by(slice, before)` takes the name of a function that says whether its first argument comes first, as `more` does above. It is false for equal items. Both are stable. `reverse(slice)`. |
 | `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of input, **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. A server must flush, because output to a pipe is held back. |
 | `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.sin() x.cos() x.exp() x.log() x.pow(y)`. |
 
 `to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. Both accept `+5` and `007`, not `0xff` or `1_000`. `to_float` also accepts `.5` and `1e3`, not `inf`.
 
-`import "helpers"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it. Write names alone, `parse(s)` and not `helpers.parse(s)`. A name that starts with `_` stays in its file, unless it is a field. Two files can each have a `helper`, but using a name that two imports share is an error, and so is declaring one that you import. Files may import each other, but not one with top-level statements.
+`import "helpers"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it. Write names alone, `parse(s)` and not `helpers.parse(s)`. A name that starts with `_`, also of a field, stays in its file. Two files can each have a `helper`, but using a name that two imports share is an error, and so is declaring one that you import. Files may import each other, but not one with top-level statements.
 
 ## C functions
 

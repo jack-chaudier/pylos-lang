@@ -87,10 +87,10 @@ test "an assignment evaluates its value, then its place once" {
     var list List[int] = List.new()
     defer list.free()
     list.push(1)
-    list.items[0] = fill(&list, 1000)
-    assert(list.items[0] == 7)
-    list.items[0] += fill(&list, 5000)
-    assert(list.items[0] == 14)
+    list[0] = fill(&list, 1000)
+    assert(list[0] == 7)
+    list[0] += fill(&list, 5000)
+    assert(list[0] == 14)
     var m Map[int, int] = Map.new()
     defer m.free()
     m.set(5000, 1)
@@ -119,7 +119,7 @@ test "an assignment evaluates its value, then its place once" {
     side = Side.Right
     list.free()
     list = List.new()
-    assert(small == 1 and maybe == none and side == Side.Right and list.count == 0)
+    assert(small == 1 and maybe == none and side == Side.Right and len(list) == 0)
 }
 
 fn sum_until_none(items []?int) -> int {
@@ -454,6 +454,28 @@ fn Countdown.next(c *Countdown) -> ?int {
     return c.left
 }
 
+// A view can be an iterator. len then has a method of its own.
+struct Rocket {
+    stages int
+}
+
+fn Rocket.view(r Rocket) -> Countdown => Countdown { left: r.stages }
+fn Rocket.len(r *Rocket) -> int => r.stages
+
+// This view gives nothing to loop over, so a loop uses next.
+struct Camera {
+    left int
+}
+
+fn Camera.view(c Camera) -> int => c.left
+fn Camera.next(c *Camera) -> ?int {
+    if c.left == 0 {
+        return none
+    }
+    c.left -= 1
+    return c.left
+}
+
 fn chosen(s *Shelf, calls *int) -> *Shelf {
     *calls += 1
     return s
@@ -462,6 +484,60 @@ fn chosen(s *Shelf, calls *int) -> *Shelf {
 fn added(s *Shelf) -> int {
     s.used += 1
     return s.used - 1
+}
+
+// Its own len counts, not that of the view.
+struct Stack {
+    items [3]int
+    hidden int
+}
+
+fn Stack.view(s *Stack) -> []int => s.items[..]
+fn Stack.len(s *Stack) -> int => len(s) + len(*s) - 3 - s.hidden
+fn List.len[T](xs List[T]) -> int => len(xs)
+
+struct Tree {
+    kids []Tree
+}
+
+fn Tree.view(t Tree) -> []Tree => t.kids
+fn Tree.len(t Tree) -> int {
+    var total = len(t)
+    for t in t {
+        total += len(t)
+    }
+    return total
+}
+
+test "len calls a len method before it looks at a view" {
+    var s = Stack { items: [1, 2, 3], hidden: 1 }
+    var sum = 0
+    for x in s {
+        sum += x
+    }
+    assert(len(s) == 2 and len(&s) == 2 and len(s.view()) == 3 and s[2] == 3 and sum == 6)
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.push(1)
+    assert(len(xs) == 1 and xs.len() == 1)
+    var leaves = [Tree { kids: view(null as *Tree, 0) }; 3]
+    var kids = [Tree { kids: leaves[..] }; 2]
+    assert(len(Tree { kids: kids[..] }) == 8)
+}
+
+test "a view can be an iterator" {
+    var rocket = Rocket { stages: 3 }
+    let p = &rocket
+    var steps = 0
+    for n in p {
+        for m in rocket.view() {
+            steps += 10 * n + m
+        }
+    }
+    for n in (Camera { left: 3 }) {
+        steps += n
+    }
+    assert(steps == 102 and len(rocket) == 3 and len(p) == 3 and rocket.len() == 3)
 }
 
 test "a view method gives a record indexes, slices, length and loops" {

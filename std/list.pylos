@@ -3,93 +3,100 @@
 // A growable array that owns its storage, so release it with free.
 // xs[i], xs[a..b], len(xs) and for x in xs work on it. A copy of the value shares its items.
 struct List[T] {
-    items []T
-    count int
+    _items []T
+    _count int
 }
 
 // An empty list, which allocates nothing until an item is added.
 // Release it with free.
 fn List.new[T]() -> List[T] {
     let empty *T = null
-    return List { items: view(empty, 0), count: 0 }
+    return List { _items: view(empty, 0), _count: 0 }
 }
 
 // Make room for capacity items without changing len.
 // It never shrinks. Growing moves the items, so earlier views and pointers into them die.
 fn List.reserve[T](xs *List[T], capacity int) {
-    if capacity <= len(xs.items) {
+    if capacity <= len(xs._items) {
         return
     }
     let bigger = alloc(T, capacity)
-    for i in 0..xs.count {
-        bigger[i] = xs.items[i]
+    for i in 0..xs._count {
+        bigger[i] = xs._items[i]
     }
-    free(xs.items)
-    xs.items = bigger
+    free(xs._items)
+    xs._items = bigger
 }
 
 // Add an item at the end.
 // Earlier views and pointers into the list die. The list copies the item, so a str or
 // slice in it still borrows its bytes.
 fn List.push[T](xs *List[T], item T) {
-    if xs.count == len(xs.items) {
-        xs.reserve(2 * xs.count + 8)
+    if xs._count == len(xs._items) {
+        xs.reserve(2 * xs._count + 8)
     }
-    _renew(&xs.items)
-    xs.items[xs.count] = item
-    xs.count += 1
+    _renew(&xs._items)
+    xs._items[xs._count] = item
+    xs._count += 1
 }
 
 // Take off and return the last item, or none when the list is empty.
 // The storage is kept. Nothing is freed, so what the item owns is now yours.
 fn List.pop[T](xs *List[T]) -> ?T {
-    if xs.count == 0 {
+    if xs._count == 0 {
         return none
     }
-    xs.count -= 1
-    return xs.items[xs.count]
+    xs._count -= 1
+    return xs._items[xs._count]
 }
 
 // Put an item before position at, or at the end when at equals len.
 // Any other position stops the program. Earlier views and pointers into the list die.
 fn List.insert[T](xs *List[T], at int, item T) {
-    assert(at >= 0 and at <= xs.count)
+    assert(at >= 0 and at <= len(xs))
     xs.push(item)
-    for i in xs.count - 1..at by -1 {
-        xs.items[i] = xs.items[i - 1]
+    for i in xs._count - 1..at by -1 {
+        xs._items[i] = xs._items[i - 1]
     }
-    xs.items[at] = item
+    xs._items[at] = item
 }
 
 // Take out and return the item at a position, shifting later items down.
 // A position outside 0..len stops the program. Nothing is freed, so what the item owns is
 // now yours. Earlier views and pointers into the list die.
 fn List.remove[T](xs *List[T], at int) -> T {
-    assert(at >= 0 and at < xs.count)
-    let item = xs.items[at]
-    for i in at..xs.count - 1 {
-        xs.items[i] = xs.items[i + 1]
+    assert(at >= 0 and at < len(xs))
+    let item = xs._items[at]
+    for i in at..xs._count - 1 {
+        xs._items[i] = xs._items[i + 1]
     }
-    xs.count -= 1
-    _renew(&xs.items)
+    xs._count -= 1
+    _renew(&xs._items)
     return item
+}
+
+// Drop the items after the first count and keep the storage for the next ones.
+// A count outside 0..=len stops the program. It does not free what the items own.
+fn List.truncate[T](xs *List[T], count int) {
+    assert(count >= 0 and count <= len(xs))
+    xs._count = count
 }
 
 // Drop every item and keep the storage for the next ones.
 // It does not free what the items own.
 fn List.clear[T](xs *List[T]) {
-    xs.count = 0
+    xs._count = 0
 }
 
 // The items as a slice that borrows the list.
 // It lasts until an item is added or removed. xs[i], xs[a..b], len(xs) and for x in xs
 // use it, so an index outside 0..len stops the program.
-fn List.view[T](xs List[T]) -> []T => xs.items[..xs.count]
+fn List.view[T](xs List[T]) -> []T => xs._items[..xs._count]
 
 // Release the storage and leave an empty list that can be used again.
 // It does not free what the items own.
 fn List.free[T](xs *List[T]) {
-    free(xs.items)
+    free(xs._items)
     *xs = List.new()
 }
 
