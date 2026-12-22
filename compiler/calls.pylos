@@ -87,9 +87,9 @@ fn unknown_function(b *Body, n *Node) {
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
-fn all_inert(first *Node) -> bool {
+fn all_inert(b *Body, first *Node) -> bool {
     var n = first
-    while n != null and inert(n) {
+    while n != null and inert(b, n) {
         n = n.next
     }
     return n == null
@@ -97,7 +97,7 @@ fn all_inert(first *Node) -> bool {
 
 // Whether an argument is an address that a later argument could change, because
 // it calls something. The call takes such an address last.
-fn moved(call *Node, n *Node) -> bool => n.kind == K.Unary and n.name == "&" and not all_inert(call.a.next)
+fn moved(b *Body, call *Node, n *Node) -> bool => n.kind == K.Unary and n.name == "&" and not all_inert(b, call.a.next)
 
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var d = global(b.p, n.name)
@@ -132,7 +132,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var declared = d.n.a
     while param != null {
         var v = plain(null, "")
-        if moved(n, arg_node) {
+        if moved(b, n, arg_node) {
             v = lower_late(b, settle(b, arg_node), param.ty, &late)
         } else {
             v = argument(b, n, arg_node, declared.a, param.ty)
@@ -356,7 +356,7 @@ fn collect_text(b *Body, items []Piece, at int) -> str {
 fn call_add(b *Body, n *Node, d *Decl) -> Value {
     var late = buffer(b.mem)
     var builder = ""
-    if moved(n, n.a) {
+    if moved(b, n, n.a) {
         builder = lower_late(b, settle(b, n.a), d.params.ty, &late).code
     } else {
         builder = freeze(b, value(b, n.a, d.params.ty)).code

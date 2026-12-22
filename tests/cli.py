@@ -668,6 +668,32 @@ fn Reader.next(r *Reader) -> ?str {
     r.left -= 1
     return r.words.next()
 }
+struct Walk {
+    cur *Twig,
+    root *Twig
+}
+struct Twig {
+    kids List[int],
+    words Words,
+    next *Twig
+}
+fn Walk.child(t *Walk) -> int { // the next index and a new current twig
+    t.cur = t.cur.next
+    return 7
+}
+var leaf = Twig { kids: List.new(), words: "y z".words(), next: null }
+var stem = Twig { kids: List.new(), words: "a b".words(), next: &leaf }
+var tree = Walk { cur: &stem, root: &stem }
+tree.cur.kids.push(tree.child())
+print(len(stem.kids), len(leaf.kids), " ")
+var twig = &stem
+for word in twig.words {
+    print(word)
+    if twig.next != null {
+        twig = twig.next
+    }
+}
+println()
 var desk = Desk { readers: List.new(), first: List.new() }
 desk.readers.push(Reader { words: "a b c d".words(), left: 9 })
 i = 0
@@ -686,7 +712,7 @@ for word in desk.readers[0] {
 }
 println(" ", desk.readers[0].left)
 println(len(t.nodes[0].kids), " ", t.nodes[0].kids[78], " ", t.nodes[0].kids[79], " ", len(t.all[0].kids), " ", t.all[0].kids[39])
-""", b"0\n0 1 2 1 2 3 4 5 9 1 0 | 5241\n0 abcd 4\n80 118 820 40 119\n")
+""", b"0\n0 1 2 1 2 3 4 5 9 1 0 | 5241\n10 ab\n0 abcd 4\n80 118 820 40 119\n")
         kinds = """import "std/list"
 import "std/text"
 enum Kind {
@@ -705,13 +731,16 @@ fn change(k *Kind) -> int {
             ("var k = Kind.Items(List.new())\nk.items.insert(change(&k), 2)", b"", "items"),
             ('var k = Kind.Out(Builder.new())\nk.out.add("a", change(&k))', b"", "out"),
             ('var k = Kind.Words("1 b".words())\nfor w in k.words { println(w); change(&k) }', b"1\n", "words"),
+            # A view that the program wrote is a call like any other.
+            ("struct Own { kind *Kind, xs [1]int }\nfn Own.view(o *Own) -> []int { change(o.kind); return o.xs[..] }\n"
+             "var k = Kind.Items(List.new())\nvar own = Own { kind: &k, xs: [1] }\nk.items.push(own[0])", b"", "items"),
         ):
             self.source.write_text(kinds + code + "\n")
             for mode in ("--debug", "--release", "--sanitize"):
                 with self.subTest(code=code, mode=mode):
                     result = self.invoke("run", mode, "main.pylos", status=1)
                     self.assertEqual((result.stdout, result.stderr.decode()),
-                                     (printed, f"main.pylos:14: runtime error: Kind.Number has no field '{field}'\n"))
+                                     (printed, f"main.pylos:{13 + code.count(chr(10))}: runtime error: Kind.Number has no field '{field}'\n"))
 
     def test_enum_mistakes_name_the_repair(self):
         arm = "fn f(v *Value) { match v { %s, _ => {} } }"
@@ -740,8 +769,11 @@ fn change(k *Kind) -> int {
             ("fn f(v Value) { match v { Value.Text => { if v == Value.Number { println(v.number) } }, _ => {} } }",
              "'number' is a field of Value.Number, but this arm matches Value.Text"),
             ("fn f(v Value) { match v { Value.Text, Value.Number => println(v.text), _ => {} } }", text + "also matches Value.Number"),
-            ('let v = Value.Text { text: "a" }', "the fields of a case go in parentheses, in order. Write Value.Text(text)"),
-            ('let v = Value.Text {\n    text: "a"\n}', "the fields of a case go in parentheses, in order. Write Value.Text(text)"),
+            ('let v = Value.Text { text: "a" }', "a case has no braces. Write Value.Text(text) to make one, and only the name in a pattern"),
+            ('let v = Value.Text {\n    text: "a"\n}', "a case has no braces. Write Value.Text(text) to make one, and only the name in a pattern"),
+            # A pointer that has to be read before the argument still names the arm's subject.
+            ("fn n() -> int => 1\nfn f(w *Value) {\nvar v = w\nmatch v { Value.Null => put(&v.number, n()), _ => {} } }\nfn put(p *int, n int) { *p = n }",
+             "'number' is a field of Value.Number, but this arm matches Value.Null. If the case can have changed since, match again"),
             (arm % "Value.Text | Value.Null => {}", "write a comma between patterns"),
             (arm % "Value.Text => {}, else => {}", "write _ for the remaining cases"),
             (arm % "x => {}", "unknown name 'x'. A pattern binds nothing. Write _ for the remaining cases"),

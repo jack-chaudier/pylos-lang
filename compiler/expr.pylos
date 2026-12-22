@@ -1152,15 +1152,21 @@ fn expr_index_check(b *Body, at int, idx str, length str) -> str {
 
 // Lower a place in two steps, so that nothing can move it once it is found. This
 // is the first. It runs each index and bound, and the call or other value that
-// the chain starts with, once and from left to right. The place it returns holds
-// the results. Lowering that place runs no user code, so it can come later and
-// more than once.
+// the chain starts with, and reads each pointer that the chain follows, once and
+// from left to right. The place it returns holds the results. Lowering that place
+// runs no user code but the view of a collection, so it can come later and more
+// than once.
 fn settle(b *Body, n *Node) -> *Node {
     let k = n.kind
     if k == K.Field or k == K.Index or k == K.Slice or (k == K.Unary and (n.name == "*" or n.name == "&")) {
         let place = node(b.src, k, n.at)
         *place = *n
         place.a = settle(b, n.a)
+        let through = probe(b, place.a).ty
+        if through != null and through.kind == T.Ptr and n.name != "&" {
+            // Follow a pointer now, because a later call can point it elsewhere.
+            place.a = hold(b, place.a, null)
+        }
         if k == K.Index or k == K.Slice {
             let base = probe(b, place.a).ty
             if base != null {
@@ -1171,7 +1177,7 @@ fn settle(b *Body, n *Node) -> *Node {
         }
         return place
     }
-    if inert(n) {
+    if inert(b, n) {
         return n
     }
     return hold(b, n, null)
@@ -1186,6 +1192,7 @@ fn hold(b *Body, n *Node, hint *Type) -> *Node {
     let held = node(b.src, K.Held, n.at)
     held.next = n.next
     held.call = v as *Node
+    held.a = n
     return held
 }
 
@@ -1204,7 +1211,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
     let m = b.mem
     let int_ty = b.p.int_ty
     var n = whole
-    if not (inert(n.b) and inert(n.c)) {
+    if not (inert(b, n.b) and inert(b, n.c)) {
         n = settle(b, n)
     }
     var seq = value(b, n.a, null)

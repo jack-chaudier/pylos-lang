@@ -101,19 +101,29 @@ fn binding(b *Body, n *Node) {
 }
 
 // Whether evaluating a place runs none of the program's own code.
-fn inert(n *Node) -> bool {
+fn inert(b *Body, n *Node) -> bool {
     if n == null {
         return true
     }
     let k = n.kind
+    if k == K.Index {
+        // An index into a collection calls its view, which a program can write.
+        let ty = probe(b, n.a).ty
+        if ty != null {
+            let d = elements(b, ty).method
+            if d != null and (d.src.id == "" or d.src.id[0] != '<') {
+                return false
+            }
+        }
+    }
     if k == K.Index or k == K.Binary {
-        return inert(n.a) and inert(n.b)
+        return inert(b, n.a) and inert(b, n.b)
     }
     if k == K.Field or k == K.Unary or k == K.Cast or k == K.Init {
-        return inert(n.a)
+        return inert(b, n.a)
     }
     if k == K.Array or k == K.Repeat or k == K.Record {
-        return all_inert(n.a)
+        return all_inert(b, n.a)
     }
     return k == K.Name or k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.SizeOf or k == K.Held
 }
@@ -140,7 +150,7 @@ fn assign(b *Body, n *Node) {
     } else {
         rhs = value(b, n.b, place.ty)
     }
-    if not inert(n.a) {
+    if not inert(b, n.a) {
         rhs = freeze(b, rhs)
     }
     put(&b.out, content(&steps))
@@ -298,7 +308,7 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
 fn each_loop(b *Body, n *Node) {
     let m = b.mem
     var from = n.a
-    if not inert(from) {
+    if not inert(b, from) {
         from = settle(b, from)
     }
     var seq = value(b, from, null)

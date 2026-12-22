@@ -77,7 +77,7 @@ From tightest to loosest, field access and indexing bind first, followed by pref
 
 An assignment evaluates its value first and its target second, once, from left to right. So `xs[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
 
-When an index or bound calls a function, the chain runs in two steps. First a call that it starts with, then the indexes and bounds, each once and from left to right, as in `grid[row()][column()]`. Only then is the place found and read, so `w.rows[0].cells[w.grow()]` is safe even if `grow` moves the rows.
+When an index or bound calls a function, the chain runs in two steps. First a call that it starts with, the indexes and bounds and the pointers it follows are evaluated, each once and from left to right, as in `grid[row()][column()]`. Only then is the place found and read, so `w.rows[0].cells[w.grow()]` is safe even if `grow` moves the rows.
 
 ## Branches and iteration
 
@@ -302,11 +302,11 @@ A record whose `view` method takes only the record and returns a slice or `str` 
 - `x[i]` borrows nothing after the expression. `&x[i]`, `x[a..b]` and a `for` loop borrow the elements, so do not add to the collection while you use them.
 - `List.view` takes the list by value. A list in a parameter or a `let` can therefore be read, and its items changed, like those of a slice. Adding or removing items needs a `*List[T]` or a `var`. A `view` that takes a pointer needs a mutable place.
 - A type with a `get` method is looked up by key, so `m[key]` is an error that names `m.get` and `m.set`. A type whose `get` takes an `int`, and that has no `set`, can be indexed.
-- A receiver or `&place` runs its indexes in turn with the other arguments, so in `rows[f()].cells.push(g())` f runs before g. Its address is taken after all of them, so `w.rows[0].cells.push(w.grow())` is safe although `grow` may move the rows. A pointer that a call returned, as in `*m.at(key)`, is not looked up again.
+- A receiver or `&place` runs its indexes and follows its pointers in turn with the other arguments. So in `rows[f()].cells.push(g())` f runs before g, and `t.cur.kids.push(t.child())` adds to the old `t.cur` even if `child` changes it. Its address is taken after all of them, so `w.rows[0].cells.push(w.grow())` is safe although `grow` may move the rows. Pointers and views are not looked up again, so one from `m.at(key)`, or `xs[..]` in `sum(xs[..], grow(&xs))` and `&xs[0]` in a record literal before `grow(&xs)`, is stale once the storage moves.
 - `p[i]` on a pointer to such a record indexes its elements. To step through several records in memory, write `view(p, n)[i]`.
 - In an optimized loop that writes through a pointer to a list, the compiler may read the list again after each write. A slice taken before the loop avoids that.
 
-A record whose `next` method takes a pointer to it and returns an optional is an iterator. A `for` loop calls `next` before each pass and stops at `none`. An iterator in a `var` moves along, so you can take a header line with `rows.next()` and loop over the rest. Any other is copied first. In `for x in w.readers[f()]` the index runs once, and the loop finds that reader again for each pass, so the body may add to the list.
+A record whose `next` method takes a pointer to it and returns an optional is an iterator. A `for` loop calls `next` before each pass and stops at `none`. An iterator in a `var` moves along, so you can take a header line with `rows.next()` and loop over the rest. Any other is copied first. In `for x in w.readers[f()]` the index runs once, and the loop finds that reader again for each pass, so the body may add to the list. It keeps to the pointers it followed at first, so in `for x in node.items` the body may change `node`.
 
 The `next` of a linked list returns another node, not the next value of the same iterator, so `for` rejects a `next` that returns a pointer to its own type. Write a `while` loop.
 

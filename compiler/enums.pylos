@@ -319,7 +319,8 @@ struct Narrow {
     prev *Narrow
 }
 
-fn dereference(n *Node) -> bool => n.kind == K.Unary and n.name == "*"
+// A pointer that settle has already read still names the place it came from.
+fn dereference(n *Node) -> bool => (n.kind == K.Unary and n.name == "*") or n.kind == K.Held
 
 // The variable that a path such as e, *e or e.kind starts with, or null.
 fn path_root(n *Node) -> *Node {

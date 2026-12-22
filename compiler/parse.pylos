@@ -638,7 +638,7 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                     first += 1
                 }
                 if p.tokens[first].kind == TK.Ident {
-                    parse_error(p, cat5(p.src.mem, "the fields of a case go in parentheses, in order. Write ", lhs.name, ".", n.name, cat3(p.src.mem, "(", p.tokens[first].value, ")")))
+                    parse_error(p, cat5(p.src.mem, "a case has no braces. Write ", lhs.name, ".", n.name, cat3(p.src.mem, "(", p.tokens[first].value, ") to make one, and only the name in a pattern")))
                 }
             }
         } else if eat(p, "[") {
