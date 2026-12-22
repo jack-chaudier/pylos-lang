@@ -751,6 +751,7 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
 }
 
 fn try_resolve(p *Program, n *Node) -> *Type => resolve_at(p, null, n, n.at)
+
 // Only a function result can be void. The inner type of a pointer,
 // slice or array is always a value, including inside a result type.
 fn result_type(p *Program, src *Source, n *Node, at int) -> *Type {

@@ -1095,9 +1095,6 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
         if given.kind == K.None {
             given = n.b
         }
-        if given.kind == K.None {
-            reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
-        }
         var v = value(b, given, null)
         if v.ty.kind != T.Option {
             reject(b.src, given.at, cat(m, "only an optional can be none, found ", v.ty.name))

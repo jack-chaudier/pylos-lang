@@ -24,8 +24,6 @@ fn heap_code(mem *Arena, code str) -> str {
     return cat4(mem, "#define PY_HEAP\n", threads, checked_header, heap_source)
 }
 
-fn library(src *Source) -> bool => len(src.id) > 5 and src.id[..5] == "<std/"
-
 // Stop unless the memory at an address is in use.
 fn check_live(b *Body, code str, at int) {
     if b.p.checked and b.emit {
@@ -68,7 +66,7 @@ fn check_text(b *Body, v Value, at int) {
 // Note that the program took a view of this slice or string. Collections renew
 // lent storage when they change. The library lends through its results.
 fn lend(b *Body, code str) {
-    if b.p.checked and not library(b.src) {
+    if b.p.checked and not standard(b.src) {
         line(b, cat3(b.mem, "py_lend((", code, ").data);"))
     }
 }
@@ -99,7 +97,7 @@ fn enter_library(b *Body, n *Node, d *Decl) {
     var by = c_quote(b.mem, d.n.name)
     if replaced(b.p, d) {
         by = "NULL"
-    } else if not b.p.checked or not library(d.src) or library(b.src) or d.n.flag {
+    } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag {
         return
     }
     line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", loc(b, n.at), "}; py_here = &site; }"))
@@ -107,7 +105,7 @@ fn enter_library(b *Body, n *Node, d *Decl) {
 
 // A pointer, view or iterator from the library reaches into what it was called on.
 fn lend_result(b *Body, d *Decl, v Value) {
-    if not b.p.checked or library(b.src) or not library(d.src) {
+    if not b.p.checked or standard(b.src) or not standard(d.src) {
         return
     }
     let first = v.ty.fields

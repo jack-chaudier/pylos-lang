@@ -46,9 +46,9 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
         if p.traced {
             code = without_repeats(m, code)
         }
-        if b.p.lines {
+        if p.lines {
             put(out, line_directive(b, at))
-            code = joined(b.mem, code)
+            code = joined(m, code)
         }
         if p.traced {
             put(out, "PY_CODE ")

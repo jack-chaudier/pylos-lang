@@ -19,7 +19,6 @@ struct pollfd { int fd; short events; short revents; };
 #define RLIMIT_CORE 4
 #define SIGFPE 8
 #define SIGKILL 9
-#define SIGPIPE 13
 #define SIGALRM 14
 #define SIGXFSZ 25
 #define O_RDONLY 0

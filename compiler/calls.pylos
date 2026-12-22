@@ -226,7 +226,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     while param != null {
         var v = plain(null, "")
         // The library does not keep the address of a receiver.
-        let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and library(d.src)
+        let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and standard(d.src)
         if moved(b, n, arg_node) {
             let place = settle(b, arg_node)
             b.brief = receiver
@@ -526,11 +526,11 @@ fn call_add(b *Body, n *Node, d *Decl) -> Value {
 
 fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     let name = n.name
-    if name == "_renew" and library(b.src) {
+    if name == "_renew" and standard(b.src) {
         renew(b, n)
         return plain(b.p.void_ty, "")
     }
-    if (name == "_expire" or name == "_revive") and library(b.src) {
+    if (name == "_expire" or name == "_revive") and standard(b.src) {
         expire(b, n)
         return plain(b.p.void_ty, "")
     }

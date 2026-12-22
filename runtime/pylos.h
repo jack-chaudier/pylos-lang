@@ -95,7 +95,6 @@ size_t fread(void *, size_t, size_t, FILE *);
 size_t fwrite(const void *, size_t, size_t, FILE *);
 int fputc(int, FILE *);
 int fputs(const char *, FILE *);
-int puts(const char *);
 int fprintf(FILE *, const char *, ...);
 int snprintf(char *, size_t, const char *, ...);
 void flockfile(FILE *);
