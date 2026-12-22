@@ -109,12 +109,12 @@ jobs:
         run: |
           missing=
           if [ ! -f pylos-macos-arm64.tar.gz ]; then
-            steps=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name | contains("macos")) | .steps | length')
-            if [ "$GITHUB_EVENT_NAME" = push ] || [ "$steps" != 0 ]; then
-              echo "The macOS build failed."
+            job=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name | contains("macos")) | "\(.conclusion) after \(.steps | length) steps"')
+            if [ "$GITHUB_EVENT_NAME" = push ] || [ "$job" != "cancelled after 0 steps" ]; then
+              echo "The macOS build is missing: $job"
               exit 1
             fi
-            missing=" It has no macOS build, because GitHub had no Mac available."
+            missing=" It has no macOS build, because GitHub did not provide a Mac."
           fi
           ls pylos-linux-x86_64.tar.gz pylos-linux-arm64.tar.gz
           sha256sum *.tar.gz > SHA256SUMS
