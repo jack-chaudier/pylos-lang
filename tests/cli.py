@@ -1766,6 +1766,24 @@ for i in 0..9 by s { print(i, " ") }
         flags = ["-std=c11", "-pthread", "-Werror=overflow", "-Werror=pointer-to-int-cast", "-c", "-o", os.devnull]
         subprocess.run(["cc", *flags, "main.c"], cwd=self.root, check=True)
 
+    def test_long_output_code_calls_its_writes_outside_loops(self):
+        # Inlining thousands of writes into one function takes quadratic time.
+        rows = [f'println("row ", {i})' for i in range(20)]
+        rows += ['import "std/text"', "var b = Builder.new()", "defer b.free()", 'b.add("add ", 1)',
+                 'let s = concat("join ", 2)', "defer free(s)", "println(b.view(), s)",
+                 'for i in 0..2 { println("loop ", i) }']
+        self.script("\n".join(rows[20:21] + rows[:20] + rows[21:]),
+                    b"".join(b"row %d\n" % i for i in range(20)) + b"add 1join 2\nloop 0\nloop 1\n")
+        code = self.invoke("emit-c", "main.pylos").stdout.decode()
+
+        def called(text):
+            return [line.startswith("PY_CALL ") for line in code.splitlines() if text in line]
+
+        self.assertEqual(called('"row ", 4}'), [False] * 16 + [True] * 4)
+        for text in ("_Builder_add(", "py_out_take(&v", '"join ", 5}'):
+            self.assertIn(True, called(text))
+        self.assertEqual(called('"loop ", 5}'), [False])
+
     def test_sanitized_programs_keep_their_status(self):
         self.source.write_text('fn main() -> int {\n    println(concat("a", "b"))\n    return 3\n}')
         env = {"ASAN_OPTIONS": ""}

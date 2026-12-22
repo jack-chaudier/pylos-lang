@@ -508,6 +508,12 @@ static inline void py_out_open(py_out *out, const char *path, int line) {
     out->path = path;
     out->line = line;
 }
+/* Calls a write that the compiler would otherwise inline. See write_line. */
+#if defined(__clang__) && __clang_major__ >= 15
+#define PY_CALL [[clang::noinline]]
+#else
+#define PY_CALL
+#endif
 /* Kept out of line, so that printing a short line stays as small as it was. */
 __attribute__((noinline)) static void py_out_send(py_out *out, const void *text, size_t size) {
     if (out->file) {

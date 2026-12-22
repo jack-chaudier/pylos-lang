@@ -188,6 +188,20 @@ fn printer(ty *Type) -> str {
     }
 }
 
+// A C compiler takes quadratic time over a function with many inlined writes.
+// Past the first few, call them instead, except in a loop, where speed counts.
+fn write_line(b *Body, code str) {
+    var s = b.scope
+    while s != null and not s.loop {
+        s = s.prev
+    }
+    if b.writes > 16 and s == null {
+        line(b, cat(b.mem, "PY_CALL ", code))
+    } else {
+        line(b, code)
+    }
+}
+
 fn print_value(b *Body, out str, v Value) {
     var end = ");"
     if v.ty.kind == T.Unsigned or (v.ty.kind == T.Float and v.ty.bits == 64) {
@@ -195,12 +209,13 @@ fn print_value(b *Body, out str, v Value) {
     } else if v.ty.kind == T.Float {
         end = ", true);"
     }
-    line(b, cat3(b.mem, cat5(b.mem, "py_out_", printer(v.ty), "(&", out, ", "), v.code, end))
+    write_line(b, cat3(b.mem, cat5(b.mem, "py_out_", printer(v.ty), "(&", out, ", "), v.code, end))
 }
 
 fn print_start(b *Body, file str) -> str {
     let m = b.mem
     let out = fresh(b)
+    b.writes += 1
     if file == "stderr" {
         // Keep the two streams in order when they share a terminal or log.
         line(b, "fflush(stdout);")
@@ -312,9 +327,9 @@ fn write_piece(b *Body, out str, item Piece, at int) {
         line(b, "{")
         let inner = text_start(b, loc(b, at))
         write_piece(b, inner, Piece { v: item.v, places: item.places, width: "", fill: "" }, at)
-        line(b, cat5(m, "py_out_pad(&", out, ", &", inner, cat5(m, ", ", item.width, ", ", item.fill, ");\n}")))
+        write_line(b, cat5(m, "py_out_pad(&", out, ", &", inner, cat5(m, ", ", item.width, ", ", item.fill, ");\n}")))
     } else if item.places != "" {
-        line(b, cat5(m, "py_out_fixed(&", out, ", ", item.v.code, cat5(m, ", ", item.places, ", ", loc(b, at), ");")))
+        write_line(b, cat5(m, "py_out_fixed(&", out, ", ", item.v.code, cat5(m, ", ", item.places, ", ", loc(b, at), ");")))
     } else {
         print_value(b, out, item.v)
     }
@@ -327,20 +342,24 @@ fn call_print(b *Body, n *Node) -> Value {
     if n.name[0] == 'e' {
         file = "stderr"
     }
+    // The braces end the buffer's life, so the next print can use its stack.
+    line(b, "{")
     let out = print_start(b, file)
     for item in args {
         write_piece(b, out, item, n.at)
     }
     if n.name == "println" or n.name == "eprintln" {
-        line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
+        write_line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
     }
-    line(b, cat3(m, "py_out_end(&", out, ");"))
+    write_line(b, cat3(m, "py_out_end(&", out, ");"))
+    line(b, "}")
     return plain(b.p.void_ty, "")
 }
 
 // Collect text in memory instead of a file.
 fn text_start(b *Body, where str) -> str {
     let out = fresh(b)
+    b.writes += 1
     line(b, cat5(b.mem, "py_out ", out, ";\npy_out_open(&", out, cat3(b.mem, ", ", where, ");")))
     return out
 }
@@ -363,9 +382,12 @@ fn call_add(b *Body, n *Node, d *Decl) -> Value {
     } else {
         builder = freeze(b, value(b, n.a, d.params.ty)).code
     }
-    let out = collect_text(b, pieces(b, n.a.next, true), n.at)
+    let items = pieces(b, n.a.next, true)
+    line(b, "{")
+    let out = collect_text(b, items, n.at)
     put(&b.out, content(&late))
-    line(b, cat5(b.mem, cat5(b.mem, "pyf_", d.symbol, "(", builder, ", py_out_text(&"), out, "));\nfree(", out, ".spill);"))
+    write_line(b, cat5(b.mem, cat5(b.mem, "pyf_", d.symbol, "(", builder, ", py_out_text(&"), out, "));\nfree(", out, ".spill);"))
+    line(b, "}")
     return plain(b.p.void_ty, "")
 }
 
@@ -389,7 +411,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         if len(items) == 2 and plain_string(b, items[0]) and plain_string(b, items[1]) {
             return temp(b, b.p.str_ty, cat5(b.mem, "py_concat(", items[0].v.code, ", ", items[1].v.code, cat3(b.mem, ", ", loc(b, n.at), ")")))
         }
-        return temp(b, b.p.str_ty, cat3(b.mem, "py_out_take(&", collect_text(b, items, n.at), ")"))
+        let out = collect_text(b, items, n.at)
+        let joined = temp(b, b.p.str_ty, "{0}")
+        write_line(b, cat4(b.mem, joined.code, " = py_out_take(&", out, ");"))
+        return joined
     }
     if name == "assert" {
         return call_assert(b, n)
