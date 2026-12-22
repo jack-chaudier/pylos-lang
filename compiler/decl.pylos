@@ -85,7 +85,7 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
         let other = global(p, n.name)
         if other != null and other.n.kind == K.Fn and other.n.flag and n.kind == K.Fn and n.flag {
             // Files may declare the same C function. Compare the types later.
-            d.instances = other
+            d.declared = other
             return d
         }
         if other != null {
@@ -243,14 +243,14 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
             reject(d.src, n.at, "C has no optionals. Declare the plain type. A pointer can be null, as in if p == null { ... }")
         }
     }
-    if n.flag and d.instances != null {
+    if n.flag and d.declared != null {
         var a = d.params
-        var c = d.instances.params
+        var c = d.declared.params
         while a != null and c != null and a.ty == c.ty {
             a = a.next
             c = c.next
         }
-        if a != null or c != null or d.ty != d.instances.ty {
+        if a != null or c != null or d.ty != d.declared.ty {
             reject(d.src, n.at, cat3(p.mem, "'", n.name, "' is declared elsewhere with different types"))
         }
         return

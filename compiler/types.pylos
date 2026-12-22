@@ -77,7 +77,9 @@ struct Decl {
     ready *Decl
     symbol str
     args *TypeArg
-    instances *Decl
+    // The first declaration of the same C function.
+    declared *Decl
+    // The next instance in the same bucket.
     sibling *Decl
     // Set until an instance is complete, along with the body creating it.
     pending bool
@@ -102,6 +104,8 @@ struct Program {
     aggregates *Type
     type_id int
     names []*Decl
+    instances []*Decl
+    instance_count int
     first *Decl
     last *Decl
     script *Node
@@ -329,19 +333,59 @@ fn append_argument(p *Program, first *TypeArg, name str, ty *Type) -> *TypeArg {
     return first
 }
 
+fn instance_bucket(n *Node, args *TypeArg, slots int) -> int {
+    var hash = n as uint
+    var a = args
+    while a != null {
+        hash = hash_of(hash ^ (a.ty as uint))
+        a = a.next
+    }
+    return (hash & ((slots - 1) as uint)) as int
+}
+
+fn link_instance(table []*Decl, item *Decl) {
+    let slot = instance_bucket(item.n, item.args, len(table))
+    item.sibling = table[slot]
+    table[slot] = item
+}
+
+fn add_instance(p *Program, item *Decl) {
+    if p.instance_count == len(p.instances) {
+        var size = 2 * p.instance_count
+        if size == 0 {
+            size = 64
+        }
+        let table = view(take(p.mem, size * sizeof(*Decl)) as **Decl, size)
+        for head in p.instances {
+            var old = head
+            while old != null {
+                let next = old.sibling
+                link_instance(table, old)
+                old = next
+            }
+        }
+        p.instances = table
+    }
+    link_instance(p.instances, item)
+    p.instance_count += 1
+}
+
 // Each distinct argument list has one instance. Register it before resolving
 // its members, so a record can point to itself. Functions join the program's
 // declaration list, where the lowering loop reaches them.
 fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
-    var item = d.instances
+    var item *Decl = null
+    if p.instance_count > 0 {
+        item = p.instances[instance_bucket(d.n, args, len(p.instances))]
+    }
     while item != null {
         var a = args
         var c = item.args
-        while a != null and a.ty == c.ty {
+        while a != null and c != null and a.ty == c.ty {
             a = a.next
             c = c.next
         }
-        if a == null {
+        if item.n == d.n and a == null {
             if item.pending and item.creator != p.current {
                 // An earlier body already reported why this one failed.
                 resume(p)
@@ -370,8 +414,7 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     item.creator = p.current
     item.site = p.site
     item.site_at = p.site_at
-    item.sibling = d.instances
-    d.instances = item
+    add_instance(p, item)
     let saved = p.args
     let outer = p.making
     p.args = args

@@ -19,14 +19,27 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
 - Resolve aliases before comparing types. Gather all function signatures before checking bodies. Generate forward declarations for record, array and slice wrappers, then order layouts by by-value dependencies. Cycles through pointers or slices are allowed.
 - A lowered value is a stable expression or an addressable place with a mutability flag. Snapshot a place before evaluating a later expression that can change it. Emit calls immediately. Keep lazy operands and match arms in their own C blocks.
 - Each lexical scope records deferred code with the names in scope at registration. Capture a return value before cleanup. Break and continue unwind through the nearest loop scope.
-- Exclusive stepped loops compute the number of visits using unsigned distance, avoiding signed overflow. For an exact immutable `int` induction variable, indexing checks whether the entire interval fits the current sequence. Otherwise the ordinary per-index check runs. The proof has to remain valid if a view is reassigned or a nested scope shadows the loop variable.
+- Exclusive stepped loops compute the number of visits using unsigned distance, avoiding signed overflow. Inside such a loop over `int`, indexing with the loop variable itself checks whether the entire interval fits the current sequence. Otherwise the ordinary per-index check runs. The proof has to remain valid if a view is reassigned or a nested scope shadows the loop variable.
 - The generated C contains the embedded runtime, user functions and a C entry point for the selected mode. Ordinary builds omit test bodies. No system compiler is needed to check a program. Linking is where unresolved external symbols are diagnosed.
+- On macOS, a cached script whose only foreign functions come from the standard modules is linked without the symbol list of the C library, and `runtime/pylos.h` declares what it uses instead of including headers. Both keep an edited script quick to start. Sanitized programs and everything `build` writes link normally.
+
+## Where a change goes
+
+| Change | Places |
+| --- | --- |
+| Built-in function | `intrinsics` and `expr_call` in [calls](../compiler/calls.pylos), its result type in `probe_intrinsic` in [expr](../compiler/expr.pylos), any C in the [runtime](../runtime/pylos.h), the [guide](guide.md), the [reference](language.md) and the [editor grammar](../editors/vscode/syntaxes/pylos.tmLanguage.json) |
+| Syntax | [lex](../compiler/lex.pylos), [parse](../compiler/parse.pylos) and its `parse_keyword`, node kinds in [ast](../compiler/ast.pylos), probing and lowering in [expr](../compiler/expr.pylos) or [stmt](../compiler/stmt.pylos), [constants](../compiler/constants.pylos), [fmt](../compiler/fmt.pylos), the editor grammar, the guide and the reference |
+| Standard function | Its file in `std/` and that module's row in the guide |
+| Standard module | A file in `std/`, `standard_modules`, `standard_source` and the unknown-module message in [load](../compiler/load.pylos), a line in [embed](../bootstrap/embed.pylos) and a row in the guide |
+| Command or option | `driver_help`, `driver_usage` and `driver` in [main](../compiler/main.pylos), [native](../compiler/native.pylos), the [tooling page](tooling.md) and, for a command, the README |
+
+[The documentation check](../tests/docs.py) catches many of the places left out. The compiler's own sources cannot use a new feature until [the first compiler](../bootstrap/README.md) has it.
 
 ## Working on the compiler
 
-Run `make check` before and after changes. Keep focused unit tests beside the Pylos functions they exercise. Add language contracts to [the semantics suite](../tests/semantics.pylos) and observable process behavior to [the command-line suite](../tests/cli.py). Cover both acceptance and rejection. Run `make sanitize` on supported toolchains after memory or concurrency changes.
+Run `make check` before and after changes. Keep focused unit tests beside the Pylos functions they exercise. After `make`, `./pylos test compiler/main.pylos` runs them. Add language contracts to [the semantics suite](../tests/semantics.pylos), library behavior to [the library suite](../tests/std.pylos) and observable process behavior, including rejected programs, to [the command-line suite](../tests/cli.py). Cover both acceptance and rejection. `make check` also requires formatted sources, so run `./pylos fmt` on the files you change. Run `make sanitize` on supported toolchains after compiler or runtime changes.
 
-To inspect a generated program, use `./pylos emit-c examples/parallel.pylos -o build/parallel.c`. Host debug symbols refer to generated C. Pylos compile diagnostics and ordinary runtime bounds errors refer to the original source.
+To inspect a generated program, use `./pylos emit-c examples/parallel.pylos -o build/parallel.c`. If the C compiler rejects what the checker accepted, that is a compiler bug. Host debug symbols refer to generated C. Pylos compile diagnostics and ordinary runtime bounds errors refer to the original source.
 
 For performance changes, keep the original source and paired C control available. Compare answers before comparing times. Use the [benchmark protocol](../bench/README.md) and retain the samples.
 

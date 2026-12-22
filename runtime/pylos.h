@@ -1,21 +1,5 @@
 /* Embedded POSIX runtime. Strings and slices are borrowed (pointer, length)
  * views. Only the original allocation can be passed to free. */
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L
-#endif
-#include <errno.h>
-#include <inttypes.h>
-#include <limits.h>
-#include <math.h>
-#include <pthread.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <unistd.h>
-
 /* A sanitized run looks for invalid memory use on every platform. Leaks would
  * replace the program's own exit status, so finding them is a separate choice. */
 #if defined(__has_feature)
@@ -26,6 +10,95 @@
 #if defined(__SANITIZE_ADDRESS__) || defined(PY_ASAN)
 const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0"; }
+#endif
+
+/* Reading Apple's headers takes longer than compiling a small program. This
+ * interface is stable, so declare the part in use. The command-line suite
+ * compares it with the headers. Sanitizers rely on what the headers add. */
+#if defined(__APPLE__) && defined(__clang__) && !defined(PY_ASAN)
+typedef __INT8_TYPE__ int8_t;
+typedef __INT16_TYPE__ int16_t;
+typedef __INT32_TYPE__ int32_t;
+typedef __INT64_TYPE__ int64_t;
+typedef __UINT8_TYPE__ uint8_t;
+typedef __UINT16_TYPE__ uint16_t;
+typedef __UINT32_TYPE__ uint32_t;
+typedef __UINT64_TYPE__ uint64_t;
+typedef __UINTPTR_TYPE__ uintptr_t;
+typedef __SIZE_TYPE__ size_t;
+typedef long time_t;
+typedef struct __sFILE FILE;
+typedef struct _opaque_pthread_t *pthread_t;
+struct _opaque_pthread_attr_t;
+struct timespec { time_t tv_sec; long tv_nsec; };
+#define bool _Bool
+#define true 1
+#define false 0
+#define NULL ((void *)0)
+#define INT64_C(n) n##LL
+#define UINT64_C(n) n##ULL
+#define INT8_MIN (-128)
+#define INT16_MIN (-32768)
+#define INT32_MIN (-2147483647 - 1)
+#define INT64_MAX 9223372036854775807LL
+#define INT64_MIN (-INT64_MAX - 1)
+#define SIZE_MAX 18446744073709551615UL
+#define EOF (-1)
+#define EINTR 4
+#define _IOFBF 0
+#define CLOCK_MONOTONIC 6
+#define errno (*__error())
+#define stdin __stdinp
+#define stdout __stdoutp
+#define stderr __stderrp
+extern FILE *__stdinp, *__stdoutp, *__stderrp;
+int *__error(void);
+void *calloc(size_t, size_t);
+void *realloc(void *, size_t);
+void free(void *);
+_Noreturn void exit(int);
+char *getenv(const char *);
+double strtod(const char *, char **);
+float strtof(const char *, char **);
+void *memcpy(void *, const void *, size_t);
+void *memchr(const void *, int, size_t);
+int memcmp(const void *, const void *, size_t);
+size_t strlen(const char *);
+char *strerror(int);
+FILE *fopen(const char *, const char *);
+int fclose(FILE *);
+int fflush(FILE *);
+int ferror(FILE *);
+int feof(FILE *);
+int setvbuf(FILE *, char *, int, size_t);
+size_t fread(void *, size_t, size_t, FILE *);
+size_t fwrite(const void *, size_t, size_t, FILE *);
+int fputc(int, FILE *);
+int fputs(const char *, FILE *);
+int puts(const char *);
+int fprintf(FILE *, const char *, ...);
+int snprintf(char *, size_t, const char *, ...);
+void flockfile(FILE *);
+void funlockfile(FILE *);
+int isatty(int);
+int clock_gettime(unsigned, struct timespec *);
+int nanosleep(const struct timespec *, struct timespec *);
+int pthread_create(pthread_t *, const struct _opaque_pthread_attr_t *, void *(*)(void *), void *);
+int pthread_join(pthread_t, void **);
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
 #endif
 
 typedef struct { const uint8_t *data; int64_t len; } py_str;
@@ -188,11 +261,78 @@ static inline void py_out_ptr(py_out *out, const void *p) {
     int size = snprintf(buf, sizeof(buf), "%p", p);
     py_out_str(out, (py_str){(const uint8_t *)buf, size});
 }
+/* A double is m * 2^e, so x * 10^places is the exact 128-bit m * 5^places
+ * shifted by e + places. Common sizes need no big numbers to print exactly. */
+static const uint64_t py_fives[] = {
+    1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125, 9765625, 48828125, 244140625, 1220703125,
+    6103515625, 30517578125, 152587890625, 762939453125, 3814697265625, 19073486328125, 95367431640625,
+    476837158203125, 2384185791015625, 11920928955078125, 59604644775390625, 298023223876953125,
+    1490116119384765625, 7450580596923828125};
+typedef struct { uint64_t m; int e; bool neg; } py_parts;
+static inline py_parts py_split(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    int power = (int)(bits >> 52 & 2047);
+    uint64_t m = bits & (UINT64_C(1) << 52) - 1;
+    return (py_parts){power ? m | UINT64_C(1) << 52 : m, (power ? power : 1) - 1075, bits >> 63};
+}
+/* The nearest integer to m * 2^e * 10^places, ties to even. It has to fit. */
+static inline uint64_t py_scale(uint64_t m, int e, int places) {
+    unsigned __int128 product = (unsigned __int128)m * py_fives[places], half;
+    int shift = -(e + places);
+    if (shift <= 0) return (uint64_t)product << -shift;
+    if (shift > 117) return 0;
+    uint64_t n = (uint64_t)(product >> shift);
+    product -= (unsigned __int128)n << shift;
+    half = (unsigned __int128)1 << (shift - 1);
+    return n + (product > half || (product == half && (n & 1)));
+}
+/* Write n / 10^places backwards from end and return the first character. */
+static inline char *py_decimal(char *end, uint64_t n, int places, bool neg) {
+    if (places) {
+        for (; places; --places, n /= 10) *--end = (char)('0' + n % 10);
+        *--end = '.';
+    }
+    do *--end = (char)('0' + n % 10); while (n /= 10);
+    if (neg) *--end = '-';
+    return end;
+}
+/* Whether n / 10^places reads back as m * 2^e. It has to be closer than half
+ * the distance to the next value, which is shorter below a power of two. */
+static inline bool py_reads_back(uint64_t n, int places, uint64_t m, int e, bool shorter) {
+    unsigned __int128 exact = (unsigned __int128)m * py_fives[places], given = n;
+    int shift = -(e + places);
+    if (shift <= 0) return true;
+    given <<= shift;
+    if (given >= exact) return (given - exact) * 2 <= py_fives[places];
+    return (exact - given) * (shorter ? 4 : 2) <= py_fives[places];
+}
 // Add digits until the text reads back as the same value at its own width.
 static inline void py_out_float(py_out *out, double x, bool narrow) {
     char buf[32];
-    int size = 0, last = narrow ? 9 : 17;
-    for (int digits = narrow ? 6 : 15; digits <= last; ++digits) {
+    int size = 0, digits = narrow ? 6 : 15, last = narrow ? 9 : 17;
+    double positive = x < 0 ? -x : x, limit = narrow ? 1e6 : 1e15;
+    py_parts parts = py_split(x);
+    if (positive < limit && positive == (double)(int64_t)positive) {
+        py_out_digits(out, (uint64_t)positive, parts.neg);
+        return;
+    }
+    if (positive >= 1e-4 && positive < limit) {
+        int before = positive >= 0.1 ? 0 : positive >= 0.01 ? -1 : positive >= 0.001 ? -2 : -3;
+        for (uint64_t ten = 1; (uint64_t)positive >= ten; ten *= 10) ++before;
+        int unused = narrow ? 29 : 0, places = digits - before;
+        uint64_t m = parts.m >> unused, n;
+        int e = parts.e + unused;
+        for (;; ++digits, ++places) {
+            n = py_scale(m, e, places);
+            if (digits == last || py_reads_back(n, places, m, e, m == UINT64_C(1) << (52 - unused))) break;
+        }
+        for (; places && n % 10 == 0; --places) n /= 10;
+        char *start = py_decimal(buf + sizeof(buf), n, places, parts.neg);
+        py_out_str(out, (py_str){(const uint8_t *)start, buf + sizeof(buf) - start});
+        return;
+    }
+    for (; digits <= last; ++digits) {
         size = snprintf(buf, sizeof(buf), "%.*g", digits, x);
         if (narrow ? strtof(buf, NULL) == (float)x : strtod(buf, NULL) == x) break;
     }
@@ -237,13 +377,23 @@ static inline int64_t py_parse_int(py_str s, const char *file, int line) {
     if (neg && n == limit) return INT64_MIN;
     return neg ? -(int64_t)n : (int64_t)n;
 }
+static inline py_str py_copy(const char *start, const char *end, const char *file, int line) {
+    char *buf = py_alloc(1, end - start + 1, file, line);
+    memcpy(buf, start, (size_t)(end - start));
+    return (py_str){(uint8_t *)buf, end - start};
+}
 static inline py_str py_format_int(int64_t n, const char *file, int line) {
-    char *buf = py_alloc(1, 22, file, line);
-    int len = snprintf(buf, 22, "%" PRId64, n);
-    return (py_str){(uint8_t *)buf, len};
+    char buf[24], *end = buf + sizeof(buf);
+    return py_copy(py_decimal(end, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, 0, n < 0), end, file, line);
 }
 static inline py_str py_format_float(double x, int64_t places, const char *file, int line) {
     if (places < 0 || places > 100) py_fail(file, line, "decimal places outside 0..=100");
+    py_parts parts = py_split(x);
+    if (places < 28 && (x < 0 ? -x : x) * ((double)py_fives[places] * (double)(1 << places)) < 1e19) {
+        char buf[64], *end = buf + sizeof(buf);
+        uint64_t n = py_scale(parts.m, parts.e, (int)places);
+        return py_copy(py_decimal(end, n, (int)places, parts.neg), end, file, line);
+    }
     int size = snprintf(NULL, 0, "%.*f", (int)places, x);
     char *buf = py_alloc(1, (int64_t)size + 1, file, line);
     snprintf(buf, (size_t)size + 1, "%.*f", (int)places, x);

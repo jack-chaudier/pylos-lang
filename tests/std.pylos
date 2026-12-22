@@ -326,6 +326,8 @@ test "text answers questions about its bytes" {
     assert(not "py".contains("pylos") and "abc".contains(""))
     let at = "abcb".find("b") else -1
     assert(at == 1 and "abc".find("d") == none)
+    assert("abc".find("") == 0 and "".find("") == 0 and "".find("a") == none and "ab".find("abc") == none)
+    assert("aab".find("ab") == 1 and "abab".find("bab") == 1 and "abc".find("bd") == none)
     assert(" \tπ\r\n".trim() == "π" and "  ".trim() == "" and "".trim() == "")
     var found = "  one\ttwo \n".words()
     assert(found.next() == "one" and found.next() == "two" and found.next() == none)
@@ -379,6 +381,24 @@ test "text splits, iterates and builds" {
 }
 
 fn ends_with_text(s str) -> bool => s[len(s) - 13..] == "[a][][b][]101"
+
+test "a builder writes every width of integer" {
+    var b = Builder.new()
+    defer b.free()
+    for n in [0, 7, -7, 10, -10, 9223372036854775807, -9223372036854775808] {
+        b.clear()
+        b.add_int(n)
+        assert(b.view().to_int() == n)
+        let digits = format_int(n)
+        assert(digits == b.view())
+        free(digits)
+    }
+    b.clear()
+    for i in 0..100 {
+        b.add_byte('a' + (i % 26) as byte)
+    }
+    assert(b.count == 100 and b.view()[26..29] == "abc" and b.view()[99] == 'v')
+}
 
 test "failed file access is a value" {
     assert(io_read("/no/such/file") == none and io_read("a\0b") == none and io_read("/") == none)
