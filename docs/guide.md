@@ -92,6 +92,9 @@ for i in 0..4 {
 for i in 6..=0 by -2 {
     print(i, " ")
 }
+while count < 10 { // also while let x = f() { }, which stops at none
+    count += 4
+}
 for item in grid { // also a slice, List, Map or iterator, or a str byte by byte
     print(item, " ")
 }
