@@ -1534,7 +1534,7 @@ fn expr_index_check(b *Body, at int, idx str, length str) -> str {
 
 // Lower a place in two steps, so that nothing can move it once it is found. This
 // is the first. It runs each index and bound, and the call or other value that
-// the chain starts with, and reads each pointer that the chain follows, once and
+// the chain starts with instead of a variable, and reads each pointer that the chain follows, once and
 // from left to right. The place it returns holds the results. Lowering that place
 // runs no user code but the view of a collection, so it can come later and more
 // than once.
@@ -1559,7 +1559,7 @@ fn settle(b *Body, n *Node) -> *Node {
         }
         return place
     }
-    if inert(b, n) {
+    if k == K.Name or k == K.Held {
         return n
     }
     return hold(b, n, null)

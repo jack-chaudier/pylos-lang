@@ -68,6 +68,9 @@ fn parse_layout(src *Source) -> []Token {
     return ts[..count]
 }
 
+// Keep try and yield for later. A new word needs this only if a value can follow
+// it, because yield (x) would be a call. Others can be told by their place, as by
+// is in a range, because no program has two names side by side.
 fn parse_keyword(s str) -> bool =>
 s == "import" or s == "fn" or s == "extern" or s == "test" or
 s == "struct" or s == "enum" or s == "const" or s == "let" or
@@ -75,7 +78,8 @@ s == "var" or s == "return" or s == "defer" or s == "if" or
 s == "else" or s == "while" or s == "for" or s == "in" or
 s == "break" or s == "continue" or s == "match" or s == "spawn" or
 s == "as" or s == "alloc" or s == "sizeof" or s == "true" or
-s == "false" or s == "null" or s == "and" or s == "or" or s == "not" or s == "try"
+s == "false" or s == "null" or s == "and" or s == "or" or s == "not" or
+s == "try" or s == "yield"
 
 // What to write instead of another language's syntax, at a place that is
 // already an error. Callers choose the words that make sense where they are.

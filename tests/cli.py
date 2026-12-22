@@ -847,10 +847,11 @@ println(done)""")
         for code in ("let _ = 1\nprintln(_)", "fn f(_ int) -> int => _", "_ = 1", "for _ in 0..3 { println(_) }"):
             self.check(code, "_ drops a value, so it cannot be read. Give the value a name, or drop it with let _ = value")
 
-    def test_try_is_reserved(self):
-        for code in ("let try = 1", "fn try() {}", "fn f(try int) {}", "struct S { try int }", "for try in 0..3 {}"):
-            with self.subTest(code=code):
-                self.check(code, "try is a reserved word without a meaning")
+    def test_reserved_words(self):
+        for word in ("try", "yield"):
+            for code in ("let {} = 1", "fn {}() {{}}", "fn f({} int) {{}}", "struct S {{ {} int }}", "for {} in 0..3 {{}}", "let x = {} 1"):
+                with self.subTest(word=word, code=code):
+                    self.assertIn(word, self.check(code.format(word), "Choose another name")["message"])
         self.check("try f()", "there are no exceptions. Failure is an optional: let x = f() else return none")
 
     def test_assertions_show_both_sides(self):
