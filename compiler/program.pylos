@@ -61,7 +61,7 @@ fn lower_from(p *Program, first *Decl) {
             if k == K.Test {
                 p.test_id += 1
                 function_body(p, d, p.bodies, p.entry, p.test_id - 1)
-            } else if k == K.Fn and not d.n.flag and (d.n.d == null or d.args != null) {
+            } else if k == K.Fn and not d.n.flag and constructed(d.n) == null and (d.n.d == null or d.args != null) {
                 function_body(p, d, p.bodies, p.entry, 0)
             }
             d = d.next

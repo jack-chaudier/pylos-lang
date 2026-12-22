@@ -16,7 +16,9 @@ enum T {
     Ptr,
     Slice,
     Array,
-    Option
+    Option,
+    // An enum with fields.
+    Tagged
 }
 
 struct Type {
@@ -27,6 +29,8 @@ struct Type {
     inner *Type
     count int
     fields *Member
+    // The cases of an enum, in order.
+    variants *Node
     depth int
     ptr *Type
     slice *Type
@@ -55,6 +59,8 @@ struct Member {
     name str
     ty *Type
     index int
+    // Where the field is, in an enum.
+    offset int
     next *Member
 }
 
@@ -433,8 +439,12 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     let outer = p.making
     p.args = args
     p.making = item
-    if d.n.kind == K.Struct {
-        item.ty = aggregate(p, T.Record, cat4(p.mem, d.n.name, "[", content(&label), "]"), null)
+    if d.n.kind != K.Fn {
+        let kind = match d.n.kind {
+            K.Enum => T.Tagged,
+            _ => T.Record
+        }
+        item.ty = aggregate(p, kind, cat4(p.mem, d.n.name, "[", content(&label), "]"), null)
         item.ty.src = d.src
         item.ty.at = d.n.at
         item.ty.generic = d
@@ -466,9 +476,9 @@ fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
     if d == null and src != null {
         unknown_type(p, src, n, at)
     }
-    if d == null or d.n.kind != K.Struct or d.n.d == null {
+    if d == null or (d.n.kind != K.Struct and d.n.kind != K.Enum) or d.n.d == null {
         if src != null {
-            reject(src, at, cat3(p.mem, "'", n.name, "' is not a generic struct"))
+            reject(src, at, cat3(p.mem, "'", n.name, "' is not a generic struct or enum"))
         }
         return null
     }
@@ -546,7 +556,7 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
         var t = builtin_type(p, n.name)
         if t == null {
             let d = global(p, n.name)
-            if d != null and d.n.kind == K.Struct and d.n.d != null {
+            if d != null and d.n.kind != K.Fn and d.n.d != null {
                 if src != null {
                     reject(src, at, cat5(p.mem, "'", n.name, "' needs type arguments, such as ", n.name, "[int]"))
                 }
@@ -689,6 +699,9 @@ fn layout(p *Program, t *Type, depth int, root *Type, out *Buf) {
             }
             f = f.next
         }
+        if t.kind == T.Tagged {
+            place_fields(t)
+        }
         t.size = align_size(t.size, t.align)
         if t.size >= limit {
             too_large(p, t)
@@ -703,6 +716,9 @@ fn layout(p *Program, t *Type, depth int, root *Type, out *Buf) {
         put(out, cat4(p.mem, t.inner.c, " data[", number(p.mem, t.count), "];\n"))
     } else if t.kind == T.Slice {
         put(out, cat(p.mem, t.inner.c, " *data;\nint64_t len;\n"))
+    } else if t.kind == T.Tagged {
+        enum_layout(p, t, out)
+        return
     } else {
         var f = t.fields
         if f == null {

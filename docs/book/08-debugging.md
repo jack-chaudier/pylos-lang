@@ -53,7 +53,8 @@ Messages use the full type names, so `int` appears as `i64` and `float` as `f64`
 | `assignment requires a mutable place. Declare it with var` | Change `let` to `var`. |
 | `expected []i64, found [2]i64. Slice it with [..]` | Pass `xs[..]`. |
 | `a writable slice requires a var array` | Declare the array with `var` before you slice it. |
-| `non-exhaustive match, add a '_ => ...' arm` | Add the missing variants or a `_` arm. |
+| `non-exhaustive match, add Goal.Below, or end with '_ => ...'` | Add an arm for each case it names, or a `_` arm. |
+| `'laps' is a field of Workout.Swim, but this arm matches Workout.Walk` | Read the field in the arm of its own case. |
 | `'f' must return i64 on every path` | Add a `return` for the remaining path. |
 | `ambiguous import 'helpers', include the file extension` | Write `import "helpers.pylos"`. |
 
@@ -88,6 +89,7 @@ Remove the length test and the first call stops with `runtime error: index out o
 | Message | Cause |
 | --- | --- |
 | `runtime error: index out of bounds` | An index or slice range is past the end. |
+| `runtime error: Workout.Rest has no field 'laps'` | You read a field of another case. Test with `==` or `match` first. |
 | `runtime error: null pointer` | You followed a `null` pointer. |
 | `runtime error: division by zero` | Integer division or remainder by zero. |
 | `runtime error: assertion failed: 2 == 3` | An `assert` was false. A comparison shows both sides. |

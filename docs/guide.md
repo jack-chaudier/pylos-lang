@@ -111,17 +111,42 @@ if name[0] == 'p' and name[1..3] == "yl" and name < "z" {
 ```
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
-- Widths never mix. Convert with `x as float`. A `bool` or an enum converts to an integer, and nothing converts to an enum. Only a literal takes the width beside it. A named value does not, so write `const port i32 = 80`. An index must be `int`. A shift count has the type of the value it shifts. Write `1.0` for a float.
+- Widths never mix. Convert with `x as float`. A `bool` or an enum without fields converts to an integer, and nothing converts to an enum. Only a literal takes the width beside it. A named value does not, so write `const port i32 = 80`. An index must be `int`. A shift count has the type of the value it shifts. Write `1.0` for a float.
 - `+ - *` wrap. Integer division by zero or overflow, a shift out of range and a bad index into an array, slice or `str` stop the program in every build.
 - `let c = 'a'` makes an `int`. Write `let c byte = 'a'`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Logic is written `and`, `or` and `not`. `and` and `or` short-circuit. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. Strings compare by bytes. `+` does not join strings.
-- `match` must cover every case or end with `_`. Each arm has one pattern, which can be a string or a `const`. In a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` is only a statement. A function needs `return`.
+- `match` must cover every case or end with `_`. An arm takes one pattern or several, as in `1, 2 => ...`. A pattern can be a string or a `const`. In a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` is only a statement. A function needs `return`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
-- `enum Color { Red, Green }` defines `Color.Red`. It carries no data, so pair an enum field with others in a struct. Enums and bytes print as numbers, and `4.0` prints as `4`.
+- `enum Color { Red, Green }` defines `Color.Red`. Such enums and bytes print as numbers, and `4.0` prints as `4`.
 - A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`, which lasts until the enclosing block ends. An array variable needs `xs[..]` and must be a `var`, even if it is only read.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
 - A statement ends at the line break, except inside `(` or `[` and after an operator. `test` is a keyword.
 - `defer call(...)` runs at the end of the block, the last one first. It evaluates its arguments then, after the return value.
+
+## Enums with fields
+
+```pylos
+enum Shape {
+    Empty, // a zeroed Shape is the first case
+    Circle(radius float),
+    Box(width float, height float)
+}
+
+fn area(s *Shape) -> float => match s {
+    Shape.Empty => 0.0,
+    Shape.Circle => 3.14 * s.radius * s.radius,
+    Shape.Box => s.width * s.height
+}
+
+var s = Shape.Box(2.0, 3.0)
+s.width += 1.0
+if s == Shape.Box { // compares only the case
+    println(s.height, " ", area(&s))
+}
+s = Shape.Empty
+```
+
+A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`. In an arm, a field that its cases lack fails `check`. Anywhere else, reading a field of another case stops the program. Store a call result with `let` before reading its fields. Cases can share a field, as in `Login(name str), Logout(name str)`, and then `Event.Login, Event.Logout => println(e.name)`. A case holds its own enum through `*T`, `List[T]` or `[]T`. `enum Result[T] { Ok(value T), Error(message str) }` is generic. Whole values cannot be compared, printed or hashed. A pointer to a field dies when the case changes.
 
 ## Optionals
 
@@ -190,7 +215,7 @@ Type arguments appear only in types. Calls infer them from their arguments or th
 | `read_file(path)`, `write_file(path, s)`, `parse_int(s)` | Stop the program on failure. `read_file` is **owned**. Prefer `io_read`, `io_write` and `to_int`. |
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
-| `hash_of(x)` | A `uint` hash of a string, integer, bool or enum |
+| `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
 | `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr |
 | `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. There are no locks. |
 | `time()`, `sleep(s)` | Seconds as `float`, only for elapsed time |

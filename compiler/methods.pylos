@@ -138,6 +138,10 @@ fn unknown_method(b *Body, n *Node) {
     let m = b.mem
     var owner = named_type(b, n.a)
     var label = owner
+    let kind = global(b.p, owner)
+    if kind != null and kind.n.kind == K.Enum and find_variant(kind.n.a, n.name) != null {
+        reject(b.src, n.at, cat4(m, "'", owner, ".", cat(m, n.name, "' has no fields. Write it without parentheses")))
+    }
     if owner == "" {
         // Report a mistake in the receiver itself first.
         var ty = value(b, n.a, null).ty

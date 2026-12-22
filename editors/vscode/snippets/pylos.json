@@ -43,6 +43,16 @@
     ],
     "description": "Define an enum type"
   },
+  "Enum with fields": {
+    "prefix": "enumf",
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:Empty},",
+      "    ${3:Variant}(${4:field} ${5:int})",
+      "}"
+    ],
+    "description": "Define an enum whose cases have fields"
+  },
   "If": {
     "prefix": "if",
     "body": [

@@ -460,3 +460,273 @@ test "text takes mixed values, places and widths" {
     free(wide)
     free(twice)
 }
+
+enum Leaf {
+    Blank,
+    Count(value int),
+    Ratio(ratio float),
+    Word(text str),
+    Raw(text str),
+    Group(items List[Leaf]),
+    Table(rows List[Row])
+}
+
+struct Row {
+    key str,
+    value Leaf
+}
+
+fn Leaf.width(v *Leaf) -> int => match v {
+    Leaf.Word, Leaf.Raw => len(v.text),
+    Leaf.Group => group_width(v),
+    _ => 0
+}
+
+fn group_width(v *Leaf) -> int {
+    var total = 0
+    for i in 0..len(v.items) {
+        total += v.items[i].width()
+    }
+    return total
+}
+
+fn scale_leaf(v *Leaf, factor float) {
+    match v {
+        Leaf.Count => *v = Leaf.Ratio(v.value as float * factor)
+        Leaf.Ratio => {
+            v.ratio *= factor
+        }
+        Leaf.Group => {
+            for i in 0..len(v.items) {
+                scale_leaf(&v.items[i], factor)
+            }
+        }
+        Leaf.Table => {
+            for i in 0..len(v.rows) {
+                scale_leaf(&v.rows[i].value, factor)
+            }
+        }
+        Leaf.Blank, Leaf.Word, Leaf.Raw => return
+    }
+}
+
+fn is_word(v Leaf) -> bool => v == Leaf.Word
+
+test "a case is built, tested, read and changed in place" {
+    var v = Leaf.Word("abc")
+    assert(v == Leaf.Word and not (v == Leaf.Raw) and v != Leaf.Blank and Leaf.Word == v)
+    assert(v.text == "abc" and is_word(v) and not is_word(Leaf.Blank))
+    v.text = "abcd"
+    let p = &v
+    assert(p.text == "abcd" and p == Leaf.Word and p.width() == 4 and v.width() == 4)
+    p.text = "x"
+    *p = Leaf.Raw(concat(v.text, "y"))
+    assert(v == Leaf.Raw and v.text == "xy")
+    free(v.text)
+    v = Leaf.Count(2)
+    v.value += 5
+    v.value <<= 1
+    assert(v.value == 14)
+    let q = &v.value
+    *q = 3
+    let copy = v
+    v = Leaf.Blank
+    assert(copy.value == 3 and v == Leaf.Blank)
+}
+
+test "cases nest in lists, maps, records, arrays and optionals" {
+    var inner List[Leaf] = List.new()
+    inner.push(Leaf.Count(3))
+    inner.push(Leaf.Word("four"))
+    var rows List[Row] = List.new()
+    rows.push(Row { key: "a", value: Leaf.Group(inner) })
+    rows.push(Row { key: "b", value: Leaf.Raw("1e3") })
+    var all = Leaf.Table(rows)
+    scale_leaf(&all, 2.0)
+    assert(all.rows[0].value.items[0].ratio == 6.0 and all.rows[1].value.text == "1e3")
+    all.rows[0].value.items.push(Leaf.Raw("seven"))
+    assert(len(all.rows[0].value.items) == 3 and all.rows[0].value.width() == 9)
+    for row in all.rows {
+        assert(row.value == Leaf.Group or row.value.text == "1e3")
+    }
+    all.rows[0].value.items.free()
+    all.rows.free()
+
+    var m Map[str, Leaf] = Map.new()
+    defer m.free()
+    m.set("one", Leaf.Count(1))
+    m.set("word", Leaf.Word("w"))
+    m.at("one").value += 1
+    // A key that at adds holds the first case.
+    assert(*m.at("new") == Leaf.Blank and m.at("one").value == 2)
+    assert(m.get("word") == Leaf.Word and m.get("one") != Leaf.Word and m.get("none") != Leaf.Word)
+    let found = m.get("word") else Leaf.Blank
+    assert(found.text == "w")
+    let pair = [Leaf.Blank, Leaf.Ratio(0.5)]
+    assert(pair[0] == Leaf.Blank and pair[1].ratio == 0.5)
+}
+
+enum Slot {
+    Free,
+    Used(owner str, count i32),
+    Shared(count i32, grid [3]int, next *Slot)
+}
+
+enum Code {
+    Number(line int, value int),
+    Name(line int, name str),
+    Add(op Op, line int, left *Code, right *Code)
+}
+
+test "zeroed storage holds the first case with zeroed fields" {
+    let slots = alloc(Slot, 4)
+    defer free(slots)
+    for slot in slots {
+        assert(slot == Slot.Free)
+    }
+    slots[1] = Slot.Used("me", 7)
+    slots[2] = Slot.Shared(9, [1, 2, 3], &slots[1])
+    assert(slots[0] == Slot.Free and slots[3] == Slot.Free and slots[2].next.owner == "me")
+    assert(slots[1].count == 7 and slots[2].count == 9 and slots[2].grid[2] == 3)
+    slots[2].next.count += 1
+    slots[2].grid[1] = 5
+    assert(slots[1].count == 8 and slots[2].grid[1] == 5 and slots[2].grid[0] == 1)
+    let codes = alloc(Code, 2)
+    defer free(codes)
+    assert(codes[0] == Code.Number and codes[0].value == 0 and codes[0].line == 0)
+    let same = [Slot.Used("a", 1); 3]
+    assert(same[2].owner == "a")
+}
+
+fn line_of(c *Code) -> int => c.line
+fn made(c Code) -> Code => c
+
+test "fields share storage, and one that every case has needs no test" {
+    // The tag and op share a word, then line and the widest case follow.
+    assert(sizeof(Code) == 32 and sizeof(Slot) == 40 and sizeof(Leaf) == 32)
+    var a = Code.Name(1, "n")
+    var c = Code.Add(Op.Stop, 5, &a, &a)
+    assert(line_of(&a) == 1 and line_of(&c) == 5 and c.op == Op.Stop and c.right.name == "n")
+    c.line = 6
+    assert(c.line == 6 and c.left == &a and made(c).line == 6)
+}
+
+enum Result[T] {
+    Ok(value T),
+    Error(line int, message str),
+    Waiting
+}
+
+struct Reply[T] {
+    result Result[T],
+    tries int
+}
+
+fn half(n int) -> Result[int] {
+    if n == 0 {
+        return Result.Waiting
+    }
+    if n % 2 == 1 {
+        return Result.Error(n, "odd")
+    }
+    return Result.Ok(n / 2)
+}
+
+fn Result.value_or[T](r Result[T], other T) -> T => match r {
+    Result.Ok => r.value,
+    Result.Error, Result.Waiting => other
+}
+
+fn lift[T](x T, good bool) -> Result[T] {
+    match good {
+        true => return Result.Ok(x)
+        false => return Result.Error(0, "bad")
+    }
+}
+
+const start Leaf = Leaf.Word("start")
+const nothing = Leaf.Blank
+
+test "generic cases infer their types" {
+    let r = half(8)
+    assert(r == Result.Ok and r.value == 4 and r.value_or(1) == 4 and half(3).value_or(1) == 1)
+    let bad = half(3)
+    assert(bad.line == 3 and bad.message == "odd" and half(0) == Result.Waiting)
+    let s = lift("text", true)
+    let t = Result.Ok(2.5)
+    let nested = Result.Ok(Leaf.Count(6))
+    assert(s.value == "text" and lift("text", false).value_or("other") == "other" and t.value == 2.5 and nested.value.value == 6)
+    let reply Reply[int] = Reply { result: Result.Error(4, "late"), tries: 2 }
+    assert(reply.result.message == "late")
+    var list List[Result[str]] = List.new()
+    defer list.free()
+    list.push(Result.Waiting)
+    list.push(Result.Ok("in"))
+    assert(list[0] == Result.Waiting and list[1].value == "in")
+    let some ?Result[int] = Result.Ok(1)
+    assert(some == Result.Ok and start.text == "start" and nothing == Leaf.Blank)
+}
+
+fn into_count(v *Leaf) -> int {
+    *v = Leaf.Count(1)
+    return 1
+}
+
+test "a match reads its subject through a path and sees a changed case" {
+    var row = Row { key: "k", value: Leaf.Word("w") }
+    let p = &row
+    var seen = 0
+    match p.value {
+        Leaf.Word => {
+            seen = len(p.value.text)
+            into_count(&p.value)
+            seen += p.value.value
+        }
+        _ => {}
+    }
+    assert(seen == 2)
+    match row.value {
+        Leaf.Count => row.value = Leaf.Ratio(row.value.value as float)
+        _ => {}
+    }
+    assert(row.value.ratio == 1.0)
+    var v = Leaf.Word("again")
+    var rounds = 0
+    match v {
+        Leaf.Word => {
+            while rounds < 2 {
+                if v == Leaf.Count {
+                    rounds += v.value
+                }
+                rounds += into_count(&v)
+            }
+        }
+        _ => {}
+    }
+    assert(rounds == 3)
+}
+
+test "cases of any match can share an arm" {
+    var log = 0
+    for n in 0..6 {
+        match n {
+            0, 2, 4 => log = log * 10 + 1
+            1,
+            3 => {
+                log = log * 10 + 2
+            }
+            _ => log = log * 10
+        }
+    }
+    assert(log == 121210)
+    let side = Side.Right
+    assert(match side {
+            Side.Left, Side.Right => true
+        })
+    let word = "no"
+    assert(match word {
+            "yes", "y" => 1,
+            "no", "n" => 2,
+            _ => 3
+        } == 2)
+}

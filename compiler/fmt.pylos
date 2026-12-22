@@ -21,6 +21,8 @@ struct Frame {
     group Group
     header Group
     matches int
+    // Whether an arm of a match is past its patterns.
+    arrow bool
 }
 
 struct Previous {
@@ -110,6 +112,9 @@ fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
     } else if s == "if" or s == "else" or s == "while" or s == "for" or s == "test" {
         frame.header = Group.Block
     } else if s == "(" {
+        if frame.group == Group.Enum {
+            return Group.Params
+        }
         if frame.header == Group.Params {
             frame.header = Group.Block
             return Group.Params
@@ -203,15 +208,25 @@ fn format_source(src *Source) -> str {
             continue
         }
 
+        var pattern = false
+        if group == Group.Match and not closing {
+            // A line break or a comma ends an arm, but commas join its patterns.
+            let frame = &stack[depth]
+            if fresh and (prev.operand or left == "return") {
+                frame.arrow = false
+            }
+            pattern = s == "," and not frame.arrow
+            frame.arrow = s == "=>" or (frame.arrow and s != "," and s != ";")
+        }
         let open = next_group(&stack[depth], left, s, prev.ty, prev.type_name)
         if open != Group.Root {
             if depth == 256 {
                 fail(src, tok.start, "nesting too deep")
             }
             depth += 1
-            stack[depth] = Frame { group: open, header: Group.Root, matches: 0 }
+            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, arrow: false }
         }
-        split = expanded(open) or (s == "," and braced_list(group)) or
+        split = expanded(open) or (s == "," and braced_list(group) and not pattern) or
         (s == ";" and (group == Group.Root or expanded(group)))
 
         let name = tok.kind == TK.Ident

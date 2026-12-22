@@ -1,6 +1,6 @@
 // Expressions lower left to right. Freeze a mutable place before lowering
 // anything that could change the value it denotes.
-import "body"
+import "enums"
 
 extern fn strtod(s *byte, end **byte) -> float
 extern fn strtof(s *byte, end **byte) -> f32
@@ -118,6 +118,9 @@ fn probe_node(b *Body, n *Node) -> Probe {
     let unknown = Probe { ty: null, firm: false }
     if k == K.Name {
         return firm(lookup(b, op).ty)
+    }
+    if k == K.Held {
+        return firm((n.call as *Value).ty)
     }
     if k == K.Str {
         return firm(p.str_ty)
@@ -261,7 +264,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
         if t.kind == T.Ptr {
             record = t.inner
         }
-        if record.kind == T.Record {
+        if record.kind == T.Record or record.kind == T.Tagged {
             let f = member(record, op)
             if f != null {
                 ty = f.ty
@@ -516,6 +519,9 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         }
         return plain(hint, cat3(m, "((", hint.c, ")NULL)"))
     }
+    if k == K.Held {
+        return *(n.call as *Value)
+    }
     if k == K.Name {
         let v = lookup(b, n.name)
         if v.ty == null {
@@ -573,7 +579,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         return temp(b, ty, cat5(m, head, count, cat3(m, ", ", loc(b, n.at), "), "), count, "}"))
     }
     if k == K.Field {
-        return expr_field(b, n)
+        return expr_field(b, n, hint)
     }
     if k == K.Index or k == K.Slice {
         return expr_sequence(b, n)
@@ -797,6 +803,12 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
     if op == "==" or op == "!=" {
         let left = probe(b, n.a).ty
         let right = probe(b, n.b).ty
+        if may_be_case(left) or may_be_case(right) {
+            let tested = compare_case(b, n)
+            if tested.ty != null {
+                return tested
+            }
+        }
         let optional_left = left != null and left.kind == T.Option
         if optional_left != (right != null and right.kind == T.Option) {
             return compare_optional(b, n, optional_left, right)
@@ -855,6 +867,9 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     let msg = cat4(b.mem, "operator '", op, "' is not defined for ", ty.name)
     if ty.kind == T.Option {
         reject(b.src, at, cat(b.mem, msg, ". Unwrap it with (value else default) or if let x = value { }"))
+    }
+    if ty.kind == T.Tagged {
+        reject(b.src, at, cat5(b.mem, msg, ". Test the case with value == ", owner_name(ty), cat(b.mem, ".", ty.variants.name), ", or compare fields"))
     }
     reject(b.src, at, msg)
 }
@@ -1063,10 +1078,13 @@ fn reject_key(b *Body, n *Node, ty *Type) {
     reject(b.src, n.at, repair)
 }
 
-fn expr_field(b *Body, n *Node) -> Value {
+fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     if n.a.kind == K.Name and lookup(b, n.a.name).ty == null {
         let d = global(b.p, n.a.name)
+        if has_fields(d) {
+            return expr_case(b, n, hint)
+        }
         if d != null and d.n.kind == K.Enum {
             let variant = member(d.ty, n.name)
             if variant == null {
@@ -1086,7 +1104,7 @@ fn expr_field(b *Body, n *Node) -> Value {
         reject(b.src, n.at, cat(m, base.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))
     }
     let field = member(base.ty, n.name)
-    if base.ty.kind != T.Record or field == null {
+    if (base.ty.kind != T.Record and base.ty.kind != T.Tagged) or field == null {
         var g = guess(n.name)
         var f = base.ty.fields
         while f != null {
@@ -1102,6 +1120,9 @@ fn expr_field(b *Body, n *Node) -> Value {
             }
         }
         reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", repair))
+    }
+    if base.ty.kind == T.Tagged {
+        check_case(b, n, base, field)
     }
     var result = plain(field.ty, cat4(m, "(", base.code, ").f_", n.name))
     result.storage = base.storage
@@ -1129,66 +1150,82 @@ fn expr_index_check(b *Body, at int, idx str, length str) -> str {
     return check
 }
 
-fn expr_sequence(b *Body, n *Node) -> Value {
+// Lower a place in two steps, so that nothing can move it once it is found. This
+// is the first. It runs each index and bound, and the call or other value that
+// the chain starts with, and reads each pointer that the chain follows, once and
+// from left to right. The place it returns holds the results. Lowering that place
+// runs no user code but the view of a collection, so it can come later and more
+// than once.
+fn settle(b *Body, n *Node) -> *Node {
+    let k = n.kind
+    if k == K.Field or k == K.Index or k == K.Slice or (k == K.Unary and (n.name == "*" or n.name == "&")) {
+        let place = node(b.src, k, n.at)
+        *place = *n
+        place.a = settle(b, n.a)
+        let through = probe(b, place.a).ty
+        if through != null and through.kind == T.Ptr and n.name != "&" {
+            // Follow a pointer now, because a later call can point it elsewhere.
+            place.a = hold(b, place.a, null)
+        }
+        if k == K.Index or k == K.Slice {
+            let base = probe(b, place.a).ty
+            if base != null {
+                reject_key(b, n, base)
+            }
+            place.b = hold(b, n.b, b.p.int_ty)
+            place.c = hold(b, n.c, b.p.int_ty)
+        }
+        return place
+    }
+    if inert(b, n) {
+        return n
+    }
+    return hold(b, n, null)
+}
+
+fn hold(b *Body, n *Node, hint *Type) -> *Node {
+    if n == null {
+        return null
+    }
+    let v = take(b.mem, sizeof(Value)) as *Value
+    *v = freeze(b, value(b, n, hint))
+    let held = node(b.src, K.Held, n.at)
+    held.next = n.next
+    held.call = v as *Node
+    held.a = n
+    return held
+}
+
+// The second step for a place that other code runs before. What finds it goes
+// into late, which the caller appends when that code is complete.
+fn lower_late(b *Body, n *Node, hint *Type, late *Buf) -> Value {
+    let saved = b.out
+    b.out = *late
+    let v = value(b, n, hint)
+    *late = b.out
+    b.out = saved
+    return v
+}
+
+fn expr_sequence(b *Body, whole *Node) -> Value {
     let m = b.mem
     let int_ty = b.p.int_ty
-    // An index that calls something can move the storage a collection or an array
-    // is read from. In a chain such as xs[f()].ys[g()], put the indexes in ahead,
-    // from left to right, and hold the reads back until the last one is known.
-    let inner = b.chain == n
-    let calls = inner or not (inert(n.b) and inert(n.c))
-    let saved = b.out
-    let ahead = b.ahead
-    if calls {
-        b.out = buffer(m)
-        if not inner {
-            b.ahead = buffer(m)
-        }
-        b.chain = n.a
-        while b.chain.kind == K.Field or (b.chain.kind == K.Unary and b.chain.name == "*") {
-            b.chain = b.chain.a
-        }
+    var n = whole
+    if not (inert(b, n.b) and inert(b, n.c)) {
+        n = settle(b, n)
     }
     var seq = value(b, n.a, null)
     let found = elements(b, seq.ty)
-    var reads = ""
-    if calls {
-        // A slice, string or pointer is copied before its index runs.
-        let copied = found.method == null and seq.ty.kind != T.Array
-        if copied {
-            seq = freeze(b, seq)
-        }
-        reads = content(&b.out)
-        b.out = b.ahead
-        if copied {
-            put(&b.out, reads)
-            reads = ""
-        }
-    }
-    if found.method != null {
-        reject_key(b, n, seq.ty)
-    }
     var low = plain(null, "")
     var high = low
-    if calls or found.method != null {
+    if found.method != null {
+        reject_key(b, n, seq.ty)
         if n.b != null {
             low = freeze(b, value(b, n.b, int_ty))
         }
         if n.c != null {
             high = freeze(b, value(b, n.c, int_ty))
         }
-    }
-    if calls {
-        b.ahead = b.out
-        b.out = saved
-        if not inner {
-            put(&b.out, content(&b.ahead))
-            b.ahead = ahead
-            b.chain = null
-        }
-        put(&b.out, reads)
-    }
-    if found.method != null {
         seq = call_accessor(b, n.a, found, seq)
     }
     let ty = seq.ty
@@ -1277,7 +1314,7 @@ fn array_literal(n *Node) -> bool => n.kind == K.Array or n.kind == K.Repeat
 // variable declared just before the statement. Only a parameter written as a
 // slice takes one, so xs.push([1]) cannot quietly keep a view of it.
 fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
-    if declared.kind != K.SliceType or not array_literal(n) or n.a == null {
+    if declared.kind != K.SliceType or not array_literal(n) or n.a == null or constructed(global(b.p, call.name).n) != null {
         return freeze(b, value(b, n, ty))
     }
     if call.kind == K.Spawn {
@@ -1383,17 +1420,22 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
 
 // Only literal constants and enum variants have a stable expression spelling.
 // Store these in an open-addressed set with at least one free slot.
-fn expr_pattern(seen []str, code str) -> bool {
+fn pattern_slot(seen []str, code str) -> int {
     var hash uint = 0
     for c in code {
         hash = hash * 31 + (c as uint)
     }
     var slot = (hash % (len(seen) as uint)) as int
-    while len(seen[slot]) > 0 {
-        if seen[slot] == code {
-            return false
-        }
+    while len(seen[slot]) > 0 and seen[slot] != code {
         slot = (slot + 1) % len(seen)
+    }
+    return slot
+}
+
+fn expr_pattern(seen []str, code str) -> bool {
+    let slot = pattern_slot(seen, code)
+    if len(seen[slot]) > 0 {
+        return false
     }
     seen[slot] = code
     return true
@@ -1404,12 +1446,28 @@ struct Cases {
     seen []str
     covered int
     wildcard bool
+    ty *Type
+    // For an enum with fields, what narrow needs to know about the subject.
+    subject *Node
+    root str
+    fixed bool
+    used []bool
+    outer *Narrow
 }
 
-fn match_cases(b *Body, n *Node) -> Cases {
-    let capacity = 2 * expr_count(n.b) + 1
+fn match_cases(b *Body, n *Node) -> *Cases {
+    var patterns = 0
+    var arm = n.b
+    while arm != null {
+        patterns += expr_count(arm.a)
+        arm = arm.next
+    }
+    let capacity = 2 * patterns + 1
     let seen = view(take(b.mem, sizeof(str) * capacity) as *str, capacity)
-    return Cases { seen: seen, covered: 0, wildcard: false }
+    let cases = take(b.mem, sizeof(Cases)) as *Cases
+    cases.seen = seen
+    cases.outer = b.narrow
+    return cases
 }
 
 // Open the C block of an arm.
@@ -1421,29 +1479,61 @@ fn match_arm(b *Body, subject Value, arm *Node, cases *Cases) {
     if arm.a == null {
         cases.wildcard = true
         line(b, "{")
+        narrow(b, arm, cases)
         return
     }
-    let pat = value(b, arm.a, subject.ty)
+    var cond = ""
+    var x = arm.a
+    while x != null {
+        if x.kind == K.Name and lookup(b, x.name).ty == null and find_variant(cases.ty.variants, x.name) == null {
+            reject(b.src, x.at, cat3(b.mem, "unknown name '", x.name, "'. A pattern binds nothing. Write _ for the remaining cases"))
+        }
+        var found = ""
+        if cases.ty.kind == T.Tagged {
+            found = case_pattern(b, x, subject, cases)
+        } else {
+            found = match_pattern(b, x, subject, cases)
+        }
+        if cond != "" {
+            found = cat3(b.mem, cond, " || ", found)
+        }
+        cond = found
+        x = x.next
+    }
+    line(b, cat3(b.mem, "if (", cond, ") {"))
+    narrow(b, arm, cases)
+}
+
+fn match_pattern(b *Body, n *Node, subject Value, cases *Cases) -> str {
+    let pat = value(b, n, subject.ty)
     if pat.storage == Storage.Expression or pat.storage == Storage.Discriminant {
         if not expr_pattern(cases.seen, pat.code) {
-            reject(b.src, arm.a.at, "duplicate match pattern")
+            reject(b.src, n.at, "duplicate match pattern")
         }
         if pat.storage == Storage.Discriminant {
             cases.covered += 1
         }
     }
-    let cond = binary(b, arm.a.at, "==", subject, pat)
-    line(b, cat3(b.mem, "if (", cond.code, ") {"))
+    return binary(b, n.at, "==", subject, pat).code
 }
 
-fn match_end(b *Body, n *Node, subject *Type, cases Cases) {
+fn match_end(b *Body, n *Node, cases *Cases) {
+    let ty = cases.ty
+    b.narrow = cases.outer
     if n.b == null {
         reject(b.src, n.at, "empty match")
     }
     if cases.wildcard {
         return
     }
-    if not ((subject.kind == T.Bool and cases.covered == 2) or (subject.kind == T.Enum and cases.covered == subject.count)) {
+    if ty.variants != null and cases.covered < ty.count {
+        let missing = case_flags(b, ty)
+        for i in 0..ty.count {
+            missing[i] = cases.seen[pattern_slot(cases.seen, number(b.mem, i))] == ""
+        }
+        reject(b.src, n.at, cat3(b.mem, "non-exhaustive match, add ", list_cases(b, ty, missing), ", or end with '_ => ...'"))
+    }
+    if ty.variants == null and not (ty.kind == T.Bool and cases.covered == 2) {
         reject(b.src, n.at, "non-exhaustive match, add a '_ => ...' arm")
     }
     line(b, cat3(b.mem, "py_fail(", loc(b, n.at), ", \"invalid match value\");"))
@@ -1451,8 +1541,8 @@ fn match_end(b *Body, n *Node, subject *Type, cases Cases) {
 
 fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
-    let subject = freeze(b, value(b, n.a, null))
-    var cases = match_cases(b, n)
+    let cases = match_cases(b, n)
+    let subject = match_subject(b, n.a, cases)
     let name = fresh(b)
     var ty = hint
     if ty == null {
@@ -1466,7 +1556,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     var arm = n.b
     var origin = Origin.View
     while arm != null {
-        match_arm(b, subject, arm, &cases)
+        match_arm(b, subject, arm, cases)
         let v = value(b, arm.b, ty)
         if v.origin == Origin.Local {
             origin = Origin.Local
@@ -1480,7 +1570,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
         line(b, "}")
         arm = arm.next
     }
-    match_end(b, n, subject.ty, cases)
+    match_end(b, n, cases)
     line(b, "} while (0);")
     let body = content(&b.out)
     b.out = saved
