@@ -195,7 +195,7 @@ if let reason = save_next("/none/port") {
 }
 ```
 
-To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring `io_write` or `io_flush` fails `check`. `let _ = io_flush()` ignores it on purpose. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
+To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring an optional, an enum or a `bool` of the library, as from `xs.pop()` or `io_flush()`, fails `check`. `let _ = io_flush()` does it on purpose. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
 
 ## Memory
 

@@ -47,14 +47,15 @@ fn cleanup(b *Body, stop *Scope) {
 
 fn call_like(n *Node) -> bool => n.kind == K.Call or n.kind == K.Method or n.kind == K.Spawn
 
-// A call as a statement. An owned result has to reach a free. A standard function
-// declared to return bool reports a failure or answers a question, so a program
-// may not overlook it.
+// A call as a statement. An owned result has to reach a free. An optional or an
+// enum can report a failure, and so can the bool of a standard function, so a
+// program may not overlook them. What a generic function hands back is an item.
 fn run_call(b *Body, n *Node, deferred bool) {
     if n.kind == K.Call and n.name == "concat" {
         reject(b.src, n.at, "concat returns an owned str, which this drops. Write let s = concat(...) and free(s)")
     }
-    if expr(b, n, null).ty != b.p.bool_ty {
+    let ty = expr(b, n, null).ty
+    if ty.kind != T.Bool and ty.kind != T.Option and ty.kind != T.Enum and ty.kind != T.Tagged {
         return
     }
     let m = b.mem
@@ -65,15 +66,26 @@ fn run_call(b *Body, n *Node, deferred bool) {
         shown = cat3(m, source_of(b, n.a), ".", n.name)
     }
     let d = global(b.p, call)
-    if not standard(d.src) or d.n.b.name != "bool" {
+    let declared = match ty.kind {
+        T.Option => d.n.b.kind == K.OptionType,
+        T.Bool => standard(d.src) and d.n.b.name == "bool",
+        _ => d.n.b.name == owner_name(ty)
+    }
+    if not declared {
         return
     }
-    let msg = cat3(m, "nothing uses the bool that ", shown, " returns. ")
-    let ignore = cat3(m, "let _ = ", shown, "(...) to ignore it")
+    let msg = cat5(m, "nothing uses the ", ty.name, " that ", shown, " returns. ")
+    let source_text = source_of(b, n)
+    let ignore = cat3(m, "let _ = ", source_text, " to ignore it")
     if deferred {
         reject(b.src, n.at, cat3(m, msg, "Defer a function of your own that tests it, or has ", ignore))
     }
-    reject(b.src, n.at, cat5(m, msg, "Write if not ", shown, "(...) { ... }, or ", ignore))
+    let test_code = match ty.kind {
+        T.Bool => cat3(m, "if not ", source_text, " { ... }"),
+        T.Option => cat3(m, "if let x = ", source_text, " { ... }"),
+        _ => cat3(m, "let result = ", source_text, " and test it")
+    }
+    reject(b.src, n.at, cat5(m, msg, "Write ", test_code, ", or ", ignore))
 }
 
 // let x = value else { leave }

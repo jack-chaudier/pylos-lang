@@ -786,7 +786,7 @@ test "text splits, iterates and builds" {
     var nothing = "".lines()
     assert(nothing.next() == none)
     var tail = "a\nb".lines()
-    tail.next()
+    let _ = tail.next()
     let last = tail.next() else ""
     assert(last == "b" and tail.next() == none)
     assert(joined.view() == "[a][][b][]101")

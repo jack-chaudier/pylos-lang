@@ -261,7 +261,7 @@ let _ = io_write("/none/log.txt", "done")
 
 - Make every message with `concat`, even a fixed one, so that whoever handles the failure can free it. Nothing checks this.
 - `return port` hands on both the value and the message, but only from a function with the same result type. Otherwise write `return Result.Error(port.message)`, and do not free the message.
-- A call whose `bool` comes from the standard library cannot be a statement or follow `defer`. This makes a failed `io_write` or `io_flush` hard to overlook. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. Other ignored results are not reported.
+- A call that returns an optional, an enum or, from the standard library, a `bool` cannot be a statement or follow `defer`. This makes a failed `io_read` or `io_write` hard to overlook. The rule holds for your own functions too, whatever their enum means. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. Other ignored results are not reported.
 
 ## Generic declarations
 
