@@ -36,6 +36,8 @@ fn count_words(s str, counts *Map[str, int]) {
     }
 }
 
+fn more(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.value > b.value
+
 fn main() -> int {
     if argc() == 0 {
         eprintln("usage: words FILE")
@@ -51,12 +53,7 @@ fn main() -> int {
     count_words(s, &counts)
     let entries = counts.entries()
     defer free(entries)
-    let order = alloc(int, len(entries))
-    defer free(order)
-    for i in 0..len(entries) {
-        order[i] = -entries[i].value // for descending order
-    }
-    sort_by(order, entries)
+    sort_by(entries, more)
     for entry in entries {
         println(pad(entry.key, -12), pad(entry.value, 6))
     }
@@ -256,7 +253,7 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 | `std/text` | On `str`: `s.trim()` of ASCII whitespace, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
 | `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.truncate(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. |
 | `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `for e in m` with `e.key` and `e.value`. There is no `m[k]`. `m.view()` is a `[]MapEntry[K, V]`, where changing a key or the order breaks the map unchecked, and `m.entries()` is an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
-| `std/sort` | `sort(slice)` ascending, for numbers and `str`, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
+| `std/sort` | `sort(slice)` ascending, for numbers and `str`. `sort_by(slice, before)` takes the name of a function that says whether its first argument comes first, as `more` does above. It is false for equal items. Both are stable. `reverse(slice)`. |
 | `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of input, **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. A server must flush, because output to a pipe is held back. |
 | `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.sin() x.cos() x.exp() x.log() x.pow(y)`. |

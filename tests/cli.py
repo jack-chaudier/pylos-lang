@@ -333,6 +333,47 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         for code in ("struct Date { x int }\nprintln(Date { x: 1 }.days())", "println(fabs(1.0))", "let x _Split = 1"):
             self.assertNotIn("import", self.check(code, "")["message"])
 
+    def test_sort_by_takes_only_a_fitting_function(self):
+        pre = """import "std/list"
+import "std/sort"
+struct Row { busy int }
+fn busier(a Row, b Row) -> bool => a.busy > b.busy
+fn less(a Row, b Row) -> int => a.busy - b.busy
+fn points(a *Row, b *Row) -> bool => a.busy < b.busy
+fn pair[A, B](a A, b B) -> bool => true
+fn apply[F](f F) {}
+let rows = alloc(Row, 2)
+let keys = alloc(int, 2)
+"""
+        needs = "sort_by needs a function that says whether a comes before b, as in fn "
+        no_name = "sort_by needs the name of a function that compares two items, as in sort_by(users, older)"
+        for code, message in (
+            ("sort_by(rows, less)", needs + "less(a Row, b Row) -> bool"), ("sort_by(rows, points)", needs + "points(a Row, b Row) -> bool"),
+            ("sort_by(keys, busier)", needs + "busier(a int, b int) -> bool"), ("sort_by(rows, pair)", needs + "pair(a Row, b Row) -> bool"),
+            ("sort_by(keys, rows)", no_name), ("sort_by(rows, busier(rows[0], rows[1]))", no_name),
+            ("sort_by(rows, busyer)", "unknown function 'busyer', did you mean 'busier'?"),
+            ("var xs List[Row] = List.new()\nsort_by(xs, busier)", "expected a slice, found List[Row]. Slice it with xs[..]"),
+            ("let f = busier", "unknown name 'busier', functions are not values. Call it with parentheses"),
+            ("apply(busier)", "unknown name 'busier', functions are not values. Call it with parentheses"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(self.check(pre + code, message)["message"], message)
+        self.script(pre + """fn sorted(rows []Row) {
+    defer sort_by(rows, busier)
+    join(spawn sort_by(rows, busier))
+}
+rows[1].busy = 2
+sorted(rows)
+println(rows[0].busy)
+struct Name { text str }
+fn Row.first(a Row, b Row) -> bool => a.busy < b.busy
+fn Name.first(a Name, b Name) -> bool => a.text < b.text
+fn order[T](xs []T) { sort_by(xs, T.first) }
+var names = [Name { text: "b" }, Name { text: "a" }]
+order(rows)
+order(names[..])
+println(rows[0].busy, names[0].text)""", b"2\n0a\n")
+
     def test_a_private_field_stays_in_its_file(self):
         self.files(bank="""struct Account { name str, _cents int }
 struct Box[T] { _item T }
@@ -392,21 +433,6 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
         self.script(code + 'println(twice(P { n: 4 }), " ", twice(pair()))', b"40 30\n")
         found = self.check('import "lib"\nfn int.size(n int) -> int => n\nfn f() -> int => twice(4)', "is in main.pylos")
         self.assertIn("twice[int] needed at main.pylos:3", found["message"])
-
-    def test_sorting_falls_back_to_merging(self):
-        # Nothing outside the module can reach the fallback, so test a copy.
-        self.files(copy=(ROOT / "std/sort.pylos").read_text() + """
-test "a span that keeps choosing bad pivots" {
-    var keys = [5, 1, 4, 1, 3, 0, 2]
-    var order = [0, 1, 2, 3, 4, 5, 6]
-    var spare = [0; 7]
-    var spare_order = [0; 7]
-    let span = _SortSpan { keys: &keys[0], spare: &spare[0], order: &order[0], spare_order: &spare_order[0], paired: true }
-    span.merge(7)
-    assert(keys[0] == 0 and keys[1] == 1 and keys[6] == 5 and order[1] == 1 and order[2] == 3 and order[6] == 0)
-}
-""")
-        self.assertTrue(self.invoke("test", "copy.pylos").stdout.endswith(b"1 passed\n"))
 
     def test_an_import_looks_only_for_pylos_files(self):
         for name in ("lib.pls", "v1.2.pylos"):
@@ -1919,7 +1945,7 @@ println(stale(&xs))
         # A module's C imports and helpers are not listed.
         self.assertNotIn("SortSpan", module)
         self.assertNotIn("memchr", self.doc("std/text"))
-        self.assertEqual(self.doc("sort_by").count("fn "), 1)
+        self.assertEqual(self.doc("sort_by").count("\nfn "), 1)
         self.assertEqual(self.doc("map"), self.doc("std/map"))
         self.assertRegex(self.doc("println"), r"\Abuilt in\n// .*\nprintln\(\.\.\.\)\n\Z")
         for name, line in (("alloc", "alloc(T, n) -> []T"), ("spawn", "spawn f(...) -> thread")):

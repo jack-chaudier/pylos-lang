@@ -367,12 +367,7 @@ test "maps agree with a direct table through collisions and growth" {
     assert(entries[0].key == "b" and entries[0].value == 3 and entries[2].key == "" and len(entries) == 3)
     let sorted = words.entries()
     defer free(sorted)
-    let order = alloc(str, len(sorted))
-    defer free(order)
-    for i in 0..len(sorted) {
-        order[i] = sorted[i].key
-    }
-    sort_by(order, sorted)
+    sort_by(sorted, key_before)
     assert(sorted[0].key == "" and words.view()[0].key == "b")
     words.set("a", 9)
     assert(positive(words.get("a")) == 9)
@@ -389,45 +384,127 @@ test "updating a full map leaves its views alone" {
     assert(before[3].value == 30 and data(before) == data(m.view()))
 }
 
+struct Player {
+    score int
+    place int
+    name str
+}
+
+fn Player.better(a Player, b Player) -> bool => a.score > b.score
+fn key_before[V](a MapEntry[str, V], b MapEntry[str, V]) -> bool => a.key < b.key
+fn larger[T](a T, b T) -> bool => a > b
+fn always(a Player, b Player) -> bool => true
+fn no_worse(a Player, b Player) -> bool => a.score >= b.score
+fn dice(a Player, b Player) -> bool => hash_of(a.place * 1000 + b.place) % 2 == 0
+
 test "sorting is ordered and stable at every length" {
-    for count in 0..200 {
-        let keys = alloc(int, count)
-        defer free(keys)
-        let order = alloc(int, count)
-        defer free(order)
+    for size in 0..210 {
+        let count = match size < 200 {
+            true => size,
+            _ => 1000 * (size - 199)
+        }
+        let players = alloc(Player, count)
+        defer free(players)
         var x = count + 1
         for i in 0..count {
             x = x * 48271 % 2147483647
-            keys[i] = x % 10
-            order[i] = i
+            players[i] = Player { score: x % (10 + size), place: i, name: "a" }
         }
-        sort_by(keys, order)
+        sort_by(players, Player.better)
         for i in 1..count {
-            assert(keys[i - 1] < keys[i] or (keys[i - 1] == keys[i] and order[i - 1] < order[i]))
+            let a = players[i - 1]
+            let b = players[i]
+            assert(a.score > b.score or (a.score == b.score and a.place < b.place))
+        }
+        // An order that contradicts itself is still an order of the same items.
+        let seen = alloc(bool, count)
+        defer free(seen)
+        for round in 0..3 {
+            match round {
+                0 => sort_by(players, always)
+                1 => sort_by(players, no_worse)
+                _ => sort_by(players, dice)
+            }
+            for p in players {
+                assert(p.name == "a" and seen[p.place] == (round % 2 == 1))
+                seen[p.place] = not seen[p.place]
+            }
         }
     }
-    // NaN has no order. Every item must still survive.
+    var some = [3, 1, 2]
+    sort_by(some[..], larger)
+    assert(some[0] == 3 and some[2] == 1)
+}
+
+// Items whose order is decided while they are compared, so that every pivot is a bad one.
+struct Rival {
+    id int
+    ranks []int
+    ranked *int
+    pivot *int
+}
+
+fn Rival.rank(r Rival) {
+    r.ranks[r.id] = *r.ranked
+    *r.ranked += 1
+}
+
+fn spiteful(a Rival, b Rival) -> bool {
+    let last = len(a.ranks)
+    if a.ranks[a.id] == last and a.ranks[b.id] == last {
+        if a.id == *a.pivot {
+            a.rank()
+        } else {
+            b.rank()
+        }
+    }
+    if a.ranks[a.id] == last {
+        *a.pivot = a.id
+    } else if a.ranks[b.id] == last {
+        *a.pivot = b.id
+    }
+    return a.ranks[a.id] < a.ranks[b.id]
+}
+
+test "sorting survives bad pivots" {
+    let ranks = alloc(int, 3000)
+    defer free(ranks)
+    let rivals = alloc(Rival, len(ranks))
+    defer free(rivals)
+    var counts = [0, 0]
+    for i in 0..len(ranks) {
+        ranks[i] = len(ranks)
+        rivals[i] = Rival { id: i, ranks: ranks, ranked: &counts[0], pivot: &counts[1] }
+    }
+    ranks[0] += 1 // or they would count as sorted
+    sort_by(rivals, spiteful)
+    for i in 1..len(ranks) {
+        assert(not spiteful(rivals[i], rivals[i - 1]))
+    }
+}
+
+test "sort puts NaN at the end" {
     let zero = 0.0
     for count in 0..80 {
         let floats = alloc(float, count)
         defer free(floats)
-        let ids = alloc(int, count)
-        defer free(ids)
-        let seen = alloc(bool, count)
-        defer free(seen)
+        var numbers = count
         for i in 0..count {
-            ids[i] = i
             floats[i] = (i * 7 % 11) as float
             if i % 5 == 0 {
                 floats[i] = zero / zero
+                numbers -= 1
             }
         }
-        sort_by(floats, ids)
-        for id in ids {
-            assert(not seen[id])
-            seen[id] = true
+        sort(floats)
+        for i in 0..count {
+            assert((floats[i] != floats[i]) == (i >= numbers))
+            assert(i == 0 or i >= numbers or floats[i - 1] <= floats[i])
         }
     }
+}
+
+test "sorting numbers and strings" {
     for shape in 0..4 {
         let xs = alloc(int, 5000)
         defer free(xs)
@@ -444,9 +521,6 @@ test "sorting is ordered and stable at every length" {
             assert(xs[i - 1] <= xs[i])
         }
     }
-    var same = [3, 1, 2]
-    sort_by(same[..], same[..])
-    assert(same[0] == 1 and same[2] == 3)
     var names = ["pear", "fig", "apple"]
     sort(names[..])
     assert(names[0] == "apple" and names[2] == "pear")

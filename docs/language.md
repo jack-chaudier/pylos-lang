@@ -437,8 +437,9 @@ The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [
 - Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
-- `List.insert`, `List.remove` and `List.truncate` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.
-- `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order.
+- `List.insert`, `List.remove` and `List.truncate` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.
+- `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order. `sort` puts every NaN at the end.
+- `sort_by(rows, busier)` sorts by a function `fn busier(a Row, b Row) -> bool` that says whether `a` comes before `b`. Only the name of a function can stand there, also of a method or a generic one, as in `Row.busier`. The function must be false for equal items, so compare with `<` or `>`. A function that contradicts itself, as `<` does for NaN or `<=` for equal items, leaves an unspecified order, but every item is still there once and nothing is read outside the slice. The compiler makes a copy of the sort for each function, so a small one costs no call in an optimized program.
 
 ## Threads, C and tests
 

@@ -1,32 +1,50 @@
-// Stable sorting in place, for slices of numbers and strings.
+// Stable sorting in place.
 
 // Sort a slice ascending in place, keeping equal items in their order.
 // Works on numbers and str, which sorts by bytes, so "Z" comes before "a". bool and enum
-// have no order. Pass a List or array as xs[..].
-// A float NaN has no order either, so a slice that holds one may not be left sorted.
+// have no order. Pass a List or array as xs[..]. Every float NaN goes to the end.
 fn sort[T](xs []T) {
-    let nothing *int = null
-    _sort_start(xs, view(nothing, 0))
+    // Only a NaN is not <= itself.
+    var count = 0
+    for i in 0..len(xs) {
+        let x = xs[i]
+        if x <= x {
+            xs[i] = xs[count]
+            xs[count] = x
+            count += 1
+        }
+    }
+    sort_by(xs[..count], _less)
 }
 
-// Reorder two slices together so that the keys ascend.
-// Equal keys keep their order, so sort by the least important key first to order by
-// several. Slices of different lengths stop the program. A NaN key may leave them unsorted.
-fn sort_by[K, V](keys []K, values []V) {
-    let count = len(keys)
-    assert(count == len(values))
-    let order = alloc(int, count)
-    defer free(order)
-    let old = alloc(V, count)
-    defer free(old)
-    for i in 0..count {
-        order[i] = i
-        old[i] = values[i]
+fn _less[T](a T, b T) -> bool => a < b
+
+// Sort a slice in place by a function of your own, keeping equal items in their order.
+// before is the name of a function such as fn older(a User, b User) -> bool, which says
+// whether a comes before b. It must be false for equal items, so compare with < or > and
+// not with <=. If its answers contradict each other, as for NaN, the order is unspecified,
+// but every item is still there once.
+fn sort_by[T, F](xs []T, before F) {
+    let count = len(xs)
+    var sorted = true
+    for i in 1..count {
+        if F(xs[i], xs[i - 1]) {
+            sorted = false
+            break
+        }
     }
-    _sort_start(keys, order)
-    for i in 0..count {
-        values[i] = old[order[i]]
+    if sorted {
+        return
     }
+    let spare = alloc(T, count)
+    defer free(spare)
+    var limit = 0
+    var size = count
+    while size > 0 {
+        limit += 2
+        size /= 2
+    }
+    _quick(data(xs), data(spare), count, limit, before)
 }
 
 // Reverse a slice in place, which turns ascending order into descending.
@@ -40,226 +58,138 @@ fn reverse[T](xs []T) {
     }
 }
 
-// The keys being sorted, scratch space of the same size and, for sort_by, the
-// original position of each key. The loops below use raw pointers. Their indexes stay
-// under the count that _sort_start checked.
-struct _SortSpan[K] {
-    keys *K
-    spare *K
-    order *int
-    spare_order *int
-    paired bool
-}
-
-// The span without its first count keys.
-fn _SortSpan.skip[K](s _SortSpan[K], count int) -> _SortSpan[K] {
-    if not s.paired {
-        return _SortSpan { keys: &s.keys[count], spare: s.spare, order: s.order, spare_order: s.order, paired: false }
-    }
-    return _SortSpan { keys: &s.keys[count], spare: s.spare, order: &s.order[count], spare_order: s.spare_order, paired: true }
-}
-
-// Sort unless already in order.
-fn _sort_start[K](keys []K, order []int) {
-    let count = len(keys)
-    var sorted = true
-    for i in 1..count {
-        if keys[i] < keys[i - 1] {
-            sorted = false
-            break
-        }
-    }
-    if sorted {
-        return
-    }
-    let spare = alloc(K, count)
-    defer free(spare)
-    let spare_order = alloc(int, len(order))
-    defer free(spare_order)
-    var limit = 0
-    var size = count
-    while size > 0 {
-        limit += 2
-        size /= 2
-    }
-    let span = _SortSpan { keys: data(keys), spare: data(spare), order: data(order), spare_order: data(spare_order), paired: len(order) > 0 }
-    span.quick(count, limit)
-}
+// The functions below sort the count items at xs, with room for as many at spare. Their
+// indexes stay under count whatever F answers.
 
 // Partition around a pivot until a span is short. Repeated bad pivots use up
 // the limit and hand the span to a merge sort, which has no bad case.
-fn _SortSpan.quick[K](whole _SortSpan[K], total int, depth int) {
-    var s = whole
+fn _quick[T, F](start *T, spare *T, total int, depth int, before F) {
+    var xs = start
     var count = total
     var limit = depth
     while count > 20 {
         if limit == 0 {
-            s.merge(count)
+            _merge(xs, spare, count, before)
             return
         }
         limit -= 1
-        let pivot = s.pivot(count)
-        var left = s.partition(count, pivot)
+        let pivot = _pivot(xs, count, before)
+        var left = _partition(xs, spare, count, pivot, before)
         if left == 0 {
-            left = s.partition_equal(count, pivot)
+            left = _partition_equal(xs, spare, count, pivot, before)
         } else {
-            s.quick(left, limit)
+            _quick(xs, spare, left, limit, before)
         }
-        s = s.skip(left)
+        xs = &xs[left]
         count -= left
     }
-    s.insert(count)
+    _insert(xs, count, before)
 }
 
-// The middle one of three keys.
-fn _sort_middle[K](a K, b K, c K) -> K {
-    if a < b {
-        if b < c {
+// The middle one of three items.
+fn _middle[T, F](a T, b T, c T, before F) -> T {
+    if F(a, b) {
+        if F(b, c) {
             return b
         }
-        if a < c {
+        if F(a, c) {
             return c
         }
         return a
     }
-    if a < c {
+    if F(a, c) {
         return a
     }
-    if b < c {
+    if F(b, c) {
         return c
     }
     return b
 }
 
-// A key near the middle of the span.
-fn _SortSpan.pivot[K](s _SortSpan[K], count int) -> K {
-    let k = s.keys
+// An item near the middle of the span.
+fn _pivot[T, F](xs *T, count int, before F) -> T {
     let step = count / 8
     if count < 200 {
-        return _sort_middle(k[step], k[4 * step], k[7 * step])
+        return _middle(xs[step], xs[4 * step], xs[7 * step], before)
     }
-    let low = _sort_middle(k[0], k[step], k[2 * step])
-    let middle = _sort_middle(k[3 * step], k[4 * step], k[5 * step])
-    let high = _sort_middle(k[6 * step], k[7 * step], k[count - 1])
-    return _sort_middle(low, middle, high)
+    let low = _middle(xs[0], xs[step], xs[2 * step], before)
+    let middle = _middle(xs[3 * step], xs[4 * step], xs[5 * step], before)
+    let high = _middle(xs[6 * step], xs[7 * step], xs[count - 1], before)
+    return _middle(low, middle, high, before)
 }
 
-// Move the keys below the pivot to the front, in order, and return their
-// count. Writing every key to both places avoids a branch per key.
-fn _SortSpan.partition[K](s _SortSpan[K], count int, pivot K) -> int {
-    let keys = s.keys
-    let spare = s.spare
+// Move the items before the pivot to the front, in order, and return their
+// count. Writing every item to both places avoids a branch per item.
+fn _partition[T, F](xs *T, spare *T, count int, pivot T, before F) -> int {
     var left = 0
-    if s.paired {
-        let order = s.order
-        let spare_order = s.spare_order
-        for i in 0..count {
-            let key = keys[i]
-            let id = order[i]
-            keys[left] = key
-            spare[i - left] = key
-            order[left] = id
-            spare_order[i - left] = id
-            left += (key < pivot) as int
-        }
-        for i in 0..count - left {
-            order[left + i] = spare_order[i]
-        }
-    } else {
-        for i in 0..count {
-            let key = keys[i]
-            keys[left] = key
-            spare[i - left] = key
-            left += (key < pivot) as int
-        }
+    for i in 0..count {
+        let item = xs[i]
+        xs[left] = item
+        spare[i - left] = item
+        left += F(item, pivot) as int
     }
     for i in 0..count - left {
-        keys[left + i] = spare[i]
+        xs[left + i] = spare[i]
     }
     return left
 }
 
-// When no key is below the pivot, move the equal ones to the front.
-fn _SortSpan.partition_equal[K](s _SortSpan[K], count int, pivot K) -> int {
+// When no item comes before the pivot, move the equal ones to the front.
+fn _partition_equal[T, F](xs *T, spare *T, count int, pivot T, before F) -> int {
     var left = 0
     for i in 0..count {
-        let key = s.keys[i]
-        s.keys[left] = key
-        s.spare[i - left] = key
-        if s.paired {
-            let id = s.order[i]
-            s.order[left] = id
-            s.spare_order[i - left] = id
-        }
-        if not (pivot < key) {
-            left += 1
-        }
+        let item = xs[i]
+        xs[left] = item
+        spare[i - left] = item
+        left += (not F(pivot, item)) as int
     }
     for i in 0..count - left {
-        s.keys[left + i] = s.spare[i]
-        if s.paired {
-            s.order[left + i] = s.spare_order[i]
-        }
+        xs[left + i] = spare[i]
     }
     return left
 }
 
 // Insertion sort for a short span.
-fn _SortSpan.insert[K](s _SortSpan[K], count int) {
-    let keys = s.keys
+fn _insert[T, F](xs *T, count int, before F) {
     for i in 1..count {
-        let key = keys[i]
+        let item = xs[i]
         var j = i
-        while j > 0 and key < keys[j - 1] {
-            keys[j] = keys[j - 1]
+        while j > 0 and F(item, xs[j - 1]) {
+            xs[j] = xs[j - 1]
             j -= 1
         }
-        keys[j] = key
-        if s.paired {
-            let id = s.order[i]
-            for k in i..j by -1 {
-                s.order[k] = s.order[k - 1]
-            }
-            s.order[j] = id
-        }
+        xs[j] = item
     }
 }
 
 // Merge sort, which has no bad case.
-fn _SortSpan.merge[K](s _SortSpan[K], count int) {
+fn _merge[T, F](xs *T, spare *T, count int, before F) {
     var width = 1
     while width < count {
         for start in 0..count by 2 * width {
-            let middle = _sort_least(start + width, count)
-            let end = _sort_least(start + 2 * width, count)
+            let middle = _least(start + width, count)
+            let end = _least(start + 2 * width, count)
             var a = start
             var b = middle
             for out in start..end {
-                var pick = a
-                if a == middle or (b < end and s.keys[b] < s.keys[a]) {
-                    pick = b
+                if a == middle or (b < end and F(xs[b], xs[a])) {
+                    spare[out] = xs[b]
                     b += 1
                 } else {
+                    spare[out] = xs[a]
                     a += 1
-                }
-                s.spare[out] = s.keys[pick]
-                if s.paired {
-                    s.spare_order[out] = s.order[pick]
                 }
             }
         }
         for i in 0..count {
-            s.keys[i] = s.spare[i]
-            if s.paired {
-                s.order[i] = s.spare_order[i]
-            }
+            xs[i] = spare[i]
         }
         width *= 2
     }
 }
 
 // The smaller of two ints.
-fn _sort_least(a int, b int) -> int {
+fn _least(a int, b int) -> int {
     if a < b {
         return a
     }
