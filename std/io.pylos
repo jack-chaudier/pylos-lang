@@ -9,6 +9,11 @@ extern fn fflush(file *byte) -> i32
 extern fn fseek(file *byte, offset int, whence i32) -> i32
 extern fn ftell(file *byte) -> int
 extern fn getchar_unlocked() -> i32
+extern fn rename(from *byte, to *byte) -> i32
+extern fn remove(path *byte) -> i32
+extern fn access(path *byte, mode i32) -> i32
+extern fn mkdir(path *byte, mode u32) -> i32
+extern fn py_folder(path *byte, count *int) -> *str
 extern fn getenv(name *byte) -> *byte
 extern fn strlen(s *byte) -> uint
 
@@ -118,14 +123,89 @@ fn io_read_line() -> ?str {
 
 // Create or replace a file with s, and report whether every byte was written.
 // False means it could not be opened, as in a directory that does not exist, or is
-// incomplete. It creates no directories.
-fn io_write(path str, s str) -> bool {
-    let file = _io_open(path, 'w') else {
+// incomplete. It creates no directories. A crash can leave half of s. To keep the old file
+// until the new one is complete, write to another name beside it and then call io_rename.
+fn io_write(path str, s str) -> bool => _io_save(path, s, 'w')
+
+// Add s to the end of a file, creating it if needed, and report whether all of it was written.
+// It fails where io_write does.
+fn io_append(path str, s str) -> bool => _io_save(path, s, 'a')
+
+fn _io_save(path str, s str, mode byte) -> bool {
+    let file = _io_open(path, mode) else {
         return false
     }
     let count = len(s) as uint
     let wrote = count == 0 or fwrite(data(s), 1, count, file) == count
     return fclose(file) == 0 and wrote
+}
+
+// Give a file or folder another path, and report whether that worked.
+// A file already at to is replaced in one step, so a reader finds the old one or the new
+// one and never a part. Both paths must be on the same file system. A full folder at to
+// stays and gives false.
+fn io_rename(from str, to str) -> bool {
+    let old = _io_name(from) else {
+        return false
+    }
+    defer free(old)
+    let new = _io_name(to) else {
+        return false
+    }
+    defer free(new)
+    return rename(data(old), data(new)) == 0
+}
+
+// Delete a file or an empty folder, and report whether that worked.
+// A missing one gives false. A link is deleted and not what it leads to.
+fn io_remove(path str) -> bool {
+    let name = _io_name(path) else {
+        return false
+    }
+    defer free(name)
+    return remove(data(name)) == 0
+}
+
+// Whether a file or folder is there.
+// False also for a link that leads nowhere or a path inside a folder you may not enter.
+fn io_exists(path str) -> bool {
+    let name = _io_name(path) else {
+        return false
+    }
+    defer free(name)
+    return access(data(name), 0) == 0
+}
+
+// Create a folder, and report whether it is there now, so one that existed gives true.
+// False when the folder around it is missing or a file has the name.
+fn io_make_dir(path str) -> bool {
+    let name = _io_name(path) else {
+        return false
+    }
+    defer free(name)
+    if mkdir(data(name), 0o777) == 0 {
+        return true
+    }
+    // Only a folder can have something inside it.
+    let inside = concat(path, "/.")
+    defer free(inside)
+    return len(path) > 0 and io_exists(inside)
+}
+
+// The names in a folder, sorted by bytes, without . and .., or none when it cannot be read.
+// The names are not paths, so join them with path. The slice is owned and holds the names
+// too, so one free(names) releases everything.
+fn io_list(path str) -> ?[]str {
+    let name = _io_name(path) else {
+        return none
+    }
+    defer free(name)
+    var count = 0
+    let names = py_folder(data(name), &count)
+    if names == null {
+        return none
+    }
+    return view(names, count)
 }
 
 // The value of an environment variable, or none when it is not set.

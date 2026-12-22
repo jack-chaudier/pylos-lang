@@ -833,6 +833,15 @@ test "failed file access is a value" {
     assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
 }
 
+test "file calls that cannot work give false" {
+    for path in ["", "a\0b", "/no/such/file"] {
+        assert(not io_append(path, "x") and not io_remove(path) and not io_exists(path))
+        assert(not io_make_dir(path) and io_list(path) == none)
+        assert(not io_rename(path, "/tmp") and not io_rename("/no/such/file", path))
+    }
+    assert(io_exists("/") and io_make_dir("/") and not io_append("/", "x"))
+}
+
 test "floats format with fixed decimal places" {
     var b = Builder.new()
     defer b.free()

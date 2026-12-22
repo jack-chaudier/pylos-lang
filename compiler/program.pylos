@@ -8,6 +8,7 @@ import "core"
 import "decl"
 import "enums"
 import "expr"
+import "methods"
 import "stmt"
 import "types"
 import "../target/bootstrap/embedded"
@@ -330,6 +331,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     }
     if tests {
         put(&out, "#define PY_TESTS 1\n")
+    }
+    if imported(p, "std/io") {
+        put(&out, "#define PY_FOLDERS 1\n")
     }
     put(&out, runtime_header)
     if p.checked {

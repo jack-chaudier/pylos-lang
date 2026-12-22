@@ -912,6 +912,40 @@ static py_str py_read(FILE *in, const char *file, int line) {
     }
     return (py_str){buf, (int64_t)n};
 }
+#ifdef PY_FOLDERS
+/* Only a program that imports std/io lists folders. A struct dirent differs between
+ * systems, so this part is in C. The names follow the list in the same memory. */
+#if defined(__APPLE__) && defined(__clang__) && !defined(PY_ASAN)
+struct dirent { uint64_t ino, next; uint16_t size, len; uint8_t kind; char d_name[1024]; };
+int scandir(const char *, struct dirent ***, int (*)(const struct dirent *), int (*)(const struct dirent **, const struct dirent **))
+#ifdef __x86_64__
+    __asm__("_scandir$INODE64")
+#endif
+    ;
+#else
+#include <dirent.h>
+#endif
+static int py_folder_keep(const struct dirent *e) { return strcmp(e->d_name, ".") && strcmp(e->d_name, ".."); }
+static int py_folder_order(const struct dirent **a, const struct dirent **b) { return strcmp((*a)->d_name, (*b)->d_name); }
+py_str *py_folder(const char *path, int64_t *count) {
+    struct dirent **found;
+    int n = scandir(path, &found, py_folder_keep, py_folder_order);
+    if (n < 0) return NULL;
+    size_t size = 1;
+    for (int i = 0; i < n; i++) size += sizeof(py_str) + strlen(found[i]->d_name);
+    py_str *names = py_alloc(1, (int64_t)size, "<std/io>", 0);
+    uint8_t *text = (uint8_t *)(names + n);
+    for (int i = 0; i < n; i++) {
+        size_t len = strlen(found[i]->d_name);
+        names[i] = (py_str){memcpy(text, found[i]->d_name, len), (int64_t)len};
+        text += len;
+        free(found[i]);
+    }
+    free(found);
+    *count = n;
+    return names;
+}
+#endif
 static inline double py_time(void) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t)) py_fail("time", 0, "clock failed");

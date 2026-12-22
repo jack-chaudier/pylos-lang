@@ -1618,7 +1618,7 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("let p = data(a); println(p[10000000])", "access outside allocated memory", ""),
             ("let p = alloc(int, 100000); let q = data(p); println(q[100000])", "access outside allocated memory", ""),
             ("free(s); for i in 0..90 { free(alloc(byte, 1000000)); free(alloc(byte, 900000)) }; println(s)", "use of freed memory", ""),
-            ("free(s); for i in 0..90000 { free(alloc(byte, 1000)) }; println(io_write(\"out\", s))", "access outside allocated memory, in io_write (<std/io>:", ""),
+            ("free(s); for i in 0..90000 { free(alloc(byte, 1000)) }; println(io_write(\"out\", s))", "access outside allocated memory, in _io_save (<std/io>:", ""),
             ("var size uint = 4; var p = data(alloc(byte, 4)); getline(&p, &size, fopen(data(\"main.pylos\\0\"), data(\"r\\0\")))", FOREIGN, "for freeing or resizing memory that is not its own"),
             ("println(b.view(), extend(&b))", "stale view", "changed at main.pylos:9 by Builder.add"),
             ("puts(4096 as *byte)", FOREIGN, " in C code, often for a wrong pointer"),
@@ -2200,6 +2200,7 @@ println(stale(&xs))
             ("# note", "A comment starts with //"),
             ("println('hello')", "Use double quotes"),
             ("let x = str(3)", "write concat(x)"),
+            ('mkdir("a")', "std/io has io_make_dir and io_list"),
             ('printf("%d", 3)', "no placeholders"),
             ("fn f(s string) {}", "Write str"),
             ("fn f(n usize) {}", "Write int"),
@@ -3038,6 +3039,90 @@ assert(payload == bytes)
 print(payload)''')
         self.assertEqual(self.invoke("main.pylos", data=payload).stdout, payload)
         self.assertEqual((self.root / "payload.bin").read_bytes(), payload)
+
+    def test_files_and_folders(self):
+        self.source.write_text("""import "std/io"
+
+// The program's own names, and its own use of the same C functions, do not clash.
+extern fn rename(from *byte, to *byte) -> int
+fn exists(path str) -> str => path
+
+fn show(path str) {
+    let names = io_list(path) else {
+        println(path, ": none")
+        return
+    }
+    defer free(names)
+    print(path, ":")
+    for name in names {
+        print(" ", name)
+    }
+    println()
+}
+
+fn main() {
+    println(io_make_dir("d"), io_make_dir("d"), io_make_dir("d/"), io_make_dir("main.pylos"), io_make_dir("x/y"))
+    show("d")
+    for name in ["b", "a", "é", "Z", ".hidden", "two\\nlines"] {
+        let path = concat("d/", name)
+        defer free(path)
+        assert(io_append(path, "1") and io_append(path, name) and io_exists(path))
+        let s = io_read(path) else panic("missing")
+        defer free(s)
+        assert(s[..1] == "1" and s[1..] == name)
+    }
+    show("d")
+    // A full folder is neither removed nor replaced, and a file cannot replace a folder.
+    println(io_remove("d"), io_rename("d/a", "d"), io_make_dir("e"), io_rename("e", "d"), io_rename("d/a", "e"))
+    println(io_rename("d/a", "d/b"), io_exists("d/a"), io_rename("d/a", "d/c"), io_remove("d/a"))
+    let b = io_read("d/b") else panic("missing")
+    defer free(b)
+    println(b, " ", io_remove("d/b"), io_remove("e"), io_exists("e"))
+    println(io_exists("lost"), io_remove("lost"), io_exists("lost"))
+    show("main.pylos")
+    println(exists("mine"))
+    let rest = io_list("d") else panic("missing")
+    defer free(rest)
+    for name in rest {
+        let path = concat("d/", name)
+        defer free(path)
+        assert(io_remove(path))
+    }
+    println(len(rest), io_remove("d"))
+}
+""")
+        expected = """truetruetruefalsefalse
+d:
+d: .hidden Z a b two
+lines é
+falsefalsetruefalsefalse
+truefalsefalsefalse
+1a truetruefalse
+falsetruefalse
+main.pylos: none
+mine
+4true
+"""
+        for mode in (["run", "--leaks"], ["run", "--release"]):
+            with self.subTest(mode=mode):
+                (self.root / "lost").symlink_to("nowhere")
+                self.assertEqual(self.invoke(*mode, "main.pylos").stdout.decode(), expected)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write anywhere")
+    def test_file_calls_report_missing_permission(self):
+        folder = self.root / "locked"
+        folder.mkdir()
+        (folder / "f").write_text("kept")
+        (folder / "f").chmod(0o400)
+        self.addCleanup(folder.chmod, 0o700)
+        self.source.write_text("""import "std/io"
+println(io_append("locked/f", "x"), io_append("locked/g", "x"), io_make_dir("locked/d"), io_remove("locked/f"))
+println(io_rename("locked/f", "f"), io_rename("main.pylos", "locked/f"), io_exists("locked/f"), io_list("locked") == none)
+""")
+        folder.chmod(0o500)
+        self.assertEqual(self.invoke("main.pylos").stdout, b"falsefalsefalsefalse\nfalsefalsetruefalse\n")
+        folder.chmod(0o000)
+        self.assertEqual(self.invoke("main.pylos").stdout, b"falsefalsefalsefalse\nfalsefalsefalsetrue\n")
 
     def test_a_program_can_have_its_own_join(self):
         (self.root / "strings.pylos").write_text("""import "std/text"
