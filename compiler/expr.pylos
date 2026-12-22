@@ -1900,10 +1900,13 @@ fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
 fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     if n.a == null {
+        if hint != null and hint.kind == T.Slice {
+            return plain(hint, cat3(m, "((", hint.c, "){0})"))
+        }
         if hint != null and hint.kind == T.Record and hint.generic != null and hint.generic.n.name == "List" {
             reject(b.src, n.at, "[] is not a list. Use List.new()")
         }
-        reject(b.src, n.at, "fixed arrays cannot be empty")
+        reject(b.src, n.at, "[] needs a known slice type, as in let xs []int = [], and a fixed array cannot be empty")
     }
     var want *Type = null
     if hint != null and hint.kind == T.Array {

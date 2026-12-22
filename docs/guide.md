@@ -97,7 +97,7 @@ println(size)
 - `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` has no value. A function needs `return`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
 - `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`. The float `4.0` prints as `4`.
-- A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`. An array variable is passed as `xs[..]` and must be a `var`, even if it is only read.
+- A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`. `[]` is an empty slice where the type is known. An array variable is passed as `xs[..]` and must be a `var`, even if it is only read.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer.
 - A statement ends at the line break, except inside `(` or `[` and after an operator.
 - Everything runs from left to right, except that an assignment runs its value before its target.
@@ -142,7 +142,7 @@ fn half(s str) -> ?int {
 if let n = half("8") {
     println(n)
 }
-var port = "x".to_int() else 0 // a default value has no braces
+var port = "x".to_int() else 0 // a default value. In a header, put it in ( )
 port = "y".to_int() else 8080 // assignment takes all these forms too
 println((half("9") else port) + 1)
 
@@ -214,7 +214,7 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 | `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
 | `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. `pad(7, 2, '0')` writes `07`. |
 | `len(x)`, `argc()`, `arg(i)`, `stdin()` | Length, argument count, argument without the program name, and all of standard input as an **owned** `str` |
-| `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. `free` takes the original slice, `str` or pointer, never a part of it. |
+| `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. A zeroed `List`, `Map` or `Builder` is an empty one. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
 | `assert(cond)`, `assert(cond, ...)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed `assert(a == b)` shows both values. `assert(ok, "row ", i)` adds a note. |

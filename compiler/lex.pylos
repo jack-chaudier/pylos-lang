@@ -206,7 +206,7 @@ fn lex_quoted(l *Lexer, start int, quote byte) -> str {
         }
         part = l.i
     }
-    fail(l.src, start, "unterminated literal")
+    fail(l.src, start, "unterminated literal. A string ends on its line. Write \\n for a line break, and join long text with concat")
     return ""
 }
 

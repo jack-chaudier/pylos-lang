@@ -216,6 +216,8 @@ fn parse_error(p *Parser, msg str) {
         text = foreign("elif")
     } else if parse_word(p) == "in" {
         text = "in belongs to for. To search, use m.has(key) on a Map, s.contains(part) on a str or a loop"
+    } else if parse_word(p) == "else" and msg == "expected '{'" {
+        text = "a default in a header needs parentheses, as in for x in (xs else [])"
     } else if parse_word(p) == "=" and msg == "expected '{'" {
         text = "write == to compare"
     } else if len(msg) > 8 and msg[..8] == "expected" {

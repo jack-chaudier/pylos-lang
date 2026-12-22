@@ -947,3 +947,32 @@ test "get and at of a program's own type are ordinary methods" {
     let next = c.at(1)
     assert(n == 2 and next == 3)
 }
+
+struct Tagged {
+    tags []str
+}
+
+fn upto(n int) -> ?[]int {
+    if n < 0 {
+        return none
+    }
+    if n == 0 {
+        return []
+    }
+    return alloc(int, n)
+}
+
+test "brackets with nothing inside are an empty slice" {
+    let xs []int = []
+    let t = Tagged { tags: [] }
+    let given = upto(0) else return
+    assert(len(xs) == 0 and len(t.tags) == 0 and len(given) == 0)
+    for x in (upto(-1) else []) {
+        assert(false, x)
+    }
+    var owned = upto(2) else return
+    free(owned)
+    owned = []
+    free(owned)
+    assert(sum_of([]) == 0)
+}

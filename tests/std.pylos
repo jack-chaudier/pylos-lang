@@ -1104,3 +1104,23 @@ test "round, abs, to_upper and replace" {
     defer free(empty)
     assert(gone == "a" and same == "abc" and empty == "" and same.contains("abc"))
 }
+
+struct Page {
+    lines List[str]
+    seen Map[str, int]
+    out Builder
+}
+
+test "a zeroed collection is an empty one" {
+    let pages = alloc(Page, 1)
+    let p = &pages[0]
+    assert(len(p.lines) == 0 and len(p.seen) == 0 and not p.seen.has("a") and p.out.view() == "")
+    p.lines.push("a")
+    p.seen.set("a", 1)
+    p.out.add("a")
+    assert(len(p.lines) == 1 and p.seen.has("a") and p.out.view() == "a")
+    p.lines.free()
+    p.seen.free()
+    p.out.free()
+    free(pages)
+}
