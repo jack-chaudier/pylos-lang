@@ -7,6 +7,7 @@ extern fn ferror(file *byte) -> i32
 extern fn fflush(file *byte) -> i32
 extern fn byte.fseek(file *byte, offset int, whence i32) -> i32
 extern fn byte.ftell(file *byte) -> int
+extern fn getchar_unlocked() -> i32
 extern fn getenv(name *byte) -> *byte
 extern fn strlen(s *byte) -> uint
 
@@ -77,6 +78,35 @@ fn io_read(path str) -> ?str {
     if ferror(file) != 0 {
         free(bytes)
         return none
+    }
+    return text(bytes[..count])
+}
+
+// The next line of standard input without its line end, or none after the last.
+// A closed input or a read error also gives none. Free each line. Reading does
+// not lock, so only one thread may read.
+fn io_read_line() -> ?str {
+    var c = getchar_unlocked()
+    if c < 0 {
+        return none
+    }
+    var bytes = alloc(byte, 128)
+    var count = 0
+    while c >= 0 and c != '\n' {
+        if count == len(bytes) {
+            let bigger = alloc(byte, 2 * count)
+            for i in 0..count {
+                bigger[i] = bytes[i]
+            }
+            free(bytes)
+            bytes = bigger
+        }
+        bytes[count] = c as byte
+        count += 1
+        c = getchar_unlocked()
+    }
+    if c >= 0 and count > 0 and bytes[count - 1] == '\r' {
+        count -= 1
     }
     return text(bytes[..count])
 }

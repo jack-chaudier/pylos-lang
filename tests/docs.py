@@ -153,8 +153,9 @@ class Docs(unittest.TestCase):
         self.assertGreater(len(builtins), 20)
         for page in ("docs/guide.md", "docs/language.md"):
             text = (ROOT / page).read_text()
-            # alloc and sizeof take a type, so the parser handles them.
-            for name in [*builtins, "alloc", "sizeof"]:
+            # alloc and sizeof take a type, so the parser handles them. fixed and
+            # pad are known only inside print, concat and Builder.add.
+            for name in [*builtins, "alloc", "sizeof", "fixed", "pad"]:
                 with self.subTest(page=page, name=name):
                     self.assertRegex(text, rf"(?<![\w.]){name}\(")
 
@@ -170,7 +171,7 @@ class Docs(unittest.TestCase):
                 pattern = rf"\.{method}\b" if owner and owner != "byte" else rf"\b{method}\b"
                 with self.subTest(module=file.stem, name=name):
                     self.assertRegex(row[1], pattern, "document it in docs/guide.md or list it as internal")
-            known = {name.rpartition(".")[2] for name in names}
+            known = {name.rpartition(".")[2] for name in names} | set(intrinsics())
             for name in re.findall(r"(\w+)\(", row[1]):
                 with self.subTest(module=file.stem, listed=name):
                     self.assertIn(name, known, "docs/guide.md lists a function the module does not have")
@@ -196,13 +197,15 @@ class Docs(unittest.TestCase):
         grammar = json.loads((ROOT / "editors/vscode/syntaxes/pylos.tmLanguage.json").read_text())
         # Drop \b and similar, so that a word is not glued to the escape before it.
         words = {word for pattern in patterns(grammar) for word in re.findall(r"\w+", re.sub(r"\\.", " ", pattern))}
-        self.assertLessEqual(set(intrinsics()), words)
+        self.assertLessEqual({*intrinsics(), "fixed", "pad"}, words)
         source = (ROOT / "compiler/parse.pylos").read_text()
         keywords = re.search(r"fn parse_keyword.*?\n\n", source, re.S)[0]
         self.assertLessEqual(set(re.findall(r'"(\w+)"', keywords)), words)
 
 
 INTERNAL = {
+    # Kept for older programs. Builder.add takes numbers too.
+    "Builder.add_int", "Builder.add_float",
     "float.fabs", "byte.memset", "byte.memchr", "byte.fseek", "byte.ftell", "Date.time", "Date.floor",
     "io_name", "io_open", "io_size", "Map.slot", "Map.grow", "sort_start", "sort_middle", "sort_least",
     "SortSpan.skip", "SortSpan.quick", "SortSpan.pivot", "SortSpan.partition", "SortSpan.partition_equal",

@@ -113,7 +113,7 @@
       "    $0",
       "}"
     ],
-    "description": "Loop over a sequence"
+    "description": "Loop over a slice, List, Map or iterator"
   },
   "While loop": {
     "prefix": "while",

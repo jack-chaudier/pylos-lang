@@ -81,8 +81,7 @@ import "std/text"
 
 fn sum_line(line str) -> ?int {
     var total = 0
-    var fields = line.split(',')
-    while let field = fields.next() {
+    for field in line.split(',') {
         let n = field.trim().to_int() else {
             return none
         }
@@ -121,8 +120,7 @@ import "std/text"
 fn first_repeat(s str) -> ?str {
     var seen Map[str, bool] = Map.new()
     defer seen.free()
-    var words = s.words()
-    while let word = words.next() {
+    for word in s.words() {
         if seen.has(word) {
             return word
         }
@@ -160,9 +158,9 @@ fn join_numbers(out *Builder, values []int) {
     out.clear()
     for i in 0..len(values) {
         if i > 0 {
-            out.add_byte(';')
+            out.add(";")
         }
-        out.add_int(values[i])
+        out.add(values[i])
     }
 }
 

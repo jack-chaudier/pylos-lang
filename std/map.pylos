@@ -22,7 +22,7 @@ fn Map.new[K, V]() -> Map[K, V] {
 
 // The slot holding this key, or the empty slot where it belongs. A slot
 // stores an entry's index plus one. Zero means empty.
-fn Map.slot[K, V](m *Map[K, V], key K) -> int {
+fn Map.slot[K, V](m Map[K, V], key K) -> int {
     let mask = (len(m.slots) - 1) as uint
     var slot = hash_of(key) & mask
     while true {
@@ -76,7 +76,7 @@ fn Map.set[K, V](m *Map[K, V], key K, value V) {
     *m.at(key) = value
 }
 
-fn Map.get[K, V](m *Map[K, V], key K) -> ?V {
+fn Map.get[K, V](m Map[K, V], key K) -> ?V {
     if m.count == 0 {
         return none
     }
@@ -87,7 +87,7 @@ fn Map.get[K, V](m *Map[K, V], key K) -> ?V {
     return m.entries[index - 1].value
 }
 
-fn Map.has[K, V](m *Map[K, V], key K) -> bool => m.count > 0 and m.slots[m.slot(key)] != 0
+fn Map.has[K, V](m Map[K, V], key K) -> bool => m.count > 0 and m.slots[m.slot(key)] != 0
 
 // Remove a key and return its value. The last entry takes its place.
 fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
@@ -129,10 +129,10 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
 
 // Borrow the entries in insertion order. A value may change. Changing a key or
 // the order breaks the map, and nothing checks it.
-fn Map.view[K, V](m *Map[K, V]) -> []Entry[K, V] => m.entries[..m.count]
+fn Map.view[K, V](m Map[K, V]) -> []Entry[K, V] => m.entries[..m.count]
 
 // A copy of the entries, which can be sorted. Free it.
-fn Map.entries[K, V](m *Map[K, V]) -> []Entry[K, V] {
+fn Map.entries[K, V](m Map[K, V]) -> []Entry[K, V] {
     let copy = alloc(Entry[K, V], m.count)
     for i in 0..m.count {
         copy[i] = m.entries[i]

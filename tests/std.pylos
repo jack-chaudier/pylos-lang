@@ -107,7 +107,7 @@ test "lists grow, shrink and hold any type" {
     for i in 0..1000 {
         xs.push(i * i)
     }
-    assert(xs.count == 1000 and xs.view()[999] == 998001)
+    assert(len(xs) == 1000 and xs[999] == 998001 and xs.view()[999] == 998001)
     var seen = 1000
     while let x = xs.pop() {
         seen -= 1
@@ -116,9 +116,228 @@ test "lists grow, shrink and hold any type" {
     assert(seen == 0 and xs.pop() == none)
     var names List[str] = List.new()
     names.push("π")
-    assert(names.view()[0] == "π")
+    assert(names[0] == "π")
     names.free()
     assert(names.count == 0)
+}
+
+struct Town {
+    name str,
+    people List[int]
+}
+
+struct World {
+    towns List[Town],
+    turn int
+}
+
+fn World.found(w *World, name str) -> *World {
+    w.turn += 1
+    w.towns.push(Town { name: name, people: List.new() })
+    return w
+}
+
+// A list in a parameter can be read, and its items can be changed.
+fn census(w World) -> int {
+    var total = 0
+    for town in w.towns {
+        for n in town.people {
+            total += n
+        }
+    }
+    w.towns[0].people[0] += 1
+    return total * 10 + len(w.towns[len(w.towns) - 1].people)
+}
+
+fn last_of[T](xs *List[T]) -> T => xs[len(xs) - 1]
+
+fn middle[T](xs List[T]) -> []T => xs[1..len(xs) - 1]
+
+fn grow(xs *List[int]) -> int {
+    for i in 0..100 {
+        xs.push(i)
+    }
+    return len(xs)
+}
+
+test "lists are indexed in place, through records, pointers and other lists" {
+    var w = World { towns: List.new(), turn: 0 }
+    w.found("Ash").found("Birch")
+    w.towns[1].people.push(3)
+    w.towns[1].people.push(4)
+    w.towns[0].people.push(5)
+    let birch = &w.towns[1]
+    birch.name = "Beech"
+    birch.people[0] *= 10
+    assert(census(w) == 392 and w.towns[0].people[0] == 6 and w.towns[1].name == "Beech")
+    // The list expression runs once, even in a compound assignment.
+    w.found("Cedar").towns[2].name = "Elm"
+    w.found("Dale").towns[0].people[0] += 1
+    assert(w.turn == 4 and len(w.towns) == 4 and w.towns[0].people[0] == 7)
+    for town in w.towns {
+        var people = town.people
+        people.free()
+    }
+    w.towns.free()
+
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i in 0..5 {
+        xs.push(i)
+    }
+    assert(last_of(&xs) == 4 and len(middle(xs)) == 3 and middle(xs)[0] == 1)
+    let part = xs[1..3]
+    part[0] = 10
+    // The index runs before the bounds are read.
+    xs[(xs.pop() else 0) - 4] = 7
+    assert(xs[1] == 10 and xs[0] == 7 and len(xs) == 4)
+    // The value runs before the target, so it can move the items.
+    var moved List[int] = List.new()
+    defer moved.free()
+    moved.push(1)
+    moved[0] = grow(&moved)
+    moved[0] += grow(&moved)
+    moved[grow(&moved) - 1] = 5
+    assert(moved[0] == 302 and moved[300] == 5)
+    for i in 0..len(xs) by 2 {
+        xs[i] = xs[i + 1]
+    }
+    assert(xs[0] == 10 and xs[2] == 3)
+    xs.clear()
+    assert(len(xs) == 0)
+    for x in xs {
+        assert(x < 0)
+    }
+}
+
+struct Row {
+    cells List[int],
+    fixed [3]int
+}
+
+struct Sheet {
+    rows List[Row],
+    log int
+}
+
+// Move every row, then return n.
+fn Sheet.pick(s *Sheet, n int) -> int {
+    s.log = s.log * 10 + n
+    for i in 0..50 {
+        s.rows.push(Row { cells: List.new(), fixed: [n; 3] })
+    }
+    return n
+}
+
+fn next(n *int) -> int {
+    *n += 1
+    return *n
+}
+
+test "an index that moves the items runs before they are read, from left to right" {
+    var s = Sheet { rows: List.new(), log: 0 }
+    for i in 0..3 {
+        s.rows.push(Row { cells: List.new(), fixed: [i, i + 10, i + 20] })
+        for j in 0..4 {
+            s.rows[i].cells.push(i * 10 + j)
+        }
+    }
+    assert(s.rows[0].cells[s.pick(3)] == 3)
+    assert(s.rows[s.pick(1)].cells[s.pick(2)] == 12 and s.log == 312)
+    s.log = 0
+    s.rows[s.pick(1)].cells[s.pick(2)] += s.pick(3)
+    assert(s.rows[1].cells[2] == 15 and s.log == 312)
+    let part = s.rows[s.pick(2)].cells[s.pick(1)..s.pick(4)]
+    assert(len(part) == 3 and part[0] == 21)
+    assert(s.rows[2].fixed[s.pick(1)] == 12 and s.rows[s.pick(2)].fixed[s.pick(0)..][2] == 22)
+    for row in s.rows {
+        var cells = row.cells
+        cells.free()
+    }
+    s.rows.free()
+
+    let grid = [[1, 2, 3], [4, 5, 6]]
+    var i = -1
+    assert(grid[next(&i)][next(&i)] == 2)
+    i = 0
+    assert(grid[i][next(&i)] == 2 and i == 1)
+}
+
+struct Ring {
+    items List[int]
+}
+
+fn Ring.view(r Ring) -> []int => r.items[..]
+
+fn Ring.get(r Ring, i int) -> ?int => match i < len(r) {
+    true => r[i],
+    false => none,
+}
+
+test "a get by position does not prevent an index" {
+    var r = Ring { items: List.new() }
+    defer r.items.free()
+    r.items.push(4)
+    assert(r[0] == 4 and r.get(0) == 4 and r.get(1) == none)
+}
+
+fn known(m Map[str, int], key str) -> int => m.get(key) else -1
+
+test "maps have a length, loop over entries and can be read from a parameter" {
+    var m Map[str, int] = Map.new()
+    defer m.free()
+    *m.at("a") += 2
+    m.set("b", 3)
+    var total = 0
+    for e in m {
+        total = total * 10 + e.value + len(e.key)
+    }
+    assert(total == 34 and len(m) == 2 and known(m, "b") == 3 and known(m, "c") == -1)
+}
+
+test "a builder takes mixed values, reads its own text and hands it over" {
+    var b = Builder.new()
+    b.add("n ", 4, ' ' as int, " ")
+    b.add(b.view(), fixed(0.5, 2), b.view())
+    assert(b.view() == "n 432 n 432 0.50n 432 " and len(b) == 22 and b[0] == 'n' and b[2..5] == "432")
+    b.add(7)
+    b.add(pad("é", 3))
+    assert(b[22..] == "7  é")
+    let s = b.take()
+    assert(len(s) == 27 and len(b) == 0)
+    free(s)
+    for i in 0..100 {
+        b.add(b[..i], pad(i, 3, '0'), s_repeat(i))
+        b.clear()
+        b.add(pad("", 200, 'x'))
+    }
+    assert(len(b) == 200)
+    b.free()
+    let nothing = b.take()
+    assert(nothing == "")
+    free(nothing)
+}
+
+fn s_repeat(n int) -> str => "................................................................................................................................"[..n]
+
+test "loops over lines, words and split" {
+    var out = Builder.new()
+    defer out.free()
+    for line in "a b\r\n\nc".lines() {
+        for word in line.words() {
+            out.add(word, ".")
+        }
+        out.add("/")
+    }
+    for cell in "1,,2".split(',') {
+        out.add("[", cell, "]")
+    }
+    var rows = "title\nx\ny".lines()
+    let title = rows.next() else ""
+    for row in rows {
+        out.add(title, row)
+    }
+    assert(out.view() == "a.b.//c./[1][][2]titlextitley")
 }
 
 test "maps agree with a direct table through collisions and growth" {
@@ -362,7 +581,7 @@ test "text splits, iterates and builds" {
     }
     var rows = "x\r\n\ny\n".lines()
     while let row = rows.next() {
-        joined.add_int(len(row))
+        joined.add(len(row))
     }
     var nothing = "".lines()
     assert(nothing.next() == none)

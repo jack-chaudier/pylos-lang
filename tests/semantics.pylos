@@ -365,3 +365,98 @@ test "freeing an empty literal through a field is harmless" {
     assert(item.name == "" and len(copy) == 0)
     free(copy)
 }
+
+// A record with a view method can be indexed. One with next can be looped over.
+struct Shelf {
+    slots [4]int,
+    used int
+}
+
+fn Shelf.view(s *Shelf) -> []int => s.slots[..s.used]
+
+struct Countdown {
+    left int
+}
+
+fn Countdown.next(c *Countdown) -> ?int {
+    if c.left == 0 {
+        return none
+    }
+    c.left -= 1
+    return c.left
+}
+
+fn chosen(s *Shelf, calls *int) -> *Shelf {
+    *calls += 1
+    return s
+}
+
+fn added(s *Shelf) -> int {
+    s.used += 1
+    return s.used - 1
+}
+
+test "a view method gives a record indexes, slices, length and loops" {
+    var shelf = Shelf { slots: [1, 2, 3, 4], used: 3 }
+    var calls = 0
+    chosen(&shelf, &calls)[1] += 5
+    assert(calls == 1 and shelf.slots[1] == 7 and len(shelf) == 3)
+    let p = &shelf[2]
+    *p = 30
+    var total = 0
+    for n in shelf {
+        total += n
+    }
+    assert(total == 38 and shelf[1..][1] == 30 and len(chosen(&shelf, &calls)) == 3 and calls == 2)
+    // The index runs before the elements are taken.
+    assert(shelf[added(&shelf)] == 4)
+}
+
+test "a loop over an iterator stops at none and unwinds like any other" {
+    var log = 0
+    for n in (Countdown { left: 5 }) {
+        defer trace(&log, 9)
+        if n == 3 {
+            continue
+        }
+        if n == 1 {
+            break
+        }
+        trace(&log, n)
+    }
+    assert(log == 499299)
+    let fixed_start = Countdown { left: 2 }
+    for n in fixed_start {
+        log = n
+    }
+    assert(log == 0 and fixed_start.left == 2)
+    // An iterator in a var continues where the loop left it.
+    var shared = Countdown { left: 5 }
+    for n in shared {
+        if n == 3 {
+            break
+        }
+    }
+    assert(shared.left == 3 and shared.next() == 2)
+    for n in &shared {
+        log += n
+    }
+    assert(log == 1 and shared.left == 0)
+}
+
+test "text takes mixed values, places and widths" {
+    let n i8 = -7
+    let half f32 = 0.1
+    let s = concat("n=", n, " ", 2.5, " ", half, " ", true, " ", n < 0, " ", Op.Stop)
+    assert(s == "n=-7 2.5 0.1 true true 2")
+    free(s)
+    let t = concat(pad(n, 4), pad(n, 4, '0'), "|", pad("é", -3), "|", pad(fixed(2.0 / 3.0, 2), 6), "|", pad("long", 2), fixed(half, 1))
+    assert(t == "  -7-007|é  |  0.67|long0.1")
+    free(t)
+    let wide = concat(pad("", 300, '-'), 1, pad("", -300, '='))
+    assert(len(wide) == 601 and wide[299..302] == "-1=")
+    let twice = concat(wide, wide, "")
+    assert(len(twice) == 1202 and twice[..601] == wide and twice[601..] == wide)
+    free(wide)
+    free(twice)
+}
