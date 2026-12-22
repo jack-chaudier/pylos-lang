@@ -1606,58 +1606,68 @@ v3 = v6;
 }
 bool v7 = v3;
 if (!v7) {
-bool v8 = pyf_native_test(a0, ((py_str){(const uint8_t *)"[ -f \"$0\" ]", 11}), v1);
-bool v9 = ((bool)!(v8));
-v7 = v9;
+py_str v8 = pyf_parent_dir(v1);
+uint8_t * v9 = pyf_cstr(a0, v8);
+int32_t v10 = pyf_access(v9, INT64_C(2));
+bool v11 = (v10) != (INT64_C(0));
+v7 = v11;
 }
-if (v7) {
-bool v10 = pyf_native_write(a0, a1, a2);
-return v10;
+bool v12 = v7;
+if (!v12) {
+bool v13 = pyf_native_test(a0, ((py_str){(const uint8_t *)"[ -f \"$0\" ]", 11}), v1);
+bool v14 = ((bool)!(v13));
+v12 = v14;
 }
-py_str v11 = pyf_parent_dir(v1);
-py_str v12 = pyf_join_path(a0, v11, ((py_str){(const uint8_t *)".pylos-XXXXXX", 13}));
-uint8_t * v13 = pyf_cstr(a0, v12);
-uint8_t * v14 = pyf_mkdtemp(v13);
-bool v15 = (v14) == (((uint8_t *)NULL));
-if (v15) {
-bool v16 = pyf_native_write(a0, a1, a2);
-return v16;
+if (v12) {
+bool v15 = pyf_native_write(a0, a1, a2);
+return v15;
 }
-py_str v17 = pyf_from_c(v14);
-py_str v18 = pyf_join_path(a0, v17, ((py_str){(const uint8_t *)"source", 6}));
-pyt_1 v19 = pyf_native_job(a0, INT64_C(4));
-pyf_native_arg((&(v19)), ((py_str){(const uint8_t *)"cp", 2}));
-pyf_native_arg((&(v19)), ((py_str){(const uint8_t *)"-p", 2}));
-pyf_native_arg((&(v19)), v1);
-pyf_native_arg((&(v19)), v18);
-int64_t v20 = pyf_native_launch((&(v19)), ((py_str){(const uint8_t *)"cannot run cp", 13}));
-bool v21 = (v20) != (INT64_C(0));
-bool v22 = v21;
-if (!v22) {
-bool v23 = pyf_native_write(a0, v18, a2);
-bool v24 = ((bool)!(v23));
-v22 = v24;
-}
-if (v22) {
-{
-pyf_native_cleanup(a0, v17, v18, v18);
-}
+py_str v16 = pyf_parent_dir(v1);
+py_str v17 = pyf_join_path(a0, v16, ((py_str){(const uint8_t *)".pylos-XXXXXX", 13}));
+uint8_t * v18 = pyf_cstr(a0, v17);
+uint8_t * v19 = pyf_mkdtemp(v18);
+bool v20 = (v19) == (((uint8_t *)NULL));
+if (v20) {
+py_str v21 = pyf_cat(a0, ((py_str){(const uint8_t *)"cannot write beside ", 20}), a1);
+uint8_t * v22 = pyf_cstr(a0, v21);
+pyf_perror(v22);
 return false;
 }
-uint8_t * v25 = pyf_cstr(a0, v18);
-uint8_t * v26 = pyf_cstr(a0, v1);
-int32_t v27 = pyf_rename(v25, v26);
-bool v28 = (v27) != (INT64_C(0));
+py_str v23 = pyf_from_c(v19);
+py_str v24 = pyf_join_path(a0, v23, ((py_str){(const uint8_t *)"source", 6}));
+pyt_1 v25 = pyf_native_job(a0, INT64_C(4));
+pyf_native_arg((&(v25)), ((py_str){(const uint8_t *)"cp", 2}));
+pyf_native_arg((&(v25)), ((py_str){(const uint8_t *)"-p", 2}));
+pyf_native_arg((&(v25)), v1);
+pyf_native_arg((&(v25)), v24);
+int64_t v26 = pyf_native_launch((&(v25)), ((py_str){(const uint8_t *)"cannot run cp", 13}));
+bool v27 = (v26) != (INT64_C(0));
+bool v28 = v27;
+if (!v28) {
+bool v29 = pyf_native_write(a0, v24, a2);
+bool v30 = ((bool)!(v29));
+v28 = v30;
+}
 if (v28) {
-uint8_t * v29 = pyf_cstr(a0, a1);
-pyf_perror(v29);
 {
-pyf_native_cleanup(a0, v17, v18, v18);
+pyf_native_cleanup(a0, v23, v24, v24);
+}
+return false;
+}
+uint8_t * v31 = pyf_cstr(a0, v24);
+uint8_t * v32 = pyf_cstr(a0, v1);
+int32_t v33 = pyf_rename(v31, v32);
+bool v34 = (v33) != (INT64_C(0));
+if (v34) {
+uint8_t * v35 = pyf_cstr(a0, a1);
+pyf_perror(v35);
+{
+pyf_native_cleanup(a0, v23, v24, v24);
 }
 return false;
 }
 {
-pyf_native_cleanup(a0, v17, v18, v18);
+pyf_native_cleanup(a0, v23, v24, v24);
 }
 return true;
 }
@@ -1670,7 +1680,7 @@ int64_t v4 = (a1).len;
 bool v5 = (v2) < (v4);
 bool v6 = v5;
 if (v6) {
-int64_t v7 = py_index(v2, (a1).len, "compiler/native.pylos", 93);
+int64_t v7 = py_index(v2, (a1).len, "compiler/native.pylos", 96);
 uint8_t v8 = (a1).data[v7];
 bool v9 = (v8) != (UINT64_C(47));
 v6 = v9;
@@ -1678,7 +1688,7 @@ v6 = v9;
 if (v6) {
 continue;
 }
-py_bounds(0, v2, (a1).len, "compiler/native.pylos", 96);
+py_bounds(0, v2, (a1).len, "compiler/native.pylos", 99);
 py_str v10 = (py_str){0 ? (a1).data + 0 : (a1).data, v2 - 0};
 uint8_t * v11 = pyf_cstr(a0, v10);
 int32_t v12 = pyf_access(v11, INT64_C(0));
@@ -1709,7 +1719,7 @@ int64_t v2 = (int64_t)(((uint64_t)(v1) * (uint64_t)(((int64_t)sizeof(uint8_t *))
 uint8_t * v3 = pyf_take(a0, v2);
 uint8_t * * v4 = ((uint8_t * *)(v3));
 int64_t v5 = (int64_t)(((uint64_t)(a1) + (uint64_t)(INT64_C(1))));
-if (v5 < 0 || (v5 && !(v4))) py_fail("compiler/native.pylos", 114, "invalid view");
+if (v5 < 0 || (v5 && !(v4))) py_fail("compiler/native.pylos", 117, "invalid view");
 pyt_33 v6 = (pyt_33){v4, v5};
 pyt_1 v7 = {0};
 v7.f_mem = a0;
@@ -1720,22 +1730,22 @@ return v7;
 }
 
 static void pyf_native_arg(pyt_1 * a0, py_str a1) {
-py_nonnull(a0, "compiler/native.pylos", 119);
+py_nonnull(a0, "compiler/native.pylos", 122);
 pyt_33 v1 = ((*a0)).f_argv;
-py_nonnull(a0, "compiler/native.pylos", 119);
-int64_t v2 = py_index(((*a0)).f_count, (v1).len, "compiler/native.pylos", 119);
-py_nonnull(a0, "compiler/native.pylos", 119);
+py_nonnull(a0, "compiler/native.pylos", 122);
+int64_t v2 = py_index(((*a0)).f_count, (v1).len, "compiler/native.pylos", 122);
+py_nonnull(a0, "compiler/native.pylos", 122);
 pyt_10 * v3 = ((*a0)).f_mem;
 uint8_t * v4 = pyf_cstr(v3, a1);
 (v1).data[v2] = v4;
-py_nonnull(a0, "compiler/native.pylos", 120);
+py_nonnull(a0, "compiler/native.pylos", 123);
 int64_t v5 = ((*a0)).f_count;
 int64_t v6 = (int64_t)(((uint64_t)(v5) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_count = v6;
 }
 
 static int64_t pyf_native_launch(pyt_1 * a0, py_str a1) {
-py_nonnull(a0, "compiler/native.pylos", 126);
+py_nonnull(a0, "compiler/native.pylos", 129);
 pyt_10 * v1 = ((*a0)).f_mem;
 uint8_t * v2 = pyf_cstr(v1, a1);
 int32_t v3 = pyf_fork();
@@ -1746,21 +1756,21 @@ return INT64_C(1);
 }
 bool v5 = (v3) == (INT64_C(0));
 if (v5) {
-py_nonnull(a0, "compiler/native.pylos", 133);
+py_nonnull(a0, "compiler/native.pylos", 136);
 if (((*a0)).f_tools) {
-py_nonnull(a0, "compiler/native.pylos", 134);
+py_nonnull(a0, "compiler/native.pylos", 137);
 pyt_10 * v6 = ((*a0)).f_mem;
 uint8_t * v7 = pyf_cstr(v6, ((py_str){(const uint8_t *)"DEVELOPER_DIR", 13}));
-py_nonnull(a0, "compiler/native.pylos", 134);
+py_nonnull(a0, "compiler/native.pylos", 137);
 pyt_10 * v8 = ((*a0)).f_mem;
 uint8_t * v9 = pyf_cstr(v8, ((py_str){(const uint8_t *)"/Library/Developer/CommandLineTools", 35}));
 int32_t v10 = pyf_setenv(v7, v9, INT64_C(0));
 }
-py_nonnull(a0, "compiler/native.pylos", 136);
+py_nonnull(a0, "compiler/native.pylos", 139);
 pyt_33 v11 = ((*a0)).f_argv;
-int64_t v12 = py_index(INT64_C(0), (v11).len, "compiler/native.pylos", 136);
+int64_t v12 = py_index(INT64_C(0), (v11).len, "compiler/native.pylos", 139);
 uint8_t * v13 = (v11).data[v12];
-py_nonnull(a0, "compiler/native.pylos", 136);
+py_nonnull(a0, "compiler/native.pylos", 139);
 pyt_33 v14 = ((*a0)).f_argv;
 uint8_t * * v15 = (v14).data;
 int32_t v16 = pyf_execvp(v13, v15);
@@ -1783,7 +1793,7 @@ return v23;
 }
 int64_t v24 = ((int64_t)(v17));
 int64_t v25 = INT64_C(8);
-if ((uint64_t)v25 >= 64) py_fail("compiler/native.pylos", 149, "shift count out of range");
+if ((uint64_t)v25 >= 64) py_fail("compiler/native.pylos", 152, "shift count out of range");
 int64_t v26 = (int64_t)(((int64_t)(v24) >> v25));
 int64_t v27 = (int64_t)(((uint64_t)(v26) & (uint64_t)(INT64_C(255))));
 return v27;
@@ -1867,7 +1877,7 @@ bool v44 = (v41) < (v43);
 bool v45 = v44;
 if (v45) {
 py_str v46 = v32;
-int64_t v47 = py_index(v40, (v46).len, "compiler/native.pylos", 172);
+int64_t v47 = py_index(v40, (v46).len, "compiler/native.pylos", 175);
 uint8_t v48 = (v46).data[v47];
 bool v49 = (v48) != (UINT64_C(32));
 v45 = v49;
@@ -1882,7 +1892,7 @@ bool v53 = (v52) > (INT64_C(0));
 if (v53) {
 py_str v54 = v32;
 int64_t v55 = v40;
-py_bounds(0, v55, (v54).len, "compiler/native.pylos", 176);
+py_bounds(0, v55, (v54).len, "compiler/native.pylos", 179);
 py_str v56 = (py_str){0 ? (v54).data + 0 : (v54).data, v55 - 0};
 pyf_native_arg((&(v12)), v56);
 }
@@ -1902,12 +1912,12 @@ if (v63) {
 py_str v64 = v32;
 int64_t v65 = v40;
 int64_t v66 = (int64_t)(((uint64_t)(v65) + (uint64_t)(INT64_C(1))));
-py_bounds(v66, (v64).len, (v64).len, "compiler/native.pylos", 180);
+py_bounds(v66, (v64).len, (v64).len, "compiler/native.pylos", 183);
 py_str v67 = (py_str){v66 ? (v64).data + v66 : (v64).data, (v64).len - v66};
 v61 = v67;
 break;
 }
-py_fail("compiler/native.pylos", 178, "invalid match value");
+py_fail("compiler/native.pylos", 181, "invalid match value");
 } while (0);
 v32 = v61;
 }
@@ -1948,7 +1958,7 @@ pyf_native_arg((&(v1)), ((py_str){(const uint8_t *)"-lm", 3}));
 pyf_native_arg((&(v1)), ((py_str){(const uint8_t *)"-o", 2}));
 pyf_native_arg((&(v1)), a3);
 pyt_33 v2 = (v1).f_argv;
-int64_t v3 = py_index(INT64_C(0), (v2).len, "compiler/native.pylos", 215);
+int64_t v3 = py_index(INT64_C(0), (v2).len, "compiler/native.pylos", 218);
 uint8_t * v4 = (v2).data[v3];
 py_str v5 = pyf_from_c(v4);
 py_str v6 = pyf_cat3(a0, ((py_str){(const uint8_t *)"could not run \"", 15}), v5, ((py_str){(const uint8_t *)"\". Install a C11 compiler or set CC", 35}));
@@ -2002,7 +2012,7 @@ pyt_1 v4 = pyf_native_job(a0, v3);
 pyf_native_arg((&(v4)), a1);
 int64_t v5 = (int64_t)py_argc - 1;
 for (int64_t v6 = a2; v6 < v5; ++v6) {
-py_str v7 = py_arg(v6, "compiler/native.pylos", 251);
+py_str v7 = py_arg(v6, "compiler/native.pylos", 254);
 pyf_native_arg((&(v4)), v7);
 }
 pyt_1 v8 = v4;
@@ -2073,14 +2083,14 @@ bool v34 = (v30) == (v33);
 bool v35 = v34;
 if (!v35) {
 py_str v36 = v1;
-int64_t v37 = py_index(v30, (v36).len, "compiler/native.pylos", 279);
+int64_t v37 = py_index(v30, (v36).len, "compiler/native.pylos", 282);
 uint8_t v38 = (v36).data[v37];
 bool v39 = (v38) == (UINT64_C(47));
 v35 = v39;
 }
 if (v35) {
 py_str v40 = v1;
-py_bounds(0, v30, (v40).len, "compiler/native.pylos", 280);
+py_bounds(0, v30, (v40).len, "compiler/native.pylos", 283);
 py_str v41 = (py_str){0 ? (v40).data + 0 : (v40).data, v30 - 0};
 uint8_t * v42 = pyf_cstr(a0, v41);
 int32_t v43 = pyf_mkdir(v42, UINT64_C(448));
@@ -2118,14 +2128,14 @@ int64_t v12 = (v3).len;
 bool v13 = (v10) == (v12);
 bool v14 = v13;
 if (!v14) {
-int64_t v15 = py_index(v10, (v3).len, "compiler/native.pylos", 300);
+int64_t v15 = py_index(v10, (v3).len, "compiler/native.pylos", 303);
 uint8_t v16 = (v3).data[v15];
 bool v17 = (v16) == (UINT64_C(58));
 v14 = v17;
 }
 if (v14) {
 int64_t v18 = v8;
-py_bounds(v18, v10, (v3).len, "compiler/native.pylos", 301);
+py_bounds(v18, v10, (v3).len, "compiler/native.pylos", 304);
 py_str v19 = (py_str){v18 ? (v3).data + v18 : (v3).data, v10 - v18};
 py_str v20 = pyf_join_path(a0, v19, a1);
 uint8_t * v21 = pyf_cstr(a0, v20);
@@ -2161,25 +2171,25 @@ py_str v10 = pyf_from_c(v4);
 pyf_put((&(v1)), v10);
 pyf_push_byte((&(v1)), UINT64_C(32));
 int64_t v11 = (int64_t)(((uint64_t)(INT64_C(4)) * (uint64_t)(v7)));
-py_nonnull(v4, "compiler/native.pylos", 324);
+py_nonnull(v4, "compiler/native.pylos", 327);
 py_str v12 = pyf_from_c((&((v4)[v11])));
 pyf_put((&(v1)), v12);
 pyf_push_byte((&(v1)), UINT64_C(0));
 }
-py_nonnull(a1, "compiler/native.pylos", 327);
+py_nonnull(a1, "compiler/native.pylos", 330);
 pyt_33 v13 = ((*a1)).f_argv;
-int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 327);
+int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 330);
 uint8_t * v15 = (v13).data[v14];
 py_str v16 = pyf_from_c(v15);
 py_str v17 = pyf_native_which(a0, v16);
 pyf_put((&(v1)), v17);
 pyf_push_byte((&(v1)), UINT64_C(0));
-py_nonnull(a1, "compiler/native.pylos", 329);
+py_nonnull(a1, "compiler/native.pylos", 332);
 int64_t v18 = ((*a1)).f_count;
 for (int64_t v19 = INT64_C(0); v19 < v18; ++v19) {
-py_nonnull(a1, "compiler/native.pylos", 330);
+py_nonnull(a1, "compiler/native.pylos", 333);
 pyt_33 v20 = ((*a1)).f_argv;
-int64_t v21 = py_index(v19, (v20).len, "compiler/native.pylos", 330);
+int64_t v21 = py_index(v19, (v20).len, "compiler/native.pylos", 333);
 uint8_t * v22 = (v20).data[v21];
 py_str v23 = pyf_from_c(v22);
 pyf_put((&(v1)), v23);
@@ -2215,7 +2225,7 @@ v1 = v7;
 }
 py_str v8 = ((py_str){(const uint8_t *)"0123456789abcdef", 16});
 pyt_12 v9 = pyf_buffer(a0);
-if ((-INT64_C(4)) == 0) py_fail("compiler/native.pylos", 353, "zero range step");
+if ((-INT64_C(4)) == 0) py_fail("compiler/native.pylos", 356, "zero range step");
 bool v11 = (-INT64_C(4)) > 0;
 bool v12 = v11 ? INT64_C(60) <= INT64_C(0) : INT64_C(0) <= INT64_C(60);
 uint64_t v13 = v11 ? (uint64_t)(-INT64_C(4)) : 0 - (uint64_t)(-INT64_C(4));
@@ -2224,11 +2234,11 @@ for (int64_t v10 = INT64_C(60); v12; v12 = v13 <= v14, v14 -= v13, v10 = (int64_
 uint64_t v15 = v1;
 uint64_t v16 = ((uint64_t)(v10));
 uint64_t v17 = v16;
-if ((uint64_t)v17 >= 64) py_fail("compiler/native.pylos", 354, "shift count out of range");
+if ((uint64_t)v17 >= 64) py_fail("compiler/native.pylos", 357, "shift count out of range");
 uint64_t v18 = (uint64_t)(((uint64_t)(v15) >> v17));
 uint64_t v19 = (uint64_t)(((uint64_t)(v18) & (uint64_t)(UINT64_C(15))));
 int64_t v20 = ((int64_t)(v19));
-int64_t v21 = py_index(v20, (v8).len, "compiler/native.pylos", 354);
+int64_t v21 = py_index(v20, (v8).len, "compiler/native.pylos", 357);
 uint8_t v22 = (v8).data[v21];
 pyf_push_byte((&(v9)), v22);
 }
@@ -2286,14 +2296,14 @@ return false;
 int64_t v8 = (v1).len;
 int64_t v9 = (int64_t)(((uint64_t)(v8) + (uint64_t)(INT64_C(1))));
 uint8_t * v10 = pyf_take(a0, v9);
-if (v9 < 0 || (v9 && !(v10))) py_fail("compiler/native.pylos", 392, "invalid view");
+if (v9 < 0 || (v9 && !(v10))) py_fail("compiler/native.pylos", 395, "invalid view");
 pyt_36 v11 = (pyt_36){v10, v9};
 uint8_t * v12 = (v11).data;
 uint64_t v13 = ((uint64_t)(v9));
 uint64_t v14 = pyf_fread(v12, UINT64_C(1), v13, v6);
 int64_t v15 = ((int64_t)(v14));
 int32_t v16 = pyf_fclose(v6);
-py_bounds(0, v15, (v11).len, "compiler/native.pylos", 395);
+py_bounds(0, v15, (v11).len, "compiler/native.pylos", 398);
 pyt_36 v17 = (pyt_36){0 ? (v11).data + 0 : (v11).data, v15 - 0};
 py_str v18 = (py_str){(v17).data, (v17).len};
 bool v19 = py_str_eq(v18, v1);
@@ -2370,7 +2380,7 @@ if (v10) {
 uint8_t * v11 = pyf_cstr(a0, v7);
 int32_t v12 = pyf_utimes(v11, ((uint8_t *)NULL));
 pyt_33 v13 = (v9).f_argv;
-int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 449);
+int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 452);
 uint8_t * v15 = (v13).data[v14];
 pyt_33 v16 = (v9).f_argv;
 uint8_t * * v17 = (v16).data;
@@ -2415,7 +2425,7 @@ pyf_native_remove(a0, v23);
 bool v38 = pyf_native_cached(a0, v7, v4);
 if (v38) {
 pyt_33 v39 = (v9).f_argv;
-int64_t v40 = py_index(INT64_C(0), (v39).len, "compiler/native.pylos", 474);
+int64_t v40 = py_index(INT64_C(0), (v39).len, "compiler/native.pylos", 477);
 uint8_t * v41 = (v39).data[v40];
 pyt_33 v42 = (v9).f_argv;
 uint8_t * * v43 = (v42).data;
@@ -2479,7 +2489,7 @@ bool v25 = !py_str_eq(v19, ((py_str){NULL, 0}));
 bool v26 = v25;
 if (v26) {
 pyt_8 * v27 = v22;
-py_nonnull(v27, "compiler/native.pylos", 508);
+py_nonnull(v27, "compiler/native.pylos", 511);
 bool v28 = py_str_eq(v19, ((*v27)).f_id);
 v26 = v28;
 }
@@ -2489,7 +2499,7 @@ pyf_stderr(v29);
 return INT64_C(1);
 }
 pyt_8 * v30 = v22;
-py_nonnull(v30, "compiler/native.pylos", 512);
+py_nonnull(v30, "compiler/native.pylos", 515);
 v22 = ((*v30)).f_next;
 }
 }

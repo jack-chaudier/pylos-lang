@@ -59,16 +59,19 @@ fn native_test(mem *Arena, question str, path str) -> bool {
 }
 
 // Replace a source file in one step, so a full disk cannot truncate it. The
-// copy keeps the file's mode. Anything but a regular file is written directly.
+// copy keeps the file's mode. Anything but a regular file is written directly,
+// and so is a file whose directory cannot hold the copy.
 fn native_replace(mem *Arena, path str, contents str) -> bool {
     let dest = canonical(mem, path)
-    if dest == "" or access(cstr(mem, dest), 2) != 0 or not native_test(mem, "[ -f \"$0\" ]", dest) {
+    if dest == "" or access(cstr(mem, dest), 2) != 0 or access(cstr(mem, parent_dir(dest)), 2) != 0 or
+    not native_test(mem, "[ -f \"$0\" ]", dest) {
         return native_write(mem, path, contents)
     }
     let pattern = cstr(mem, join_path(mem, parent_dir(dest), ".pylos-XXXXXX"))
     let stage = mkdtemp(pattern)
     if stage == null {
-        return native_write(mem, path, contents)
+        perror(cstr(mem, cat(mem, "cannot write beside ", path)))
+        return false
     }
     let dir = from_c(stage)
     let copy = join_path(mem, dir, "source")
