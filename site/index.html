@@ -88,9 +88,10 @@ thead th { color: var(--soft); font-size: .85rem; }
 </table>
 <p class="note">Nine small programs on one Apple M1 Pro. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/bench/README.md">Method and limits</a></p>
 <h2>Try it</h2>
-<pre>curl -L https://github.com/jack-chaudier/pylos-lang/releases/latest/download/pylos-macos-arm64.tar.gz | tar xz
-./pylos-macos-arm64/pylos guide</pre>
-<p class="note">Also for <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. Pylos is experimental. Memory is managed by hand and the compiler cannot prove it safe.</p>
+<pre>name=pylos-$(uname -sm | sed 's/Darwin/macos/;s/Linux/linux/;s/aarch64/arm64/;s/ /-/')
+curl -fL https://github.com/jack-chaudier/pylos-lang/releases/latest/download/$name.tar.gz | tar xz
+./$name/pylos guide</pre>
+<p class="note">For <code>macos-arm64</code>, <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. Pylos is experimental. Memory is managed by hand and the compiler cannot prove it safe.</p>
 </main>
 </body>
 </html>

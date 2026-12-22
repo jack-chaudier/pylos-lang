@@ -26,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - run: make check
+      - run: make -j4 check
       - run: make sanitize
       - name: Reproduce a changed seed
         run: git diff --quiet HEAD^1 -- bootstrap/pylos.c || { make seed && git diff --exit-code --stat -- bootstrap/pylos.c; }

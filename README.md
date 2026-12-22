@@ -43,11 +43,12 @@ Pylos is experimental. Indexing is checked, but memory is managed by hand and th
 
 ## Install
 
-Download the latest release for `macos-arm64`, `linux-x86_64` or `linux-arm64`. It is one file.
+Download the latest release for `macos-arm64`, `linux-x86_64` or `linux-arm64`. It is one file, so without `sudo` you can move it to any directory on your PATH.
 
 ```sh
-curl -L https://github.com/jack-chaudier/pylos-lang/releases/latest/download/pylos-macos-arm64.tar.gz | tar xz
-sudo mv pylos-macos-arm64/pylos /usr/local/bin/
+name=pylos-$(uname -sm | sed 's/Darwin/macos/;s/Linux/linux/;s/aarch64/arm64/;s/ /-/')
+curl -fL https://github.com/jack-chaudier/pylos-lang/releases/latest/download/$name.tar.gz | tar xz
+sudo mv $name/pylos /usr/local/bin/
 pylos guide
 ```
 
