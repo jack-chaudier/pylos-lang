@@ -2308,7 +2308,7 @@ println(stale(&xs))
             ('let c = "ab"[1]\nassert(false, c | 1)', 'Write pad("", 1, c | 1) for the character, or (c | 1) as int',
              'let c = "ab"[1]\nassert(concat(pad("", 1, c | 1), (c | 1) as int) == "c99")'),
             ('let c = "ab"[1]\nprintln(pad(c, 3))',
-             'Write let s = concat(pad("", 1, c)) and pad s for the character, or c as int for the number',
+             'Write let t = concat(pad("", 1, c)), pad t and free(t) for the character, or c as int for the number',
              'let c = "ab"[1]\nlet s = concat(pad("", 1, c))\nassert(concat(pad(s, 3), pad(c as int, 3)) == "  b 98")'),
             ("let c = 'a'\nlet n int = c", "Convert with c as int", "let c = 'a'\nlet n int = c as int"),
             ("let n = 1 << 1.5", "a shift count must be an integer, found float", "let n = 1 << 1"),

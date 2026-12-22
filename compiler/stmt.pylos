@@ -96,7 +96,7 @@ fn run_call(b *Body, n *Node, deferred bool) {
         ignore = ", or has let _ = "
     }
     // What the optional holds may be owned, and ignoring it would leak.
-    if ty.kind == T.Option and (ty.inner.kind == T.Str or ty.inner.kind == T.Slice) {
+    if ty.kind == T.Option and not numeric(ty.inner) and ty.inner.kind != T.Bool and ty.inner.kind != T.Enum {
         reject(b.src, n.at, cat(m, msg, advice))
     }
     reject(b.src, n.at, cat5(m, msg, advice, ignore, source_text, " to ignore it"))

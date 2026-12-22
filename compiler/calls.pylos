@@ -348,7 +348,7 @@ fn reject_byte(b *Body, n *Node, padded bool) {
     let shown = source_of(b, n)
     var character = cat3(m, "pad(\"\", 1, ", shown, ")")
     if padded {
-        character = cat3(m, "let s = concat(", character, ") and pad s")
+        character = cat3(m, "let t = concat(", character, "), pad t and free(t)")
     }
     reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write ", character, " for the character, or ", cat(m, operand(b, n), " as int for the number")))
 }
