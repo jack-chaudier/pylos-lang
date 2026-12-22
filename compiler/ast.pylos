@@ -137,39 +137,30 @@ fn source(mem *Arena, path str, code str, json bool) -> *Source {
     src.path = path
     src.text = code
     src.json = json
-    var lines = 1
-    var pos = 0
-    while pos < len(code) {
-        if code[pos] >= 128 {
-            let width = utf8_width(code, pos)
-            if width < 0 {
-                let why = "stream did not contain valid UTF-8"
-                if path == "-" {
-                    fatal(json, why)
-                }
-                fatal(json, cat3(mem, path, ": ", why))
-            }
-            pos += width
-        } else {
-            if newline_at(code, pos) {
-                lines += 1
-            }
-            pos += 1
-        }
+    return src
+}
+
+// Checking a correct program never asks for a line, so find them when needed.
+fn find_lines(src *Source) {
+    var count = 1
+    for i in 0..len(src.text) {
+        count += newline_at(src.text, i) as int
     }
-    src.lines = view(take(mem, lines * sizeof(int)) as *int, lines)
+    src.lines = view(take(src.mem, count * sizeof(int)) as *int, count)
     var index = 1
-    for i in 0..len(code) {
-        if newline_at(code, i) {
+    for i in 0..len(src.text) {
+        if newline_at(src.text, i) {
             src.lines[index] = i + 1
             index += 1
         }
     }
-    return src
 }
 
 // Offsets count bytes. Human and JSON positions count Unicode scalars.
 fn location(src *Source, at int) -> int {
+    if len(src.lines) == 0 {
+        find_lines(src)
+    }
     var lo = 0
     var hi = len(src.lines)
     while lo < hi {

@@ -5,6 +5,7 @@ import "../target/bootstrap/embedded"
 
 extern fn access(path *byte, mode i32) -> i32
 extern fn readlink(path *byte, bytes *byte, capacity uint) -> int
+extern fn getcwd(bytes *byte, size uint) -> *byte
 extern fn realpath(path *byte, resolved *byte) -> *byte
 extern fn fopen(path *byte, mode *byte) -> *byte
 extern fn fclose(file *byte) -> i32
@@ -29,7 +30,17 @@ fn module_present(src *Source, at int, path str) -> bool {
 }
 
 fn canonical(mem *Arena, path str) -> str {
-    let resolved = realpath(cstr(mem, path), null)
+    var full = path
+    if len(path) > 0 and path[0] != '/' {
+        // On macOS realpath reads every parent directory to find this one.
+        let here = getcwd(null, 0)
+        if here == null {
+            return ""
+        }
+        full = join_path(mem, from_c(here), path)
+        free(here)
+    }
+    let resolved = realpath(cstr(mem, full), null)
     if resolved == null {
         return ""
     }
@@ -106,28 +117,28 @@ fn load_read(mem *Arena, path str, id str, json bool, importer *Source, at int) 
             }
             out.size += n
         }
-        return content(&out)
-    }
-    let file = fopen(cstr(mem, id), cstr(mem, "rb"))
-    if file == null {
-        load_error(mem, path, json, importer, at, load_reason(mem, id))
-    }
-    reserve(&out, 4096)
-    while true {
-        reserve(&out, 1)
-        let space = len(out.bytes) - out.size
-        let n = fread(data(out.bytes[out.size..]), 1, space as uint, file) as int
-        out.size += n
-        if n < space {
-            break
+    } else {
+        let file = fopen(cstr(mem, id), cstr(mem, "rb"))
+        if file == null {
+            load_error(mem, path, json, importer, at, load_reason(mem, id))
+        }
+        reserve(&out, 4096)
+        while true {
+            reserve(&out, 1)
+            let space = len(out.bytes) - out.size
+            let n = fread(data(out.bytes[out.size..]), 1, space as uint, file) as int
+            out.size += n
+            if n < space {
+                break
+            }
+        }
+        let failed = ferror(file) != 0
+        if fclose(file) != 0 or failed {
+            load_error(mem, path, json, importer, at, load_reason(mem, id))
         }
     }
-    let failed = ferror(file) != 0
-    if fclose(file) != 0 or failed {
-        load_error(mem, path, json, importer, at, load_reason(mem, id))
-    }
     let code = content(&out)
-    if importer != null and not valid_utf8(code) {
+    if not valid_utf8(code) {
         load_error(mem, path, json, importer, at, "stream did not contain valid UTF-8")
     }
     return code

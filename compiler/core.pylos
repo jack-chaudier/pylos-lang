@@ -116,6 +116,12 @@ fn push_byte(b *Buf, c byte) {
     b.size += 1
 }
 
+fn put_hex(b *Buf, value uint, digits int) {
+    for i in digits - 1..=0 by -1 {
+        push_byte(b, "0123456789abcdef"[((value >> (4 * i) as uint) & 15) as int])
+    }
+}
+
 // Move what follows a position to make room for s there.
 fn insert(b *Buf, at int, s str) {
     let tail = cat(b.mem, content(b)[at..], "")
@@ -188,7 +194,6 @@ fn stdout(s str) {
 
 fn json_string(b *Buf, bytes str) {
     let s = display_text(b.mem, bytes)
-    let hex = "0123456789abcdef"
     push_byte(b, '"')
     for c in s {
         if c == '"' or c == '\\' {
@@ -196,8 +201,7 @@ fn json_string(b *Buf, bytes str) {
             push_byte(b, c)
         } else if c < 32 {
             put(b, "\\u00")
-            push_byte(b, hex[(c >> 4) as int])
-            push_byte(b, hex[(c & 15) as int])
+            put_hex(b, c as uint, 2)
         } else {
             push_byte(b, c)
         }

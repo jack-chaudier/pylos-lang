@@ -64,7 +64,7 @@ fn unknown_function(b *Body, n *Node) {
         }
         method = method.next
     }
-    let module = module_with(b, cat(m, "fn ", n.name))
+    let module = module_with(b.p, cat(m, "fn ", n.name))
     if module != "" {
         reject(b.src, n.at, cat5(m, prefix, ". Add import \"", module, "\"", ""))
     }
@@ -176,26 +176,16 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
 
 // The runtime function that writes a type, or an empty string.
 fn printer(ty *Type) -> str {
-    let k = ty.kind
-    if k == T.Str {
-        return "str"
+    return match ty.kind {
+        T.Str => "str",
+        T.Bool => "bool",
+        T.Float => "float",
+        T.Unsigned => "digits",
+        T.Signed => "int",
+        T.Enum => "int",
+        T.Ptr => "ptr",
+        _ => ""
     }
-    if k == T.Bool {
-        return "bool"
-    }
-    if k == T.Float {
-        return "float"
-    }
-    if k == T.Unsigned {
-        return "digits"
-    }
-    if k == T.Signed or k == T.Enum {
-        return "int"
-    }
-    if k == T.Ptr {
-        return "ptr"
-    }
-    return ""
 }
 
 fn print_value(b *Body, out str, v Value) {
