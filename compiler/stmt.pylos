@@ -109,24 +109,24 @@ fn inert(n *Node) -> bool {
     if k == K.Index or k == K.Binary {
         return inert(n.a) and inert(n.b)
     }
-    if k == K.Field or k == K.Unary or k == K.Cast {
+    if k == K.Field or k == K.Unary or k == K.Cast or k == K.Init {
         return inert(n.a)
     }
-    return k == K.Name or k == K.Int
+    if k == K.Array or k == K.Repeat or k == K.Record {
+        return all_inert(n.a)
+    }
+    return k == K.Name or k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.SizeOf or k == K.Held
 }
 
 // The value runs before the place, so it cannot move the storage the place
 // names. Lower the place first, because the value needs its type, and hold its
 // code back until the value is complete.
 fn assign(b *Body, n *Node) {
-    let saved = b.out
-    b.out = buffer(b.mem)
-    let place = value(b, n.a, null)
+    var steps = buffer(b.mem)
+    let place = lower_late(b, n.a, null, &steps)
     if not writable(place) {
         need_mutable(b, n.a.at, n.a, "assignment")
     }
-    let steps = content(&b.out)
-    b.out = saved
     var rhs = plain(null, "")
     if n.flag {
         var hint = place.ty
@@ -143,7 +143,7 @@ fn assign(b *Body, n *Node) {
     if not inert(n.a) {
         rhs = freeze(b, rhs)
     }
-    put(&b.out, steps)
+    put(&b.out, content(&steps))
     if n.name != "=" {
         rhs = binary(b, n.at, n.name[..len(n.name) - 1], freeze(b, place), rhs)
     }
@@ -269,14 +269,23 @@ fn range_loop(b *Body, n *Node) {
 
 // Call next before each pass, until it returns none. An iterator in a var moves
 // along with the loop. Any other is copied first.
-fn iterator_loop(b *Body, n *Node, source Value, next Accessor) {
+fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     var it = source
-    if not writable(source) or source.ty.kind == T.Ptr {
+    // The body can move the storage or change the case of an enum, so find the
+    // iterator again for each pass.
+    let again = writable(source) and source.ty.kind != T.Ptr
+    var place = from
+    if again {
+        place = settle(b, from)
+    } else {
         it = temp(b, source.ty, source.code)
         it.storage = Storage.Local
     }
     line(b, "for (;;) {")
     enter(b, true)
+    if again {
+        it = value(b, place, null)
+    }
     let v = call_accessor(b, n.a, next, it)
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
     var item = unwrapped(b, v)
@@ -288,7 +297,11 @@ fn iterator_loop(b *Body, n *Node, source Value, next Accessor) {
 
 fn each_loop(b *Body, n *Node) {
     let m = b.mem
-    var seq = value(b, n.a, null)
+    var from = n.a
+    if not inert(from) {
+        from = settle(b, from)
+    }
+    var seq = value(b, from, null)
     let found = elements(b, seq.ty)
     if found.method != null {
         seq = call_accessor(b, n.a, found, seq)
@@ -299,7 +312,7 @@ fn each_loop(b *Body, n *Node) {
             // would call it on the first node every time.
             let step = next.result.inner
             if next.method.n.a.a.kind == K.Ptr and next.result.kind == T.Option and (step.kind != T.Ptr or step.inner != pointee(seq.ty)) {
-                iterator_loop(b, n, seq, next)
+                iterator_loop(b, n, from, seq, next)
                 return
             }
             let name = pointee(seq.ty).name
@@ -378,13 +391,13 @@ fn branches(b *Body, first *Node) -> bool {
 // True means every arm leaves the enclosing block. Each arm ends with a jump, so
 // break and continue still belong to the loop around the match.
 fn match_statement(b *Body, n *Node) -> bool {
-    let subject = freeze(b, value(b, n.a, null))
-    var cases = match_cases(b, n)
+    let cases = match_cases(b, n)
+    let subject = match_subject(b, n.a, cases)
     let done = fresh(b)
     var exits = true
     var arm = n.b
     while arm != null {
-        match_arm(b, subject, arm, &cases)
+        match_arm(b, subject, arm, cases)
         enter(b, false)
         if not statements(b, arm.b) {
             exits = false
@@ -393,7 +406,7 @@ fn match_statement(b *Body, n *Node) -> bool {
         leave(b)
         arm = arm.next
     }
-    match_end(b, n, subject.ty, cases)
+    match_end(b, n, cases)
     if not exits {
         line(b, cat(b.mem, done, ":;"))
     }

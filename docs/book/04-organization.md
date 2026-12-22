@@ -65,6 +65,53 @@ The first `match` produces a value, so its arms must agree on a type. The second
 
 `first_reached` returns `?str`. Return a plain value when you find one and `none` when you do not. `week` is a `var` because `week[..]` takes a slice of it.
 
+## Give a case its own data
+
+A workout is a walk, a swim or a rest day, and each kind needs different details. Put the details in the case.
+
+```pylos
+enum Workout {
+    Rest,
+    Walk(minutes int, steps int),
+    Swim(minutes int, laps int)
+}
+
+fn describe(w Workout) {
+    match w {
+        Workout.Rest => println("rest")
+        Workout.Walk => println("walked ", w.steps, " steps")
+        Workout.Swim => println("swam ", w.laps, " laps")
+    }
+}
+
+var week = [Workout.Walk(40, 5200), Workout.Rest, Workout.Swim(30, 24)]
+week[2].laps += 6
+var minutes = 0
+for w in week {
+    describe(w)
+    match w {
+        Workout.Walk, Workout.Swim => minutes += w.minutes
+        Workout.Rest => {}
+    }
+}
+println(minutes, " minutes")
+if week[0] == Workout.Walk {
+    println("first a walk of ", week[0].minutes)
+}
+```
+
+```text
+walked 5200 steps
+rest
+swam 30 laps
+70 minutes
+first a walk of 40
+```
+
+A pattern is just the name of the case. The fields stay on the value, so the arm for `Workout.Walk` reads `w.steps`. Try `w.laps` there and `check` rejects it, because a walk has no laps. Outside a `match`, the program checks the case when it reads the field and stops if it is the wrong one, so test with `==` first.
+
+A walk and a swim both have `minutes`, so they can share an arm that reads it.
+
 ## Give a type its own functions
 
 A function named `Type.name` belongs to that type and can be called on its values. A method that changes the value takes a pointer, and the call passes the address for you.

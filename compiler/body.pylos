@@ -59,9 +59,8 @@ struct Body {
     out Buf
     // Declarations to place before the current statement.
     storage Buf
-    // The indexes of the chain being lowered, and its next part. See expr_sequence.
-    ahead Buf
-    chain *Node
+    // The arms of a match around this statement.
+    narrow *Narrow
     emit bool
     constant bool
     script bool
@@ -87,7 +86,6 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     b.ret = ret
     b.out = buffer(mem)
     b.storage = buffer(mem)
-    b.ahead = buffer(mem)
     b.emit = not p.checking
     enter(b, false)
     return b
@@ -291,6 +289,9 @@ fn unknown_name(b *Body, n *Node) {
     if d != null and d.n.kind == K.Struct {
         reject(b.src, n.at, cat5(m, prefix, ", it is a type. Type arguments go on the variable, as in var x ", n.name, "[int] = ", cat(m, n.name, ".new()")))
     }
+    if has_fields(d) {
+        reject(b.src, n.at, cat5(m, prefix, ", it is a type. Name a case, as in ", n.name, ".", d.n.a.name))
+    }
     if d != null and d.n.kind == K.Fn {
         reject(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
     }
@@ -310,6 +311,9 @@ fn unknown_name(b *Body, n *Node) {
     while other != null {
         if other.n.kind == K.Const or other.n.kind == K.Enum {
             consider(&g, other.n.name)
+        }
+        if other.n.kind == K.Enum and find_variant(other.n.a, n.name) != null {
+            reject(b.src, n.at, cat5(m, prefix, ". It is a case of ", other.n.name, ", written ", cat3(m, other.n.name, ".", n.name)))
         }
         other = other.next
     }

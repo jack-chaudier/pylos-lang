@@ -57,7 +57,7 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
         method_name(p, d)
     }
     var param = n.d
-    if n.kind == K.Fn or n.kind == K.Struct {
+    if n.kind == K.Fn or n.kind == K.Struct or n.kind == K.Enum {
         while param != null {
             var other = param.next
             while other != null {
@@ -115,7 +115,17 @@ fn collect(p *Program, files *Source) {
                     if n.a == null {
                         reject(src, n.at, "an enum needs at least one variant")
                     }
-                    d.ty = new_type(p, T.Enum, n.name, "int32_t", 4)
+                    if n.flag {
+                        declare_cases(p, src, n)
+                        if n.d == null {
+                            d.ty = aggregate(p, T.Tagged, n.name, null)
+                            d.ty.src = src
+                            d.ty.at = n.at
+                        }
+                    } else {
+                        d.ty = new_type(p, T.Enum, n.name, "int32_t", 4)
+                        d.ty.variants = n.a
+                    }
                 } else if k == K.Fn and n.name == "main" and (n.flag or n.d != null or src != files) {
                     reject(src, n.at, "main must be an ordinary function defined in the entry file")
                 }
@@ -135,6 +145,9 @@ fn collect(p *Program, files *Source) {
 
 fn members(p *Program, d *Decl) -> *Member {
     let k = d.n.kind
+    if has_fields(d) {
+        return enum_members(p, d)
+    }
     var first *Member = null
     var last *Member = null
     var item = d.n.a
@@ -236,8 +249,11 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
         }
         // C has no such type. A mismatched signature would corrupt the call.
         var f = d.params
-        while f != null and f.ty.kind != T.Option {
+        while f != null and f.ty.kind != T.Option and f.ty.kind != T.Tagged {
             f = f.next
+        }
+        if d.ty.kind == T.Tagged or (f != null and f.ty.kind == T.Tagged) {
+            reject(d.src, n.at, "C has no enums with fields. Declare a pointer to one")
         }
         if f != null or d.ty.kind == T.Option {
             reject(d.src, n.at, "C has no optionals. Declare the plain type. A pointer can be null, as in if p == null { ... }")
@@ -256,6 +272,10 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
         return
     }
     if p.checking {
+        return
+    }
+    if constructed(n) != null {
+        constructor(p, d, prototypes)
         return
     }
     var out = buffer(p.mem)
@@ -292,7 +312,7 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
         if k == K.Fn {
             method_owner(p, d)
         }
-        if (d.n.d != null and (k == K.Struct or k == K.Fn)) or d.args != null {
+        if (d.n.d != null and (k == K.Struct or k == K.Enum or k == K.Fn)) or d.args != null {
             // Instances resolve their own members when they are created.
             d = d.next
             continue

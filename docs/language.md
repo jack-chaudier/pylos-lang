@@ -49,13 +49,13 @@ let ratio = (count as float) / 4.0
 ```
 
 - `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. Parameters and loop variables are immutable. Each block has a scope.
-- `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
+- `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records, enum cases and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
 - Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. An integer literal is never a float, so write `1.0`. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
 - Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255. Quoted bytes and strings accept the escapes `\n \r \t \0 \\ \" \'` and `\xNN`, and end on the line where they start.
 - Arithmetic operators are `+ - * / %`, bit operators are `& | ^ ~ << >>` and each binary one has a compound assignment such as `+=`. There is no `++`. `+` does not join strings.
 - Integer addition, subtraction, negation and multiplication wrap at the declared width. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. A shift count has the type of the shifted value and must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment, and `%` is for integers only.
-- `as` converts between any two numeric types, between pointer types and between a pointer and an integer. It turns `bool` and enum values into integers and integers into `bool`. An integer keeps its low bits when narrowed. A float truncates toward zero and fails for NaN or a value outside the target's range. The range is checked before truncating, so `-0.5 as uint` fails. No integer converts to an enum.
+- `as` converts between any two numeric types, between pointer types and between a pointer and an integer. It turns `bool` and values of an enum without fields into integers and integers into `bool`. An integer keeps its low bits when narrowed. A float truncates toward zero and fails for NaN or a value outside the target's range. The range is checked before truncating, so `-0.5 as uint` fails. No integer converts to an enum.
 - Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
 
 An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or a match result. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
@@ -75,9 +75,9 @@ From tightest to loosest, field access and indexing bind first, followed by pref
 9. `and`, `&&`
 10. `or`, `||`
 
-An assignment evaluates its value first and its target second, once. So `xs[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
+An assignment evaluates its value first and its target second, once, from left to right. So `xs[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
 
-An index or bound that calls a function runs before the list or array it belongs to is read, so `w.rows[0].cells[w.grow()]` is safe even if `grow` moves the rows. The indexes of a chain run from left to right, as in `grid[row()][column()]`, and so do both bounds of a slice. A function call that the chain starts with runs after them. A slice, string or pointer is copied before its index runs.
+When an index or bound calls a function, the chain runs in two steps. First a call that it starts with, then the indexes and bounds, each once and from left to right, as in `grid[row()][column()]`. Only then is the place found and read, so `w.rows[0].cells[w.grow()]` is safe even if `grow` moves the rows.
 
 ## Branches and iteration
 
@@ -96,7 +96,7 @@ for n in 5..=1 by -2 {
 }
 ```
 
-Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. The subject needs `==`, so no pattern can match a record, an array or an optional. Each arm has one pattern. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
+Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. The subject needs `==`, so no pattern can match a record, an array or an optional. An arm can list several patterns separated by commas, as in `1, 2 => "few"`, and runs when any of them is equal. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
 
 As a statement, each arm holds one statement or a block, and `break` and `continue` apply to the loop around the match. When every arm leaves the function, no return is needed after it.
 
@@ -117,6 +117,69 @@ Use `if condition { ... } else if condition { ... } else { ... }`, `while condit
 - `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right, with the same integer type. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
 - `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
 - `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind.
+
+## Enums with fields
+
+```pylos
+import "std/list"
+
+enum Value {
+    Null,
+    Number(number float),
+    Text(text str),
+    Raw(text str),
+    Array(items List[Value])
+}
+
+enum Parsed[T] {
+    Ok(value T),
+    Error(line int, message str)
+}
+
+fn width(v *Value) -> int {
+    match v {
+        Value.Null, Value.Number => return 1
+        Value.Text, Value.Raw => return len(v.text)
+        Value.Array => {
+            var total = 0
+            for i in 0..len(v.items) {
+                total += width(&v.items[i])
+            }
+            return total
+        }
+    }
+}
+
+fn parse(s str) -> Parsed[Value] {
+    if s == "" {
+        return Parsed.Error(1, "nothing to parse")
+    }
+    return Parsed.Ok(Value.Text(s))
+}
+
+var list = Value.Array(List.new())
+defer list.items.free()
+let first = parse("abc")
+if first == Parsed.Ok {
+    list.items.push(first.value)
+}
+list.items[0].text = "changed"
+list.items.push(Value.Null)
+assert(width(&list) == 8 and list.items[1] == Value.Null)
+```
+
+A case can declare fields in parentheses, each with a name and a type. `Value.Text(s)` makes a value from the fields in order. A slice field does not accept an array literal, which would not outlive its block. A case without fields is written `Value.Null`. A name such as `Value.Text` alone stands for the case in a pattern or beside `==` and `!=`, which test only the case.
+
+- Fields are read and written on the value, also through a pointer. `v = Value.Null` or `*v = Value.Null` changes the case.
+- A pattern names a case and binds nothing. The subject can be the enum, a pointer to it or a path such as `e.kind`. Only its tag is copied. A match without `_` must cover every case.
+- Inside an arm, naming a field of the subject that not every case of the arm has is a compile error. After `_` it is one when none of the remaining cases has the field. An arm that uses the subject as a whole, as in `*v = Value.Null`, `change(v)` or `v == Value.Text`, may change or test the case, so its reads are checked at run time instead. The compiler does not see a change through another name. After `let tok = &l.tok`, a call of `l.next()` can change the case of `tok`, so match again before you read a field of the new case.
+- Every other read or write of a field that some case lacks tests the case at run time, in every build. The wrong case stops the program with a message such as `Value.Null has no field 'text'`. No test is needed for a field that every case has, or in an arm whose subject is a `let` or a parameter that is not a pointer.
+- The result of a call has to be stored before its fields are read, because nothing could test its case first.
+- Cases may use the same field name only with the same type. It is then one field, which stays readable in an arm that they share.
+- Fields of different cases share storage. A value holds a four-byte tag and its largest case, with alignment. It can be a little larger, because a shared field has the same offset in every case. Zeroed storage, as from `alloc` or `Map.at`, holds the first case with zeroed fields.
+- An enum contains itself only through a pointer, slice or `List`, like a record.
+- A generic enum infers its type arguments like a function. A case that does not mention a parameter takes it from the expected type, as in `return Parsed.Error(1, "...")`.
+- Whole values cannot be compared, printed, hashed or converted to a number. A pointer to a field, or a slice of an array in one, is invalid once the case changes. The compiler does not check that.
 
 ## Optional values
 
@@ -171,7 +234,7 @@ defer free(s.items)
 assert(peek(&s) == none)
 ```
 
-A struct or function lists type parameters in brackets. The compiler makes one copy for each distinct set of types. Types are written out, as in `Stack[int]`. They cannot be written at a call or record literal, which infer them, first from arguments with a known type, then from the expected type and last from the defaults of literals. A body is checked for each set of types that is used, so an unused generic function is not checked. Any operation valid for the actual types is allowed. `main` and extern functions cannot be generic.
+A struct, enum or function lists type parameters in brackets. The compiler makes one copy for each distinct set of types. Types are written out, as in `Stack[int]`. They cannot be written at a call or record literal, which infer them, first from arguments with a known type, then from the expected type and last from the defaults of literals. A body is checked for each set of types that is used, so an unused generic function is not checked. Any operation valid for the actual types is allowed. `main` and extern functions cannot be generic.
 
 ## Methods
 
@@ -239,11 +302,11 @@ A record whose `view` method takes only the record and returns a slice or `str` 
 - `x[i]` borrows nothing after the expression. `&x[i]`, `x[a..b]` and a `for` loop borrow the elements, so do not add to the collection while you use them.
 - `List.view` takes the list by value. A list in a parameter or a `let` can therefore be read, and its items changed, like those of a slice. Adding or removing items needs a `*List[T]` or a `var`. A `view` that takes a pointer needs a mutable place.
 - A type with a `get` method is looked up by key, so `m[key]` is an error that names `m.get` and `m.set`. A type whose `get` takes an `int`, and that has no `set`, can be indexed.
-- A method takes its receiver before its arguments. In `w.rows[0].cells.push(w.grow())` the list may have moved when `push` runs, so call `w.grow()` in a statement before it.
+- A receiver or `&place` runs its indexes in turn with the other arguments, so in `rows[f()].cells.push(g())` f runs before g. Its address is taken after all of them, so `w.rows[0].cells.push(w.grow())` is safe although `grow` may move the rows. A pointer that a call returned, as in `*m.at(key)`, is not looked up again.
 - `p[i]` on a pointer to such a record indexes its elements. To step through several records in memory, write `view(p, n)[i]`.
 - In an optimized loop that writes through a pointer to a list, the compiler may read the list again after each write. A slice taken before the loop avoids that.
 
-A record whose `next` method takes a pointer to it and returns an optional is an iterator. A `for` loop calls `next` before each pass and stops at `none`. An iterator in a `var` moves along, so you can take a header line with `rows.next()` and loop over the rest. Any other is copied first. While looping over an iterator inside a list, as in `for x in w.readers[0]`, do not add to that list. The loop returns to the old place, which is freed.
+A record whose `next` method takes a pointer to it and returns an optional is an iterator. A `for` loop calls `next` before each pass and stops at `none`. An iterator in a `var` moves along, so you can take a header line with `rows.next()` and loop over the rest. Any other is copied first. In `for x in w.readers[f()]` the index runs once, and the loop finds that reader again for each pass, so the body may add to the list.
 
 The `next` of a linked list returns another node, not the next value of the same iterator, so `for` rejects a `next` that returns a pointer to its own type. Write a `while` loop.
 
@@ -294,7 +357,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one `{}` or `{:...}` for each value after it is rejected, unless it contains a quote or a brace after a parenthesis, which look like JSON or code. To write such text, split it, as in `"{", "}"`. Strings, numbers, bools, enums (as numbers) and pointers can be printed. Floats use as many digits as it takes to read back the same value. |
+| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one `{}` or `{:...}` for each value after it is rejected, unless it contains a quote or a brace after a parenthesis, which look like JSON or code. To write such text, split it, as in `"{", "}"`. Strings, numbers, bools, enums without fields (as numbers) and pointers can be printed. Floats use as many digits as it takes to read back the same value. |
 | `fixed(x, places)`, `pad(value, width)`, `pad(value, width, fill)` | How `print`, `concat` and `Builder.add` write one argument. They have no value of their own. `fixed` takes a float and 0 to 100 places, rounded from the exact value. `pad` fills up to `width` characters before the value, or after it for a negative width, with spaces or the byte `fill`. Zeros go after a minus sign. The value can be a `fixed`. A program that declares its own function with one of these names gets that one. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. An index out of range fails. |
 | `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. A file that cannot be read fails. |
@@ -302,7 +365,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `parse_int(s)`, `format_int(n)` | Signed decimal conversion. The whole string must be an `int` in range, or the program fails. A leading `+` or zero is accepted. Formatting returns an owned string. |
 | `format_float(x, places)` | Owned string with 0 to 100 digits after the decimal point, rounded from the exact value. Other counts fail. |
 | `concat(...)` | New owned string of everything `print` would write. A lone byte is rejected, because it could mean a character or a number. |
-| `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum. It may change between versions. |
+| `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum without fields. It may change between versions. |
 | `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
 | `assert(condition)`, `panic(message)` | Stop on a failed assertion or an explicit panic. |
@@ -345,7 +408,7 @@ test "foreign call" {
 }
 ```
 
-Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
+Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Enums with fields have no such layout, so pass a pointer that C does not look into. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
 `pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. A failed assertion stops the run. Running the program normally skips the tests.
 

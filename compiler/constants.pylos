@@ -44,6 +44,12 @@ fn dependencies(p *Program, d *Decl, n *Node) {
             }
             item = item.next
         }
+    } else if k == K.Method and named_constructor(p, n) {
+        var item = n.a.next
+        while item != null {
+            dependencies(p, d, item)
+            item = item.next
+        }
     } else {
         reject(d.src, n.at, "expected a constant expression")
     }

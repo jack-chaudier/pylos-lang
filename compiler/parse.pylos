@@ -229,8 +229,23 @@ fn parse_item(p *Parser, kind K) -> *Node {
     }
     let item = node(p.src, kind, p.tokens[p.i].start)
     if kind == K.Arm or kind == K.Case {
+        if parse_word(p) == "else" {
+            parse_error(p, "write _ for the remaining cases")
+        }
         if not eat(p, "_") {
-            item.a = parse_expr(p)
+            var patterns = NodeList { first: null, last: null }
+            append_node(&patterns, parse_expr(p))
+            while eat(p, ",") {
+                parse_lines(p)
+                if parse_word(p) == "_" {
+                    parse_error(p, "_ matches everything, so it stands alone")
+                }
+                append_node(&patterns, parse_expr(p))
+            }
+            item.a = patterns.first
+        }
+        if parse_word(p) == "if" {
+            parse_error(p, "a pattern is only the name of a case. Put the condition inside the arm")
         }
         expect(p, "=>")
         parse_lines(p)
@@ -242,6 +257,9 @@ fn parse_item(p *Parser, kind K) -> *Node {
             item.b = parse_statement(p)
         }
     } else {
+        if kind == K.Param and unnamed(p) {
+            parse_error(p, "expected a name and then a type, as in count int")
+        }
         item.name = parse_name(p)
         if kind == K.Param {
             eat(p, ":")
@@ -254,6 +272,30 @@ fn parse_item(p *Parser, kind K) -> *Node {
     return item
 }
 
+// Whether a type stands where a parameter or field should begin with its name.
+fn unnamed(p *Parser) -> bool {
+    let word = parse_word(p)
+    if p.tokens[p.i].kind != TK.Ident {
+        return word == "*" or word == "[" or word == "?"
+    }
+    let next = p.tokens[p.i + 1]
+    return next.value == ")" or next.value == "," or (next.value == "[" and p.tokens[p.i + 2].kind == TK.Ident)
+}
+
+// The fields of one case of an enum, as in Text(text str).
+fn parse_case(p *Parser, variant *Node) {
+    let word = parse_word(p)
+    if word == "{" or word == ":" {
+        parse_error(p, "write the fields of a case in parentheses, as in Text(text str)")
+    }
+    if eat(p, "(") {
+        if parse_word(p) == ")" {
+            parse_error(p, "a case without fields has no parentheses")
+        }
+        variant.a = parse_list(p, ")", K.Param)
+    }
+}
+
 fn parse_list(p *Parser, end str, kind K) -> *Node {
     var xs = NodeList { first: null, last: null }
     parse_lines(p)
@@ -262,8 +304,11 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
             parse_error(p, cat3(p.src.mem, "expected '", end, "'"))
         }
         append_node(&xs, parse_item(p, kind))
-        if kind == K.Variant and end == "}" and (parse_word(p) == "(" or parse_word(p) == "{" or parse_word(p) == ":") {
-            parse_error(p, "enum variants hold no values. Use a struct with an enum field for the kind")
+        if kind == K.Variant and end == "}" {
+            parse_case(p, xs.last)
+        }
+        if kind == K.Expr and parse_word(p) == ":" {
+            parse_error(p, "arguments have no names. Pass them in order")
         }
         if eat(p, ",") {
             parse_lines(p)
@@ -301,14 +346,18 @@ fn parse(src *Source) -> *Node {
         } else if eat(p, "struct") or eat(p, "enum") {
             n = node(src, K.Struct, at)
             n.name = parse_name(p)
-            if word == "struct" {
-                n.d = parse_parameters(p)
-            }
+            n.d = parse_parameters(p)
             parse_lines(p)
             expect(p, "{")
             if word == "enum" {
                 n.kind = K.Enum
                 n.a = parse_list(p, "}", K.Variant)
+                var variant = n.a
+                n.flag = n.d != null
+                while variant != null {
+                    n.flag = n.flag or variant.a != null
+                    variant = variant.next
+                }
             } else {
                 n.a = parse_list(p, "}", K.Param)
             }
@@ -390,6 +439,9 @@ op == "&=" or op == "|=" or op == "^=" or op == "<<=" or op == ">>="
 fn parse_unwrap(p *Parser, n *Node) {
     if eat(p, "let") {
         n.name = parse_name(p)
+        if parse_word(p) == "." or parse_word(p) == "(" {
+            parse_error(p, "let here unwraps an optional and has no patterns. Test a case with if v == Value.Text, then read v.text")
+        }
         expect(p, "=")
     }
 }
@@ -580,6 +632,14 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                 // The receiver leads the argument list.
                 n.kind = K.Method
                 lhs.next = parse_list(p, ")", K.Expr)
+            } else if records and lhs.kind == K.Name and parse_word(p) == "{" {
+                var first = p.i + 1
+                while p.tokens[first].kind == TK.Newline {
+                    first += 1
+                }
+                if p.tokens[first].kind == TK.Ident {
+                    parse_error(p, cat5(p.src.mem, "the fields of a case go in parentheses, in order. Write ", lhs.name, ".", n.name, cat3(p.src.mem, "(", p.tokens[first].value, ")")))
+                }
             }
         } else if eat(p, "[") {
             n = parse_index(p, at)

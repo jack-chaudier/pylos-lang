@@ -1,0 +1,512 @@
+// An enum whose cases have fields is a tag followed by storage that the cases
+// share. A field name has one type and one place in the whole enum, so reading
+// a field is a member access after a test of the tag.
+import "body"
+
+fn has_fields(d *Decl) -> bool => d != null and d.n.kind == K.Enum and d.n.flag
+
+fn find_variant(first *Node, name str) -> *Node {
+    var variant = first
+    while variant != null and variant.name != name {
+        variant = variant.next
+    }
+    return variant
+}
+
+fn find_field(variant *Node, name str) -> *Node {
+    var field = variant.a
+    while field != null and field.name != name {
+        field = field.next
+    }
+    return field
+}
+
+// Number the cases and declare a constructor for each one that has fields. It
+// is a function like any other, so calls to it infer types and check arguments.
+fn declare_cases(p *Program, src *Source, n *Node) {
+    let result = node(src, K.Named, n.at)
+    result.name = n.name
+    var args = NodeList { first: null, last: null }
+    var param = n.d
+    while param != null {
+        let arg = node(src, K.Named, param.at)
+        arg.name = param.name
+        append_node(&args, arg)
+        param = param.next
+    }
+    result.a = args.first
+    var count uint = 0
+    var variant = n.a
+    while variant != null {
+        if find_variant(n.a, variant.name) != variant {
+            reject(src, variant.at, cat3(p.mem, "duplicate variant '", variant.name, "'"))
+        }
+        variant.number = count
+        count += 1
+        var field = variant.a
+        while field != null {
+            if find_field(variant, field.name) != field {
+                reject(src, field.at, cat3(p.mem, "duplicate field '", field.name, "'"))
+            }
+            field = field.next
+        }
+        if variant.a != null {
+            let maker = node(src, K.Fn, variant.at)
+            maker.name = cat3(p.mem, n.name, ".", variant.name)
+            maker.a = variant.a
+            maker.b = result
+            maker.c = variant
+            maker.d = n.d
+            declaration(p, src, maker)
+        }
+        variant = variant.next
+    }
+}
+
+// The case that a function constructs, or null for an ordinary function.
+fn constructed(n *Node) -> *Node {
+    if n.kind == K.Fn and n.c != null and n.c.kind == K.Variant {
+        return n.c
+    }
+    return null
+}
+
+// Whether a method call such as Value.Text(s) constructs a case.
+fn named_constructor(p *Program, n *Node) -> bool {
+    if n.a.kind != K.Name {
+        return false
+    }
+    let d = global(p, cat3(p.mem, n.a.name, ".", n.name))
+    return d != null and constructed(d.n) != null
+}
+
+fn constructor(p *Program, d *Decl, out *Buf) {
+    let m = p.mem
+    put(out, cat5(m, "static inline ", d.ty.c, " pyf_", d.symbol, "("))
+    parameter_list(out, d.params, false)
+    put(out, cat5(m, ") {\n", d.ty.c, " v = {.tag = ", decimal(m, d.n.c.number), "};\n"))
+    var f = d.params
+    while f != null {
+        put(out, cat5(m, "v.f_", f.name, " = a", number(m, f.index), ";\n"))
+        f = f.next
+    }
+    put(out, "return v;\n}\n")
+}
+
+// List each field once. Its index counts the cases that have it.
+fn enum_members(p *Program, d *Decl) -> *Member {
+    d.ty.variants = d.n.a
+    var first *Member = null
+    var last *Member = null
+    var variant = d.n.a
+    while variant != null {
+        d.ty.count += 1
+        var field = variant.a
+        while field != null {
+            var f = first
+            while f != null and f.name != field.name {
+                f = f.next
+            }
+            if f == null {
+                f = take(p.mem, sizeof(Member)) as *Member
+                f.name = field.name
+                f.ty = resolve_at(p, d.src, field.a, field.at)
+                if last == null {
+                    first = f
+                } else {
+                    last.next = f
+                }
+                last = f
+            } else if resolve_at(p, d.src, field.a, field.at) != f.ty {
+                reject(d.src, field.at, cat3(p.mem, "field '", field.name, "' has two types. Cases that share a field name must give it the same type"))
+            }
+            f.index += 1
+            field = field.next
+        }
+        variant = variant.next
+    }
+    return first
+}
+
+// Put each field at the lowest offset that is free in every case that has it.
+fn place_fields(t *Type) {
+    t.size = 4
+    if t.align < 4 {
+        t.align = 4
+    }
+    var f = t.fields
+    while f != null {
+        var at = align_size(4, f.ty.align)
+        var variant = t.variants
+        while variant != null {
+            var field = variant.a
+            if find_field(variant, f.name) == null {
+                field = null
+            }
+            var moved = false
+            while field != null and not moved {
+                // The tag is at zero, so that offset means not placed yet.
+                let other = member(t, field.name)
+                let end = other.offset + other.ty.size
+                if other.offset > 0 and at < end and other.offset < at + f.ty.size {
+                    at = align_size(end, f.ty.align)
+                    moved = true
+                }
+                field = field.next
+            }
+            // After a move, look at every case again.
+            variant = match moved {
+                true => t.variants,
+                false => variant.next
+            }
+        }
+        f.offset = at
+        if at + f.ty.size > t.size {
+            t.size = at + f.ty.size
+        }
+        f = f.next
+    }
+    t.size = align_size(t.size, t.align)
+}
+
+fn enum_layout(p *Program, t *Type, out *Buf) {
+    let m = p.mem
+    put(out, "union {\nint32_t tag;\n")
+    var f = t.fields
+    while f != null {
+        put(out, cat5(m, "struct { uint8_t p_", f.name, "[", number(m, f.offset), "]; "))
+        put(out, cat4(m, f.ty.c, " f_", f.name, "; };\n"))
+        f = f.next
+    }
+    put(out, "};\n};\n")
+    put(out, cat3(m, "static _Noreturn void ", t.c, "_lacks(const char *file, int line, int32_t tag, const char *field) {\nstatic const char *const names[] = {"))
+    var variant = t.variants
+    while variant != null {
+        put(out, cat3(m, "\"", variant.name, "\", "))
+        variant = variant.next
+    }
+    put(out, "};\nchar text[256];\n")
+    put(out, cat5(m, "snprintf(text, sizeof(text), \"", owner_name(t), ".%s has no field '%s'\", (uint32_t)tag < ", number(m, t.count), " ? names[tag] : \"?\", field);\npy_fail(file, line, text);\n}\n"))
+}
+
+// The case that Value.Text names, or null when n is something else.
+fn named_case(b *Body, n *Node) -> *Node {
+    if n.kind != K.Field or n.a.kind != K.Name {
+        return null
+    }
+    let d = global(b.p, n.a.name)
+    if not has_fields(d) or lookup(b, n.a.name).ty != null {
+        return null
+    }
+    let variant = find_variant(d.n.a, n.name)
+    if variant == null {
+        var g = guess(n.name)
+        var item = d.n.a
+        while item != null {
+            consider(&g, item.name)
+            item = item.next
+        }
+        reject(b.src, n.at, cat(b.mem, cat5(b.mem, "unknown variant '", n.a.name, ".", n.name, "'"), did_you_mean(b.mem, &g)))
+    }
+    return variant
+}
+
+// Text such as "Value.Text and Value.Raw", for the cases that keep includes.
+fn list_cases(b *Body, ty *Type, keep []bool) -> str {
+    let m = b.mem
+    var total = 0
+    for item in keep {
+        total += item as int
+    }
+    var out = buffer(m)
+    var count = 0
+    var variant = ty.variants
+    for i in 0..len(keep) {
+        if keep[i] {
+            if count > 0 and count == total - 1 {
+                put(&out, " and ")
+            } else if count > 0 {
+                put(&out, ", ")
+            }
+            put(&out, cat3(m, owner_name(ty), ".", variant.name))
+            count += 1
+        }
+        variant = variant.next
+    }
+    return content(&out)
+}
+
+fn case_flags(b *Body, ty *Type) -> []bool => view(take(b.mem, ty.count) as *bool, ty.count)
+
+// A case without fields, used as a value.
+fn expr_case(b *Body, n *Node, hint *Type) -> Value {
+    let m = b.mem
+    let variant = named_case(b, n)
+    let d = global(b.p, n.a.name)
+    let label = cat4(m, "'", d.n.name, ".", cat(m, variant.name, "'"))
+    if variant.a != null {
+        reject(b.src, n.at, cat4(m, label, " has fields. To make one, write ", cat(m, d.n.name, "."), cat(m, variant.name, "(...)")))
+    }
+    var ty = d.ty
+    if d.n.d != null {
+        if hint == null or hint.generic != d {
+            reject(b.src, n.at, cat5(m, "cannot infer the type parameters of ", label, ". Write the type, as in let x ", d.n.name, cat3(m, "[int] = ", d.n.name, cat(m, ".", variant.name))))
+        }
+        ty = hint
+    }
+    return plain(ty, cat5(m, "((", ty.c, "){.tag = ", decimal(m, variant.number), "})"))
+}
+
+// Follow a pointer to an enum, so that a match or a comparison takes either.
+fn enum_place(b *Body, at int, v Value) -> Value {
+    if v.ty.kind == T.Ptr and v.ty.inner.kind == T.Tagged {
+        return expr_deref(b, at, v)
+    }
+    return v
+}
+
+// Whether one side of a comparison can be an enum with fields. A probe has no
+// type for a case of a generic enum.
+fn may_be_case(ty *Type) -> bool =>
+ty == null or ty.kind == T.Tagged or (ty.inner != null and ty.inner.kind == T.Tagged)
+
+// value == Value.Text tests only the case. A null type means n is another
+// kind of comparison.
+fn compare_case(b *Body, n *Node) -> Value {
+    let m = b.mem
+    var given = n.a
+    var name = n.b
+    var variant = named_case(b, name)
+    if variant == null {
+        given = n.b
+        name = n.a
+        variant = named_case(b, name)
+    }
+    if variant == null {
+        if n.b.kind == K.Method and named_constructor(b.p, n.b) {
+            reject(b.src, n.b.at, cat5(m, "a comparison tests only the case. Write ", written(b, n.a), cat3(m, " ", n.name, " "), n.b.a.name, cat3(m, ".", n.b.name, " and compare its fields")))
+        }
+        return plain(null, "")
+    }
+    let v = enum_place(b, given.at, value(b, given, null))
+    var ty = v.ty
+    var code = cat3(m, "(", v.code, ")")
+    var tests = ""
+    if ty.kind == T.Option {
+        tests = cat(m, code, ".f_some && ")
+        code = cat(m, code, ".f_value")
+        ty = ty.inner
+    }
+    if ty.variants != global(b.p, name.a.name).n.a {
+        reject(b.src, n.at, cat5(m, "cannot compare ", v.ty.name, " with ", name.a.name, cat(m, ".", variant.name)))
+    }
+    var sign = ""
+    if n.name == "!=" {
+        sign = "!"
+    }
+    return temp(b, b.p.bool_ty, cat5(m, sign, "(", tests, code, cat3(m, ".tag == ", decimal(m, variant.number), ")")))
+}
+
+// What the current arm of a match says about its subject.
+struct Narrow {
+    subject *Node
+    // The C name of the variable the subject starts with.
+    root str
+    // Whether nothing can change the subject while the arm runs.
+    fixed bool
+    arm *Node
+    matched []bool
+    prev *Narrow
+}
+
+fn dereference(n *Node) -> bool => n.kind == K.Unary and n.name == "*"
+
+// The variable that a path such as e, *e or e.kind starts with, or null.
+fn path_root(n *Node) -> *Node {
+    var x = n
+    while x.kind == K.Field or dereference(x) {
+        x = x.a
+    }
+    if x.kind == K.Name {
+        return x
+    }
+    return null
+}
+
+fn same_path(a *Node, c *Node) -> bool {
+    if dereference(a) {
+        return same_path(a.a, c)
+    }
+    if dereference(c) {
+        return same_path(a, c.a)
+    }
+    return a.kind == c.kind and a.name == c.name and (a.kind == K.Name or (a.kind == K.Field and same_path(a.a, c.a)))
+}
+
+// Lower the subject of a match. Only the tag of an enum with fields is copied.
+fn match_subject(b *Body, n *Node, cases *Cases) -> Value {
+    let v = enum_place(b, n.at, value(b, n, null))
+    cases.ty = v.ty
+    if v.ty.kind == T.Option and v.ty.inner.kind == T.Tagged {
+        reject(b.src, n.at, cat(b.mem, v.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))
+    }
+    if v.ty.kind != T.Tagged {
+        return freeze(b, v)
+    }
+    cases.used = case_flags(b, v.ty)
+    let root = path_root(n)
+    if root != null {
+        cases.subject = n
+        cases.root = lookup(b, root.name).code
+        cases.fixed = v.storage == Storage.Immutable
+    }
+    return temp(b, builtin_type(b.p, "i32"), cat3(b.mem, "(", v.code, ").tag"))
+}
+
+// Test one pattern, which names a case and binds nothing.
+fn case_pattern(b *Body, n *Node, tag Value, cases *Cases) -> str {
+    let m = b.mem
+    let ty = cases.ty
+    var variant = named_case(b, n)
+    if variant == null or global(b.p, n.a.name).n.a != ty.variants {
+        let owner = owner_name(ty)
+        variant = null
+        if n.kind == K.Method or n.kind == K.Call or n.kind == K.Name {
+            variant = find_variant(ty.variants, n.name)
+        }
+        if variant == null {
+            if n.kind == K.Binary and (n.name == "|" or n.name == "||") {
+                reject(b.src, n.at, "write a comma between patterns")
+            }
+            reject(b.src, n.at, cat5(m, "expected a case of ", ty.name, ", such as ", owner, cat3(m, ".", ty.variants.name, ", or _ for the rest")))
+        }
+        var repair = cat5(m, "a pattern is only the name of a case. Write ", owner, ".", variant.name, " =>")
+        if variant.a != null {
+            var place = "value"
+            if cases.subject != null {
+                place = written(b, cases.subject)
+            }
+            repair = cat5(m, repair, " and read ", place, ".", variant.a.name)
+        }
+        reject(b.src, n.at, repair)
+    }
+    let code = decimal(m, variant.number)
+    if not expr_pattern(cases.seen, code) {
+        reject(b.src, n.at, "duplicate match pattern")
+    }
+    cases.covered += 1
+    return cat3(m, tag.code, " == ", code)
+}
+
+// Remember what an arm matches while its body is lowered.
+fn narrow(b *Body, arm *Node, cases *Cases) {
+    b.narrow = cases.outer
+    if cases.subject == null {
+        return
+    }
+    let matched = case_flags(b, cases.ty)
+    var x = arm.a
+    while x != null {
+        matched[named_case(b, x).number as int] = true
+        x = x.next
+    }
+    for i in 0..len(matched) {
+        if arm.a == null {
+            matched[i] = not cases.used[i]
+        } else if matched[i] {
+            cases.used[i] = true
+        }
+    }
+    let item = take(b.mem, sizeof(Narrow)) as *Narrow
+    *item = Narrow { subject: cases.subject, root: cases.root, fixed: cases.fixed, arm: arm, matched: matched, prev: cases.outer }
+    b.narrow = item
+}
+
+// Stop when a field is read in a case that does not have it. In an arm that can
+// never have it, that is an error now.
+fn check_case(b *Body, n *Node, base Value, field *Member) {
+    let m = b.mem
+    let ty = base.ty
+    if field.index == ty.count {
+        return
+    }
+    if base.storage != Storage.Immutable and not writable(base) {
+        var owner = ty.variants
+        while find_field(owner, n.name) == null {
+            owner = owner.next
+        }
+        reject(b.src, n.at, cat5(m, "store this value with let before reading '", n.name, "', so that its case can be tested, as in if v == ", owner_name(ty), cat(m, ".", owner.name)))
+    }
+    let having = case_flags(b, ty)
+    var variant = ty.variants
+    for i in 0..ty.count {
+        having[i] = find_field(variant, n.name) != null
+        variant = variant.next
+    }
+    let root = path_root(n.a)
+    var arm = b.narrow
+    while arm != null and (root == null or not same_path(arm.subject, n.a) or lookup(b, root.name).code != arm.root) {
+        arm = arm.prev
+    }
+    if arm != null {
+        let lacking = case_flags(b, ty)
+        var some = false
+        var every = true
+        for i in 0..ty.count {
+            if arm.matched[i] {
+                lacking[i] = not having[i]
+                some = some or having[i]
+                every = every and having[i]
+            }
+        }
+        if every and arm.fixed {
+            return
+        }
+        let settled = (arm.fixed and not some) or not mentions(arm.subject, arm.arm.b)
+        if not every and (arm.arm.a != null or not some) and settled {
+            var also = ""
+            if some {
+                also = "also "
+            }
+            var repair = ""
+            if not arm.fixed {
+                repair = ". If the case can have changed since, match again"
+            }
+            reject(b.src, n.at, cat5(m, "'", n.name, "' is a field of ", list_cases(b, ty, having), cat5(m, ", but this arm ", also, "matches ", list_cases(b, ty, lacking), repair)))
+        }
+    }
+    let tag = cat3(m, "(", base.code, ").tag")
+    var tests = buffer(m)
+    for i in 0..ty.count {
+        if having[i] {
+            if tests.size > 0 {
+                put(&tests, " && ")
+            }
+            put(&tests, cat3(m, tag, " != ", number(m, i)))
+        }
+    }
+    line(b, cat5(m, "if (", content(&tests), ") ", ty.c, cat5(m, "_lacks(", loc(b, n.at), ", ", tag, cat3(m, ", \"", n.name, "\");"))))
+}
+
+// Whether an arm uses its subject as a whole, or a variable it is reached
+// through. It may then change the case, or test it again.
+fn mentions(subject *Node, first *Node) -> bool {
+    var n = first
+    while n != null {
+        if path_root(n) == null {
+            if mentions(subject, n.a) or mentions(subject, n.b) or mentions(subject, n.c) or mentions(subject, n.d) {
+                return true
+            }
+        } else {
+            var x = subject
+            while x.kind != K.Name and not same_path(x, n) {
+                x = x.a
+            }
+            if same_path(x, n) {
+                return true
+            }
+        }
+        n = n.next
+    }
+    return false
+}

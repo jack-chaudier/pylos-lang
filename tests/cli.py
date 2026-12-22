@@ -573,6 +573,245 @@ println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 
         depth = 14
         self.check("struct P[A, B] { a A, b B }\nlet x = " + "P { a: 1, b: " * depth + "2" + " }" * depth)
 
+    VALUE = """enum Value {
+    Null,
+    Number(number float),
+    Text(text str),
+    Raw(text str),
+    Array(items [2]int)
+}
+fn change(v *Value) -> int {
+    *v = Value.Number(1.0)
+    return 0
+}
+"""
+
+    def test_a_field_of_another_case_stops_the_program(self):
+        for code, lacks in (
+            ("var v = Value.Null\nprintln(1)\nprintln(v.text)", "Null has no field 'text'"),
+            ("var v = Value.Number(1.0)\nprintln(1)\nv.text = \"a\"", "Number has no field 'text'"),
+            ("var v = Value.Raw(\"a\")\nprintln(1)\nlet p = &v.number", "Raw has no field 'number'"),
+            # The case changes inside an arm, a value or an index.
+            ("var v = Value.Raw(\"a\")\nprintln(1)\nmatch v { Value.Raw => { change(&v); println(v.text) }, _ => {} }", "Number has no field 'text'"),
+            ("var v = Value.Text(\"a\")\nprintln(1)\nmatch v { Value.Text => { v = Value.Null; println(v.text) }, _ => {} }", "Null has no field 'text'"),
+            ("var v = Value.Array([1, 2])\nprintln(1)\nprintln(v.items[change(&v)])", "Number has no field 'items'"),
+            ("var v = Value.Array([1, 2])\nprintln(1)\nv.items[0] = change(&v)", "Number has no field 'items'"),
+            ("var v = Value.Array([1, 2])\nprintln(1)\nv.items[0] += change(&v)", "Number has no field 'items'"),
+            ("var v = Value.Array([1, 2])\nprintln(1)\nlet s = v.items[change(&v)..]", "Number has no field 'items'"),
+        ):
+            self.source.write_text(self.VALUE + code + "\n")
+            for mode in ("--debug", "--release", "--sanitize"):
+                with self.subTest(code=code, mode=mode):
+                    result = self.invoke("run", mode, "main.pylos", status=1)
+                    self.assertEqual(result.stdout, b"1\n")
+                    self.assertEqual(result.stderr.decode(), f"main.pylos:14: runtime error: Value.{lacks}\n")
+        self.source.write_text(self.VALUE + "let p = null as *Value\nmatch p { _ => {} }\n")
+        self.assertIn(b"main.pylos:13: runtime error: null pointer", self.invoke("run", "main.pylos", status=1).stderr)
+
+    def test_a_place_is_found_after_what_can_move_it(self):
+        self.script("""import "std/list"
+import "std/text"
+struct Node { kids List[int], name str }
+struct Tree { nodes List[Node], all []Node }
+fn Tree.add(t *Tree) -> int {
+    t.nodes.push(Node { kids: List.new(), name: "n" })
+    let all = alloc(Node, len(t.all) + 1)
+    all[0].kids = t.all[0].kids
+    free(t.all)
+    t.all = all
+    return len(t.nodes) - 1
+}
+fn put(n int, to *List[int], more int) { to.push(n * 100 + more) }
+var t = Tree { nodes: List.new(), all: alloc(Node, 1) }
+t.add()
+for i in 0..40 {
+    t.nodes[0].kids.push(t.add())
+    t.all[0].kids.push(t.add())
+    put(7, &t.nodes[0].kids, t.add())
+}
+fn next(i *int) -> int {
+    *i += 1
+    return *i
+}
+var lists [2]List[int] = [List.new(), List.new()]
+var i = -1
+lists[next(&i)].push(i)
+println(lists[0][0])
+fn say(n int) -> int {
+    print(n, " ")
+    return n
+}
+fn List.move(xs *List[List[int]], n int) -> int { // new storage for every list
+    for i in 0..9 {
+        xs.push(List.new())
+    }
+    return say(n)
+}
+fn both(a *List[int], n int, b *List[int], m int) {
+    a.push(n)
+    b.push(m)
+}
+fn all(xs *List[List[int]]) -> *List[List[int]] {
+    say(9)
+    return xs
+}
+var grid List[List[int]] = List.new()
+grid.move(0)
+grid[grid.move(1)].push(grid.move(2))
+both(&grid[grid.move(1)], grid.move(2), &grid[grid.move(3)], grid.move(4))
+all(&grid)[say(1)][say(0)] = say(5)
+grid[i].push(next(&i))
+println("| ", grid[1][0], grid[1][1], grid[3][0], grid[0][0])
+struct Reader { words Words, left int }
+struct Desk { readers List[Reader], first List[int] }
+fn Reader.next(r *Reader) -> ?str {
+    r.left -= 1
+    return r.words.next()
+}
+var desk = Desk { readers: List.new(), first: List.new() }
+desk.readers.push(Reader { words: "a b c d".words(), left: 9 })
+i = 0
+for word in desk.readers[say(i)] {
+    print(word)
+    i += 5
+    for j in 0..9 {
+        desk.readers.push(Reader { words: "x".words(), left: 0 })
+    }
+    if word == "b" {
+        break
+    }
+}
+for word in desk.readers[0] {
+    print(word)
+}
+println(" ", desk.readers[0].left)
+println(len(t.nodes[0].kids), " ", t.nodes[0].kids[78], " ", t.nodes[0].kids[79], " ", len(t.all[0].kids), " ", t.all[0].kids[39])
+""", b"0\n0 1 2 1 2 3 4 5 9 1 0 | 5241\n0 abcd 4\n80 118 820 40 119\n")
+        kinds = """import "std/list"
+import "std/text"
+enum Kind {
+    Number(number int, more [6]int),
+    Items(items List[int]),
+    Out(out Builder),
+    Words(words Words)
+}
+fn change(k *Kind) -> int {
+    *k = Kind.Number(4096, [4096; 6])
+    return 0
+}
+"""
+        for code, printed, field in (
+            ("var k = Kind.Items(List.new())\nk.items.push(change(&k))", b"", "items"),
+            ("var k = Kind.Items(List.new())\nk.items.insert(change(&k), 2)", b"", "items"),
+            ('var k = Kind.Out(Builder.new())\nk.out.add("a", change(&k))', b"", "out"),
+            ('var k = Kind.Words("1 b".words())\nfor w in k.words { println(w); change(&k) }', b"1\n", "words"),
+        ):
+            self.source.write_text(kinds + code + "\n")
+            for mode in ("--debug", "--release", "--sanitize"):
+                with self.subTest(code=code, mode=mode):
+                    result = self.invoke("run", mode, "main.pylos", status=1)
+                    self.assertEqual((result.stdout, result.stderr.decode()),
+                                     (printed, f"main.pylos:14: runtime error: Kind.Number has no field '{field}'\n"))
+
+    def test_enum_mistakes_name_the_repair(self):
+        arm = "fn f(v *Value) { match v { %s, _ => {} } }"
+        binds = "a pattern is only the name of a case. Write Value.Text => and read v.text"
+        text = "'text' is a field of Value.Text and Value.Raw, but this arm "
+        for code, message in (
+            (arm % "Value.Text(s) => println(s)", binds),
+            (arm % "Text(s) => println(s)", binds),
+            (arm % "Text => {}", binds),
+            (arm % "Value.Null() => {}", "a pattern is only the name of a case. Write Value.Null =>"),
+            ("struct S { v Value }\nfn f(s S) { match s.v { Value.Text(t) => {}, _ => {} } }", "a pattern is only the name of a case. Write Value.Text => and read s.v.text"),
+            (arm % "1 => {}", "expected a case of Value, such as Value.Null, or _ for the rest"),
+            ("enum Other { Null }\n" + arm % "Other.Null => {}", "expected a case of Value, such as Value.Null, or _ for the rest"),
+            (arm % "Value.Txt => {}", "unknown variant 'Value.Txt', did you mean 'Text'?"),
+            (arm % "Value.Null, Value.Null => {}", "duplicate match pattern"),
+            ("fn f(v Value) { match v { Value.Null, _ => {} } }", "_ matches everything, so it stands alone"),
+            ("fn f(v Value) { match v { Value.Null => {} } }",
+             "non-exhaustive match, add Value.Number, Value.Text, Value.Raw and Value.Array, or end with '_ => ...'"),
+            ("fn f(v Value) -> int => match v { Value.Null, Value.Raw, Value.Text, Value.Array => 1 }",
+             "non-exhaustive match, add Value.Number, or end with '_ => ...'"),
+            (arm % "Value.Null => println(v.text)", text + "matches Value.Null. If the case can have changed since, match again"),
+            (arm % "Value.Text, Value.Number => println(v.text)", text + "also matches Value.Number. If the case can have changed since, match again"),
+            (arm % "Value.Text => { v.number = 1.0 }", "'number' is a field of Value.Number, but this arm matches Value.Text. If the case can have changed since, match again"),
+            ("fn f(v Value) { match v { Value.Text, Value.Raw => {}, _ => println(v.text) } }", text + "matches Value.Null, Value.Number and Value.Array"),
+            ("struct S { v Value }\nfn f(s *S) { match s.v { Value.Null => println(s.v.text), _ => {} } }", text + "matches Value.Null. If the case can have changed since, match again"),
+            ("fn f(v Value) { match v { Value.Text => { if v == Value.Number { println(v.number) } }, _ => {} } }",
+             "'number' is a field of Value.Number, but this arm matches Value.Text"),
+            ("fn f(v Value) { match v { Value.Text, Value.Number => println(v.text), _ => {} } }", text + "also matches Value.Number"),
+            ('let v = Value.Text { text: "a" }', "the fields of a case go in parentheses, in order. Write Value.Text(text)"),
+            ('let v = Value.Text {\n    text: "a"\n}', "the fields of a case go in parentheses, in order. Write Value.Text(text)"),
+            (arm % "Value.Text | Value.Null => {}", "write a comma between patterns"),
+            (arm % "Value.Text => {}, else => {}", "write _ for the remaining cases"),
+            (arm % "x => {}", "unknown name 'x'. A pattern binds nothing. Write _ for the remaining cases"),
+            ("fn f(n int) { match n { 1 => {}, x => {} } }", "unknown name 'x'. A pattern binds nothing. Write _ for the remaining cases"),
+            (arm % 'Value.Text if v.text == "a" => {}', "a pattern is only the name of a case. Put the condition inside the arm"),
+            ('fn f(v Value) -> bool => v != Value.Text("a")', "a comparison tests only the case. Write v != Value.Text and compare its fields"),
+            ("extern fn f(v Value)", "C has no enums with fields. Declare a pointer to one"),
+            ("extern fn f() -> Value", "C has no enums with fields. Declare a pointer to one"),
+            ("fn f() -> Value => Value.Null\nprintln(f().text)",
+             "store this value with let before reading 'text', so that its case can be tested, as in if v == Value.Text"),
+            ("fn f(v ?Value) { match v { Value.Text => {}, _ => {} } }", "?Value may be none. Unwrap it first, as in if let x = value { ... }"),
+            ("let v = Value.Text", "'Value.Text' has fields. To make one, write Value.Text(...)"),
+            ("let v = Value.Null()", "'Value.Null' has no fields. Write it without parentheses"),
+            ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 arguments, got 2"),
+            ("let v = Value.Text(1)", "expected str, found i64"),
+            ('let v = Value.Text(text: "a")', "arguments have no names. Pass them in order"),
+            ('let v = Text("a")', "unknown function 'Text'. It is a case of Value, written Value.Text(...)"),
+            ("let v = Null", "unknown name 'Null'. It is a case of Value, written Value.Null"),
+            ("let v = Value", "unknown name 'Value', it is a type. Name a case, as in Value.Null"),
+            ("let v = Value.Null\nprintln(v.txt)", "Value has no field 'txt', did you mean 'text'?"),
+            ("let v = Value.Null\nprintln(v)", "cannot print Value. Match on it and print its fields"),
+            ("let v = Value.Null\nlet same = v == v", "operator '==' is not defined for Value. Test the case with value == Value.Null, or compare fields"),
+            ("let same = 1 == Value.Null", "cannot compare i64 with Value.Null"),
+            ("let n = Value.Null as int", "cannot cast Value to i64"),
+            ("let h = hash_of(Value.Null)", "hash_of expects a string, integer, bool or enum, found Value"),
+            ('let v = Value.Text("a")\nv.text = "b"', "assignment requires a mutable place. Declare it with var"),
+            ("fn f(v Value) { if let Value.Text(s) = v { println(s) } }",
+             "let here unwraps an optional and has no patterns. Test a case with if v == Value.Text, then read v.text"),
+            ("fn Value.Text(x int) {}", "duplicate declaration 'Value.Text', first declared at main.pylos:4"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(self.check(self.VALUE + code, "")["message"], message)
+        # An arm that uses the subject as a whole can change or test its case, so
+        # its reads are checked at run time.
+        for code in (
+            arm % "Value.Text => { *v = Value.Number(v.number) }",
+            "fn f(v Value) { match v { Value.Text, Value.Number => { if v == Value.Text { println(v.text) } }, _ => {} } }",
+            arm % "Value.Text => { change(v)\nprintln(v.number) }",
+            arm % "Value.Text => { *v = Value.Null\nprintln(v.number) }",
+            arm % "Value.Text => { for i in 0..2 { if i > 0 { println(v.number) }\nchange(v) } }",
+            arm % "Value.Text => { match v { Value.Number => println(v.number), _ => {} } }",
+            "fn f(v Value) { match v { Value.Null => {}, _ => println(v.text) } }",
+        ):
+            self.check(self.VALUE + code)
+        result = "enum Result[T] { Ok(value T), Error(line int, message str), Empty }\n"
+        for code, message in (
+            ("enum E { A(x int), B(x str) }", "field 'x' has two types. Cases that share a field name must give it the same type"),
+            ("enum E[T] { A(x T), B(x int) }\nlet e E[str] = E.A(\"a\")", "field 'x' has two types. Cases that share a field name must give it the same type"),
+            ("enum E { A(x int, x int) }", "duplicate field 'x'"),
+            ("enum E { A(x int), A }", "duplicate variant 'A'"),
+            ("enum E { A(), B }", "a case without fields has no parentheses"),
+            ("enum E { A(*E), B }", "expected a name and then a type, as in count int"),
+            ("enum E { A(List[E]), B }", "expected a name and then a type, as in count int"),
+            ("enum E { A { x int }, B }", "write the fields of a case in parentheses, as in Text(text str)"),
+            ("enum E { A, B(e E) }", "recursive or excessively nested value type 'E', use a pointer to break cycles"),
+            ("struct S { e E }\nenum E { A(s S), B }", "recursive or excessively nested value type 'E', use a pointer to break cycles"),
+            (result + "let r = Result.Empty", "cannot infer the type parameters of 'Result.Empty'. Write the type, as in let x Result[int] = Result.Empty"),
+            (result + 'let r Result[int] = Result.Ok("a")', "expected Result[i64], found Result[str]"),
+            (result + "let r Result = Result.Ok(1)", "'Result' needs type arguments, such as Result[int]"),
+            (result + "let r = Result.Ok(1)\nmatch r { Result.Ok => {} }", "non-exhaustive match, add Result.Error and Result.Empty, or end with '_ => ...'"),
+            (result + "let r = Result.Ok(1)\nmatch r { Result.Ok(x) => {}, _ => {} }", "a pattern is only the name of a case. Write Result.Ok => and read r.value"),
+            ("enum C { " + ", ".join(f"C{i}" for i in range(9)) + " }\nfn f(c C) { match c { C.C0 => {} } }",
+             "non-exhaustive match, add C.C1, C.C2, C.C3, C.C4, C.C5, C.C6, C.C7 and C.C8, or end with '_ => ...'"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(self.check(code, "")["message"], message)
+        self.check("enum E[T] { A(x T), B(x int) }\nlet e E[int] = E.A(1)")
+        self.check("enum S { A(xs []int), B }\nlet s = S.A([1, 2])", "found an array. One converts by itself only for a parameter")
+        self.check("enum E { A(x int, y i64), B(y int, x i64), C(next *E, all []E) }")
+
     def test_methods_resolve_by_type(self):
         self.script("""struct Box[T] { item T }
 struct Plain { item int }
@@ -898,7 +1137,7 @@ println(stale(&xs))
             ("fn f(p *int) { free(view(p, 1)) }", "write free(p)"),
             ("fn f(x int) int { return x }", "result type after ->"),
             ("fn f(x int): int { return x }", "result type after ->"),
-            ("enum Shape { Circle(float) }", "enum variants hold no values"),
+            ("enum Shape { Circle(float) }", "expected a name and then a type"),
             ("let t = (1, 2)", "no tuples"),
             ("var x = 1\nx++", "Write += 1"),
             ("var x = 1\nif true { x-- }", "Write -= 1"),
@@ -1110,6 +1349,11 @@ for i in 0..9 by s { print(i, " ") }
              "        _ => {\n            for i in 0..x {\n                g()\n            }\n        }\n    }\n}\n"),
             ('struct Node{next *Node,items []int}\nenum Flag{On,Off}\ntest "empty"{}',
              'struct Node {\n    next *Node,\n    items []int\n}\nenum Flag {\n    On,\n    Off\n}\ntest "empty" {}\n'),
+            ("enum V[T]{None,Text(s str,items []T,next *V[T]),Add(op Op)}",
+             "enum V[T] {\n    None,\n    Text(s str, items []T, next *V[T]),\n    Add(op Op)\n}\n"),
+            ("match v{V.A,V.B=>{f()}\nV.C , V.D=>g(1,2),V.E,\nV.F=>return\nV.G,V.H=>x=1;V.I,V.J=>{}}",
+             "match v {\n    V.A, V.B => {\n        f()\n    }\n    V.C, V.D => g(1, 2),\n    V.E,\n    V.F => return\n"
+             "    V.G, V.H => x = 1;\n    V.I, V.J => {}\n}\n"),
             ("if match true {true=>true,false=>false}{println(1)}",
              "if match true {\n    true => true,\n    false => false\n} {\n    println(1)\n}\n"),
         ]
@@ -1299,7 +1543,7 @@ print(payload)''')
                 self.assertEqual(outputs[-1], b"b                2\na                1\nc                1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             self.invoke("test", "main.pylos")
-        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])
+        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"3 9\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)

@@ -73,7 +73,8 @@ enum K {
     Alloc,
     SizeOf,
     Spawn,
-    Default
+    Default,
+    Held
 }
 
 // One arena node per construct. Linked siblings keep lists in source order.
@@ -98,7 +99,7 @@ struct Node {
     probe *byte
     probe_body int
     probe_firm bool
-    // The ordinary call a method call stands for in one body.
+    // The ordinary call a method call stands for in one body. For Held, a *Value.
     call *Node
     call_body int
 }
