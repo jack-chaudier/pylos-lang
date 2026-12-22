@@ -2309,6 +2309,9 @@ println(stale(&xs))
             ("let c = \"ab\"[1]\nassert(false, c | 1)", 'Write pad("", 1, c | 1) for the character, or (c | 1) as int',
              "let c = \"ab\"[1]\nassert(concat(pad(\"\", 1, c | 1), (c | 1) as int) == \"c99\")"),
             ("println(pad(\"ab\"[1], 3))", 'Write "ab"[1..2] for', "assert(concat(pad(\"ab\"[1..2], 3)) == \"  b\")"),
+            ("let c = 'a'\nlet n int = c", "Convert with c as int", "let c = 'a'\nlet n int = c as int"),
+            ("let n = 1 << 1.5", "a shift count must be an integer, found float", "let n = 1 << 1"),
+            ("var n = 1\nn <<= \"a\"", "a shift count must be an integer, found str", "var n = 1\nn <<= 'a' - '`'"),
             # A repair must mean what was meant when it is pasted in.
             ('import "std/map"\nvar m Map[str, int] = Map.new()\nm.set("a", m.get("a") + 1)',
              "Unwrap it with (value else default)",
@@ -2749,6 +2752,8 @@ println(positive(3))''', b"3\n")
             ("argument", "println(arg(3))", "argument 3 is out of bounds for length 1"),
             ("pointer", "println(*p)", "null"),
             ("shift", "println(1 << 64)", "shift"),
+            ("below", "println((b << 2 - a[1] - a[1]) as int)", "shift"),
+            ("narrow", "b <<= 1 as uint + 7", "shift"),
             ("zero", "println(42 / 0)", "zero"),
             ("overflow", "println(-9223372036854775808 / -1)", "overflow"),
             ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
@@ -2764,7 +2769,7 @@ println(positive(3))''', b"3\n")
             ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
         lines = ['import "std/list"', "let op = arg(0)", "let a = [1,2]", "let p *int = null",
-                 "let gone *List[int] = null", "var xs List[int] = List.new()", "xs.push(1); xs.push(2); let _ = xs.pop()"]
+                 "let gone *List[int] = null", "var xs List[int] = List.new()", "xs.push(1); xs.push(2); let _ = xs.pop()", "var b u8 = 1"]
         lines += [f'if op == "{op}" {{ {code} }}' for op, code, _ in cases]
         self.source.write_text("\n".join(lines))
         self.invoke("build", "main.pylos")

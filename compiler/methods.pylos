@@ -68,10 +68,6 @@ fn find_method(b *Body, n *Node) -> *Node {
     if owner == null {
         ty = probe(b, receiver).ty
     }
-    if receiver.kind == K.Int and b.src.text[receiver.at] == '\'' {
-        // A quoted character asks for byte methods, though it adapts elsewhere.
-        ty = b.p.byte_ty
-    }
     if ty == null {
         return null
     }

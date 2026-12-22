@@ -411,7 +411,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
             }
             reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, repair))
         }
-        if ty == b.p.byte_ty or (n.kind == K.Int and b.src.text[n.at] == '\'') {
+        if ty == b.p.byte_ty {
             reject_byte(b, n, n != x)
         }
         if n != x {

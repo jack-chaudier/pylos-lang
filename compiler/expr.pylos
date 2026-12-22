@@ -60,7 +60,7 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
         reject(b.src, n.at, "expected a value, found void")
     }
     if hint != null and hint != v.ty {
-        if hint == b.p.str_ty and n.kind == K.Int and b.src.text[n.at] == '\'' {
+        if hint == b.p.str_ty and quoted(b, n) {
             reject(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
         }
         if hint.kind == T.Slice and array_literal(n) {
@@ -196,6 +196,9 @@ fn mixed_inside(b *Body, n *Node) -> bool {
     if n.kind != K.Binary {
         return false
     }
+    if shifts(n.name) {
+        return mixed_inside(b, n.a) or mixed_inside(b, n.b)
+    }
     let x = probe(b, n.a)
     let y = probe(b, n.b)
     // A float literal does not adapt to an int, nor an int literal to a float.
@@ -307,6 +310,19 @@ fn known_type(b *Body, n *Node) -> *Type {
     return null
 }
 
+fn shifts(op str) -> bool => op == "<<" or op == ">>"
+
+// Whether a number is written as a character, such as 'a'.
+fn quoted(b *Body, n *Node) -> bool => n.kind == K.Int and b.src.text[n.at] == '\''
+
+// Literals alone compute in int, so 'a' - 'b' is -1 and does not wrap.
+fn computed(p *Program, found Probe) -> Probe {
+    if not found.firm and found.ty == p.byte_ty {
+        return Probe { ty: p.int_ty, firm: false }
+    }
+    return found
+}
+
 fn better(old Probe, new Probe) -> Probe {
     if old.firm or (old.ty != null and not new.firm) {
         return old
@@ -336,6 +352,9 @@ fn probe_node(b *Body, n *Node) -> Probe {
         return firm(p.int_ty)
     }
     if k == K.Int {
+        if quoted(b, n) {
+            return Probe { ty: p.byte_ty, firm: false }
+        }
         return Probe { ty: p.int_ty, firm: false }
     }
     if k == K.Float {
@@ -386,7 +405,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
         return Probe { ty: ty, firm: found.firm }
     }
     if k == K.Binary {
-        return better(probe(b, n.a), probe(b, n.b))
+        return operand_type(b, n)
     }
     if k == K.Default {
         var base = probe(b, n.a)
@@ -430,7 +449,10 @@ fn probe_node(b *Body, n *Node) -> Probe {
     if k != K.Unary and k != K.Field and k != K.Index and k != K.Slice {
         return unknown
     }
-    let base = probe(b, n.a)
+    var base = probe(b, n.a)
+    if k == K.Unary {
+        base = computed(p, base)
+    }
     var t = base.ty
     if t == null or t.kind == T.Void {
         return unknown
@@ -706,6 +728,9 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     let p = b.p
     if k == K.Int {
+        if quoted(b, n) and not integer(hint) {
+            return expr_int(b, n.at, n.number, false, p.byte_ty)
+        }
         return expr_int(b, n.at, n.number, false, hint)
     }
     if k == K.Float {
@@ -907,8 +932,10 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
     }
     if op == "-" or op == "~" or op == "+" {
         // -a as int negates before it converts, so let the mismatch be about -a.
-        let natural = probe(b, n.a)
-        if not numeric(hint) or not natural.firm or not numeric(natural.ty) or natural.ty == hint {
+        let natural = computed(b.p, probe(b, n.a))
+        if hint == null and not natural.firm {
+            want = natural.ty
+        } else if not numeric(hint) or not natural.firm or not numeric(natural.ty) or natural.ty == hint {
             want = hint
         }
     }
@@ -1031,17 +1058,17 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
         return comparison(b, n, false).holds
     }
     var want = hint
-    if op != "<<" and op != ">>" {
+    if not shifts(op) {
         check_numbers(b, n, want)
     }
     if numeric(want) {
         // Converting one operand at a time would narrow before the arithmetic,
         // or make a float of what %, & and the like take, so let the mismatch
         // be about the whole expression.
-        let natural = better(probe(b, n.a), probe(b, n.b))
+        let natural = operand_type(b, n)
         if integer(want) and numeric(natural.ty) and natural.ty != want and (natural.ty.kind == T.Float or natural.firm and want.bits <= natural.ty.bits) {
             want = null
-        } else if not integer(want) and (op == "%" or op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>") {
+        } else if not integer(want) and (op == "%" or op == "&" or op == "|" or op == "^" or shifts(op)) {
             want = null
         }
     }
@@ -1116,14 +1143,30 @@ struct Operands {
     right Value
 }
 
+// The type that both sides of an operation have. A shift has that of its left side.
+fn operand_type(b *Body, n *Node) -> Probe {
+    var found = probe(b, n.a)
+    if not shifts(n.name) {
+        found = better(found, probe(b, n.b))
+    }
+    return computed(b.p, found)
+}
+
 // Lower both sides in order. A literal takes the width of the other side.
 fn operands(b *Body, n *Node, hint *Type) -> Operands {
     var want = hint
-    if want == null and known_type(b, n.a) == null {
-        want = known_type(b, n.b)
+    if want == null {
+        let found = operand_type(b, n)
+        if found.firm or probe(b, n.a).ty == b.p.byte_ty {
+            want = found.ty
+        }
     }
     let left = freeze(b, value(b, n.a, want))
-    return Operands { left: left, right: value(b, n.b, left.ty) }
+    var beside = left.ty
+    if shifts(n.name) {
+        beside = null
+    }
+    return Operands { left: left, right: value(b, n.b, beside) }
 }
 
 // An optional equals a plain value when it holds that value.
@@ -1200,9 +1243,8 @@ fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
     }
     let ty = left.ty
     let signed = ty.kind == T.Signed
-    let shifts = op == "<<" or op == ">>"
     let divides = op == "/" or op == "%"
-    if (shifts and (y < 0 or y >= ty.bits)) or (divides and (y == 0 or y == -1)) or (not signed and (x < 0 or y < 0)) {
+    if (shifts(op) and (y < 0 or y >= ty.bits)) or (divides and (y == 0 or y == -1)) or (not signed and (x < 0 or y < 0)) {
         return none
     }
     let r = match op {
@@ -1225,7 +1267,7 @@ fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
         _ => false
     }
     let result = narrowed(r, ty)
-    if signed and not shifts and (over or result != r) {
+    if signed and not shifts(op) and (over or result != r) {
         let m = b.mem
         reject(b.src, at, cat5(m, number(m, x), cat3(m, " ", op, " "), number(m, y), overflows(m, op, ty), ""))
     }
@@ -1235,7 +1277,11 @@ fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
 fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     let m = b.mem
     let ty = left.ty
-    if ty != right.ty {
+    if shifts(op) {
+        if not integer(right.ty) {
+            reject(b.src, at, cat(m, "a shift count must be an integer, found ", right.ty.name))
+        }
+    } else if ty != right.ty {
         mismatch(b.src, at, ty, right.ty, null, "")
     }
     let a = left.code
@@ -1295,8 +1341,8 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
             line(b, cat5(m, head, divisor, " == -1) py_fail(", where, ", \"integer division overflow\");"))
         }
         code = cat5(m, "(", a, ") ", op, cat(m, " ", divisor))
-    } else if op == "<<" or op == ">>" {
-        let shift = temp(b, ty, c).code
+    } else if shifts(op) {
+        let shift = temp(b, right.ty, c).code
         let head = cat5(m, "if ((uint64_t)", shift, " >= ", number(m, ty.bits), ") py_fail(")
         line(b, cat3(m, head, loc(b, at), ", \"shift count out of range\");"))
         var from = "((uint64_t)("

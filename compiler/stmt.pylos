@@ -225,10 +225,15 @@ fn assign(b *Body, n *Node) {
     } else {
         // n *= 0.9 as int would compile and multiply by 0.
         let from = probe(b, n.b)
-        if n.name != "=" and integer(place.ty) and from.ty != null and from.ty.kind == T.Float and (from.firm or only_literals(n.b)) {
+        let shifting = shifts(n.name[..len(n.name) - 1])
+        if n.name != "=" and not shifting and integer(place.ty) and from.ty != null and from.ty.kind == T.Float and (from.firm or only_literals(n.b)) {
             reject(b.src, n.b.at, cat5(b.mem, "expected ", place.ty.name, ", found ", from.ty.name, ". Keep the target a float, or assign the converted result with ="))
         }
-        rhs = value(b, n.b, place.ty)
+        var want = place.ty
+        if shifting {
+            want = null
+        }
+        rhs = value(b, n.b, want)
     }
     if not inert(b, n.a) {
         rhs = freeze(b, rhs)
