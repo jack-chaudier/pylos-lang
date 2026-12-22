@@ -194,6 +194,7 @@ fn Builder.new() -> Builder {
 }
 
 // s may be a view of this builder. Release the old storage after copying.
+// The compiler also accepts other values and several at once, as print does.
 fn Builder.add(b *Builder, s str) {
     if len(s) == 0 {
         return
@@ -249,7 +250,14 @@ fn Builder.add_float(b *Builder, x float, places int) {
 }
 
 // Borrow the text. Adding more can move it.
-fn Builder.view(b *Builder) -> str => text(b.bytes[..b.count])
+fn Builder.view(b Builder) -> str => text(b.bytes[..b.count])
+
+// Hand over the text, which the caller frees, and start again empty.
+fn Builder.take(b *Builder) -> str {
+    let s = b.view()
+    *b = Builder.new()
+    return s
+}
 
 // Empty the builder and keep its storage for the next text.
 fn Builder.clear(b *Builder) {

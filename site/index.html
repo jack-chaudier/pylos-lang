@@ -46,8 +46,7 @@ thead th { color: var(--soft); font-size: .85rem; }
 <span class="k">fn</span> average(line <span class="t">str</span>) -&gt; ?<span class="t">float</span> {
     <span class="k">var</span> total = <span class="n">0</span>
     <span class="k">var</span> count = <span class="n">0</span>
-    <span class="k">var</span> cells = line.split(<span class="s">','</span>)
-    <span class="k">while</span> <span class="k">let</span> cell = cells.next() {
+    <span class="k">for</span> cell <span class="k">in</span> line.split(<span class="s">','</span>) {
         <span class="k">let</span> n = cell.to_int() <span class="k">else</span> {
             <span class="k">return</span> <span class="t">none</span>
         }

@@ -59,6 +59,9 @@ struct Body {
     out Buf
     // Declarations to place before the current statement.
     storage Buf
+    // The indexes of the chain being lowered, and its next part. See expr_sequence.
+    ahead Buf
+    chain *Node
     emit bool
     constant bool
     script bool
@@ -84,6 +87,7 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     b.ret = ret
     b.out = buffer(mem)
     b.storage = buffer(mem)
+    b.ahead = buffer(mem)
     b.emit = not p.checking
     enter(b, false)
     return b

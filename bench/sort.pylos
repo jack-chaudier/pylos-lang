@@ -10,9 +10,9 @@ for i in 0..n {
     x = x * 48271 % 2147483647
     xs.push(x)
 }
-sort(xs.view())
+sort(xs[..])
 var sum = 0
-for item in xs.view() {
+for item in xs {
     sum = sum * 31 + item
 }
 println(sum)

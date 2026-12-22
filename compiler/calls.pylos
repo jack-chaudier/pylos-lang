@@ -78,6 +78,9 @@ fn unknown_function(b *Body, n *Node) {
         }
         d = d.next
     }
+    if n.name == "fixed" or n.name == "pad" {
+        reject(b.src, n.at, cat3(m, "'", n.name, "' describes how to write a value, so it works only as an argument of print, concat or Builder.add. For a string you own, write concat(fixed(x, 2)) or concat(pad(n, 8))"))
+    }
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
@@ -85,6 +88,12 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var d = global(b.p, n.name)
     if d == null or d.n.kind != K.Fn {
         unknown_function(b, n)
+    }
+    if n.name == "Builder.add" and n.kind == K.Call and d.src.id == "<std/text>" {
+        let count = expr_count(n.a)
+        if count > 2 or (count == 2 and known_type(b, n.a.next) != b.p.str_ty) {
+            return call_add(b, n, d)
+        }
     }
     call_arity(b, n, expr_count(d.n.a))
     d = instance(b, n, d, hint)
@@ -178,30 +187,152 @@ fn print_start(b *Body, file str) -> str {
     return out
 }
 
-fn call_print(b *Body, n *Node) -> Value {
-    let m = b.mem
-    let count = expr_count(n.a)
-    let args = view(take(m, count * sizeof(Value)) as *Value, count)
-    var x = n.a
+// One value to write. fixed gives it decimal places, and pad a width and a fill.
+struct Piece {
+    v Value
+    places str
+    width str
+    fill str
+}
+
+// A program may have its own function named fixed or pad.
+fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name == name and global(b.p, name) == null
+
+// Lower the values to write, in order. Text for a Builder or concat rejects a
+// lone byte, which could mean a character or a number.
+fn pieces(b *Body, first *Node, builds bool) -> []Piece {
+    let count = expr_count(first)
+    let items = view(take(b.mem, count * sizeof(Piece)) as *Piece, count)
+    if count > 1 and first.kind == K.Str and (first.name != "{}" or probe(b, first.next).ty != b.p.str_ty) and placeholders(first.name) == count - 1 {
+        reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write the braces themselves, split the text, as in \"{\", \"}\"")
+    }
+    var x = first
     for i in 0..count {
-        args[i] = freeze(b, value(b, x, null))
-        if printer(args[i].ty) == "" {
-            reject(b.src, x.at, cat3(m, "cannot print ", args[i].ty.name, ". Print its parts"))
+        let item = &items[i]
+        var n = x
+        if formats(b, x, "pad") {
+            n = x.a
+            let given = expr_count(n)
+            if given < 2 or given > 3 {
+                reject(b.src, x.at, "'pad' expects a value and a width, as in pad(n, 8), then optionally a fill, as in pad(n, 2, '0')")
+            }
+        }
+        if formats(b, n, "fixed") {
+            call_arity(b, n, 2)
+            // An f32 needs no conversion.
+            var want = known_type(b, n.a)
+            if want == null or want.kind != T.Float {
+                want = b.p.float_ty
+            }
+            item.v = freeze(b, value(b, n.a, want))
+            item.places = freeze(b, value(b, n.a.next, b.p.int_ty)).code
+        } else {
+            item.v = freeze(b, value(b, n, null))
+        }
+        let ty = item.v.ty
+        if printer(ty) == "" {
+            let whole = elements(b, ty)
+            var repair = ". Print its parts"
+            if ty.kind == T.Option {
+                repair = ", which may be none. Unwrap it first, as in if let x = value { ... }"
+            } else if whole.method != null and whole.result.kind == T.Str {
+                repair = cat3(b.mem, ". Print ", written(b, n), ".view()")
+            }
+            reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, repair))
+        }
+        if builds and (ty == b.p.byte_ty or (n.kind == K.Int and b.src.text[n.at] == '\'')) {
+            reject(b.src, n.at, "a byte is text or a number. Use double quotes or add_byte(c) for the character, or c as int for the number")
+        }
+        if n != x {
+            item.width = freeze(b, value(b, n.next, b.p.int_ty)).code
+            item.fill = "' '"
+            if n.next.next != null {
+                item.fill = freeze(b, value(b, n.next.next, b.p.byte_ty)).code
+            }
         }
         x = x.next
     }
+    return items
+}
+
+// Count placeholders such as {} or {:.2}, which nothing fills in. Text with a
+// quote can be JSON, and braces after a parenthesis are code.
+fn placeholders(s str) -> int {
+    var found = 0
+    var last byte = 0
+    for i in 0..len(s) {
+        if s[i] == '"' or (s[i] == '{' and last == ')') {
+            return 0
+        }
+        if s[i] != ' ' {
+            last = s[i]
+        }
+        var end = i + 1
+        while s[i] == '{' and end < len(s) and s[end] != ' ' and s[end] != '}' and s[i + 1] == ':' {
+            end += 1
+        }
+        if s[i] == '{' and end < len(s) and s[end] == '}' {
+            found += 1
+        }
+    }
+    return found
+}
+
+fn plain_string(b *Body, item Piece) -> bool => item.v.ty == b.p.str_ty and item.width == ""
+
+fn write_piece(b *Body, out str, item Piece, at int) {
+    let m = b.mem
+    if item.width != "" {
+        line(b, "{")
+        let inner = text_start(b, loc(b, at))
+        write_piece(b, inner, Piece { v: item.v, places: item.places, width: "", fill: "" }, at)
+        line(b, cat5(m, "py_out_pad(&", out, ", &", inner, cat5(m, ", ", item.width, ", ", item.fill, ");\n}")))
+    } else if item.places != "" {
+        line(b, cat5(m, "py_out_fixed(&", out, ", ", item.v.code, cat5(m, ", ", item.places, ", ", loc(b, at), ");")))
+    } else {
+        print_value(b, out, item.v)
+    }
+}
+
+fn call_print(b *Body, n *Node) -> Value {
+    let m = b.mem
+    let args = pieces(b, n.a, false)
     var file = "stdout"
     if n.name[0] == 'e' {
         file = "stderr"
     }
     let out = print_start(b, file)
-    for v in args {
-        print_value(b, out, v)
+    for item in args {
+        write_piece(b, out, item, n.at)
     }
     if n.name == "println" or n.name == "eprintln" {
         line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
     }
     line(b, cat3(m, "py_out_end(&", out, ");"))
+    return plain(b.p.void_ty, "")
+}
+
+// Collect text in memory instead of a file.
+fn text_start(b *Body, where str) -> str {
+    let out = fresh(b)
+    line(b, cat5(b.mem, "py_out ", out, ";\npy_out_open(&", out, cat3(b.mem, ", ", where, ");")))
+    return out
+}
+
+fn collect_text(b *Body, items []Piece, at int) -> str {
+    let out = text_start(b, loc(b, at))
+    for item in items {
+        write_piece(b, out, item, at)
+    }
+    return out
+}
+
+// b.add(...) takes what print takes and appends the text in one step, so an
+// argument may be a view of the builder itself.
+fn call_add(b *Body, n *Node, d *Decl) -> Value {
+    let builder = freeze(b, value(b, n.a, d.params.ty)).code
+    let out = collect_text(b, pieces(b, n.a.next, true), n.at)
+    line(b, cat5(b.mem, cat5(b.mem, "pyf_", d.symbol, "(", builder, ", py_out_text(&"), out, "));\nfree(", out, ".spill);"))
     return plain(b.p.void_ty, "")
 }
 
@@ -244,6 +375,17 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "print" or name == "println" or name == "eprint" or name == "eprintln" {
         return call_print(b, n)
     }
+    if name == "concat" {
+        if n.a == null {
+            reject(b.src, n.at, "'concat' expects at least one value")
+        }
+        let items = pieces(b, n.a, true)
+        // Two strings are the common case, and joining them directly is faster.
+        if len(items) == 2 and plain_string(b, items[0]) and plain_string(b, items[1]) {
+            return temp(b, b.p.str_ty, cat5(b.mem, "py_concat(", items[0].v.code, ", ", items[1].v.code, cat3(b.mem, ", ", loc(b, n.at), ")")))
+        }
+        return temp(b, b.p.str_ty, cat3(b.mem, "py_out_take(&", collect_text(b, items, n.at), ")"))
+    }
     if name == "assert" {
         call_arity(b, n, 1)
         return call_assert(b, n)
@@ -269,7 +411,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "panic" or name == "read_file" or name == "parse_int" {
         first = p.str_ty
     }
-    if name == "concat" or name == "write_file" {
+    if name == "write_file" {
         first = p.str_ty
         second = p.str_ty
     }
@@ -294,7 +436,13 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     } else {
         call_arity(b, n, 2)
     }
-    let input = value(b, n.a, first)
+    var input = value(b, n.a, first)
+    if name == "len" {
+        let found = elements(b, input.ty)
+        if found.method != null {
+            input = call_accessor(b, n.a, found, input)
+        }
+    }
     let ty = input.ty
     if name == "len" and ty.kind == T.Array {
         return plain(p.int_ty, cat3(m, "INT64_C(", number(m, ty.count), ")"))
@@ -327,9 +475,6 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         code = cat5(m, "py_", name, "(", a, cat3(m, ", ", where, ")"))
     } else if name == "write_file" {
         code = cat5(m, "py_write_file(", a, ", ", c, cat3(m, ", ", where, ")"))
-    } else if name == "concat" {
-        ret = p.str_ty
-        code = cat5(m, "py_concat(", a, ", ", c, cat3(m, ", ", where, ")"))
     } else if name == "format_float" {
         ret = p.str_ty
         code = cat5(m, "py_format_float(", a, ", ", c, cat3(m, ", ", where, ")"))

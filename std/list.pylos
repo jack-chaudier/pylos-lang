@@ -58,8 +58,14 @@ fn List.remove[T](xs *List[T], at int) -> T {
     return item
 }
 
-// Borrow the elements. Adding to the list can move them.
-fn List.view[T](xs *List[T]) -> []T => xs.items[..xs.count]
+// Drop every item and keep the storage for the next ones.
+fn List.clear[T](xs *List[T]) {
+    xs.count = 0
+}
+
+// Borrow the elements. Adding to the list can move them. xs[i], xs[a..b],
+// len(xs) and for x in xs all go through here.
+fn List.view[T](xs List[T]) -> []T => xs.items[..xs.count]
 
 fn List.free[T](xs *List[T]) {
     free(xs.items)
