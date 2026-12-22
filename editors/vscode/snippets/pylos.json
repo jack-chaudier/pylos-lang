@@ -2,7 +2,7 @@
   "Function": {
     "prefix": "fn",
     "body": [
-      "fn ${1:name}(${2:arg} ${3:int})${4: -> ${5:void}} {",
+      "fn ${1:name}(${2:arg} ${3:int})$4 {",
       "    $0",
       "}"
     ],
@@ -63,6 +63,40 @@
     ],
     "description": "Conditional with an else branch"
   },
+  "If let": {
+    "prefix": "iflet",
+    "body": [
+      "if let ${1:value} = ${2:optional} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Use an optional that holds a value"
+  },
+  "Let else": {
+    "prefix": "letelse",
+    "body": [
+      "let ${1:value} = ${2:optional} else {",
+      "    ${0:return}",
+      "}"
+    ],
+    "description": "Unwrap an optional or leave"
+  },
+  "While let": {
+    "prefix": "whilelet",
+    "body": [
+      "while let ${1:item} = ${2:next()} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Loop until none"
+  },
+  "Import": {
+    "prefix": "import",
+    "body": [
+      "import \"std/${1|io,list,map,math,sort,text,time|}\""
+    ],
+    "description": "Import a standard module"
+  },
   "Range loop": {
     "prefix": "forr",
     "body": [
@@ -98,7 +132,7 @@
       "    _ => $0,",
       "}"
     ],
-    "description": "Match expression"
+    "description": "Match on every case"
   },
   "Test": {
     "prefix": "test",

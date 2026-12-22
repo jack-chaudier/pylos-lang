@@ -4,7 +4,7 @@ For a hands-on introduction, start with [The Book of Pylos](book/README.md). Thi
 
 ## From script to program
 
-A file can contain declarations and top-level statements. To take control of the process exit code, move those statements into `fn main() -> int`. Main takes no parameters and may return `void`, `i32` or `int`. Use either an explicit main or top-level statements in a file.
+A file can contain declarations and top-level statements. A bare `return` among the statements ends the script. To take control of the process exit code, move those statements into `fn main() -> int`. Main takes no parameters and may return `void`, `i32` or `int`. Use either an explicit main or top-level statements in a file.
 
 ```pylos
 import "std/math"
@@ -19,7 +19,7 @@ fn main() -> int {
 }
 ```
 
-Newlines separate statements. A semicolon also works. Arguments, parameters and array elements use commas. Braced lists accept commas or newlines. Comments start with `//` or use nested `/* ... */`. Identifiers use ASCII letters, digits and underscores and cannot start with a digit.
+Newlines separate statements. A semicolon also works. A statement continues onto the next line inside `(` or `[` and after an operator, `.` or `=`, so break a long line after the operator, not before it. Arguments, parameters and array elements use commas. Braced lists accept commas or newlines. Comments start with `//` or use nested `/* ... */`, and a first line starting with `#!` is ignored. Identifiers use ASCII letters, digits and underscores and cannot start with a digit.
 
 Functions declare parameter types and use `->` for the result type. Omitting the result means `void`. Use `=>` for a single expression. Functions may refer to later declarations. A direct `panic(message)` statement ends a control-flow path, so a function that panics on failure needs no dummy return after it.
 
@@ -49,18 +49,20 @@ let ratio = (count as float) / 4.0
 ```
 
 - `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. Parameters and loop variables are immutable. Each block has a scope.
-- `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They cannot call functions, allocate heap storage or dereference a pointer, including through field access.
-- Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. Use `as` to convert between numeric types. Mixed widths require an explicit cast.
+- `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
+- Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. An integer literal is never a float, so write `1.0`. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
-- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255.
-- Integer addition, subtraction, negation and multiplication wrap at the declared width. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. Shift counts must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment.
+- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255. Quoted bytes and strings accept the escapes `\n \r \t \0 \\ \" \'` and `\xNN`, and end on the line where they start.
+- Arithmetic operators are `+ - * / %`, bit operators are `& | ^ ~ << >>` and each binary one has a compound assignment such as `+=`. There is no `++`. `+` does not join strings.
+- Integer addition, subtraction, negation and multiplication wrap at the declared width. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. A shift count has the type of the shifted value and must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment, and `%` is for integers only.
+- `as` converts between any two numeric types, between pointer types and between a pointer and an integer. It turns `bool` and enum values into integers and integers into `bool`. An integer keeps its low bits when narrowed. A float truncates toward zero and fails for NaN or a value outside the target's range. The range is checked before truncating, so `-0.5 as uint` fails. No integer converts to an enum.
 - Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
 
 An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or a match result. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
 
 ## Expression order
 
-From tightest to loosest, field access and indexing bind first, followed by prefix operators, then `as`, then the binary levels below. Binary operators at the same level group from the left. Use parentheses when combining bitwise operations and comparisons.
+From tightest to loosest, field access and indexing bind first, followed by prefix operators, then `as`, then the binary levels below. Binary operators at the same level group from the left. As in C, comparisons bind tighter than `&`, `^` and `|`, so write `(x & 4) != 0`. `not` is a prefix operator, so write `not (a == b)`.
 
 1. `*`, `/`, `%`
 2. `+`, `-`
@@ -73,10 +75,15 @@ From tightest to loosest, field access and indexing bind first, followed by pref
 9. `and`, `&&`
 10. `or`, `||`
 
+An assignment works out its target before its value, and `a += f()` reads `a` before calling `f`. Do not let the value move the target's storage: after `xs.items[0] = grow(&xs)` reallocates a list, the write goes to the freed array.
+
 ## Branches and iteration
 
 ```pylos
-enum Mode { Read, Write }
+enum Mode {
+    Read,
+    Write
+}
 fn describe(mode Mode) -> str => match mode {
     Mode.Read => "reading",
     Mode.Write => "writing",
@@ -87,7 +94,7 @@ for n in 5..=1 by -2 {
 }
 ```
 
-Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
+Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. The subject needs `==`, so no pattern can match a record, an array or an optional. Each arm has one pattern. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
 
 As a statement, each arm holds one statement or a block, and `break` and `continue` apply to the loop around the match. When every arm leaves the function, no return is needed after it.
 
@@ -138,14 +145,17 @@ assert(n == 0 and quarter(6) == none)
 `?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
 
 - `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark.
-- `value else other` is the value inside, or `other`, which is evaluated only for `none`. It works in any expression and binds more loosely than every operator, so use parentheses inside a larger one, as in `(s.to_int() else 0) + 1`.
+- `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
 - `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
 
 ## Generic declarations
 
 ```pylos
-struct Stack[T] { items []T, count int }
+struct Stack[T] {
+    items []T,
+    count int
+}
 
 fn peek[T](s *Stack[T]) -> ?T {
     if s.count == 0 {
@@ -159,15 +169,20 @@ defer free(s.items)
 assert(peek(&s) == none)
 ```
 
-A struct or function lists type parameters in brackets. The compiler makes one copy for each distinct set of types. Types are written out, as in `Stack[int]`. Calls and record literals infer them, first from arguments with a known type, then from the expected type and last from the defaults of literals. A body is checked for each set of types that is used, so an unused generic function is not checked. Any operation valid for the actual types is allowed. `main` and extern functions cannot be generic.
+A struct or function lists type parameters in brackets. The compiler makes one copy for each distinct set of types. Types are written out, as in `Stack[int]`. They cannot be written at a call or record literal, which infer them, first from arguments with a known type, then from the expected type and last from the defaults of literals. A body is checked for each set of types that is used, so an unused generic function is not checked. Any operation valid for the actual types is allowed. `main` and extern functions cannot be generic.
 
 ## Methods
 
 ```pylos
-struct Point { x int, y int }
+struct Point {
+    x int,
+    y int
+}
 
 fn Point.origin() -> Point => Point { x: 0, y: 0 }
-fn Point.shift(p *Point, dx int) { p.x += dx }
+fn Point.shift(p *Point, dx int) {
+    p.x += dx
+}
 fn Point.sum(p Point) -> int => p.x + p.y
 
 var p = Point.origin()
@@ -186,8 +201,13 @@ A function whose name starts with a type and a dot belongs to that type. The typ
 ## Storage and ownership
 
 ```pylos
-struct Point { x int, y int }
-fn advance(p *Point) { p.x += 1 }
+struct Point {
+    x int,
+    y int
+}
+fn advance(p *Point) {
+    p.x += 1
+}
 
 var p = Point { x: 0, y: 1 }
 advance(&p)
@@ -202,21 +222,22 @@ defer free(buf)
 buf[0] = p.x
 ```
 
-Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, lasts as long as a variable declared just before that statement. Only a parameter written as `[]T` accepts one. A list of slices or a spawned call could keep it for longer, so both reject it.
+Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals, not constants. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, lasts as long as a variable declared just before that statement. Only a parameter written as `[]T` accepts one. A list of slices or a spawned call could keep it for longer, so both reject it. The compiler does not follow a slice through a call, so `return id([1, 2])` returns storage that is already gone.
 
 | Form | Meaning |
 | --- | --- |
 | `[]T` | Pointer and signed 64-bit element count. Copying it shares storage. A let binding fixes the view and allows element writes. |
-| `a[lo..hi]` | Half-open view. Bounds default to zero and length. A writable view of a fixed array requires a mutable array. |
+| `a[lo..hi]` | Half-open view. Bounds default to zero and length. A fixed array must be a `var` to be sliced, even if the slice is only read. |
 | `str` | Read-only byte view. Indexing returns a byte. Slicing counts bytes and may split UTF-8. Embedded NULs are supported. |
 | `*T` | Raw pointer. `&x` needs a mutable place. `*p` dereferences. `p.field` dereferences a pointer to a record. `null` needs a pointer context. |
-| `alloc(T, n)` | Zero-initialized heap allocation returning a slice. Free the original allocation exactly once. |
+| `alloc(T, n)` | Zero-initialized heap allocation returning a slice. Fails for a negative count or when memory runs out. |
+| `free(x)` | Release the allocation behind a slice, `str` or pointer. Free each one exactly once. |
 | `data(slice)`, `data(str)` | Raw pointer to the first element. Never write through a string's pointer. Pointer indexing has no bounds check. |
-| `view(p, n)` | Borrow n elements at p. You must supply a valid size, alignment and lifetime. |
+| `view(p, n)` | Borrow n elements at p. Fails for a negative n, or a null p with a nonzero n. You must supply a valid size, alignment and lifetime. |
 | `text(bytes)` | Borrow a byte slice as a string without copying. |
 | `sizeof(T)` | Host storage size in bytes including padding. |
 
-Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. Checks cannot detect dangling or forged pointers. A view cannot outlive its storage. Never free a literal, an argument, a subslice or stack memory. Avoid copying large arrays onto the stack. Memory management is manual.
+Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. Checks cannot detect dangling or forged pointers. A view cannot outlive its storage. Never free a literal, a program argument from `arg`, a subslice or stack memory. A function may free a slice it was passed when it owns the allocation. Avoid copying large arrays onto the stack. Memory management is manual.
 
 The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases and match arms. Mutable aliases, nested records, results from user functions, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
 
@@ -224,33 +245,45 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. Floats use as many digits as it takes to read back the same value. |
-| `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. |
-| `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. |
-| `write_file(path, s)` | Create or truncate the named file and write all bytes. |
-| `parse_int(s)`, `format_int(n)` | Strict signed decimal conversion. Formatting returns an owned string. |
-| `format_float(x, places)` | Owned string with 0 to 100 digits after the decimal point, rounded from the exact value. |
+| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. Strings, numbers, bools, enums (as numbers) and pointers can be printed. Floats use as many digits as it takes to read back the same value. |
+| `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. An index out of range fails. |
+| `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. A file that cannot be read fails. |
+| `write_file(path, s)` | Create or truncate the named file and write all bytes, or fail. |
+| `parse_int(s)`, `format_int(n)` | Signed decimal conversion. The whole string must be an `int` in range, or the program fails. A leading `+` or zero is accepted. Formatting returns an owned string. |
+| `format_float(x, places)` | Owned string with 0 to 100 digits after the decimal point, rounded from the exact value. Other counts fail. |
 | `concat(a, b)` | New owned string containing both inputs. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum. It may change between versions. |
 | `len(value)` | Number of elements in a slice or array, or bytes in a string. |
-| `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. The date is in `std/time`. |
-| `assert(condition)`, `panic(message)` | Exit on a failed assertion or an explicit panic. |
+| `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
+| `assert(condition)`, `panic(message)` | Stop on a failed assertion or an explicit panic. |
 
-`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
+A failure prints the file, line and a message on stderr and exits with status 1. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
+
+## Imports and the standard library
+
+`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. A name starting with `std/` is always the embedded module, which is written in Pylos.
 
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
+
+- Free the results of `io_read` and `Map.entries`. Call `free` on a `List`, `Map` or `Builder` when done with it.
+- Never free the result of `io_env`, which belongs to the process. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` and `Map.at` borrow the collection until its next addition. A map also borrows its string keys.
+- `List.insert` and `List.remove` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. The error names the line in the module, not the caller's.
+- `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order.
+- Importing a module takes all its names, including its helpers and the C functions it declares, such as `strlen` with `std/io` and `memcpy` with `std/text`.
 
 ## Threads, C and tests
 
 ```pylos
-fn write(p *int) { *p = 42 }
+fn write(p *int) {
+    *p = 42
+}
 var result = 0
 let t = spawn write(&result)
 join(t)
 assert(result == 42)
 ```
 
-Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. See [parallel.pylos](../examples/parallel.pylos).
+Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. The program does not wait for a thread that is never joined. A thread has the system's default stack, which on macOS is much smaller than the main thread's. See [parallel.pylos](../examples/parallel.pylos).
 
 ```pylos
 extern fn sqrt(x float) -> float
@@ -259,6 +292,13 @@ test "foreign call" {
 }
 ```
 
-Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Callbacks and variadic functions are not supported. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
+Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
-`pylos test file.pylos` checks the whole graph and runs test blocks in source traversal order. A failed assertion stops the run. Running the program normally skips the tests.
+`pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. A failed assertion stops the run. Running the program normally skips the tests.
+
+## Limits
+
+- Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each `else if` in a chain.
+- An expression tree is at most 64 high, so a chain of 65 terms joined by `+` or `or` is too long. Split it.
+- Imports nest at most 128 files deep. Types nest at most 128 levels by value, and type arguments 32.
+- Running out of stack ends the program with a signal. It prints no message and loses output still held in the buffer.

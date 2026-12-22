@@ -3,7 +3,7 @@ ifeq ($(shell uname),Linux)
 check-std sanitize: export ASAN_OPTIONS := detect_leaks=1
 endif
 
-.PHONY: all selfhost seed check bench sanitize
+.PHONY: all install uninstall selfhost seed check bench sanitize
 .PHONY: check-format check-examples check-std check-compiler check-semantics check-cli check-docs
 .DELETE_ON_ERROR:
 B := target/bootstrap
@@ -27,6 +27,16 @@ endif
 
 all: $(B)/stage2
 	@ln -sf $(B)/stage2 pylos
+	@echo 'Built ./pylos. Run ./pylos guide.'
+
+# Build first, then run sudo make install, so the build is not owned by root.
+PREFIX ?= /usr/local
+install: $(B)/stage2
+	mkdir -p "$(DESTDIR)$(PREFIX)/bin"
+	install -m 755 $< "$(DESTDIR)$(PREFIX)/bin/pylos"
+
+uninstall:
+	rm -f "$(DESTDIR)$(PREFIX)/bin/pylos"
 
 $(SEED): bootstrap/pylos.c
 	@mkdir -p $(B)

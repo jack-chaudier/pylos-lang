@@ -2,6 +2,7 @@
 // input unless they say otherwise.
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 extern fn strtod(s *byte, end **byte) -> float
+extern fn byte.memchr(p *byte, value i32, size uint) -> *byte
 
 fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'
 
@@ -26,8 +27,12 @@ fn str.ends_with(s str, suffix str) -> bool {
 
 // The byte offset of the first match.
 fn str.find(s str, needle str) -> ?int {
-    for i in 0..=len(s) - len(needle) {
-        if s[i..i + len(needle)] == needle {
+    if len(needle) == 0 {
+        return 0
+    }
+    let first = needle[0]
+    for i in 0..len(s) - len(needle) + 1 {
+        if s[i] == first and s[i..i + len(needle)] == needle {
             return i
         }
     }
@@ -123,15 +128,17 @@ fn Split.next(it *Split) -> ?str {
     if it.done {
         return none
     }
-    for i in 0..len(it.rest) {
-        if it.rest[i] == it.separator {
-            let piece = it.rest[..i]
-            it.rest = it.rest[i + 1..]
-            return piece
+    let s = it.rest
+    if len(s) > 0 {
+        let found = byte.memchr(data(s), it.separator as i32, len(s) as uint)
+        if found != null {
+            let i = (found as int) - (data(s) as int)
+            it.rest = s[i + 1..]
+            return s[..i]
         }
     }
     it.done = true
-    return it.rest
+    return s
 }
 
 struct Words {
@@ -206,14 +213,32 @@ fn Builder.add(b *Builder, s str) {
 }
 
 fn Builder.add_byte(b *Builder, c byte) {
+    if b.count < len(b.bytes) {
+        b.bytes[b.count] = c
+        b.count += 1
+        return
+    }
     var one = [c]
     b.add(text(one[..]))
 }
 
 fn Builder.add_int(b *Builder, n int) {
-    let digits = format_int(n)
-    defer free(digits)
-    b.add(digits)
+    var digits [20]byte = [0; 20]
+    var start = 20
+    var rest = n as uint
+    if n < 0 {
+        rest = 0 - rest
+    }
+    while start == 20 or rest != 0 {
+        start -= 1
+        digits[start] = '0' + ((rest % 10) as byte)
+        rest /= 10
+    }
+    if n < 0 {
+        start -= 1
+        digits[start] = '-'
+    }
+    b.add(text(digits[start..]))
 }
 
 // Add x with a fixed number of decimal places.

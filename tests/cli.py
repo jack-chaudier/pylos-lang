@@ -1,10 +1,13 @@
 """Black-box language, diagnostic, and native driver tests. No Python packages required."""
 import json
+import math
 import os
 from pathlib import Path
+from random import Random
 import re
 import select
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -270,6 +273,32 @@ println(gcd(answer(), 21))'''
         self.source.write_text("println(1)")
         self.invoke("main.pylos")
         self.assertEqual([p.exists() for p in old + keep], [False, False, True, True, True, True])
+        # Looking again waits until the next day. Other names are not ours.
+        other = self.cache.parent / "pruned-photos"
+        other.mkdir()
+        stamp, = self.cache.parent.glob("pylos-pruned-*")
+        old[1].mkdir()
+        os.utime(old[1], (0, 0))
+        for day, kept in ((stamp.name, True), ("pylos-pruned-1", False)):
+            stamp = stamp.rename(stamp.with_name(day))
+            self.source.write_text(f'println("{day}")')
+            self.invoke("main.pylos")
+            self.assertEqual(old[1].exists(), kept)
+        self.assertTrue(other.is_dir())
+        self.assertEqual(len(list(self.cache.parent.glob("pylos-pruned-*"))), 1)
+
+    def test_missing_foreign_functions_are_link_errors(self):
+        self.source.write_text("extern fn pylos_missing() -> i32\nprintln(pylos_missing())")
+        for command in ("run", "build"):
+            self.assertIn(b"pylos_missing", self.invoke(command, "main.pylos", status=1).stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin" and "CC" not in os.environ, "Apple's default compiler")
+    def test_a_selected_developer_directory_goes_through_xcrun(self):
+        self.source.write_text("println(1)")
+        selected = subprocess.run(["xcode-select", "-p"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(self.invoke("main.pylos", DEVELOPER_DIR=selected).stdout, b"1\n")
+        self.source.write_text("println(2)")
+        self.invoke("main.pylos", DEVELOPER_DIR=str(self.root), status=1)
 
     def test_concurrent_first_runs_share_one_entry(self):
         self.source.write_text("println(arg(0))")
@@ -311,6 +340,77 @@ println(0.1 + 0.2, " ", 1.0 / 3.0, " ", narrow, " ", 2.5, " ", 4.0, " ", 1e300, 
 println(low, " ", high, " ", small, " ", 0, " ", 'a')''',
                     b"0.30000000000000004 0.3333333333333333 0.1 2.5 4 1e+300 -0\n"
                     b"-9223372036854775808 18446744073709551615 -128 0 97\n")
+
+    def test_numbers_print_like_c(self):
+        random = Random(1)
+        tens = [10.0 ** i for i in range(-7, 24)]
+        values = [0.0, -0.0, 0.5, 1.5, 2.5, 5e-324, 1.7976931348623157e308, 999999999999999.5]
+        values += [math.nextafter(x, to) for x in tens + [2.0 ** i for i in range(-15, 60)] for to in (0, x, math.inf)]
+        values += [random.uniform(-1, 1) * random.choice(tens) for _ in range(2000)]
+        values += [random.randrange(10 ** random.randint(1, 15)) / random.choice(tens[7:]) for _ in range(1000)]
+        values += [random.randrange(-2 ** 40, 2 ** 40) / 2 ** random.randint(1, 40) for _ in range(1000)]
+        def shortest(x, first, last, same):
+            return next(s for s in (f"{x:.{n}g}" for n in range(first, last + 1)) if same(float(s)) == x)
+        def narrow(x):
+            return struct.unpack("f", struct.pack("f", x))[0]
+        expected = []
+        for i, x in enumerate(values):
+            line = [shortest(x, 15, 17, float), f"{x:.{i % 40}f}"]
+            if abs(x) < 1e38:
+                line.append(shortest(narrow(x), 6, 9, narrow))
+            expected.append(" ".join(line))
+        self.source.write_text("""import "std/io"
+import "std/text"
+let s = io_read(arg(0)) else { panic("no input") }
+var i = 0
+var rows = s.lines()
+while let row = rows.next() {
+    let x = row.to_float() else { panic(row) }
+    print(x, " ", format_float(x, i % 40))
+    if x.abs_below(1e38) { print(" ", x as f32) }
+    println()
+    i += 1
+}
+fn float.abs_below(x float, limit float) -> bool => x < limit and x > -limit
+""")
+        (self.root / "numbers").write_text("\n".join(map(repr, values)))
+        for mode in ("--debug", "--release"):
+            found = self.invoke("run", mode, "main.pylos", "numbers").stdout.decode().splitlines()
+            self.assertEqual(found, expected)
+
+    def test_reading_a_file_starts_where_the_stream_is(self):
+        self.source.write_text('''import "std/io"
+let s = io_read("/dev/stdin") else { panic("unreadable") }
+println(len(s))''')
+        self.invoke("build", "main.pylos")
+        for size in (0, 1, 4095, 4096, 4097, 100000):
+            (self.root / "input").write_bytes(b"x" * size)
+            self.assertEqual(self.invoke(exe=self.root / "build/main", data=b"x" * size).stdout, f"{size}\n".encode())
+            with open(self.root / "input", "rb", buffering=0) as stream:
+                skipped = len(stream.read(10))
+                out = subprocess.run([self.root / "build/main"], stdin=stream, capture_output=True, check=True).stdout
+            # Linux opens the file behind /dev/stdin again, from the start.
+            self.assertIn(int(out), (size - skipped, size) if sys.platform == "linux" else (size - skipped,))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Apple's headers")
+    def test_runtime_declarations_match_apple_headers(self):
+        runtime = (ROOT / "runtime/pylos.h").read_text()
+        declared, rest = runtime.split("!defined(PY_ASAN)\n")[1].split("#else\n", 1)
+        code = rest.split("#endif\n\n")[0] + "#include <stddef.h>\n"
+        fields = "struct timespec { time_t tv_sec; long tv_nsec; };\n"
+        self.assertIn(fields, declared)
+        code += "_Static_assert(sizeof(struct timespec) == 16 && offsetof(struct timespec, tv_nsec) == 8, \"timespec\");\n"
+        for name, value in re.findall(r"^#define ([A-Z]\w+) (.*)$", declared, re.M):
+            if name != "NULL":
+                code += f'_Static_assert({name} == ({value}), "{name}");\n'
+        for name in re.findall(r"^#define (\w+)", declared, re.M):
+            code += f"#undef {name}\n"
+        # C accepts a second declaration only when it agrees with the first.
+        code += declared.replace(fields, "")
+        for arch in ("arm64", "x86_64"):
+            result = subprocess.run(["xcrun", "--sdk", "macosx", "cc", "-arch", arch, "-std=c11", "-Werror", "-D_FORTIFY_SOURCE=0",
+                                     "-fsyntax-only", "-x", "c", "-"], input=code.encode(), capture_output=True)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
 
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing

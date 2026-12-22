@@ -13,6 +13,23 @@ The final command prints `3`. A passing test command can also mean that a file c
 
 An agent that has never seen Pylos can start with `pylos guide`. It prints [one page](guide.md) covering the language, library and tools from the binary alone.
 
+## Install, update and remove
+
+The [README](../README.md#install) has the install commands. Each release also has a `SHA256SUMS` file. To check a download before unpacking it, set `name` as the README does and run:
+
+```sh
+url=https://github.com/jack-chaudier/pylos-lang/releases/latest/download
+curl -fLO $url/$name.tar.gz
+curl -fLO $url/SHA256SUMS
+grep $name SHA256SUMS | shasum -a 256 -c    # or sha256sum -c
+tar xzf $name.tar.gz
+```
+
+- The macOS binary is not notarized. A `curl` download runs as it is. macOS can block one saved by a browser until you run `xattr -d com.apple.quarantine pylos`.
+- To update a downloaded binary, install it again. To update a checkout, run `git pull && make`, then `sudo make install` if you installed it.
+- `make install` copies the compiler to `/usr/local/bin`. `make PREFIX="$HOME/.local" install` uses `~/.local/bin`.
+- To remove Pylos, delete the binary, or run `sudo make uninstall` with the same `PREFIX`. Then delete the run cache, `~/.cache/pylos` unless you moved it.
+
 ## The check protocol
 
 Pass one file or `-` for standard input. The command checks declarations, function bodies, tests and imported modules without running application code or invoking the native compiler. Standard input resolves relative imports from the current working directory. A file resolves them from its own directory.
@@ -39,17 +56,17 @@ Try `echo 'let x = name' | ./pylos check --json -`. The process exits with statu
 `pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. The driver compares the complete key and the program's size on each use.
 
 - Entries live in `$XDG_CACHE_HOME/pylos` or `~/.cache/pylos`. Set `PYLOS_CACHE` to another directory or to `off`. The driver keeps programs in a private `programs` subdirectory. A location you cannot write or do not own disables the cache.
-- A build removes entries unused for a week. Delete the directory whenever no script is starting.
+- Once a day, compiling a script or its tests into the cache also removes entries unused for a week. Delete the directory whenever no script is starting.
 - Upgrading the C compiler under the same command does not rebuild existing entries. Clear the cache when you want that.
 - `build`, `emit-c` and `--sanitize` never use the cache.
 
-Set `CC` to choose the C compiler. It can include a wrapper or options, as in `CC="ccache gcc"`.
+Set `CC` to choose the C compiler. It can include a wrapper or options, as in `CC="ccache gcc"`. On macOS, leave it unset unless you need it. Unset, the driver uses the compiler and SDK of Apple's command line tools. It asks `xcrun` for them when those tools are not installed or `DEVELOPER_DIR` is set.
 
 A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. Stop the process group in that case.
 
 ## Editing and running
 
-Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE` to update a file in place. The [VS Code extension](../editors/vscode/extension.js) demonstrates both structured diagnostics and buffer formatting.
+Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE` to update a file in place. The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
 
 After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. After changing ownership or pointer code, run a relevant test with `--sanitize`. It ignores leaks. On Linux, set `ASAN_OPTIONS=detect_leaks=1` to report them, which also makes a leaking program exit with status 1. Keep an ordinary optimized build in the loop too.
 

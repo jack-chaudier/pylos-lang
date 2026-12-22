@@ -42,8 +42,8 @@ for line in ["3,4,8", "3,x,8"] {
 3,x,8 has a bad number
 ```
 
-- **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 140 ms.
-- **Fast when built.** Nine small programs run between 0.87 and 1.41 times the time of their Rust versions. [See the measurements](bench/README.md).
+- **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 90 ms.
+- **Fast when built.** Nine small programs run between 0.86 and 1.43 times the time of their Rust versions. [See the measurements](bench/README.md).
 - **Failure is a value.** A function that can fail returns an optional such as `?int`, and the compiler makes you unwrap it.
 - **Errors that help.** `pylos check --json` reports every broken function in a few milliseconds and often suggests the fix.
 - **Self-hosted.** The compiler is written in Pylos and emits C11. There is no VM or garbage collector.
@@ -52,20 +52,31 @@ Pylos is experimental. Indexing is checked, but memory is managed by hand and th
 
 ## Install
 
-Download the latest release for `macos-arm64`, `linux-x86_64` or `linux-arm64`. It is one file, so without `sudo` you can move it to any directory on your PATH.
+Releases are built for `macos-arm64`, `linux-x86_64` and `linux-arm64`. Running and building programs also needs a C11 compiler: Xcode's command line tools (`xcode-select --install`) on macOS, or GCC or Clang on Linux.
 
 ```sh
-name=pylos-$(uname -sm | sed 's/Darwin/macos/;s/Linux/linux/;s/aarch64/arm64/;s/ /-/')
-curl -fL https://github.com/jack-chaudier/pylos-lang/releases/latest/download/$name.tar.gz | tar xz
+os=$(uname -s | sed 's/Darwin/macos/;s/Linux/linux/')
+arch=$(uname -m | sed 's/aarch64/arm64/')
+name=pylos-$os-$arch
+url=https://github.com/jack-chaudier/pylos-lang/releases
+curl -fL $url/latest/download/$name.tar.gz | tar xz
+sudo mkdir -p /usr/local/bin
 sudo mv $name/pylos /usr/local/bin/
-pylos guide
+echo 'println("hello")' | pylos -
 ```
 
-Running and building programs also needs a C11 compiler, such as Xcode's command line tools or GCC.
+The compiler is one file, so without `sudo` you can move it to any directory on your PATH. [Tooling](docs/tooling.md#install-update-and-remove) covers checksums, updates, browser downloads and removal.
 
-For the newest changes, replace `latest/download` with `download/nightly`. The nightly build comes from `main` each day that it changes and passes the same tests. `pylos --version` names its commit.
+A release can be behind these pages. `pylos guide` always describes the binary you have. For the newest changes, replace `latest/download` with `download/nightly`. The nightly build comes from `main` each day that it changes and passes the same tests. `pylos --version` names its commit.
 
-To build from source you need only Make and that C compiler. Run `make` in a checkout and use `./pylos`.
+To build from source you need Git, Make and that C compiler:
+
+```sh
+git clone https://github.com/jack-chaudier/pylos-lang
+cd pylos-lang
+make                # builds ./pylos
+sudo make install   # optional, copies it to /usr/local/bin
+```
 
 ## Use
 
@@ -79,7 +90,18 @@ To build from source you need only Make and that C compiler. Run `make` in a che
 | `pylos emit-c FILE [-o PATH]` | Write self-contained C11 |
 | `pylos guide` | Print the language on one page |
 
+Add `--sanitize` to a run, `test` or `build` to find invalid memory use. `pylos help COMMAND` lists a command's options, and `pylos help run` covers running scripts.
+
+A coding agent can learn Pylos from the binary alone. Add this to your project's agent instructions:
+
+```text
+Run `pylos guide` before writing Pylos. After each edit run `pylos check --json FILE`,
+then `pylos test FILE`. After changing pointer code, run the tests with `--sanitize`.
+```
+
 ## Examples
+
+In a checkout, run one with `./pylos examples/hello.pylos`.
 
 - [hello.pylos](examples/hello.pylos) is a first script.
 - [words.pylos](examples/words.pylos) counts words from a file or a pipe.

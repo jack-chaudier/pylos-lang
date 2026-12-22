@@ -1,6 +1,6 @@
 # 4. Organize a program
 
-A record groups values that belong together. An enum gives a name to each possible state. Bring them together to classify a reading from chapter 2.
+A record groups values that belong together. An enum names each possible state. Bring them together to classify the readings from chapter 2.
 
 ```pylos
 struct Reading {
@@ -20,12 +20,33 @@ fn classify(r Reading) -> Goal {
     return Goal.Below
 }
 
-let today = Reading { day: "Thu", steps: 5000 }
-let label = match classify(today) {
-    Goal.Below => "keep going",
-    Goal.Reached => "goal reached",
+fn first_reached(readings []Reading) -> ?str {
+    for r in readings {
+        if classify(r) == Goal.Reached {
+            return r.day
+        }
+    }
+    return none
 }
-println(today.day, " ", label)
+
+var week = [Reading { day: "Wed", steps: 4100 }, Reading { day: "Thu", steps: 5000 }]
+var reached = 0
+var missed = 0
+for r in week {
+    let label = match classify(r) {
+        Goal.Below => "keep going",
+        Goal.Reached => "goal reached"
+    }
+    println(r.day, " ", label)
+    match classify(r) {
+        Goal.Below => missed += 1,
+        Goal.Reached => reached += 1
+    }
+}
+println(reached, " reached, ", missed, " missed")
+if let day = first_reached(week[..]) {
+    println("first: ", day)
+}
 
 test "the boundary counts" {
     let r = Reading { day: "Mon", steps: 5000 }
@@ -34,17 +55,25 @@ test "the boundary counts" {
 ```
 
 ```text
+Wed keep going
 Thu goal reached
+1 reached, 1 missed
+first: Thu
 ```
 
-A match can produce a value, and then all arms must agree on its type. It can also stand alone as a statement with a block in each arm. Cover every variant here so a new enum variant forces you to decide what it means. A final `_ => ...` covers any remaining cases when the same fallback makes sense for all of them.
+The first `match` produces a value, so its arms must agree on a type. The second stands alone as a statement, and each arm is one statement or a block. `match` must cover every variant. Add a variant and `check` fails until each `match` decides what it means. A final `_ => ...` covers the rest when one fallback suits them all.
+
+`first_reached` returns `?str`. Return a plain value when you find one and `none` when you do not. `week` is a `var` because `week[..]` takes a slice of it.
 
 ## Give a type its own functions
 
-A function named after a type can be called on its values. A method that changes the value takes a pointer, and the call passes the address for you.
+A function named `Type.name` belongs to that type and can be called on its values. A method that changes the value takes a pointer, and the call passes the address for you.
 
 ```pylos
-struct Counter { steps int, days int }
+struct Counter {
+    steps int,
+    days int
+}
 
 fn Counter.add(c *Counter, steps int) {
     c.steps += steps
@@ -67,7 +96,7 @@ println(week.average())
 
 ## Split the file
 
-Move `Reading`, `Goal`, `classify` and its test to a neighboring file called `goals.pylos`. Leave the statements beginning with `let today` through `println` in `try.pylos` and put `import "goals"` at the top.
+Go back to the first listing. Move `Reading`, `Goal`, `classify` and the test into a new file beside `try.pylos` called `goals.pylos`. Put `import "goals"` at the top of `try.pylos`.
 
 ```sh
 ./pylos check try.pylos
@@ -75,21 +104,26 @@ Move `Reading`, `Goal`, `classify` and its test to a neighboring file called `go
 ./pylos try.pylos
 ```
 
-The checker visits the entire graph. The test command runs imported tests too. Regular execution runs the entry program. Imported modules can contain declarations and tests. Each module loads once, and names are shared across modules. Pick distinct names.
+The checker follows imports, and `test` runs imported tests too. An imported file holds declarations and tests, not statements. All files share one set of names, so pick distinct ones.
 
 ## Use a standard module
 
-```pylos
-import "std/math"
+The standard modules are built into the compiler. Import what you need. `std/time` handles calendar dates.
 
-let divisor = gcd(18, 12)
-println(18 / divisor, "/", 12 / divisor)
+```pylos
+import "std/time"
+
+let due = "2026-03-01".to_date() else {
+    panic("not a date")
+}
+let start = Date { year: 2026, month: 1, day: 1 }
+println(due.days() - start.days(), " days")
 ```
 
 ```text
-3/2
+59 days
 ```
 
-You can read [std/math](../../std/math.pylos) in a single sitting. The standard modules are embedded in the compiler, so an import needs no network or package installation.
+`to_date` returns `none` for text such as `2026-02-30`. `Date.today()` gives the current date in UTC. To time your code, use the built-in `time()`, which returns seconds from an arbitrary start. The [guide](../guide.md#standard-modules) lists every module.
 
 [← Text](03-text.md) · [Book](README.md) · [Next · Copies, views and owners →](05-memory.md)

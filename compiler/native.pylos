@@ -1,9 +1,8 @@
 // POSIX driver for Darwin and Linux. Paths and arguments stay byte strings
-// all the way to execvp. Only the compiler child adjusts its environment.
+// all the way to execvp.
 import "load"
 
 extern fn getenv(name *byte) -> *byte
-extern fn setenv(name *byte, contents *byte, overwrite i32) -> i32
 extern fn uname(info *byte) -> i32
 extern fn mkdir(path *byte, mode u32) -> i32
 extern fn mkdtemp(pattern *byte) -> *byte
@@ -24,6 +23,7 @@ extern fn chmod(path *byte, mode u32) -> i32
 extern fn utimes(path *byte, times *byte) -> i32
 extern fn waitpid(child i32, status *i32, options i32) -> i32
 extern fn _exit(code i32)
+extern fn int.time(result *int) -> int
 
 // Everything outside the generated C that can change how it is compiled.
 const native_settings = ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "CCC_OVERRIDE_OPTIONS"]
@@ -108,14 +108,13 @@ fn native_mkdir(mem *Arena, path str) -> bool {
 struct Job {
     mem *Arena,
     argv []*byte,
-    count int,
-    tools bool
+    count int
 }
 
 fn native_job(mem *Arena, capacity int) -> Job {
     // The arena is zeroed, including the final null argv entry.
     let argv = view(take(mem, (capacity + 1) * sizeof(*byte)) as **byte, capacity + 1)
-    return Job { mem: mem, argv: argv, count: 0, tools: false }
+    return Job { mem: mem, argv: argv, count: 0 }
 }
 
 fn native_arg(job *Job, s str) {
@@ -133,9 +132,6 @@ fn native_launch(job *Job, failure str) -> int {
         return 1
     }
     if pid == 0 {
-        if job.tools {
-            setenv(cstr(job.mem, "DEVELOPER_DIR"), cstr(job.mem, "/Library/Developer/CommandLineTools"), 0)
-        }
         execvp(job.argv[0], data(job.argv))
         perror(msg)
         _exit(127)
@@ -152,21 +148,33 @@ fn native_launch(job *Job, failure str) -> int {
     return ((status as int) >> 8) & 255
 }
 
+// The first utsname field is sysname on both supported platforms.
+fn native_darwin(mem *Arena) -> bool {
+    let info = take(mem, 4096)
+    return uname(info) == 0 and from_c(info) == "Darwin"
+}
+
 fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job {
     let cc = getenv(cstr(mem, "CC"))
     var compiler = "cc"
     if cc != null and from_c(cc) != "" {
         compiler = from_c(cc)
     }
-    var job = native_job(mem, 20 + len(compiler))
-    // The first utsname field is sysname on both supported platforms.
-    let info = take(mem, 4096)
-    if cc == null and getenv(cstr(mem, "SDKROOT")) == null and uname(info) == 0 and from_c(info) == "Darwin" {
-        job.tools = getenv(cstr(mem, "DEVELOPER_DIR")) == null and
-        access(cstr(mem, "/Library/Developer/CommandLineTools/usr/bin/clang"), 1) == 0
-        native_arg(&job, "xcrun")
-        native_arg(&job, "--sdk")
-        native_arg(&job, "macosx")
+    var job = native_job(mem, 24 + len(compiler))
+    var sdk = ""
+    if cc == null and getenv(cstr(mem, "SDKROOT")) == null and native_darwin(mem) {
+        // Name Apple's tools and their SDK. Asking xcrun costs time on every edit.
+        let tools = "/Library/Developer/CommandLineTools"
+        let clang = cat(mem, tools, "/usr/bin/clang")
+        sdk = cat(mem, tools, "/SDKs/MacOSX.sdk")
+        if getenv(cstr(mem, "DEVELOPER_DIR")) == null and access(cstr(mem, clang), 1) == 0 and access(cstr(mem, sdk), 0) == 0 {
+            compiler = clang
+        } else {
+            sdk = ""
+            native_arg(&job, "xcrun")
+            native_arg(&job, "--sdk")
+            native_arg(&job, "macosx")
+        }
     }
     // CC may hold options or a wrapper, as in "ccache gcc". A path wins.
     var rest = compiler
@@ -185,6 +193,10 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
     }
     if rest != "" {
         native_arg(&job, compiler)
+    }
+    if sdk != "" {
+        native_arg(&job, "-isysroot")
+        native_arg(&job, sdk)
     }
     native_arg(&job, "-std=c11")
     // Warnings would describe generated code the user cannot change.
@@ -212,7 +224,10 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
 fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
     var job = compiler
     native_arg(&job, source_path)
-    native_arg(&job, "-lm")
+    // Apple's C library contains libm, and naming it costs the linker time.
+    if not native_darwin(mem) {
+        native_arg(&job, "-lm")
+    }
     native_arg(&job, "-o")
     native_arg(&job, exe)
     let msg = cat3(mem, "could not run \"", from_c(job.argv[0]), "\". Install a C11 compiler or set CC")
@@ -400,13 +415,19 @@ fn native_cached(mem *Arena, entry str, key str) -> bool {
 
 // Forget entries unused for a week and the stages of interrupted builds. An
 // entry has a hexadecimal name and a key, which keeps a mistyped cache
-// directory safe.
+// directory safe. Looking takes longer than checking a program, so do it once
+// a day. An empty directory beside theirs carries the date.
 fn native_prune(mem *Arena, root str) {
-    var job = native_job(mem, 4)
+    let stamp = join_path(mem, parent_dir(root), cat(mem, "pylos-pruned-", number(mem, int.time(null) / 86400)))
+    if access(cstr(mem, stamp), 0) == 0 {
+        return
+    }
+    var job = native_job(mem, 5)
     native_arg(&job, "/bin/sh")
     native_arg(&job, "-c")
-    native_arg(&job, "{ find \"$0\" -mindepth 1 -maxdepth 1 -type d -name 'run-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null")
+    native_arg(&job, "{ rmdir \"${1%-*}\"-*; mkdir \"$1\"; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name 'run-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null")
     native_arg(&job, root)
+    native_arg(&job, stamp)
     native_launch(&job, "cannot prune the cache")
 }
 
@@ -431,11 +452,36 @@ fn native_publish(mem *Arena, root str, stage str, entry str, key str, broken bo
     }
 }
 
+// Apple's linker spends most of its time reading the list of symbols in the C
+// library. Name the library without the list, and let the loader find each
+// symbol. The stub still lists dyld_stub_binder, which older linkers insist on.
+// A program with its own foreign functions needs the whole list, because the
+// linker reports the ones that do not exist.
+fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
+    var file = files
+    while file != null {
+        var n = file.root
+        while n != null {
+            if n.kind == K.Fn and n.flag and (file.id == "" or file.id[0] != '<') {
+                return
+            }
+            n = n.next
+        }
+        file = file.next
+    }
+    let stub = join_path(mem, dir, "system.tbd")
+    if native_write(mem, stub, "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos, x86_64-macos ]\ninstall-name: /usr/lib/libSystem.B.dylib\nexports: [ { targets: [ arm64-macos, x86_64-macos ], symbols: [ dyld_stub_binder ] } ]\n...\n") {
+        native_arg(job, "-nostdlib")
+        native_arg(job, "-Wl,-undefined,dynamic_lookup")
+        native_arg(job, stub)
+    }
+}
+
 // Replace the driver with the program. Signals, exit status and terminal
 // control then reach the script directly, and nothing is left to clean up.
 // execv never falls back to a shell. Return only when the script has to run
 // without the cache.
-fn native_script(mem *Arena, code str, release bool, start int) -> int {
+fn native_script(mem *Arena, files *Source, code str, release bool, start int) -> int {
     let root = native_cache(mem)
     if root == "" {
         return -1
@@ -462,11 +508,15 @@ fn native_script(mem *Arena, code str, release bool, start int) -> int {
         native_cleanup(mem, dir, c, exe)
         return -1
     }
+    if getenv(cstr(mem, "CC")) == null and native_darwin(mem) {
+        native_quick_link(mem, &compiler, files, dir)
+    }
     if not native_compile(mem, compiler, c, exe) {
         native_cleanup(mem, dir, c, exe)
         return 1
     }
     unlink(cstr(mem, c))
+    unlink(cstr(mem, join_path(mem, dir, "system.tbd")))
     if native_write(mem, join_path(mem, dir, "key"), native_record(mem, dir, key)) {
         native_publish(mem, root, dir, entry, key, found)
     }
@@ -482,7 +532,7 @@ fn native_script(mem *Arena, code str, release bool, start int) -> int {
 fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, sanitize bool,
     publish bool, output str, start int) -> int {
     if not publish and not sanitize {
-        let status = native_script(mem, code, release, start)
+        let status = native_script(mem, files, code, release, start)
         if status >= 0 {
             return status
         }

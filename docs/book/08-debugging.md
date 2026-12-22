@@ -1,0 +1,102 @@
+# 8. Check, test and debug
+
+Work from the cheapest check to the most thorough.
+
+```sh
+./pylos check try.pylos           # types and imports, no C compiler
+./pylos test try.pylos            # run the test blocks
+./pylos try.pylos                 # run it
+./pylos test --sanitize try.pylos # find invalid memory use in the tests
+./pylos build try.pylos           # optimized executable
+```
+
+## Read a diagnostic
+
+Try `echo 'let n byte = 256' | ./pylos check -`. The message says that the literal is out of range for `u8`, the type behind `byte`. The caret points to the literal. Decide whether the number is wrong or the type should hold more.
+
+```pylos
+let n u16 = 256
+println(n)
+```
+
+```text
+256
+```
+
+A check reports one error for each broken function, up to 20, so fix them all and check again. An error in syntax, an import, a constant or a signature is reported alone.
+
+Editors and agents can ask for JSON.
+
+```sh
+echo 'let x = name' | ./pylos check --json -
+```
+
+```json
+{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}]}
+```
+
+The [tooling guide](../tooling.md) describes the fields.
+
+## Common compile errors
+
+Messages use the full type names, so `int` appears as `i64` and `float` as `f64`.
+
+| Message | What to do |
+| --- | --- |
+| `expected bool, found i64` | Write a condition such as `count > 0`. |
+| `expected i32, found i64. Convert with as i32` | Choose the width of the calculation and convert with `as`. |
+| `operator '+' is not defined for ?i64. Unwrap it with (value else default) or if let x = value { }` | Unwrap the optional first. |
+| `cannot print ?i64. Print its parts` | Unwrap an optional, or print a record's fields one by one. |
+| `unknown name 'cont', did you mean 'count'?` | Check the spelling and the scope. |
+| `unknown name 'Map'. Add import "std/map"` | Add the import. |
+| `unknown name 'total', a top-level variable is only visible to top-level statements. Pass it as an argument or declare a const` | Do what it says. |
+| `assignment requires a mutable place. Declare it with var` | Change `let` to `var`. |
+| `expected []i64, found [2]i64. Slice it with [..]` | Pass `xs[..]`. |
+| `a writable slice requires a var array` | Declare the array with `var` before you slice it. |
+| `non-exhaustive match, add a '_ => ...' arm` | Add the missing variants or a `_` arm. |
+| `'f' must return i64 on every path` | Add a `return` for the remaining path. |
+| `ambiguous import 'helpers', include the file extension` | Write `import "helpers.pylos"`. |
+
+A misspelt `extern` function passes `check`, because Pylos cannot see the C library. The build then fails in the linker and ends with `native compilation failed`.
+
+## Runtime errors
+
+A runtime error prints the file and line, then exits with status 1.
+
+A type check cannot predict the length of a slice. Decide what your program does for empty input.
+
+```pylos
+fn first_or_zero(values []int) -> int {
+    if len(values) == 0 {
+        return 0
+    }
+    return values[0]
+}
+
+var values = [7, 8]
+println(first_or_zero(values[..0]))
+println(first_or_zero(values[..]))
+```
+
+```text
+0
+7
+```
+
+Remove the length test and the first call stops with `runtime error: index out of bounds`, naming the line of the `return`.
+
+| Message | Cause |
+| --- | --- |
+| `runtime error: index out of bounds` | An index or slice range is past the end. |
+| `runtime error: null pointer` | You followed a `null` pointer. |
+| `runtime error: division by zero` | Integer division or remainder by zero. |
+| `runtime error: assertion failed: 2 == 3` | An `assert` was false. A comparison shows both sides. |
+| `panic: ...` | Your own `panic`. |
+| `runtime error: invalid or out-of-range decimal integer` | `parse_int` got bad text. Use `to_int` to handle it. |
+| `runtime error: cannot open 'name': ...` | `read_file` failed. Use `io_read` to handle it. |
+
+## Memory errors
+
+A dangling pointer or a second `free` may crash, print wrong values or appear to work. Run it again with `--sanitize`, then check the owners, aliases and thread lifetimes from [chapter 5](05-memory.md). The sanitizer ignores leaks by default. On Linux, `ASAN_OPTIONS=detect_leaks=1` reports them. On macOS, run `./pylos build --debug try.pylos -o app && leaks --atExit -- ./app`.
+
+[← Threads](07-threads.md) · [Book](README.md) · [Next · Exercises →](09-exercises.md)

@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag such as v0.3.0 that matches the version in compiler/main.pylos.
+# Push a tag such as v0.4.0 that matches the version in compiler/main.pylos.
 # Once a day, and on request, main becomes the nightly prerelease instead.
 on:
   push:

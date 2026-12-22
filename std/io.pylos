@@ -5,6 +5,8 @@ extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn ferror(file *byte) -> i32
 extern fn fflush(file *byte) -> i32
+extern fn byte.fseek(file *byte, offset int, whence i32) -> i32
+extern fn byte.ftell(file *byte) -> int
 extern fn getenv(name *byte) -> *byte
 extern fn strlen(s *byte) -> uint
 
@@ -35,13 +37,28 @@ fn io_open(path str, mode byte) -> ?*byte {
     return file
 }
 
+// How much to read at first. A regular file knows its size, and one more byte
+// shows that it ended. A pipe cannot seek. A directory can claim any size.
+fn io_size(file *byte) -> int {
+    // An inherited stream such as /dev/stdin can start in the middle.
+    let start = byte.ftell(file)
+    if start < 0 or byte.fseek(file, 0, 2) != 0 {
+        return 4096
+    }
+    let size = byte.ftell(file) - start
+    if byte.fseek(file, start, 0) != 0 or size < 4096 or size > 1 << 32 {
+        return 4096
+    }
+    return size + 1
+}
+
 // The whole file, or none when it cannot be read. Free the result.
 fn io_read(path str) -> ?str {
     let file = io_open(path, 'r') else {
         return none
     }
     defer fclose(file)
-    var bytes = alloc(byte, 4096)
+    var bytes = alloc(byte, io_size(file))
     var count = 0
     while true {
         let space = len(bytes) - count

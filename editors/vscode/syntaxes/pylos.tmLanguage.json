@@ -113,13 +113,24 @@
     "declarations": {
       "patterns": [
         {
-          "match": "\\b(fn|struct|enum|const|test)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(struct|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "storage.type.declaration.pylos"
             },
             "2": {
               "name": "entity.name.type.pylos"
+            }
+          }
+        },
+        {
+          "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)\\b(?!\\.)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.pylos"
+            },
+            "2": {
+              "name": "entity.name.function.pylos"
             }
           }
         },
@@ -148,8 +159,8 @@
           "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|int|uint|float|byte|bool|str|thread|void)\\b"
         },
         {
-          "name": "storage.type.pylos",
-          "match": "(?<=[:(,]\\s|->\\s|\\bas\\s)(?:[*?]|\\[\\s*\\d*\\s*\\])*[A-Za-z_][A-Za-z0-9_]*"
+          "name": "entity.name.type.pylos",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
         }
       ]
     },
