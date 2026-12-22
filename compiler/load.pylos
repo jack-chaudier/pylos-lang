@@ -166,15 +166,16 @@ fn load_path(src *Source, item *Node) -> str {
     return path
 }
 
-const standard_modules = ["std/io", "std/list", "std/map", "std/math", "std/sort", "std/text", "std/time"]
+const standard_modules = ["std/io", "std/json", "std/list", "std/map", "std/math", "std/sort", "std/text", "std/time"]
 
 // The names of the library in 1.0. A program that also declares one gets an
 // error. Names added later give way to it, so no release breaks a program.
-const first_names = " io_read io_read_line io_write io_env io_flush List List.new List.reserve List.push List.pop List.insert List.remove List.truncate List.clear List.view List.free MapEntry Map Map.new Map.at Map.set Map.get Map.has Map.remove Map.len MapView Map.view MapView.next Map.entries Map.clear Map.free float.sqrt float.floor float.ceil float.sin float.cos float.exp float.log float.pow float.abs min max clamp gcd sort sort_by reverse byte.is_digit byte.is_letter byte.is_space byte.to_lower str.starts_with str.ends_with str.find str.contains str.trim str.to_int str.to_float str.split str.words str.lines Builder Builder.new Builder.add Builder.add_byte Builder.view Builder.take Builder.clear Builder.free Date unix_time Date.today Date.days Date.from_days str.to_date Builder.add_date "
+const first_names = " io_read io_read_line io_write io_env io_flush JsonDoc Json JsonEntry json_parse JsonDoc.free Json.get Json.has Json.at Json.to_bool Json.to_int Json.to_float Json.to_str Json.to_array Json.to_object JsonWriter JsonWriter.new JsonWriter.pretty JsonWriter.object JsonWriter.array JsonWriter.end JsonWriter.key JsonWriter.add JsonWriter.view JsonWriter.take JsonWriter.free List List.new List.reserve List.push List.pop List.insert List.remove List.truncate List.clear List.view List.free MapEntry Map Map.new Map.at Map.set Map.get Map.has Map.remove Map.len MapView Map.view MapView.next Map.entries Map.clear Map.free float.sqrt float.floor float.ceil float.sin float.cos float.exp float.log float.pow float.abs min max clamp gcd sort sort_by reverse byte.is_digit byte.is_letter byte.is_space byte.to_lower str.starts_with str.ends_with str.find str.contains str.trim str.to_int str.to_float str.split str.words str.lines Builder Builder.new Builder.add Builder.add_byte Builder.view Builder.take Builder.clear Builder.free Date unix_time Date.today Date.days Date.from_days str.to_date Builder.add_date "
 
 fn standard_source(name str) -> str {
     return match name {
         "std/io" => std_io,
+        "std/json" => std_json,
         "std/list" => std_list,
         "std/map" => std_map,
         "std/math" => std_math,
@@ -203,7 +204,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
     if builtin {
         code = standard_source(name)
         if code == "" {
-            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/list, std/map, std/math, std/sort, std/text and std/time"))
+            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/json, std/list, std/map, std/math, std/sort, std/text and std/time"))
         }
         path = cat3(mem, "<", name, ">")
         id = path

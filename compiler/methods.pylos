@@ -160,6 +160,9 @@ fn unknown_method(b *Body, n *Node) {
     }
     let owner = owner_name(ty)
     let label = ty.name
+    if n.name == "_write" and standard(b.src) {
+        reject(b.src, n.at, cat(m, "w.add takes a str, number, bool or Json, not ", label))
+    }
     let msg = cat4(m, label, " has no method '", n.name, "'")
     let home = type_decl(ty)
     let module = module_with(b.p, "fn ", cat3(m, owner, ".", n.name))

@@ -1,5 +1,6 @@
 // Optionals, generics and the modules built on them.
 import "std/io"
+import "std/json"
 import "std/list"
 import "std/map"
 import "std/math"
@@ -896,4 +897,163 @@ test "edge cases that pylos doc states" {
     assert("5.".to_float() == 5.0 and "1e-999".to_float() == 0.0 and "0x1".to_float() == none)
     let nan = 0.0 / 0.0
     assert(min(1.0, nan) == 1.0 and max(1.0, nan) == 1.0 and min(nan, 1.0) != min(nan, 1.0))
+}
+
+test "JSON values are read by kind and lookups chain" {
+    let s = concat("\xef\xbb\xbf {\"server\": {\"port\": 8081, \"tls\": true}, \"list\": [1.5, \"x\", null, []], \"n\": null,\r\n",
+        "\"max\": 9223372036854775807, \"min\": -9223372036854775808, \"big\": 9223372036854775808, \"one\": 1.0, \"huge\": 1e999} ")
+    let doc = json_parse(s)
+    free(s)
+    defer doc.free()
+    assert(doc == JsonDoc.Ok)
+    let root = doc.root
+    assert(root.get("server").get("port").to_int() == 8081 and root.get("server").get("tls").to_bool() == true)
+    assert(root.get("server").get("port").to_str() == none and root.get("list").to_object() == none)
+    assert(root.get("none").get("port").at(0) == Json.Null and root.get("n") == Json.Null)
+    let list = root.get("list")
+    assert(list.at(0).to_float() == 1.5 and list.at(1).to_str() == "x" and list.at(2) == Json.Null)
+    assert(list.at(3) == Json.Array and list.at(4) == Json.Null and list.at(-1) == Json.Null)
+    let items = list.to_array() else return
+    assert(len(items) == 4)
+    assert(root.get("max").to_int() == 9223372036854775807 and root.get("min").to_int() == -9223372036854775807 - 1)
+    assert(root.get("big").to_int() == none and root.get("big").to_float() == 9223372036854775808.0)
+    assert(root.get("one").to_int() == none and root.get("huge").to_float() == none)
+}
+
+test "JSON strings decode every escape" {
+    let doc = json_parse("[\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u00E9\\u20ac\\ud83d\\uDE00\xc3\xa9.\", \"\"]")
+    defer doc.free()
+    assert(doc == JsonDoc.Ok)
+    assert(doc.root.at(0).to_str() == "\"\\/\x08\x0c\n\r\t\0\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\xc3\xa9.")
+    assert(doc.root.at(1).to_str() == "")
+}
+
+struct BadJson {
+    s str
+    line int
+    column int
+    message str
+}
+
+test "malformed JSON says where and why" {
+    let cases = [
+        BadJson { s: "", line: 1, column: 1, message: "the text ends too early" },
+        BadJson { s: "{\"a\": [1, \"b", line: 1, column: 13, message: "the text ends too early" },
+        BadJson { s: "\"\\", line: 1, column: 3, message: "the text ends too early" },
+        BadJson { s: "\"\\u12", line: 1, column: 6, message: "the text ends too early" },
+        BadJson { s: "\"\\ud83d\\u", line: 1, column: 10, message: "the text ends too early" },
+        BadJson { s: "[1,\n 2,\n]", line: 3, column: 1, message: "expected a value" },
+        BadJson { s: "{\"\xc3\xa9\": 1,}", line: 1, column: 9, message: "expected a key in double quotes" },
+        BadJson { s: "{\"a\" 1}", line: 1, column: 6, message: "expected ':' after the key" },
+        BadJson { s: "[1 2]", line: 1, column: 4, message: "expected ',' or the closing bracket" },
+        BadJson { s: "[01]", line: 1, column: 3, message: "expected ',' or the closing bracket" },
+        BadJson { s: "1 // one", line: 1, column: 3, message: "expected nothing after the value" },
+        BadJson { s: "1\0", line: 1, column: 2, message: "expected nothing after the value" },
+        BadJson { s: "nul", line: 1, column: 1, message: "expected a value" },
+        BadJson { s: "+1", line: 1, column: 1, message: "expected a value" },
+        BadJson { s: "1.e3", line: 1, column: 3, message: "expected a digit" },
+        BadJson { s: "\"a\n\"", line: 1, column: 3, message: "a control character in a string needs an escape" },
+        BadJson { s: "\"\\x41\"", line: 1, column: 2, message: "invalid escape in a string" },
+        BadJson { s: "\"\\u12g4\"", line: 1, column: 2, message: "invalid escape in a string" },
+        BadJson { s: "\"\\ud83d.\"", line: 1, column: 2, message: "the escape is half of a surrogate pair" },
+        BadJson { s: "\"\\ud83d\\u0041\"", line: 1, column: 2, message: "the escape is half of a surrogate pair" },
+        BadJson { s: "\"\\udc00\"", line: 1, column: 2, message: "the escape is half of a surrogate pair" }
+    ]
+    for c in cases {
+        let doc = json_parse(c.s)
+        assert(doc == JsonDoc.Error, c.s)
+        assert(doc.line == c.line and doc.column == c.column and doc.message == c.message, c.s)
+        doc.free()
+    }
+    // Stray, short, overlong, surrogate and too large UTF-8.
+    for s in ["\"\x80\"", "\"\xc3\"", "\"\xe2\x82\"", "\"\xc1\x81\"", "\"\xe0\x9f\xbf\"", "\"\xf0\x8f\xbf\xbf\"", "\"\xed\xa0\x80\"", "\"\xf4\x90\x80\x80\"", "\"\xff\"", "\xc2\xa01"] {
+        let doc = json_parse(s)
+        assert(doc == JsonDoc.Error, s)
+    }
+}
+
+test "JSON nests 256 levels and not one more" {
+    var b = Builder.new()
+    defer b.free()
+    for i in 0..256 {
+        b.add("[")
+    }
+    for i in 0..256 {
+        b.add("]")
+    }
+    let deep = json_parse(b.view())
+    defer deep.free()
+    assert(deep == JsonDoc.Ok)
+    var w = JsonWriter.new()
+    defer w.free()
+    w.array()
+    w.add(deep.root)
+    w.end()
+    assert(len(w.view()) == 514)
+    let deeper = json_parse(w.view())
+    assert(deeper == JsonDoc.Error and deeper.column == 257)
+}
+
+test "JSON lookup finds the last of repeated keys and what replaced it" {
+    let doc = json_parse("{\"a\": 1, \"b\": null, \"a\": 2, \"\": 3}")
+    defer doc.free()
+    assert(doc == JsonDoc.Ok)
+    let root = doc.root
+    let entries = root.to_object() else return
+    assert(len(entries) == 4 and entries[2].key == "a" and root.get("a").to_int() == 2 and root.get("").to_int() == 3)
+    assert(root.has("b") and root.get("b") == Json.Null)
+    assert(not root.has("c") and root.get("c") == Json.Null and not root.get("a").has("a"))
+    entries[2].value = root.get("")
+    assert(root.get("a").to_int() == 3)
+}
+
+fn write_sample(w *JsonWriter, v Json) {
+    w.object()
+    w.key("a\"\\\n\x01").add("\xc3\xa9\xff\x7f/")
+    w.key("list").array()
+    w.add(1 as uint - 2)
+    w.add(-7 as i8)
+    w.add(true)
+    w.add(Json.Null)
+    w.add(0.0 / 0.0)
+    w.add(v)
+    w.end()
+    w.key("none").array()
+    w.end()
+    w.key("empty").object()
+    w.end()
+    w.end()
+}
+
+test "JSON is written compact and indented" {
+    let doc = json_parse("{\"x\" : [1.50, 12345678901234567890, -0], \"y\": \"\\u0008\"}")
+    defer doc.free()
+    var w = JsonWriter.new()
+    write_sample(&w, doc.root)
+    let compact = w.take()
+    defer free(compact)
+    assert(compact == "{\"a\\\"\\\\\\n\\u0001\":\"\xc3\xa9\xef\xbf\xbd\x7f/\",\"list\":[18446744073709551615,-7,true,null,null,{\"x\":[1.50,12345678901234567890,-0],\"y\":\"\\b\"}],\"none\":[],\"empty\":{}}")
+    var p = JsonWriter.pretty()
+    defer p.free()
+    write_sample(&p, Json.Null)
+    assert(p.view() == "{\n  \"a\\\"\\\\\\n\\u0001\": \"\xc3\xa9\xef\xbf\xbd\x7f/\",\n  \"list\": [\n    18446744073709551615,\n    -7,\n    true,\n    null,\n    null,\n    null\n  ],\n  \"none\": [],\n  \"empty\": {}\n}")
+}
+
+test "JSON floats read back as the same value" {
+    var w = JsonWriter.new()
+    defer w.free()
+    let values = [0.1, -0.0, 1.0 / 3.0, 1e21, 5e-324, 1.7976931348623157e308, 4.0, 123456789012345680.0]
+    w.array()
+    for x in values {
+        w.add(x)
+    }
+    w.add(0.1 as f32)
+    w.end()
+    let doc = json_parse(w.view())
+    defer doc.free()
+    assert(doc == JsonDoc.Ok)
+    for i in 0..len(values) {
+        assert(doc.root.at(i).to_float() == values[i])
+    }
+    assert(w.view().ends_with(",0.1]"))
 }

@@ -255,10 +255,36 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 | `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.clear(), m.free()`, `m.remove(k) -> ?V`, `m.at(k) -> *V` (adds a zero), `for e in m` with copies in `e.key` and `e.value`. The loop may remove keys and change values with `set`, but not add a key. There is no `m[k]`. `var it = m.view()`, a `MapView[K, V]`, then `it.next()` gives the oldest entry. `m.entries()` is an **owned** `[]MapEntry[K, V]` to sort. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`. `sort_by(slice, before)` takes the name of a function that says whether its first argument comes first, as `more` does above. It is false for equal items. Both are stable. `reverse(slice)`. |
 | `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of input, **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. A server must flush, because output to a pipe is held back. |
+| `std/json` | `json_parse(s) -> JsonDoc` copies `s` and gives `JsonDoc.Ok` with `doc.root`, or `JsonDoc.Error` with `doc.line`, `doc.column` and `doc.message`. A `Json` is `Json.Null`, `Json.Bool`, `Json.Number`, `Json.String`, `Json.Array` or `Json.Object`, for `==` and `match`. `v.get("key")` and `v.at(0)` chain, because they give `Json.Null` when nothing is there. `v.has("key")` tells that from `null`. `v.to_int(), v.to_float(), v.to_bool(), v.to_str() -> ?str, v.to_array() -> ?[]Json, v.to_object() -> ?[]JsonEntry` with `e.key` and `e.value` are `none` for another kind, and `to_int` also for `1.0`. `JsonWriter.new()` or `JsonWriter.pretty()` writes your own data: `w.object()` or `w.array()` until `w.end()`, `w.key("id").add(7)`, `w.add(x)` for a string, number, bool or `Json`, `w.view() -> str`, `w.take() -> str` (**owned**), `w.free()`. |
 | `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.sin() x.cos() x.exp() x.log() x.pow(y)`. |
 
 `to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. Both accept `+5` and `007`, not `0xff` or `1_000`. `to_float` also accepts `.5` and `1e3`, not `inf`.
+
+```pylos
+import "std/json"
+
+let doc = json_parse("{\"user\": {\"name\": \"Ada\"}, \"scores\": [3, 4]}")
+defer doc.free()
+if doc == JsonDoc.Error {
+    eprintln(doc.line, ":", doc.column, ": ", doc.message)
+    return
+}
+let user = doc.root.get("user")
+let level = user.get("level").to_int() else 1 // missing, or not an integer
+let scores = doc.root.get("scores").to_array() else return
+var w = JsonWriter.new()
+defer w.free()
+w.object()
+w.key("name").add(user.get("name"))
+w.key("points").array()
+for score in scores {
+    w.add(level * (score.to_int() else 0))
+}
+w.end()
+w.end()
+println(w.view())
+```
 
 `import "helpers"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it. Write names alone, `parse(s)` and not `helpers.parse(s)`. A name that starts with `_`, also of a field, stays in its file. Two files can each have a `helper`, but using a name that two imports share is an error, and so is declaring one that you import. Files may import each other, but not one with top-level statements.
 
