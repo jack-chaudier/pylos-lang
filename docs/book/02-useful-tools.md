@@ -52,7 +52,7 @@ test "the fraction survives" {
 5.75
 ```
 
-A `test` block holds checks. `./pylos try.pylos` skips it. `./pylos test try.pylos` runs it. `assert` stops with the line number when its condition is false. Change `1.5` to `2.0` and read the message.
+A `test` block holds checks. `./pylos try.pylos` skips it. `./pylos test try.pylos` runs it. `assert` stops the test when its condition is false and shows the values. Change `1.5` to `2.0` and read the message.
 
 ## Repeat until something is true
 

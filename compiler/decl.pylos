@@ -332,15 +332,28 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
     }
 }
 
+// Open a C function around the program's own. A list of callers ends there.
+fn outermost(p *Program, out *Buf, name str, result str, params str) {
+    let m = out.mem
+    if p.traced {
+        put(out, "PY_CODE ")
+    }
+    put(out, cat4(m, result, name, params, " {\n"))
+    if p.traced {
+        put(out, cat3(m, "PY_FUNCTION(\"", name, "\", 0);\n"))
+    }
+}
+
 // A thread receives a copy of its argument packet and releases the packet
 // before calling the user's function. Any pointees still belong to the caller.
-fn wrapper(d *Decl, out *Buf) {
+fn wrapper(p *Program, d *Decl, out *Buf) {
     let m = out.mem
     let name = d.symbol
     let packet = cat(m, "pytask_", name)
     put(out, "typedef struct { ")
     parameter_list(out, d.params, true)
-    put(out, cat5(m, "; } ", packet, ";\nstatic void *pyentry_", name, "(void *raw) {\n"))
+    put(out, cat3(m, "; } ", packet, ";\n"))
+    outermost(p, out, cat(m, "pyentry_", name), "static void *", "(void *raw)")
     put(out, cat5(m, packet, " v = *(", packet, " *)raw;\nfree(raw);\npy_spare *spare = py_enter(&v);\npyf_", name))
     put(out, "(")
     var f = d.params

@@ -10,6 +10,7 @@
 #if defined(__SANITIZE_ADDRESS__) || defined(PY_ASAN)
 const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0"; }
+void *__asan_region_is_poisoned(void *, __SIZE_TYPE__);
 #define PY_SANITIZED 1
 #endif
 
@@ -54,6 +55,9 @@ struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); uint32_t sa_m
 #define _IOFBF 0
 #define CLOCK_MONOTONIC 6
 #define RLIMIT_STACK 3
+#define SIGILL 4
+#define SIGTRAP 5
+#define SIGABRT 6
 #define SIGBUS 10
 #define SIGSEGV 11
 #define SIG_DFL ((void (*)(int))0)
@@ -80,6 +84,7 @@ void *memcpy(void *, const void *, size_t);
 void *memchr(const void *, int, size_t);
 int memcmp(const void *, const void *, size_t);
 size_t strlen(const char *);
+int strcmp(const char *, const char *);
 char *strerror(int);
 FILE *fopen(const char *, const char *);
 int fclose(FILE *);
@@ -140,14 +145,140 @@ static char **py_argv;
  * not safe. Sanitizers bring their own handler and report. */
 typedef struct { uintptr_t top; uint64_t size; _Alignas(16) char stack[1 << 15]; } py_spare;
 
+/* A failure, as it is written on stderr or handed to the test runner. Code
+ * without optimization also knows the calls that led to it, from
+ * runtime/trace.h. When the library stops, the error names the program's line
+ * that called it. */
+#define PY_COLD static __attribute__((noinline, cold))
+typedef struct { const char *function, *file; int line; } py_place;
+enum { PY_CALLERS = 8 };
+typedef struct {
+    const char *kind;
+    py_str message; // can have several lines
+    const char *status; // what the test runner calls it, "failed" if NULL
+    py_place at;
+#ifdef PY_TRACED
+    py_place library, callers[PY_CALLERS];
+    int count;
+    bool more;
+#endif
+} py_failure;
+#ifdef PY_TESTS
+// Set by runtime/test.h. It does not return.
+static void (*py_caught)(const py_failure *);
+#endif
+
+/* Everything from here to py_tell also runs in signal handlers, so it only
+ * changes local memory and calls write. Only the test runner sets out. */
+typedef struct py_out py_out;
+static inline void py_out_str(py_out *out, py_str s);
+typedef struct { py_out *out; size_t len; char text[512]; } py_note;
+PY_COLD void py_note_send(py_note *note, const char *text, size_t size) {
+    if (note->out) {
+        py_out_str(note->out, (py_str){(const uint8_t *)text, (int64_t)size});
+        return;
+    }
+    while (size) {
+        long n = write(2, text, size);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        text += n;
+        size -= (size_t)n;
+    }
+}
+PY_COLD void py_note_end(py_note *note) {
+    py_note_send(note, note->text, note->len);
+    note->len = 0;
+}
+PY_COLD void py_note_add(py_note *note, const char *text, size_t size) {
+    if (size > sizeof(note->text) - note->len) py_note_end(note);
+    if (size > sizeof(note->text)) {
+        py_note_send(note, text, size);
+        return;
+    }
+    for (size_t i = 0; i < size; ++i) note->text[note->len++] = text[i];
+}
+PY_COLD void py_note_say(py_note *note, const char *text) { py_note_add(note, text, strlen(text)); }
+PY_COLD void py_note_number(py_note *note, uint64_t n, unsigned base) {
+    char digits[24];
+    size_t i = sizeof(digits);
+    do digits[--i] = "0123456789abcdef"[n % base]; while (n /= base);
+    py_note_add(note, digits + i, sizeof(digits) - i);
+}
+PY_COLD void py_note_place(py_note *note, py_place at) {
+    py_note_say(note, at.file);
+    py_note_say(note, ":");
+    py_note_number(note, (uint64_t)at.line, 10);
+}
+PY_COLD void py_note_message(py_note *note, const py_failure *f) {
+    py_note_say(note, f->kind);
+    py_note_add(note, (const char *)f->message.data, (size_t)f->message.len);
+#ifdef PY_TRACED
+    if (!f->library.file) return;
+    py_note_say(note, ", in ");
+    py_note_say(note, f->library.function);
+    py_note_say(note, " (");
+    py_note_place(note, f->library);
+    py_note_say(note, ")");
+#endif
+}
+PY_COLD void py_note_failure(py_note *note, const py_failure *f) {
+    if (f->at.file) {
+        py_note_place(note, f->at);
+        py_note_say(note, ": ");
+    }
+    py_note_message(note, f);
+    py_note_say(note, "\n");
+#ifdef PY_TRACED
+    for (int i = 0; i < f->count; ++i) {
+        py_note_say(note, i ? ", " : "  called from ");
+        py_note_place(note, f->callers[i]);
+        if (f->callers[i].function) {
+            py_note_say(note, " in ");
+            py_note_say(note, f->callers[i].function);
+        }
+    }
+    if (f->count) py_note_say(note, f->more ? ", ...\n" : "\n");
+#endif
+    py_note_end(note);
+}
+PY_COLD void py_tell(const py_failure *f) {
+    py_note note;
+    note.out = NULL;
+    note.len = 0;
+#ifdef PY_TESTS
+    if (py_caught) py_caught(f);
+#endif
+    py_note_failure(&note, f);
+}
+#ifdef PY_TRACED
+static inline bool py_in_library(const char *file) {
+    return file && file[0] == '<' && file[1] == 's' && file[2] == 't' && file[3] == 'd' && file[4] == '/';
+}
+/* Add the places that led to a failure, starting from the code at pc and the
+ * frame it runs in. Nothing from high on is read. */
+static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintptr_t high);
+static void py_trace_signal(py_failure *f, const void *context, uintptr_t high);
+#endif
+
 /* A handler may only make a few calls. Writing the message and leaving are
  * among them. Flushing is not, because the thread can stop halfway through
  * changing the stream. py_room makes that unlikely for the program's own
  * output. Another thread can hold the lock and never let go, so do not wait
  * long for it. Text it still holds is lost. */
+static void py_flush_soon(void) {
+    struct timespec pause = {0, 1000000};
+    for (int i = 0; i < 100; ++i) {
+        if (ftrylockfile(stdout) == 0) {
+            fflush(stdout);
+            break;
+        }
+        nanosleep(&pause, NULL);
+    }
+}
+static py_str py_text_of(const char *text) { return (py_str){(const uint8_t *)text, (int64_t)strlen(text)}; }
+static const char py_overflowed[] = "stack overflow. Look for a function that keeps calling itself or holds a large array";
 static void py_fault(int number, siginfo_t *info, void *context) {
-    static const char message[] =
-        "runtime error: stack overflow. Look for a function that keeps calling itself or holds a large array\n";
     uintptr_t at = (uintptr_t)info->si_addr;
     // Another process or raise can send these signals too. macOS reports that
     // as a fault at address zero.
@@ -157,27 +288,49 @@ static void py_fault(int number, siginfo_t *info, void *context) {
     bool sent = info->si_code <= 0;
 #endif
     stack_t used;
-    (void)context;
-    if (!sent && sigaltstack(NULL, &used) == 0 && (used.ss_flags & SS_ONSTACK)) {
+    py_failure f = {.kind = "runtime error: ", .status = "crashed"};
+    bool memory = !sent && (number == SIGSEGV || number == SIGBUS), overflow = false;
+    if (sigaltstack(NULL, &used) == 0 && (used.ss_flags & SS_ONSTACK)) {
         py_spare *spare = (py_spare *)((char *)used.ss_sp - __builtin_offsetof(py_spare, stack));
         // Nothing else faults in the stack or just below it. A function with
         // large arrays can skip over the guard page.
-        if (at < spare->top && spare->top - at < spare->size * 2) {
-            struct timespec pause = {0, 1000000};
-            for (int i = 0; i < 100; ++i) {
-                if (ftrylockfile(stdout) == 0) {
-                    fflush(stdout);
-                    break;
-                }
-                nanosleep(&pause, NULL);
-            }
-            (void)!write(2, message, sizeof(message) - 1);
-            _exit(1);
-        }
+        overflow = memory && at < spare->top && spare->top - at < spare->size * 2;
+#ifdef PY_TRACED
+        py_trace_signal(&f, context, spare->top);
+#endif
+    }
+    (void)context;
+#if defined(PY_TRACED) || defined(PY_TESTS)
+    py_note text = {.out = NULL, .len = 0};
+    if (overflow) {
+        py_note_say(&text, py_overflowed);
+    } else if (memory) {
+        py_note_say(&text, "invalid memory access at 0x");
+        py_note_number(&text, at, 16);
+        py_note_say(&text, ". Run it with --sanitize to find the cause");
+    } else if (number == SIGABRT || number == SIGTRAP) {
+        py_note_say(&text, "stopped by the C library, often for freeing something twice. Run it with --sanitize to find the cause");
+    } else {
+        py_note_say(&text, "stopped by signal ");
+        py_note_number(&text, (uint64_t)number, 10);
+    }
+    f.message = (py_str){(const uint8_t *)text.text, (int64_t)text.len};
+#else
+    f.message = py_text_of(py_overflowed);
+    if (overflow)
+#endif
+    {
+#ifdef PY_TESTS
+        // The test runner takes the message first, in case flushing fails.
+        if (py_caught) py_caught(&f);
+#endif
+        py_flush_soon();
+        py_tell(&f);
+        if (overflow) _exit(1);
     }
     // Any other fault happens again without the handler and keeps its meaning.
     signal(number, SIG_DFL);
-    if (sent) raise(number);
+    if (sent || !memory) raise(number);
 }
 static inline void py_use_spare(py_spare *spare, void *top, uint64_t size) {
     stack_t stack;
@@ -200,6 +353,11 @@ static inline void py_catch_overflow(void *top) {
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGSEGV, &action, NULL);
     sigaction(SIGBUS, &action, NULL);
+#ifdef PY_TRACED
+    sigaction(SIGABRT, &action, NULL);
+    sigaction(SIGTRAP, &action, NULL);
+    sigaction(SIGILL, &action, NULL);
+#endif
 #endif
 }
 /* A thread runs between these two. */
@@ -233,24 +391,43 @@ static __attribute__((noinline)) void py_room(void) {
 
 static void py_start(int argc, char **argv) {
     static char buffer[1 << 16];
-    py_catch_overflow(&argc);
+    // The system puts the arguments above the first frame.
+    py_catch_overflow(argv);
     py_argc = argc;
     py_argv = argv;
     // A terminal keeps its line buffering, and stdbuf has made its own choice.
     if (!isatty(1) && !getenv("_STDBUF_O")) setvbuf(stdout, buffer, _IOFBF, sizeof(buffer));
 }
 
-static _Noreturn void py_fail(const char *file, int line, const char *message) {
+PY_COLD _Noreturn void py_stop(py_failure *f, const char *file, int line) {
+    f->at = (py_place){NULL, file, line};
+#ifdef PY_TRACED
+    // The program's frames end at main or at the start of a thread.
+    py_trace(f, 0, (uintptr_t)__builtin_frame_address(0), ~(uintptr_t)0);
+#endif
     fflush(stdout);
-    fprintf(stderr, "%s:%d: runtime error: %s\n", file, line, message);
+    py_tell(f);
     exit(1);
 }
+PY_COLD _Noreturn void py_fail(const char *file, int line, const char *message) {
+    py_failure f = {.kind = "runtime error: ", .message = py_text_of(message)};
+    py_stop(&f, file, line);
+}
 static _Noreturn void py_panic(py_str msg, const char *file, int line) {
-    fflush(stdout);
-    fprintf(stderr, "%s:%d: panic: ", file, line);
-    if (msg.len) fwrite(msg.data, 1, (size_t)msg.len, stderr);
-    fputc('\n', stderr);
-    exit(1);
+    py_failure f = {.kind = "panic: ", .message = msg};
+    py_stop(&f, file, line);
+}
+PY_COLD _Noreturn void py_bad_index(const char *what, int64_t i, int64_t len, const char *file, int line) {
+    char text[96];
+    snprintf(text, sizeof(text), "%s %lld is out of bounds for length %lld", what, (long long)i, (long long)len);
+    py_fail(file, line, text);
+}
+PY_COLD _Noreturn void py_bad_slice(int64_t start, int64_t end, int64_t len, const char *file, int line) {
+    char text[128];
+    int size = snprintf(text, sizeof(text), "slice %lld..%lld ", (long long)start, (long long)end);
+    if (start > end) snprintf(text + size, sizeof(text) - (size_t)size, "ends before it starts");
+    else snprintf(text + size, sizeof(text) - (size_t)size, "is out of bounds for length %lld", (long long)len);
+    py_fail(file, line, text);
 }
 static inline void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
@@ -312,7 +489,7 @@ static inline int py_str_cmp(py_str a, py_str b) {
 /* One print call collects its text here and reaches the stream as a single
  * write, which keeps lines from different threads whole. Text that does not
  * fit holds the stream lock until the call ends. */
-typedef struct {
+struct py_out {
     FILE *file;
     size_t len;
     bool locked;
@@ -322,7 +499,7 @@ typedef struct {
     size_t spilled, room;
     const char *path;
     int line;
-} py_out;
+};
 static inline void py_out_open(py_out *out, const char *path, int line) {
     out->file = NULL;
     out->len = out->spilled = out->room = 0;
@@ -434,12 +611,6 @@ static inline void py_out_int(py_out *out, int64_t n) {
 static inline void py_out_bool(py_out *out, bool b) {
     py_out_str(out, b ? (py_str){(const uint8_t *)"true", 4} : (py_str){(const uint8_t *)"false", 5});
 }
-static inline void py_out_place(py_out *out, const char *file, int line) {
-    char buf[64];
-    int size = snprintf(buf, sizeof(buf), ":%d: runtime error: assertion failed: ", line);
-    py_out_str(out, (py_str){(const uint8_t *)file, (int64_t)strlen(file)});
-    py_out_str(out, (py_str){(const uint8_t *)buf, size});
-}
 static inline void py_out_ptr(py_out *out, const void *p) {
     char buf[32];
     int size = snprintf(buf, sizeof(buf), "%p", p);
@@ -522,8 +693,91 @@ static inline void py_out_float(py_out *out, double x, bool narrow) {
     }
     py_out_str(out, (py_str){(const uint8_t *)buf, size});
 }
-static inline void py_test_label(py_str s) {
-    fwrite(s.data, 1, (size_t)s.len, stdout);
+/* A failed assertion. It is on the heap to keep the frames of functions small,
+ * and nothing in it runs unless the condition is false. */
+typedef struct { py_out text; int parts, values; } py_claim;
+PY_COLD py_claim *py_claim_open(void) {
+    py_claim *c = calloc(1, sizeof(*c));
+    if (!c) py_fail("assert", 0, "out of memory");
+    py_out_open(&c->text, "assert", 0);
+    py_out_str(&c->text, py_text_of("assertion failed: "));
+    return c;
+}
+/* Write a string the way a program would, and only the part that matters. */
+PY_COLD void py_show_part(py_out *out, py_str s, int64_t start, int64_t end) {
+    if (start) py_out_str(out, py_text_of("..."));
+    py_out_byte(out, '"');
+    for (int64_t i = start; i < end; ++i) {
+        uint8_t c = s.data[i];
+        const char *plain = "\n\r\t\0\\\"", *named = "nrt0\\\"", *found = memchr(plain, c, 6);
+        if (found) {
+            py_out_byte(out, '\\');
+            py_out_byte(out, named[found - plain]);
+        } else if (c < 32 || c == 127) {
+            char hex[8];
+            py_out_str(out, (py_str){(const uint8_t *)hex, snprintf(hex, sizeof(hex), "\\x%02x", c)});
+        } else {
+            py_out_byte(out, (char)c);
+        }
+    }
+    py_out_byte(out, '"');
+    if (end < s.len) py_out_str(out, py_text_of("..."));
+}
+enum { PY_SHOWN = 120 };
+PY_COLD void py_show_str(py_out *out, py_str s) {
+    int64_t end = s.len < PY_SHOWN ? s.len : PY_SHOWN;
+#ifdef PY_SANITIZED
+    // The call that failed may have freed its argument.
+    if (s.len > 0 && __asan_region_is_poisoned((void *)s.data, (size_t)end)) {
+        py_out_str(out, py_text_of("freed memory"));
+        return;
+    }
+#endif
+    while (end < s.len && end > 0 && (s.data[end] & 0xc0) == 0x80) --end;
+    py_show_part(out, s, 0, end);
+}
+PY_COLD void py_claim_part(py_claim *c, py_str source) {
+    if (c->parts++) py_out_str(&c->text, py_text_of(" or "));
+    py_out_str(&c->text, source);
+    c->values = 0;
+}
+PY_COLD py_out *py_claim_value(py_claim *c, py_str name) {
+    py_out_str(&c->text, py_text_of(c->values++ ? ", " : " ("));
+    py_out_str(&c->text, name);
+    py_out_str(&c->text, py_text_of(" = "));
+    return &c->text;
+}
+// Both sides of a comparison follow its source.
+PY_COLD void py_claim_strings(py_claim *c, py_str a, const char *op, py_str b) {
+    int64_t same = 0, start, short_end = a.len < b.len ? a.len : b.len;
+    py_out_str(&c->text, py_text_of(" ("));
+    if (a.len <= PY_SHOWN && b.len <= PY_SHOWN) {
+        py_show_str(&c->text, a);
+        py_out_str(&c->text, py_text_of(op));
+        py_show_str(&c->text, b);
+        py_out_byte(&c->text, ')');
+        return;
+    }
+    // Long strings that are nearly equal differ somewhere in the middle.
+    while (same < short_end && a.data[same] == b.data[same]) ++same;
+    start = same > PY_SHOWN / 4 ? same - PY_SHOWN / 4 : 0;
+    while (start && start < short_end && (a.data[start] & 0xc0) == 0x80) --start;
+    for (int side = 0; side < 2; ++side) {
+        py_str s = side ? b : a;
+        int64_t end = start + PY_SHOWN < s.len ? start + PY_SHOWN : s.len;
+        while (end < s.len && end > start && (s.data[end] & 0xc0) == 0x80) --end;
+        if (side) py_out_str(&c->text, py_text_of(op));
+        py_show_part(&c->text, s, start, end);
+    }
+    py_out_byte(&c->text, ')');
+    char note[96];
+    int size = snprintf(note, sizeof(note), ". They differ from byte %lld on, and have %lld and %lld bytes",
+                        (long long)same, (long long)a.len, (long long)b.len);
+    if (same < a.len || same < b.len) py_out_str(&c->text, (py_str){(const uint8_t *)note, size});
+}
+PY_COLD _Noreturn void py_claim_fail(py_claim *c, const char *file, int line) {
+    py_failure f = {.kind = "runtime error: ", .message = py_out_text(&c->text)};
+    py_stop(&f, file, line);
 }
 // A short fwrite can set the error flag before the final flush. A small
 // buffered write can instead fail only at exit. Check both before success.
@@ -536,7 +790,7 @@ static inline int py_finish(int status) {
     return status;
 }
 static inline py_str py_arg(int64_t i, const char *file, int line) {
-    if (i < 0 || i >= py_argc - 1) py_fail(file, line, "argument index out of bounds");
+    if (i < 0 || i >= py_argc - 1) py_bad_index("argument", i, py_argc - 1, file, line);
     const char *s = py_argv[i + 1];
     return (py_str){(const uint8_t *)s, (int64_t)strlen(s)};
 }
@@ -628,9 +882,15 @@ static inline FILE *py_open(py_str path, const char *mode, const char *file, int
     memcpy(name, path.data, (size_t)path.len);
     FILE *fp = fopen(name, mode);
     if (!fp) {
-        fflush(stdout);
-        fprintf(stderr, "%s:%d: runtime error: cannot open '%s': %s\n", file, line, name, strerror(errno));
-        exit(1);
+        py_out text;
+        const char *reason = strerror(errno);
+        py_out_open(&text, file, line);
+        py_out_str(&text, py_text_of("cannot open '"));
+        py_out_str(&text, path);
+        py_out_str(&text, py_text_of("': "));
+        py_out_str(&text, py_text_of(reason));
+        py_failure f = {.kind = "runtime error: ", .message = py_out_text(&text)};
+        py_stop(&f, file, line);
     }
     free(name);
     return fp;
@@ -679,9 +939,9 @@ static inline void py_nonnull(const void *p, const char *file, int line) {
 }
 
 static inline int64_t py_index(int64_t i, int64_t len, const char *file, int line) {
-    if ((uint64_t)i >= (uint64_t)len) py_fail(file, line, "index out of bounds");
+    if ((uint64_t)i >= (uint64_t)len) py_bad_index("index", i, len, file, line);
     return i;
 }
 static inline void py_bounds(int64_t start, int64_t end, int64_t len, const char *file, int line) {
-    if (start < 0 || end < start || end > len) py_fail(file, line, "invalid slice bounds");
+    if (start < 0 || end < start || end > len) py_bad_slice(start, end, len, file, line);
 }

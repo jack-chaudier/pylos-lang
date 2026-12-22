@@ -106,6 +106,10 @@ struct Program {
     tests bool
     // Whether the C code names the source line of each statement.
     lines bool
+    // Whether the program carries a table of its lines, see runtime/trace.h.
+    traced bool
+    functions Buf
+    function_count int
     int_ty *Type
     uint_ty *Type
     byte_ty *Type

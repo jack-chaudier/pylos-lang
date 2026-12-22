@@ -368,9 +368,9 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum without fields. It may change between versions. |
 | `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
-| `assert(condition)`, `panic(message)` | Stop on a failed assertion or an explicit panic. |
+| `assert(condition)`, `assert(condition, ...)`, `panic(message)` | Stop on a failed assertion or an explicit panic. The values after a condition are what `print` takes. They are evaluated and shown only when it is false. |
 
-A failure prints the file, line and a message on stderr and exits with status 1. A stack overflow does the same without a file and line. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
+A failure prints the file, line and a message on stderr and exits with status 1. In a program built without optimization, a second line lists the calls that led there, each place once and at most eight. If the failure is inside the library, the error names your line that called it and then the library's. An optimized program names only the line that failed, and no line for a stack overflow. A crash inside a C library can hide your line, and then the error has only the callers. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
 
 ## Imports and the standard library
 
@@ -383,7 +383,7 @@ The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [
 - Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
-- `List.insert` and `List.remove` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. The error names the line in the module, not the caller's.
+- `List.insert` and `List.remove` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order.
 - Importing a module takes all its names, including its helpers and the C functions it declares, such as `strlen` with `std/io` and `memcpy` with `std/text`.
 
@@ -410,7 +410,38 @@ test "foreign call" {
 
 Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Enums with fields have no such layout, so pass a pointer that C does not look into. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
-`pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. A failed assertion stops the run. Running the program normally skips the tests.
+A failed `assert` shows its condition as written, with the values in it. In a condition made with `and`, `or` and `not`, it shows the parts that decided the result.
+
+```pylos
+import "std/text"
+
+fn half(n int) -> ?int {
+    if n % 2 != 0 {
+        return none
+    }
+    return n / 2
+}
+
+test "halves" {
+    for n in [2, 4, 6] {
+        assert(half(n) == n / 2, "n is ", n)
+    }
+    let word = "half"
+    assert(half(3) == none and word.starts_with("ha"))
+}
+```
+
+| Condition | Shown when it is false |
+| --- | --- |
+| `half(n) == 3` | `half(n) == 3 (2 == 3)`, or `(none == 3)` |
+| `a == 1 and b == 2` | The first part that is false |
+| `a == 1 or b == 2` | Both parts |
+| `word.starts_with("x")` | `word.starts_with("x") (word = "half")`, with the arguments that can be printed and are not literals |
+| `done` | `done` |
+
+Every part is evaluated once. Strings are quoted, and long ones are cut around the first difference. An argument is shown as it is after the call.
+
+`pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. Running the program normally skips the tests. Each test runs in a new process, after the others are done, and sees no arguments and an empty standard input. It passes when its block ends. A test that calls the C function `exit` fails, even with status 0. Threads that still run when the block ends are stopped. The [tooling page](tooling.md#the-test-protocol) has the options, limits and JSON format.
 
 ## Limits
 

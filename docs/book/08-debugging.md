@@ -60,9 +60,53 @@ Messages use the full type names, so `int` appears as `i64` and `float` as `f64`
 
 A misspelt `extern` function passes `check`, because Pylos cannot see the C library. The build then fails in the linker and ends with `native compilation failed`.
 
+## Tests
+
+Put a `test` block beside the code it checks. A test passes when it reaches its end.
+
+```pylos
+import "std/text"
+
+fn initials(name str) -> str {
+    var b = Builder.new()
+    for word in name.words() {
+        b.add(word[..1])
+    }
+    return b.take()
+}
+
+test "takes the first letter of each word" {
+    for name in ["ada lovelace", "  ada   lovelace "] {
+        let got = initials(name)
+        defer free(got)
+        assert(got == "al", "for the name ", name)
+    }
+}
+
+println(initials("grace hopper"))
+```
+
+```text
+gh
+```
+
+`./pylos test try.pylos` prints `1 passed`. Change `"al"` to `"AL"`, and it prints this instead.
+
+```text
+failed: takes the first letter of each word
+  try.pylos:15: assertion failed: for the name ada lovelace: got == "AL" ("al" == "AL")
+0 passed, 1 failed
+```
+
+- Compare values inside the `assert`, because it shows both sides. `assert(ok)` can only say that `ok` was false. Add values after the condition when they help, as in the example.
+- Each test runs in its own process. One that crashes or never ends is reported, and the others still run. `--timeout 1` waits one second for each instead of ten.
+- A test that passes prints nothing. `print` in a test that fails appears below its message.
+- `--filter letter` runs the tests with that text in their name.
+- `--json` gives an editor or agent the same facts as [data](../tooling.md#the-test-protocol).
+
 ## Runtime errors
 
-A runtime error prints the file and line, then exits with status 1.
+A runtime error prints the file and line, then exits with status 1. Unless the program is optimized, the next line lists the calls that led there.
 
 A type check cannot predict the length of a slice. Decide what your program does for empty input.
 
@@ -84,18 +128,20 @@ println(first_or_zero(values[..]))
 7
 ```
 
-Remove the length test and the first call stops with `runtime error: index out of bounds`, naming the line of the `return`.
+Remove the length test and the first call stops with `runtime error: index 0 is out of bounds for length 0`. The error names the line of the `return`, and below it the line of the call.
 
 | Message | Cause |
 | --- | --- |
-| `runtime error: index out of bounds` | An index or slice range is past the end. |
+| `runtime error: index 3 is out of bounds for length 3` | The last index is one less than the length. A slice range has a similar message. |
 | `runtime error: Workout.Rest has no field 'laps'` | You read a field of another case. Test with `==` or `match` first. |
 | `runtime error: null pointer` | You followed a `null` pointer. |
 | `runtime error: division by zero` | Integer division or remainder by zero. |
-| `runtime error: assertion failed: 2 == 3` | An `assert` was false. A comparison shows both sides. |
+| `runtime error: assertion failed: n == 3 (2 == 3)` | An `assert` was false. The values are in parentheses. |
+| `runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:52)` | The library checked an argument. The error starts with your line that called it. |
 | `panic: ...` | Your own `panic`. |
 | `runtime error: invalid or out-of-range decimal integer` | `parse_int` got bad text. Use `to_int` to handle it. |
-| `runtime error: stack overflow` | A function kept calling itself, or holds a large array. This message has no line. |
+| `runtime error: stack overflow` | A function kept calling itself, or holds a large array. |
+| `runtime error: invalid memory access at 0x10` | You followed a pointer that is not null but wrong, often to freed memory. See below. An optimized program ends without a message. |
 | `runtime error: cannot open 'name': ...` | `read_file` failed. Use `io_read` to handle it. |
 
 ## Memory errors

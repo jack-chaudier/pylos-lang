@@ -1,4 +1,4 @@
-import "calls"
+import "explain"
 
 fn leave(b *Body) {
     b.scope = b.scope.prev
@@ -14,6 +14,7 @@ fn defer_call(b *Body, n *Node) {
     let saved = b.out
     b.out = buffer(b.mem)
     line(b, "{")
+    mark(b, n.at)
     expr(b, n.a, null)
     line(b, "}")
     let item = take(b.mem, sizeof(Cleanup)) as *Cleanup
@@ -274,6 +275,7 @@ fn range_loop(b *Body, n *Node) {
     index.storage = Storage.Immutable
     bind_fixed(b, n.name, index, "a loop variable. Copy it into a var, or use while")
     statements(b, n.d)
+    mark(b, n.at)
     leave(b)
 }
 
@@ -302,6 +304,7 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     item.storage = Storage.Immutable
     bind_fixed(b, n.name, item, "a loop variable. Copy it into a var")
     statements(b, n.b)
+    mark(b, n.at)
     leave(b)
 }
 
@@ -348,6 +351,7 @@ fn each_loop(b *Body, n *Node) {
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]")
     statements(b, n.b)
+    mark(b, n.at)
     leave(b)
 }
 
@@ -470,6 +474,7 @@ fn statements(b *Body, first *Node) -> bool {
                 bind_unwrapped(b, n, v)
             }
             statements(b, n.b)
+            mark(b, n.at)
             endless = endless or (n.name == "" and n.a.kind == K.Bool and n.a.flag and not b.scope.broken)
             leave(b)
         } else if k == K.Switch {

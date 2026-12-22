@@ -7,7 +7,7 @@ Pylos is a statically typed language that compiles to native code through C. Mem
 ```sh
 pylos check --json FILE   # types only
 pylos FILE ARGS...        # run without optimizing, cached when unchanged
-pylos test FILE           # run test blocks, also in imports
+pylos test FILE           # run the test blocks, also those in imports
 pylos run --sanitize FILE # find invalid memory use, not races. Also for test and build
 pylos fmt FILE            # format in place
 pylos build FILE -o PATH  # optimized executable
@@ -17,6 +17,10 @@ pylos build --debug FILE -o app && leaks --atExit -- ./app
 ```
 
 `check` reports up to 20 errors, one per function, so fix them all and check again. A syntax, import, constant or signature error is reported alone.
+
+`test` runs each test in its own process, so a crash or an endless loop stops only that one. It prints the failures, then a count. It fails if there are no tests. `--filter TEXT` picks tests by name, `--timeout SECONDS` replaces the limit of 10 for each, and `--json` gives the status, line, message, callers and output of each test that did not pass.
+
+An error names the line and, unless the program is optimized, the calls that led there.
 
 ## A complete program
 
@@ -184,7 +188,7 @@ println(port, " ", ("7".to_int() else 0) + 1, " ", "x".to_int() == none)
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. `push` needs a `*List[T]`. `xs[i]` works on both.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
 - An assignment evaluates its value, then its target, so `xs[0] = grow(&xs)` is safe and `n += f(&n)` keeps the change `f` made.
-- A stack overflow stops with status 1 and a message without a line. Look for endless recursion.
+- A stack overflow stops with status 1. Look for endless recursion.
 
 ## Generics
 
@@ -216,7 +220,7 @@ Type arguments appear only in types. Calls infer them from their arguments or th
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
-| `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr |
+| `assert(cond)`, `assert(cond, ...)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed `assert` shows the part that was false and its values, so write `assert(a == b)`. What follows the condition is printed too, as in `assert(ok, "row ", i)`, and evaluated only then. |
 | `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. There are no locks. |
 | `time()`, `sleep(s)` | Seconds as `float`, only for elapsed time |
 

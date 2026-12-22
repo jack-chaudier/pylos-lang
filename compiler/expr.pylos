@@ -782,7 +782,27 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
         line(b, "}")
         return result
     }
-    if (op == "==" or op == "!=") and (is_none(b, n.a) or is_none(b, n.b)) {
+    if expr_compare(op) {
+        return comparison(b, n, false).holds
+    }
+    let sides = operands(b, n, hint)
+    return binary(b, n.at, op, sides.left, sides.right)
+}
+
+// A comparison and what it compared. A side without a type is none.
+struct Comparison {
+    op str
+    left Value
+    right Value
+    holds Value
+}
+
+// To keep the sides is to read them once, for use after the comparison too.
+fn comparison(b *Body, n *Node, keep bool) -> Comparison {
+    let op = n.name
+    let m = b.mem
+    let equality = op == "==" or op == "!="
+    if equality and (is_none(b, n.a) or is_none(b, n.b)) {
         var given = n.a
         if is_none(b, given) {
             given = n.b
@@ -790,17 +810,24 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
         if is_none(b, given) {
             reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
         }
-        let v = value(b, given, null)
+        var v = value(b, given, null)
         if v.ty.kind != T.Option {
             reject(b.src, given.at, cat(m, "only an optional can be none, found ", v.ty.name))
+        }
+        if keep {
+            v = freeze(b, v)
         }
         var sign = "!"
         if op == "!=" {
             sign = ""
         }
-        return temp(b, b.p.bool_ty, cat4(m, sign, "(", v.code, ").f_some"))
+        let holds = temp(b, b.p.bool_ty, cat4(m, sign, "(", v.code, ").f_some"))
+        if given == n.b {
+            return Comparison { op: op, left: plain(null, "none"), right: v, holds: holds }
+        }
+        return Comparison { op: op, left: v, right: plain(null, "none"), holds: holds }
     }
-    if op == "==" or op == "!=" {
+    if equality {
         let left = probe(b, n.a).ty
         let right = probe(b, n.b).ty
         if may_be_case(left) or may_be_case(right) {
@@ -814,12 +841,12 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
             return compare_optional(b, n, optional_left, right)
         }
     }
-    var want = hint
-    if expr_compare(op) {
-        want = null
+    let sides = operands(b, n, null)
+    var right = sides.right
+    if keep {
+        right = freeze(b, right)
     }
-    let sides = operands(b, n, want)
-    return binary(b, n.at, op, sides.left, sides.right)
+    return Comparison { op: op, left: sides.left, right: right, holds: binary(b, n.at, op, sides.left, right) }
 }
 
 struct Operands {
@@ -838,7 +865,7 @@ fn operands(b *Body, n *Node, hint *Type) -> Operands {
 }
 
 // An optional equals a plain value when it holds that value.
-fn compare_optional(b *Body, n *Node, optional_left bool, right *Type) -> Value {
+fn compare_optional(b *Body, n *Node, optional_left bool, right *Type) -> Comparison {
     let m = b.mem
     var maybe = plain(null, "")
     var other = plain(null, "")
@@ -849,15 +876,18 @@ fn compare_optional(b *Body, n *Node, optional_left bool, right *Type) -> Value 
         other = freeze(b, value(b, n.a, right.inner))
         maybe = freeze(b, value(b, n.b, null))
     }
-    let result = temp(b, b.p.bool_ty, cat3(m, "(", maybe.code, ").f_some"))
+    var result = temp(b, b.p.bool_ty, cat3(m, "(", maybe.code, ").f_some"))
     line(b, cat3(m, "if (", result.code, ") {"))
     let same = binary(b, n.at, "==", plain(other.ty, cat3(m, "(", maybe.code, ").f_value")), other)
     line(b, cat4(m, result.code, " = ", same.code, ";"))
     line(b, "}")
     if n.name == "!=" {
-        return temp(b, b.p.bool_ty, cat(m, "!", result.code))
+        result = temp(b, b.p.bool_ty, cat(m, "!", result.code))
     }
-    return result
+    if optional_left {
+        return Comparison { op: n.name, left: maybe, right: other, holds: result }
+    }
+    return Comparison { op: n.name, left: other, right: maybe, holds: result }
 }
 
 fn expr_unsupported(b *Body, at int, op str, ty *Type) {
@@ -1031,7 +1061,7 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
         let base = cat4(m, "(", code, ").f_", items.name)
         let size = cat4(m, "(", code, ").f_", count.name)
         line(b, cat5(m, "if ((uint64_t)", size, " > (uint64_t)", base, ".len)"))
-        line(b, cat3(m, "py_fail(", loc(b, n.at), ", \"invalid slice bounds\");"))
+        line(b, cat5(m, "py_bad_slice(0, ", size, ", ", base, cat3(m, ".len, ", loc(b, n.at), ");")))
         call = cat5(m, cat3(m, "(", found.result.c, "){"), base, ".data, ", size, "}")
     } else {
         var item = d

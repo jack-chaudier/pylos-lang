@@ -86,7 +86,9 @@ enum K {
 // lists are null.
 struct Node {
     kind K
+    // Where the source of an expression starts and ends.
     at int
+    end int
     name str
     number uint
     flag bool

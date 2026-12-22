@@ -3,15 +3,27 @@
 import "constants"
 import "../target/bootstrap/embedded"
 
-fn emit_body(out *Buf, header str, b *Body, at int) {
+// Write a finished body. The symbol is its name in C. The label, a C literal or
+// NULL, is what a list of callers calls it.
+fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
     if b.emit {
+        let p = b.p
+        let m = b.mem
         var code = content(&b.out)
         if b.p.lines {
             put(out, line_directive(b, at))
             code = joined(b.mem, code)
         }
+        if p.traced {
+            put(out, "PY_CODE ")
+        }
         put(out, header)
         put(out, " {\n")
+        if p.traced {
+            p.function_count += 1
+            put(out, cat5(m, "PY_FUNCTION(\"", symbol, "\", ", number(m, p.function_count), ");\n"))
+            put(&p.functions, cat5(m, "{", label, ", ", loc(b, at), "},\n"))
+        }
         put(out, code)
         put(out, "}\n\n")
     }
@@ -23,13 +35,15 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     let n = d.n
     p.args = d.args
     let b = new_body(&mem, p, d.src, d.ty)
+    var symbol = cat(&mem, "pyf_", d.symbol)
+    var label = c_quote(&mem, n.name)
     if n.kind == K.Test {
         b.emit = b.emit and p.tests
         if b.emit {
-            let id = number(&mem, test_id)
-            let label = literal(&mem, cat3(&mem, "test ", n.name, " ... "))
-            put(entry, cat5(&mem, "py_test_label(", label, ");\nfflush(stdout);\npytest_", id, "();\nputs(\"ok\");\n"))
-            d.signature = cat3(p.mem, "static void pytest_", id, "(void)")
+            symbol = cat(&mem, "pytest_", number(&mem, test_id))
+            label = "NULL"
+            put(entry, cat5(&mem, "{", literal(&mem, n.name), ", ", loc(b, n.at), cat3(&mem, ", ", symbol, "},\n")))
+            d.signature = cat3(p.mem, "static void ", symbol, "(void)")
         }
     }
     var f = d.params
@@ -47,7 +61,7 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     if not exits and d.ty != p.void_ty {
         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
     }
-    emit_body(bodies, d.signature, b, n.at)
+    emit_body(bodies, d.signature, b, n.at, symbol, label)
 }
 
 // Lower the declarations from d on. Bodies add generic instances to the end
@@ -80,7 +94,7 @@ fn lower_from(p *Program, first *Decl) {
         b.emit = b.emit and not p.tests
         statements(b, p.script)
         p.scripting = false
-        emit_body(p.bodies, "static void py_script(void)", b, p.script.at)
+        emit_body(p.bodies, "static void py_script(void)", b, p.script.at, "py_script", "NULL")
         drop_arena(&mem)
         d = p.first
         if last != null {
@@ -175,14 +189,11 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     if p.errors > 0 {
         finish_errors(p)
     }
-    let test_id = p.test_id
-    if p.checking {
+    let main_fn = global(p, "main")
+    if p.checking or p.tests {
         return
     }
-    let main_fn = global(p, "main")
-    if p.tests {
-        put(entry, cat3(p.mem, "puts(\"", number(p.mem, test_id), " passed\");\n"))
-    } else if main_fn != null and main_fn.n.kind == K.Fn {
+    if main_fn != null and main_fn.n.kind == K.Fn {
         if main_fn.ty == p.void_ty {
             put(entry, "pyf_main();\n")
         } else {
@@ -193,7 +204,7 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     }
 }
 
-fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool) -> str {
+fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool, traced bool) -> str {
     var size = 0
     var src = files
     while src != null {
@@ -208,6 +219,8 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool) -> st
     var entry = buffer(mem)
     p.files = files
     p.lines = lines
+    p.traced = traced
+    p.functions = buffer(mem)
     p.reports = buffer(mem)
     src = files
     while src != null {
@@ -223,15 +236,24 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool) -> st
         definitions(p, &out)
         return ""
     }
-    let headers = len(runtime_header) + 1
+    let headers = len(runtime_header) + len(trace_header) + len(test_header)
     reserve(&out, headers + bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
     // Reports can also name the runtime and the code around the program's own.
     let generated = "#line 1 \"<generated>\"\n"
     if lines {
         put(&out, "#line 1 \"pylos.h\"\n")
     }
+    if traced {
+        put(&out, "#define PY_TRACED 1\n")
+    }
+    if tests {
+        put(&out, "#define PY_TESTS 1\n")
+    }
     put(&out, runtime_header)
     push_byte(&out, '\n')
+    if traced {
+        put(&out, trace_header)
+    }
     if lines {
         put(&out, generated)
     }
@@ -241,7 +263,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool) -> st
     var d = p.first
     while d != null {
         if d.spawned {
-            wrapper(d, &out)
+            wrapper(p, d, &out)
         }
         d = d.next
     }
@@ -249,7 +271,21 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool) -> st
     if lines {
         put(&out, generated)
     }
-    put(&out, "int main(int argc, char **argv) {\npy_start(argc, argv);\n")
+    if traced {
+        put(&out, cat3(mem, "const py_function py_functions[] = {{0},\n", content(&p.functions), "};\n"))
+    }
+    if tests {
+        // Each test starts in a process of its own, so that is where the
+        // constants get their values.
+        put(&out, test_header)
+        put(&out, cat3(mem, "static const py_test py_tests[] = {\n", content(&entry), "};\n"))
+        put(&out, cat3(mem, "static void py_constants(void) {\n", content(&init), "}\n"))
+        outermost(p, &out, "main", "int ", "(int argc, char **argv)")
+        put(&out, cat3(mem, "return py_run_tests(py_tests, ", number(mem, p.test_id), ", py_constants, argc, argv);\n}\n"))
+        return content(&out)
+    }
+    outermost(p, &out, "main", "int ", "(int argc, char **argv)")
+    put(&out, "py_start(argc, argv);\n")
     put(&out, content(&init))
     put(&out, content(&entry))
     put(&out, "return py_finish(0);\n}\n")

@@ -15,7 +15,7 @@ fn driver_usage(cmd str) -> str {
         return "pylos build [--debug | --release] [--sanitize] FILE [-o PATH]\nBuild an optimized native executable at build/<file stem> or PATH. Set CC to override the C compiler."
     }
     if cmd == "test" {
-        return "pylos test [--debug | --release] [--sanitize] FILE\nRun test blocks in the entry file and imports in debug mode by default."
+        return "pylos test [--json] [--filter TEXT] [--timeout SECONDS] [--debug | --release] [--sanitize] FILE\nRun the test blocks in the file and its imports, each in a process of its own. Show only what failed.\n--filter runs the tests whose name contains TEXT. --timeout limits each test, 10 seconds by default.\nUse --json for a machine-readable result on stdout. The status is 1 when a test fails or there is none."
     }
     if cmd == "fmt" {
         return "pylos fmt [--check] FILE...\nFormat files in place. Use - for stdin and stdout. --check exits 1 if changes are needed."
@@ -95,6 +95,34 @@ fn driver_default(mem *Arena, input str) -> str {
     return cat(mem, "build/", input[start..end])
 }
 
+fn driver_seconds(mem *Arena, s str) -> bool {
+    var points = 0
+    for c in s {
+        if c == '.' {
+            points += 1
+        } else if c < '0' or c > '9' {
+            return false
+        }
+    }
+    let seconds = strtod(cstr(mem, s), null)
+    return points < 2 and seconds >= 0.001 and seconds <= 1000000.0
+}
+
+fn has_tests(files *Source) -> bool {
+    var src = files
+    while src != null {
+        var n = src.root
+        while n != null {
+            if n.kind == K.Test {
+                return true
+            }
+            n = n.next
+        }
+        src = src.next
+    }
+    return false
+}
+
 fn driver(mem *Arena) -> int {
     if argc() == 0 {
         stdout(cat(mem, driver_help, "\n"))
@@ -154,11 +182,26 @@ fn driver(mem *Arena) -> int {
     var input = ""
     var publish = false
     var output = ""
+    var filter = ""
+    var timeout = "10"
     while i < argc() {
         let a = arg(i)
         i += 1
-        if cmd == "check" and a == "--json" {
+        if (cmd == "check" or cmd == "test") and a == "--json" {
             json = true
+        } else if cmd == "test" and (a == "--filter" or a == "--timeout") {
+            if i == argc() {
+                return driver_error(cat(mem, "expected a value after ", a), usage)
+            }
+            if a == "--filter" {
+                filter = arg(i)
+            } else {
+                timeout = arg(i)
+                if not driver_seconds(mem, timeout) {
+                    return driver_error("--timeout expects a number of seconds from 0.001 to 1000000", "")
+                }
+            }
+            i += 1
         } else if native and a == "--sanitize" {
             sanitize = true
         } else if native and (a == "--release" or a == "--debug") {
@@ -196,7 +239,9 @@ fn driver(mem *Arena) -> int {
     let files = load(mem, input, json)
     // A cached script has no symbols, so naming lines would only slow it down.
     let symbols = sanitize or (cmd == "build" and not release)
-    let code = lower(mem, files, cmd == "test", cmd == "check", symbols)
+    // Code without optimization can name its lines in an error at no cost.
+    let traced = native and not release
+    let code = lower(mem, files, cmd == "test", cmd == "check", symbols, traced)
     if cmd == "check" {
         if json {
             stdout("{\"ok\":true,\"diagnostics\":[]}\n")
@@ -211,10 +256,24 @@ fn driver(mem *Arena) -> int {
         output = driver_default(mem, input)
         publish = true
     }
+    if cmd == "test" {
+        if not has_tests(files) {
+            fatal(json, cat(mem, input, " has no tests. Add one, as in test \"adds\" { assert(1 + 1 == 2) }"))
+        }
+        var format = "text"
+        if json {
+            format = "json"
+        }
+        return native_stage(mem, files, code, false, release, sanitize, false, "", [filter, timeout, format])
+    }
     if i < argc() and arg(i) == "--" {
         i += 1
     }
-    return native_stage(mem, files, code, cmd == "emit-c", release, sanitize, publish, output, i)
+    let args = view(take(mem, (argc() - i + 1) * sizeof(str)) as *str, argc() - i)
+    for j in 0..len(args) {
+        args[j] = arg(i + j)
+    }
+    return native_stage(mem, files, code, cmd == "emit-c", release, sanitize, publish, output, args)
 }
 
 fn main() -> int {
