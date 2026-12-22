@@ -1,6 +1,6 @@
 // Evaluate arguments before the call, in source order. Printing likewise
 // captures every argument before acquiring the stream lock.
-import "methods"
+import "trace"
 
 const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "read_file", "write_file", "stdin", "parse_int", "format_int", "format_float", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
 
@@ -99,8 +99,17 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var param = d.params
     var arg_node = n.a
     var declared = d.n.a
+    var origin = Origin.Unknown
+    let result = d.ty.kind
+    let refers = result == T.Str or result == T.Slice or result == T.Ptr or result == T.Option
+    if refers and returns_borrowed(b.p, d) {
+        origin = Origin.View
+    }
     while param != null {
         let v = argument(b, n, arg_node, declared.a, param.ty)
+        if refers and v.origin == Origin.Local and returns_parameter(b.p, d, param.index) {
+            origin = Origin.Local
+        }
         if param != d.params {
             put(&out, ", ")
         }
@@ -117,7 +126,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         d.spawned = true
         return temp(b, b.p.thread_ty, content(&out))
     }
-    return call_invoke(b, d.ty, content(&out))
+    var value = call_invoke(b, d.ty, content(&out))
+    value.origin = origin
+    return value
 }
 
 // The runtime function that writes a type, or an empty string.
@@ -294,7 +305,11 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         c = freeze(b, value(b, n.a.next, second)).code
     }
     if name == "free" and input.origin != Origin.Unknown {
-        reject(b.src, n.a.at, "cannot free borrowed storage, free the original allocation")
+        var repair = "free the original allocation"
+        if n.a.kind == K.Call and n.a.name == "view" and n.a.a.kind == K.Name {
+            repair = cat3(m, "write free(", n.a.a.name, ")")
+        }
+        reject(b.src, n.a.at, cat(m, "cannot free borrowed storage, ", repair))
     }
     var ret = p.void_ty
     var code = ""

@@ -120,6 +120,13 @@ fn driver(mem *Arena) -> int {
     var cmd = first
     var i = 1
     if driver_usage(cmd) == "" {
+        if not driver_option(cmd) and cmd != "-" and method_dot(cmd) < 0 and parent_dir(cmd) == "." and access(cstr(mem, cmd), 0) != 0 {
+            var g = guess(cmd)
+            for name in ["run", "check", "build", "test", "fmt", "emit-c", "guide", "help", "version"] {
+                consider(&g, name)
+            }
+            return driver_error(cat4(mem, "unknown command '", cmd, "'", did_you_mean(mem, &g)), "Run a script with pylos FILE, or see pylos --help.")
+        }
         cmd = "run"
         i = 0
     }
@@ -187,7 +194,9 @@ fn driver(mem *Arena) -> int {
         return driver_error("expected a source file", usage)
     }
     let files = load(mem, input, json)
-    let code = lower(mem, files, cmd == "test", cmd == "check")
+    // A cached script has no symbols, so naming lines would only slow it down.
+    let symbols = sanitize or (cmd == "build" and not release)
+    let code = lower(mem, files, cmd == "test", cmd == "check", symbols)
     if cmd == "check" {
         if json {
             stdout("{\"ok\":true,\"diagnostics\":[]}\n")

@@ -32,7 +32,11 @@ fn optional_value(b *Body, n *Node, hint *Type) -> Value {
     if v.ty != hint.inner {
         return v
     }
-    var result = temp(b, hint, cat5(b.mem, "(", hint.c, "){.f_value = ", v.code, ", .f_some = true}"))
+    return some(b, hint, v)
+}
+
+fn some(b *Body, ty *Type, v Value) -> Value {
+    var result = temp(b, ty, cat5(b.mem, "(", ty.c, "){.f_value = ", v.code, ", .f_some = true}"))
     result.origin = v.origin
     return result
 }
@@ -999,7 +1003,7 @@ fn expr_sequence(b *Body, n *Node) -> Value {
     var element = ty.inner
     if ty.kind == T.Array {
         if n.kind == K.Slice and not writable(seq) {
-            reject(b.src, n.at, "a writable slice requires a var array")
+            need_mutable(b, n.at, n.a, "slicing an array")
         }
         length = number(m, ty.count)
     } else if ty.kind == T.Slice or ty.kind == T.Str {
@@ -1076,7 +1080,9 @@ fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
     put(&b.storage, cat4(b.mem, array.c, " ", place, ";\n"))
     // Elements can read the storage from the previous round of a loop.
     line(b, cat4(b.mem, place, " = ", items.code, ";"))
-    return temp(b, ty, cat5(b.mem, "(", ty.c, "){", place, cat3(b.mem, ".data, ", decimal(b.mem, count), "}")))
+    var result = temp(b, ty, cat5(b.mem, "(", ty.c, "){", place, cat3(b.mem, ".data, ", decimal(b.mem, count), "}")))
+    result.origin = Origin.Local
+    return result
 }
 
 fn expr_array(b *Body, n *Node, hint *Type) -> Value {
@@ -1195,6 +1201,7 @@ fn match_cases(b *Body, n *Node) -> Cases {
 
 // Open the C block of an arm.
 fn match_arm(b *Body, subject Value, arm *Node, cases *Cases) {
+    mark(b, arm.at)
     if cases.wildcard {
         reject(b.src, arm.at, "unreachable arm after '_'")
     }
@@ -1268,6 +1275,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     if b.emit {
         put(&b.out, body)
     }
+    mark(b, n.at)
     var result = temporary(ty, name)
     result.origin = origin
     return result

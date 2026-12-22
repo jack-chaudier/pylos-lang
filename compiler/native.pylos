@@ -209,9 +209,9 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
         native_arg(&job, "-O3")
     } else {
         native_arg(&job, "-O0")
-        if symbols {
-            native_arg(&job, "-g")
-        }
+    }
+    if sanitize or (symbols and not release) {
+        native_arg(&job, "-g")
     }
     if sanitize {
         native_arg(&job, "-fsanitize=address,undefined")
@@ -529,6 +529,20 @@ fn native_script(mem *Arena, files *Source, code str, release bool, start int) -
     return -1
 }
 
+// On macOS the line numbers of a debug build are in a bundle beside the program.
+// Move it along, and an older one out of the way into the stage.
+fn native_symbols(mem *Arena, dir str, target str) {
+    let made = join_path(mem, dir, "program.dSYM")
+    let dest = cat(mem, target, ".dSYM")
+    let inside = "/Contents/Resources/DWARF"
+    if access(cstr(mem, cat(mem, dest, inside)), 0) == 0 {
+        rename(cstr(mem, dest), cstr(mem, join_path(mem, dir, "old.dSYM")))
+    }
+    if access(cstr(mem, made), 0) == 0 {
+        rename(cstr(mem, made), cstr(mem, dest))
+    }
+}
+
 fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, sanitize bool,
     publish bool, output str, start int) -> int {
     if not publish and not sanitize {
@@ -602,6 +616,9 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         if rename(cstr(mem, result), cstr(mem, target)) != 0 {
             perror(msg)
             return 1
+        }
+        if not emit_c {
+            native_symbols(mem, dir, target)
         }
         return 0
     }

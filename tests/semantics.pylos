@@ -1,4 +1,6 @@
 // Observable contracts shared by debug, optimized and sanitized code.
+import "std/list"
+import "std/map"
 import "std/text"
 
 fn next(p *int) -> int {
@@ -8,22 +10,104 @@ fn next(p *int) -> int {
 
 fn pair(a int, b int) -> int => a * 10 + b
 
-test "left-to-right evaluation, captured places and lazy branches" {
+test "left-to-right evaluation and lazy branches" {
     var n = 1
     assert(pair(n, next(&n)) == 12)
     assert(n + next(&n) == 5)
     assert(not (false and next(&n) > 0))
     assert(true or next(&n) > 0)
-    var xs = [10, 20]
-    var i = 0
-    xs[i] += next(&i)
-    assert(xs[0] == 11 and xs[1] == 20)
     assert(match n {
             3 => true,
             next(&n) => false,
             _ => false
         })
     assert(n == 3)
+}
+
+fn fill(xs *List[int], count int) -> int {
+    for i in 0..count {
+        xs.push(i)
+    }
+    return 7
+}
+
+fn fill_map(m *Map[int, int]) -> int {
+    for i in 0..1000 {
+        m.set(i, i)
+    }
+    return 7
+}
+
+fn at(xs []int, calls *int) -> *int {
+    *calls += 1
+    return &xs[*calls]
+}
+
+enum Side {
+    Left,
+    Right
+}
+
+test "an assignment evaluates its value, then its place once" {
+    var list List[int] = List.new()
+    defer list.free()
+    list.push(1)
+    list.items[0] = fill(&list, 1000)
+    assert(list.items[0] == 7)
+    list.items[0] += fill(&list, 5000)
+    assert(list.items[0] == 14)
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    m.set(5000, 1)
+    *m.at(5000) += fill_map(&m)
+    assert(m.get(5000) == 8)
+    var n = 1
+    n += next(&n)
+    assert(n == 4)
+    var xs = [10, 20, 30, 40]
+    var i = 0
+    xs[i] += next(&i)
+    assert(xs[0] == 10 and xs[1] == 21)
+    // The place runs its own calls after the value has been read.
+    var calls = 0
+    *at(xs[..], &calls) = calls
+    assert(calls == 1 and xs[1] == 0)
+    *at(xs[..], &calls) -= 5
+    assert(calls == 2 and xs[2] == 25)
+    // The place still says what a value without a type of its own means.
+    var small byte = 1
+    small = 255
+    small += 2
+    var maybe ?int = 3
+    maybe = none
+    var side = Side.Left
+    side = Side.Right
+    list.free()
+    list = List.new()
+    assert(small == 1 and maybe == none and side == Side.Right and list.count == 0)
+}
+
+fn sum_until_none(items []?int) -> int {
+    var total = 0
+    var last = 0
+    var seen ?int = none
+    for item in items {
+        last = item else {
+            break
+        }
+        total += item else {
+            panic("already checked")
+        }
+        seen = item else {
+            return -1
+        }
+    }
+    return total * 100 + last * 10 + (seen else 0)
+}
+
+test "assignment takes an else block" {
+    assert(sum_until_none([1, 2, none, 4]) == 322)
+    assert(sum_until_none([none]) == 0)
 }
 
 struct Task {

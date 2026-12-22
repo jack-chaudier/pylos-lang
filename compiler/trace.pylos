@@ -1,0 +1,198 @@
+// Follow results back to where they came from, across calls. Every answer is
+// about all results of a function, so a check that uses it reports only
+// mistakes that happen whenever the call returns.
+import "methods"
+
+struct Statement {
+    n *Node
+    next *Statement
+}
+
+struct Trace {
+    p *Program
+    // Every statement of the function, inner blocks included.
+    first *Statement
+    // The parameter to look for. An empty name looks for storage that belongs
+    // to the program instead, such as a literal.
+    name str
+    // How many more expressions to look at before giving up.
+    fuel int
+}
+
+// Whether every result is a view of one parameter, or a pointer into it.
+fn returns_parameter(p *Program, d *Decl, index int) -> bool {
+    if index > 62 {
+        return false
+    }
+    var param = d.n.a
+    for i in 0..index {
+        param = param.next
+    }
+    return traced(p, d, index as uint, param.name)
+}
+
+// Whether every result is storage that nobody may free.
+fn returns_borrowed(p *Program, d *Decl) -> bool {
+    if d.n.flag {
+        return d.n.name[method_dot(d.n.name) + 1..] == "getenv"
+    }
+    return traced(p, d, 63, "")
+}
+
+fn traced(p *Program, d *Decl, index uint, name str) -> bool {
+    if d.n.flag or d.n.b == null {
+        return false
+    }
+    var bit uint = 1
+    bit <<= index
+    if (d.traced & bit) == 0 {
+        // A recursive call finds no answer here yet, which counts as no.
+        d.traced |= bit
+        var t = Trace { p: p, first: all_statements(p.mem, d.n.c), name: name, fuel: 1000 }
+        if trace_results(&t) {
+            d.returned |= bit
+        }
+    }
+    return (d.returned & bit) != 0
+}
+
+fn all_statements(mem *Arena, body *Node) -> *Statement {
+    let first = take(mem, sizeof(Statement)) as *Statement
+    var last = first
+    var item = first
+    var pending = [body, null]
+    while true {
+        for block in pending {
+            var n = block
+            while n != null {
+                last.next = take(mem, sizeof(Statement)) as *Statement
+                last = last.next
+                last.n = n
+                n = n.next
+            }
+        }
+        item = item.next
+        if item == null {
+            return first.next
+        }
+        // An arm of a match counts as a statement.
+        let n = item.n
+        let k = n.kind
+        pending = [null, null]
+        if k == K.If or k == K.While or k == K.Each or k == K.Switch or k == K.Case {
+            pending[0] = n.b
+        } else if k == K.Range {
+            pending[0] = n.d
+        }
+        if k == K.If or k == K.Let or k == K.Var or k == K.Assign {
+            pending[1] = n.c
+        }
+    }
+    return null
+}
+
+fn trace_results(t *Trace) -> bool {
+    var results = 0
+    var item = t.first
+    while item != null {
+        let n = item.n
+        if t.name != "" and n.name == t.name and n.kind != K.Assign {
+            // An inner block reuses the name of the parameter.
+            return false
+        }
+        // Only a value can be freed, so none says nothing about borrowing.
+        if n.kind == K.Return and (t.name != "" or n.a == null or n.a.kind != K.Name or n.a.name != "none") {
+            if n.a == null or not trace_value(t, n.a) {
+                return false
+            }
+            results += 1
+        }
+        item = item.next
+    }
+    return results > 0
+}
+
+// The value of a let, unless another statement binds the same name.
+fn trace_let(t *Trace, name str) -> *Node {
+    var found *Node = null
+    var item = t.first
+    while item != null {
+        let n = item.n
+        if n.name == name and n.kind != K.Assign {
+            if found != null or n.kind != K.Let or n.flag {
+                return null
+            }
+            found = n.b
+        }
+        item = item.next
+    }
+    return found
+}
+
+fn trace_value(t *Trace, n *Node) -> bool {
+    t.fuel -= 1
+    if t.fuel < 0 {
+        return false
+    }
+    let k = n.kind
+    if k == K.Name {
+        if t.name != "" and n.name == t.name {
+            return true
+        }
+        let bound = trace_let(t, n.name)
+        return bound != null and trace_value(t, bound)
+    }
+    if k == K.Str {
+        // Freeing an empty string is harmless.
+        return t.name == "" and n.name != ""
+    }
+    if k == K.Slice or (k == K.Cast and n.b.kind == K.Ptr) {
+        return trace_value(t, n.a)
+    }
+    if k == K.Unary and n.name == "&" {
+        // One step stays inside the storage. A second could follow a pointer.
+        let place = n.a
+        return (place.kind == K.Index or place.kind == K.Field) and trace_value(t, place.a)
+    }
+    if k == K.Default {
+        return trace_value(t, n.a) and trace_value(t, n.b)
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null and trace_value(t, arm.b) {
+            arm = arm.next
+        }
+        return arm == null
+    }
+    if k == K.Call {
+        return trace_call(t, n)
+    }
+    return false
+}
+
+fn trace_call(t *Trace, n *Node) -> bool {
+    if n.name == "view" or n.name == "text" or n.name == "data" {
+        return n.a != null and trace_value(t, n.a)
+    }
+    if n.name == "arg" {
+        return t.name == ""
+    }
+    let d = global(t.p, n.name)
+    if d == null or d.n.kind != K.Fn {
+        return false
+    }
+    if t.name == "" and returns_borrowed(t.p, d) {
+        return true
+    }
+    var item = n.a
+    for i in 0..expr_count(d.n.a) {
+        if item == null {
+            break
+        }
+        if returns_parameter(t.p, d, i) and trace_value(t, item) {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
