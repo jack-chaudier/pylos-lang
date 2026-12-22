@@ -227,25 +227,6 @@ fn lex_digits(l *Lexer, base int) {
     }
 }
 
-// C and Go read 010 as octal, so no meaning would be clear to everyone.
-fn reject_zeros(l *Lexer, digits str, fractional bool) {
-    let mem = l.src.mem
-    var from = 0
-    while from + 1 < len(digits) and (digits[from] == '0' or digits[from] == '_') and (lex_decimal(digits[from + 1]) or digits[from + 1] == '_') {
-        from += 1
-    }
-    let rest = digits[from..]
-    var octal = not fractional and rest != "0"
-    for c in rest {
-        octal = octal and c != '8' and c != '9'
-    }
-    var repair = ""
-    if octal {
-        repair = cat3(mem, ", or 0o", rest, " for octal")
-    }
-    fail(l.src, l.i - len(digits), cat3(mem, digits, " has a leading zero. Write ", cat(mem, rest, repair)))
-}
-
 fn lex_number(l *Lexer, t *Token, first byte, second byte) {
     var base = 10
     if first == '0' {
@@ -285,7 +266,8 @@ fn lex_number(l *Lexer, t *Token, first byte, second byte) {
         fail(l.src, l.i, "invalid digit or suffix in numeric literal")
     }
     if base == 10 and first == '0' and (lex_decimal(second) or second == '_') {
-        reject_zeros(l, l.s[start..l.i], fractional)
+        // C and Go read 010 as octal, so no meaning would be clear to everyone.
+        fail(l.src, start, "a number cannot start with an extra 0. Leave it out, or write 0o for octal")
     }
     if fractional {
         t.kind = TK.Float

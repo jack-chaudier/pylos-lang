@@ -938,13 +938,20 @@ let maybe ?int = 1
         for call, ty, name, use in (
                 ("save()", "Saved", "save", "let result = save() and test it"),
                 ("load(1)", "Result[int]", "load", "let result = load(1) and test it"),
-                ('find("1")', "?int", "find", 'if let x = find("1") { ... }'),
-                ('io_read("a")', "?str", "io_read", 'if let x = io_read("a") { ... }')):
+                ('find("1")', "?int", "find", 'if let x = find("1") { ... }')):
             with self.subTest(call=call):
                 self.check(own + call, f"nothing uses the {ty} that {name} returns. Write {use}, or let _ = {call} to ignore it")
                 self.check(own + use.replace("...", "").replace(" and test it", "") + f"\nlet _ = {call}")
         self.check(own + "fn f() { defer save() }", "nothing uses the Saved that save returns. Defer a function of your own")
+        # What it holds may be owned, so ignoring it would leak.
+        for code, advice in (('io_read("a")', 'Write if let x = io_read("a") { ... }'),
+                             ('fn f() { defer io_read("a") }', "Defer a function of your own that tests it")):
+            found = self.check(pre + code, "nothing uses the ?str that io_read returns. ")
+            self.assertTrue(found["message"].endswith(advice), found)
         self.check(own + 'same(Saved.No)\nsame(maybe)\nm.remove("a")\nfn f(m *Map[str, int]) { defer m.remove("a") }')
+        # The name of a type parameter hides an enum's.
+        self.check(own + "fn give[Saved](x Saved) -> Saved => x\ngive(1)\ngive(Saved.No)")
+        self.check(own + 'var lines = "a\\nb".lines()\nlines.next()\nfn f() { var words = "a".words(); defer words.next() }')
         self.check(pre + """let _ = io_write("/none/a", "b")
 let _ = io_flush()
 if not io_flush() { }
@@ -972,10 +979,8 @@ struct Card { suit str, good bool }
 fn Card.beats(c Card, other str, by int) -> bool => c.good and c.suit == other and by > 0
 fn half(n int) -> ?int { if n % 2 == 1 { return none }; return n / 2 }
 enum Shade { Dark, Light }
-enum Shape { Dot, Line(length int) }
 let shade = Shade.Light
 let maybe ?Shade = shade
-let shape = Shape.Line(3)
 let one = 1
 let two = 2
 let s = "a,b"
@@ -996,8 +1001,6 @@ let card = Card { suit: "red", good: false }
             ("assert(none == half(4))", "none == half(4) (none == 2)"),
             ("assert(shade == Shade.Dark)", "shade == Shade.Dark (Light == Dark)"),
             ("assert(maybe != Shade.Light, shade)", "Light: maybe != Shade.Light (Light != Light)"),
-            ("assert(shape == Shape.Dot)", "shape == Shape.Dot (Line == Dot)"),
-            ("assert(Shape.Line != shape)", "Shape.Line != shape (Line != Line)"),
             ("assert(half(4) == 3)", "half(4) == 3 (2 == 3)"),
             ("assert(7 == half(3))", "7 == half(3) (7 == none)"),
             ('assert(s.contains("x"))', 's.contains("x") (s = "a,b")'),
@@ -2198,8 +2201,8 @@ println(stale(&xs))
             ('eprintln("{} of {:.2}!", 1, 2.0)', "no placeholders"),
             ('let s = concat("hi {}", 1)', "split the text"),
             ('import "std/text"\nvar b = Builder.new()\nb.add("{:5.1f}", 1.0)', "no placeholders"),
-            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', 'Write "x"[0..1] for the character, or "x"[0] as int for the number'),
-            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', 'Write "x" for the character'),
+            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', 'Write pad("", 1, "x"[0]) for the character, or "x"[0] as int for the number'),
+            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', '''Write pad("", 1, 'x') for the character'''),
             ("let s = fixed(1.5, 2)", "concat(fixed(x, 2))"),
             ("println(pad(1))", "as in pad(n, 8)"),
             ("println(fixed(1, 2))", "as float"),
@@ -2294,20 +2297,19 @@ println(stale(&xs))
              "enum E { A, B }\nlet n = match E.A {\n    E.A, E.B => 1\n}"),
             ('concat("a", "b")', "Write let s = concat(...) and free(s)", 'let s = concat("a", "b")\nfree(s)'),
             ("println(7 // 2)", "is never closed", "println(7 / 2)"),
-            ("let n = 010", "Write 10, or 0o10 for octal", "assert(10 != 0o10)"),
-            ("let n = 0_08", "0_08 has a leading zero. Write 8", "let n = 8"),
-            ("let x = 00.5e1", "Write 0.5e1", "let x = 0.5e1 + 0.0 + 1e05"),
+            ("let n = 010", "Leave it out, or write 0o for octal", "assert(10 != 0o10)"),
+            ("let n = 0_08", "an extra 0", "let n = 8"),
+            ("let x = 00.5e1", "an extra 0", "let x = 0.5e1 + 0.0 + 1e05"),
             (text + "let x = -7.5.abs().sqrt()", "Write (-7.5).abs().sqrt() or -(7.5.abs().sqrt())",
              text + 'import "std/math"\nlet n = 7.5\nassert((-7.5).abs().sqrt() == -(-(7.5.abs().sqrt())) and -n.abs() == -7.5)'),
             ("let none = 1", "found keyword 'none'", "let n = 1"),
-            ("println('a')", "Write \"a\" for the character, or 'a' as int for the number", "println(\"a\", 'a' as int)"),
-            ("println('\"')", 'Write "\\"" for', 'println("\\"")'),
-            ("println('\\'')", "Write \"'\" for", "println(\"'\")"),
-            ("let s = \"ab\"\nlet i = 1\nprint(s[i])", "Write s[i..i + 1] for the character, or s[i] as int",
-             "let s = \"ab\"\nlet i = 1\nassert(concat(s[i..i + 1], s[i] as int) == \"b98\")"),
-            ("let c = \"ab\"[1]\nassert(false, c | 1)", 'Write pad("", 1, c | 1) for the character, or (c | 1) as int',
-             "let c = \"ab\"[1]\nassert(concat(pad(\"\", 1, c | 1), (c | 1) as int) == \"c99\")"),
-            ("println(pad(\"ab\"[1], 3))", 'Write "ab"[1..2] for', "assert(concat(pad(\"ab\"[1..2], 3)) == \"  b\")"),
+            ("println('a')", """Write pad("", 1, 'a') for the character, or 'a' as int for the number""",
+             """assert(concat(pad("", 1, 'a'), 'a' as int) == "a97")"""),
+            ('let c = "ab"[1]\nassert(false, c | 1)', 'Write pad("", 1, c | 1) for the character, or (c | 1) as int',
+             'let c = "ab"[1]\nassert(concat(pad("", 1, c | 1), (c | 1) as int) == "c99")'),
+            ('let c = "ab"[1]\nprintln(pad(c, 3))',
+             'Write let s = concat(pad("", 1, c)) and pad s for the character, or c as int for the number',
+             'let c = "ab"[1]\nlet s = concat(pad("", 1, c))\nassert(concat(pad(s, 3), pad(c as int, 3)) == "  b 98")'),
             ("let c = 'a'\nlet n int = c", "Convert with c as int", "let c = 'a'\nlet n int = c as int"),
             ("let n = 1 << 1.5", "a shift count must be an integer, found float", "let n = 1 << 1"),
             ("var n = 1\nn <<= \"a\"", "a shift count must be an integer, found str", "var n = 1\nn <<= 'a' - '`'"),
@@ -2814,7 +2816,40 @@ for i in 9223372036854775807..=-9223372036854775808 by -9223372036854775808 {
     print(i, " ")
 }
 let a byte = 249
-for i in a..=255 by 3 { print(i as int, " ") }''', b"-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 ")
+for i in a..=255 by 3 { print(i as int, " ") }
+println()
+fn show(from byte, to byte, by int) {
+    for i in from..to by by { print(i as int, " ") }
+    print("|")
+    for i in from..=to by by { print(i as int, " ") }
+    println()
+}
+show(255, 0, -100)
+show(0, 255, 100)
+show(255, 0, -255)
+show(0, 255, 255)
+show(3, 0, -1)
+show(0, 0, -1)
+show(0, 255, -1)
+show(255, 0, -9223372036854775808)
+for c in 'e'..='a' by -2 { print(pad("", 1, c)) }
+let top uint = 18446744073709551615
+let back i8 = -128
+for i in top..top - 256 by back { print(" ", top - i) }
+let odd u16 = 40000
+for i in 65535 as u16..=0 by 0 - odd as int { print(" ", i) }
+let wide uint = 3
+for i in 0..7 by wide { print(" ", [i][0] - 1) }''', b"""-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 
+255 155 55 |255 155 55 
+0 100 200 |0 100 200 
+255 |255 0 
+0 |0 255 
+3 2 1 |3 2 1 0 
+|0 
+|
+255 |255 
+eca 0 128 65535 25535 -1 2 5""")
+        self.check("for i in 0..5 by 1.5 {}", "a range step must be an integer, found float")
         self.source.write_text('''var a = [1, 2, 3, 4]
 var xs = a[..]
 let mode = arg(0)

@@ -347,20 +347,8 @@ fn reject_byte(b *Body, n *Node, padded bool) {
     let m = b.mem
     let shown = source_of(b, n)
     var character = cat3(m, "pad(\"\", 1, ", shown, ")")
-    if n.kind == K.Int {
-        character = match shown {
-            "'\"'" => "\"\\\"\"",
-            "'\\''" => "\"'\"",
-            _ => cat3(m, "\"", shown[1..len(shown) - 1], "\"")
-        }
-    } else if n.kind == K.Index and probe(b, n.a).ty == b.p.str_ty and (n.b.kind == K.Name or n.b.kind == K.Int) {
-        var end = cat(m, source_of(b, n.b), " + 1")
-        if n.b.kind == K.Int {
-            end = decimal(m, n.b.number + 1)
-        }
-        character = cat5(m, source_of(b, n.a), "[", source_of(b, n.b), "..", cat(m, end, "]"))
-    } else if padded {
-        character = "a str"
+    if padded {
+        character = cat3(m, "let s = concat(", character, ") and pad s")
     }
     reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write ", character, " for the character, or ", cat(m, operand(b, n), " as int for the number")))
 }

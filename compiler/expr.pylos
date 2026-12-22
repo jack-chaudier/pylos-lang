@@ -1119,9 +1119,9 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
         let left = probe(b, n.a).ty
         let right = probe(b, n.b).ty
         if may_be_case(left) or may_be_case(right) {
-            let tested = compare_case(b, n, keep)
-            if tested.holds.ty != null {
-                return tested
+            let tested = compare_case(b, n)
+            if tested.ty != null {
+                return Comparison { op: "", left: plain(null, ""), right: plain(null, ""), holds: tested }
             }
         }
         let optional_left = left != null and left.kind == T.Option

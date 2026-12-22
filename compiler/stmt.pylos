@@ -58,7 +58,7 @@ fn type_parameter(f *Node, ty *Node) -> bool {
 // A call as a statement. An owned result has to reach a free. An optional or an
 // enum can report a failure, and so can the bool of a standard function, so a
 // program may not overlook them. A T or ?T of a generic function is an item, as
-// from xs.pop(), and not wanting it hides nothing.
+// from xs.pop(), like the ?T of a method next. Not wanting it hides nothing.
 fn run_call(b *Body, n *Node, deferred bool) {
     if n.kind == K.Call and n.name == "concat" {
         reject(b.src, n.at, "concat returns an owned str, which this drops. Write let s = concat(...) and free(s)")
@@ -76,25 +76,30 @@ fn run_call(b *Body, n *Node, deferred bool) {
     }
     let d = global(b.p, call)
     let declared = match ty.kind {
-        T.Option => d.n.b.kind == K.OptionType and not type_parameter(d.n, d.n.b.a),
+        T.Option => d.n.b.kind == K.OptionType and not type_parameter(d.n, d.n.b.a) and not (n.kind == K.Method and n.name == "next"),
         T.Bool => standard(d.src) and d.n.b.name == "bool",
-        _ => d.n.b.name == owner_name(ty)
+        _ => d.n.b.name == owner_name(ty) and not type_parameter(d.n, d.n.b)
     }
     if not declared {
         return
     }
     let msg = cat5(m, "nothing uses the ", ty.name, " that ", shown, " returns. ")
     let source_text = source_of(b, n)
-    let ignore = cat3(m, "let _ = ", source_text, " to ignore it")
+    var advice = match ty.kind {
+        T.Bool => cat3(m, "Write if not ", source_text, " { ... }"),
+        T.Option => cat3(m, "Write if let x = ", source_text, " { ... }"),
+        _ => cat3(m, "Write let result = ", source_text, " and test it")
+    }
+    var ignore = ", or let _ = "
     if deferred {
-        reject(b.src, n.at, cat3(m, msg, "Defer a function of your own that tests it, or has ", ignore))
+        advice = "Defer a function of your own that tests it"
+        ignore = ", or has let _ = "
     }
-    let test_code = match ty.kind {
-        T.Bool => cat3(m, "if not ", source_text, " { ... }"),
-        T.Option => cat3(m, "if let x = ", source_text, " { ... }"),
-        _ => cat3(m, "let result = ", source_text, " and test it")
+    // What the optional holds may be owned, and ignoring it would leak.
+    if ty.kind == T.Option and (ty.inner.kind == T.Str or ty.inner.kind == T.Slice) {
+        reject(b.src, n.at, cat(m, msg, advice))
     }
-    reject(b.src, n.at, cat5(m, msg, "Write ", test_code, ", or ", ignore))
+    reject(b.src, n.at, cat5(m, msg, advice, ignore, source_text, " to ignore it"))
 }
 
 // let x = value else { leave }
@@ -339,10 +344,7 @@ fn range_loop(b *Body, n *Node) {
     let m = b.mem
     var hint *Type = null
     if known_type(b, n.a) == null {
-        var t = known_type(b, n.b)
-        if t == null and n.c != null {
-            t = known_type(b, n.c)
-        }
+        let t = known_type(b, n.b)
         if integer(t) {
             hint = t
         }
@@ -355,7 +357,11 @@ fn range_loop(b *Body, n *Node) {
     let i = fresh(b)
     var dir = ""
     if n.c != null {
-        let step = freeze(b, value(b, n.c, lo.ty))
+        // A step has a type of its own, so one down through bytes can be negative.
+        let step = freeze(b, value(b, n.c, null))
+        if not integer(step.ty) {
+            reject(b.src, n.c.at, cat(m, "a range step must be an integer, found ", step.ty.name))
+        }
         if b.emit {
             dir = stepped(b, n, i, lo, hi, step)
         }
