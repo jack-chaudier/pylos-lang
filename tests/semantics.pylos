@@ -24,6 +24,41 @@ test "left-to-right evaluation and lazy branches" {
     assert(n == 3)
 }
 
+struct Trio {
+    a int,
+    b int,
+    c int
+}
+
+fn Trio.digits(t Trio, d int) -> int => t.a * 1000 + t.b * 100 + t.c * 10 + d
+
+test "a variable is read in its turn, whatever a later operand does to it" {
+    var n = 1
+    assert([n, next(&n), n][0] == 1 and n == 2)
+    assert([n, n][next(&n) - 2] == 2 and n == 3)
+    assert((Trio { c: n, a: next(&n), b: n }).digits(next(&n)) == 4435)
+    var t = Trio { a: n, b: n, c: n }
+    assert(t.digits(next(&t.b)) == 5556 and t.b == 6)
+    assert((t.b - next(&t.b)) * 10 + (t.b << next(&t.b) - 7) == 4)
+    assert(t.b < next(&t.b) and t.b == 9 and -t.b + next(&t.b) == 1)
+    let s = concat(t.b, pad(t.b, next(&t.b) - 8), pad(fixed(t.b as float, next(&t.b) - 11), 5), t.b)
+    defer free(s)
+    assert(s == "10 10 11.012")
+    var total = 0
+    n = 1
+    for i in n..next(&n) + 6 by next(&n) {
+        total = total * 10 + i
+        n += 1
+    }
+    assert(total == 147 and n == 6)
+    assert(match n {
+            next(&n) - 1 => n,
+            _ => 0
+        } == 7)
+    let ys = [n, next(&n), next(&n)]
+    assert(ys[0] == 7 and ys[1] == 8 and ys[2] == 9)
+}
+
 fn fill(xs *List[int], count int) -> int {
     for i in 0..count {
         xs.push(i)

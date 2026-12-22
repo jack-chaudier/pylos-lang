@@ -59,7 +59,7 @@ let ratio = (count as float) / 4.0
 - Arithmetic operators are `+ - * / %`, bit operators are `& | ^ ~ << >>` and each binary one has a compound assignment such as `+=`. There is no `++`. `+` does not join strings.
 - Addition, subtraction, negation and multiplication of unsigned integers wrap at the declared width. On signed integers, a result that does not fit fails `check` between integer literals and named constants, and otherwise stops a program built without optimization. An optimized program wraps, with `--sanitize` too. Compute in the unsigned type where wrapping is meant, as in `(x as uint * 31) as int`. `<<` and `as` drop high bits in every build. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. A shift count has the type of the shifted value and must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment, and `%` is for integers only.
 - `as` converts between any two numeric types, between pointer types and between a pointer and an integer. It turns `bool` and values of an enum without fields into integers and integers into `bool`. An integer keeps its low bits when narrowed. A float truncates toward zero and fails for NaN or a value outside the target's range. The range is checked before truncating, so `-0.5 as uint` fails. No integer converts to an enum.
-- Expressions evaluate left to right. `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
+- `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
 
 An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or a match result. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
 
@@ -78,9 +78,9 @@ From tightest to loosest, field access and indexing bind first, followed by pref
 9. `and`, `&&`
 10. `or`, `||`
 
-An assignment evaluates its value first and its target second, once, from left to right. So `xs[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
+Everything is evaluated once, from left to right, except that an assignment evaluates its value before its target. So `n + next(&n)` adds the old `n`, `xs[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
 
-When an index or bound calls a function, the chain runs in two steps. First a call that it starts with, the indexes and bounds and the pointers it follows are evaluated, each once and from left to right, as in `grid[row()][column()]`. Only then is the place found and read, so `w.rows[0].cells[w.grow()]` is safe even if `grow` moves the rows.
+When an index or bound calls a function, the chain runs in two steps. First a call or literal that it starts with, the indexes and bounds and the pointers it follows are evaluated, each once and from left to right, as in `grid[row()][column()]`. Only then is the place found and read, so `w.rows[0].cells[w.grow()]` is safe even if `grow` moves the rows.
 
 ## Branches and iteration
 
