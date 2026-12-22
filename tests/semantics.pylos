@@ -591,8 +591,8 @@ test "a loop over an iterator stops at none and unwinds like any other" {
 test "text takes mixed values, places and widths" {
     let n i8 = -7
     let half f32 = 0.1
-    let s = concat("n=", n, " ", 2.5, " ", half, " ", true, " ", n < 0, " ", Op.Stop)
-    assert(s == "n=-7 2.5 0.1 true true 2")
+    let s = concat("n=", n, " ", 2.5, " ", half, " ", true, " ", n < 0, " ", Op.Stop, pad(Op.Stop, 6), Op.Stop as int)
+    assert(s == "n=-7 2.5 0.1 true true Stop  Stop2")
     free(s)
     let t = concat(pad(n, 4), pad(n, 4, '0'), "|", pad("é", -3), "|", pad(fixed(2.0 / 3.0, 2), 6), "|", pad("long", 2), fixed(half, 1))
     assert(t == "  -7-007|é  |  0.67|long0.1")

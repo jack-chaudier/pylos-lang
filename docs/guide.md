@@ -100,7 +100,7 @@ println(size)
 - Logic is written `and`, `or` and `not`. `and` and `or` short-circuit. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. Strings compare by bytes. `+` does not join strings.
 - `match` must cover every case or end with `_`. An arm takes one pattern or several, as in `1, 2 => ...`. A pattern can be a string or a `const`. In a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` is only a statement. A function needs `return`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
-- `enum Color { Red, Green }` defines `Color.Red`. Such enums and bytes print as numbers, and `4.0` prints as `4`.
+- `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`, and `4.0` as `4`. A byte `c` prints with `c as int`, or as a character with `s[i..i + 1]` or `pad("", 1, c)`.
 - A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`, which lasts until the enclosing block ends. An array variable needs `xs[..]` and must be a `var`, even if it is only read.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
 - A statement ends at the line break, except inside `(` or `[` and after an operator. `test`, `try`, `yield`, `none` and `in` are keywords.

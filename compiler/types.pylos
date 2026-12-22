@@ -88,6 +88,8 @@ struct Decl {
     exact ?int
     params *Member
     spawned bool
+    // Whether the names of an enum's cases are written somewhere.
+    shown bool
     signature str
     next *Decl
     chain *Decl

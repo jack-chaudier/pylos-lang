@@ -679,7 +679,7 @@ let low = -9223372036854775808
 let high uint = 18446744073709551615
 let small i8 = -128
 println(0.1 + 0.2, " ", 1.0 / 3.0, " ", narrow, " ", 2.5, " ", 4.0, " ", 1e300, " ", -0.0)
-println(low, " ", high, " ", small, " ", 0, " ", 'a')''',
+println(low, " ", high, " ", small, " ", 0, " ", 'a' as int)''',
                     b"0.30000000000000004 0.3333333333333333 0.1 2.5 4 1e+300 -0\n"
                     b"-9223372036854775808 18446744073709551615 -128 0 97\n")
 
@@ -972,6 +972,11 @@ println(done)""")
 struct Card { suit str, good bool }
 fn Card.beats(c Card, other str, by int) -> bool => c.good and c.suit == other and by > 0
 fn half(n int) -> ?int { if n % 2 == 1 { return none }; return n / 2 }
+enum Shade { Dark, Light }
+enum Shape { Dot, Line(length int) }
+let shade = Shade.Light
+let maybe ?Shade = shade
+let shape = Shape.Line(3)
 let one = 1
 let two = 2
 let s = "a,b"
@@ -990,6 +995,10 @@ let card = Card { suit: "red", good: false }
             ("assert((one == 2 and two == 2) or one > two)", "(one == 2 and two == 2) or one > two"),
             ("assert(half(3) != none)", "half(3) != none (none != none)"),
             ("assert(none == half(4))", "none == half(4) (none == 2)"),
+            ("assert(shade == Shade.Dark)", "shade == Shade.Dark (Light == Dark)"),
+            ("assert(maybe != Shade.Light, shade)", "Light: maybe != Shade.Light (Light != Light)"),
+            ("assert(shape == Shape.Dot)", "shape == Shape.Dot (Line == Dot)"),
+            ("assert(Shape.Line != shape)", "Shape.Line != shape (Line != Line)"),
             ("assert(half(4) == 3)", "half(4) == 3 (2 == 3)"),
             ("assert(7 == half(3))", "7 == half(3) (7 == none)"),
             ('assert(s.contains("x"))', 's.contains("x") (s = "a,b")'),
@@ -1046,7 +1055,7 @@ println(id(match true { true => 1, false => 2 }))
 fn same[T](a T, b T) -> bool => a == b
 var bytes = [7, 8]
 let at = &bytes[0]
-println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 7\n1\nfalse 8\n")
+println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true Green 8\n5 7\n1\nfalse 8\n")
         self.check("fn id[T](x T) -> T => x\nprintln(" + "id(" * 40 + "1" + ")" * 40 + ")")
         depth = 14
         self.check("struct P[A, B] { a A, b B }\nlet x = " + "P { a: 1, b: " * depth + "2" + " }" * depth)
@@ -1758,7 +1767,7 @@ let larger = realloc(data(bytes), 100 as uint) // and Pylos memory never does
 join(spawn byte.free(larger))
 let big = alloc(byte, 1000000)
 big[999999] = 'x'
-println(big[999999], " ", io_env("HOME") == none)
+println(big[999999] as int, " ", io_env("HOME") == none)
 """)
         result = self.invoke("main.pylos")
         self.assertEqual(result.stdout, b"2 7\n6\n1\nababba\n1\n5\n5 100\n4\nhello\n120 false\n")
@@ -1790,7 +1799,7 @@ for i in 0..n { assert(kept[i][i % 7] == i) }
         self.source.write_text("""for i in 0..4000 { free(alloc(byte, 200000)) }
 let late = alloc(byte, 200000)
 free(late)
-println(late[0])""")
+println(late[0] as int)""")
         # Linux counts what a program may write, also after it is given back.
         limited = self.invoke("-c", 'ulimit -d 1000000; exec "$0" main.pylos', PYLOS, exe="/bin/sh", status=1)
         self.assertIn(b"main.pylos:4: runtime error: use of freed memory", limited.stderr)
@@ -2190,8 +2199,8 @@ println(stale(&xs))
             ('eprintln("{} of {:.2}!", 1, 2.0)', "no placeholders"),
             ('let s = concat("hi {}", 1)', "split the text"),
             ('import "std/text"\nvar b = Builder.new()\nb.add("{:5.1f}", 1.0)', "no placeholders"),
-            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', "add_byte(c) for the character"),
-            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', "double quotes"),
+            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', 'Write "x"[0..1] for the character, or "x"[0] as int for the number'),
+            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', 'Write "x" for the character'),
             ("let s = fixed(1.5, 2)", "concat(fixed(x, 2))"),
             ("println(pad(1))", "as in pad(n, 8)"),
             ("println(fixed(1, 2))", "as float"),
@@ -2292,6 +2301,14 @@ println(stale(&xs))
             (text + "let x = -7.5.abs().sqrt()", "Write (-7.5).abs().sqrt() or -(7.5.abs().sqrt())",
              text + 'import "std/math"\nlet n = 7.5\nassert((-7.5).abs().sqrt() == -(-(7.5.abs().sqrt())) and -n.abs() == -7.5)'),
             ("let none = 1", "found keyword 'none'", "let n = 1"),
+            ("println('a')", "Write \"a\" for the character, or 'a' as int for the number", "println(\"a\", 'a' as int)"),
+            ("println('\"')", 'Write "\\"" for', 'println("\\"")'),
+            ("println('\\'')", "Write \"'\" for", "println(\"'\")"),
+            ("let s = \"ab\"\nlet i = 1\nprint(s[i])", "Write s[i..i + 1] for the character, or s[i] as int",
+             "let s = \"ab\"\nlet i = 1\nassert(concat(s[i..i + 1], s[i] as int) == \"b98\")"),
+            ("let c = \"ab\"[1]\nassert(false, c | 1)", 'Write pad("", 1, c | 1) for the character, or (c | 1) as int',
+             "let c = \"ab\"[1]\nassert(concat(pad(\"\", 1, c | 1), (c | 1) as int) == \"c99\")"),
+            ("println(pad(\"ab\"[1], 3))", 'Write "ab"[1..2] for', "assert(concat(pad(\"ab\"[1..2], 3)) == \"  b\")"),
             # A repair must mean what was meant when it is pasted in.
             ('import "std/map"\nvar m Map[str, int] = Map.new()\nm.set("a", m.get("a") + 1)',
              "Unwrap it with (value else default)",
@@ -2694,7 +2711,7 @@ fn edit(b []byte) -> int { b[0] = 'B'; return 0 }
 var bytes [1]byte = ['A']
 let s = text(bytes[..])
 let Mode = Config { High: 42 }
-println(Mode.High, " ", s[0], " ", edit(bytes[..]), " ", s[0])
+println(Mode.High, " ", s[0] as int, " ", edit(bytes[..]), " ", s[0] as int)
 var x = 4
 let y = x
 var z = y + 1
@@ -2747,7 +2764,7 @@ println(positive(3))''', b"3\n")
             ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
         lines = ['import "std/list"', "let op = arg(0)", "let a = [1,2]", "let p *int = null",
-                 "let gone *List[int] = null", "var xs List[int] = List.new()", "xs.push(1); xs.push(2); xs.pop()"]
+                 "let gone *List[int] = null", "var xs List[int] = List.new()", "xs.push(1); xs.push(2); let _ = xs.pop()"]
         lines += [f'if op == "{op}" {{ {code} }}' for op, code, _ in cases]
         self.source.write_text("\n".join(lines))
         self.invoke("build", "main.pylos")
@@ -2793,7 +2810,7 @@ for i in 9223372036854775807..=-9223372036854775808 by -9223372036854775808 {
     print(i, " ")
 }
 let a byte = 249
-for i in a..=255 by 3 { print(i, " ") }''', b"-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 ")
+for i in a..=255 by 3 { print(i as int, " ") }''', b"-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 ")
         self.source.write_text('''var a = [1, 2, 3, 4]
 var xs = a[..]
 let mode = arg(0)

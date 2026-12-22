@@ -279,9 +279,22 @@ fn enum_place(b *Body, at int, v Value) -> Value {
 fn may_be_case(ty *Type) -> bool =>
 ty == null or ty.kind == T.Tagged or (ty.inner != null and ty.inner.kind == T.Tagged)
 
+// The text of a case, for print and for a failed assertion.
+fn case_names(p *Program, d *Decl, out *Buf) {
+    var count = 0
+    put(out, cat3(p.mem, "static py_str pycase_", d.symbol, "(int32_t tag) {\nstatic const char *const names[] = {"))
+    var variant = d.n.a
+    while variant != null {
+        put(out, cat3(p.mem, "\"", variant.name, "\", "))
+        count += 1
+        variant = variant.next
+    }
+    put(out, cat3(p.mem, "};\nreturn py_text_of((uint32_t)tag < ", number(p.mem, count), " ? names[tag] : \"?\");\n}\n"))
+}
+
 // value == Value.Text tests only the case. A null type means n is another
-// kind of comparison.
-fn compare_case(b *Body, n *Node) -> Value {
+// kind of comparison. To keep the sides is to have them for a failed assertion.
+fn compare_case(b *Body, n *Node, keep bool) -> Comparison {
     let m = b.mem
     var given = n.a
     var name = n.b
@@ -295,7 +308,7 @@ fn compare_case(b *Body, n *Node) -> Value {
         if n.b.kind == K.Method and named_constructor(b.p, n.b) {
             reject(b.src, n.b.at, cat5(m, "a comparison tests only the case. Write ", written(b, n.a), cat3(m, " ", n.name, " "), n.b.a.name, cat3(m, ".", n.b.name, " and compare its fields")))
         }
-        return plain(null, "")
+        return Comparison { op: "", left: plain(null, ""), right: plain(null, ""), holds: plain(null, "") }
     }
     let v = enum_place(b, given.at, value(b, given, null))
     var ty = v.ty
@@ -318,7 +331,22 @@ fn compare_case(b *Body, n *Node) -> Value {
     if n.name == "!=" {
         sign = "!"
     }
-    return temp(b, b.p.bool_ty, cat5(m, sign, "(", tests, code, cat3(m, ".tag == ", decimal(m, variant.number), ")")))
+    var tag = plain(null, cat(m, code, ".tag"))
+    let wanted_tag = plain(null, decimal(m, variant.number))
+    var result = Comparison { op: "", left: tag, right: wanted_tag, holds: tag }
+    if keep and tests == "" {
+        // A case alone is an enum without fields.
+        let only = new_type(b.p, T.Enum, wanted.n.name, "int32_t", 4)
+        only.decl = wanted
+        tag = temp(b, only, tag.code)
+        result = Comparison { op: n.name, left: tag, right: plain(only, wanted_tag.code), holds: tag }
+        if given == n.b {
+            result.right = result.left
+            result.left = plain(only, wanted_tag.code)
+        }
+    }
+    result.holds = temp(b, b.p.bool_ty, cat5(m, sign, "(", tests, tag.code, cat3(m, " == ", wanted_tag.code, ")")))
+    return result
 }
 
 // What the current arm of a match says about its subject.
