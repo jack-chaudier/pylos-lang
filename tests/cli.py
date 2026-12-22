@@ -1153,12 +1153,13 @@ fn g(n int) -> int {{
 println(f(0), " ", f(2), " ", f(2999), " ", f(3000), " ", g(0), " ", g(299), " ", g(300))""", b"0 6 8997 -1 0 299 -1\n")
 
     def test_stack_overflow_is_reported_after_the_output(self):
-        # The recursion ends by itself and works after each call. Then a C
-        # compiler that turns it into a loop cannot make it print forever.
+        # The recursion ends by itself, so it cannot print forever. Using each
+        # result twice keeps a C compiler from turning the recursion into a loop.
         deep = """fn deep(n int) -> int {
     if n == 1000000 { return 0 }
     println(n)
-    return deep(n + 1) * 3 + n
+    let rest = deep(n + 1)
+    return rest % 7 + rest / 3 + n
 }
 fn wide(n int) -> int {
     var a = [n; 30000]
