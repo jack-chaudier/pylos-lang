@@ -1335,23 +1335,28 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     } else if op == "/" or op == "%" {
         let divisor = temp(b, ty, c).code
         let where = loc(b, at)
-        line(b, cat5(m, "if (", divisor, " == 0) py_fail(", where, ", \"division by zero\");"))
-        if ty.kind == T.Signed {
+        // A constant settles these tests here. An unoptimized program would repeat them.
+        let known = right.exact else 0
+        if known == 0 {
+            line(b, cat5(m, "if (", divisor, " == 0) py_fail(", where, ", \"division by zero\");"))
+        }
+        if ty.kind == T.Signed and (known == 0 or known == -1) {
             let head = cat5(m, "if ((", a, ") == INT", number(m, ty.bits), "_MIN && ")
             line(b, cat5(m, head, divisor, " == -1) py_fail(", where, ", \"integer division overflow\");"))
         }
         code = cat5(m, "(", a, ") ", op, cat(m, " ", divisor))
-    } else if shifts(op) {
+    } else {
         let shift = temp(b, right.ty, c).code
-        let head = cat5(m, "if ((uint64_t)", shift, " >= ", number(m, ty.bits), ") py_fail(")
-        line(b, cat3(m, head, loc(b, at), ", \"shift count out of range\");"))
+        let known = right.exact else -1
+        if known < 0 or known >= ty.bits {
+            let head = cat5(m, "if ((uint64_t)", shift, " >= ", number(m, ty.bits), ") py_fail(")
+            line(b, cat3(m, head, loc(b, at), ", \"shift count out of range\");"))
+        }
         var from = "((uint64_t)("
         if op == ">>" and ty.kind == T.Signed {
             from = "((int64_t)("
         }
         code = cat5(m, from, a, cat3(m, ") ", op, " "), shift, ")")
-    } else {
-        expr_unsupported(b, at, op, ty)
     }
     var result = temp(b, ty, cat5(m, "(", ty.c, ")(", code, ")"))
     result.exact = exact
