@@ -188,15 +188,15 @@ fn printer(ty *Type) -> str {
     }
 }
 
-// A C compiler takes quadratic time over a function with many inlined writes. Past
-// the first 64, call them instead, except in a loop, where speed counts. A lower
-// limit would slow a function that is called often and picks one of many writes.
+// A C compiler takes quadratic time over a function with many inlined writes. Call
+// them instead where they run once, in top-level code outside a loop. A function may
+// run often and pick one of many writes, so only an extreme one gives up speed.
 fn write_line(b *Body, code str) {
     var s = b.scope
     while s != null and not s.loop {
         s = s.prev
     }
-    if b.writes > 64 and s == null {
+    if s == null and (b.script or b.writes > 256) {
         line(b, cat(b.mem, "PY_CALL ", code))
     } else {
         line(b, code)
