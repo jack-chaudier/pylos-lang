@@ -1392,18 +1392,36 @@ fn g(n int) -> int {{
 }}
 println(f(0), " ", f(2), " ", f(2999), " ", f(3000), " ", g(0), " ", g(299), " ", g(300))""", b"0 6 8997 -1 0 299 -1\n")
 
+    def test_scripts_and_tests_recurse_deeply(self):
+        # Without optimization every arm of a match adds to each call's stack.
+        arms = "".join(f"        {i} => {{ let a = walk(n - 1, {i}); let b = a % {i + 2} + n; return a / 3 + b * 2 - {i} }}\n" for i in range(1, 20))
+        self.source.write_text(f"""fn walk(n int, op int) -> int {{
+    if n == 0 {{ return op }}
+    match op {{
+{arms}        _ => {{ return walk(n - 1, 1) }}
+    }}
+}}
+fn start(n int) {{ assert(walk(n, 7) != 0) }}
+start(30000)
+join(spawn start(30000))
+test "main thread" {{ start(30000) }}
+test "other thread" {{ join(spawn start(30000)) }}
+""")
+        self.invoke("main.pylos")
+        self.invoke("test", "main.pylos")
+
     def test_stack_overflow_is_reported_after_the_output(self):
         # The recursion ends by itself, so it cannot print forever. Using each
         # result twice keeps a C compiler from turning the recursion into a loop.
         deep = """fn deep(n int) -> int {
-    if n == 1000000 { return 0 }
+    if n == 10000000 { return 0 }
     println(n)
     let rest = deep(n + 1)
     return rest % 7 + rest / 3 + n
 }
 fn wide(n int) -> int {
     var a = [n; 30000]
-    if n == 1000 { return 0 }
+    if n == 10000 { return 0 }
     return wide(n + 1) * 3 + a[n % 3]
 }
 fn start(kind str) {
@@ -1425,7 +1443,7 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             for kind in ("deep", "wide"):
                 for where in ("main", "thread"):
                     with self.subTest(mode=mode, kind=kind, where=where):
-                        # Without a limit of its own the stack could take gigabytes.
+                        # A hard limit also holds where the program would raise it.
                         result = self.invoke("-c", 'ulimit -s 8192 && exec "$0" "$@"', "build/main", kind, where,
                                              exe="/bin/sh", status=1)
                         self.assertIn(b"runtime error: stack overflow", result.stderr)
