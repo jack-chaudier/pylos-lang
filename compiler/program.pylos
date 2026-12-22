@@ -3,6 +3,30 @@
 import "constants"
 import "../target/bootstrap/embedded"
 
+// Leave out each line entry that repeats the one before it. Only the finished
+// body has them in order.
+fn without_repeats(mem *Arena, code str) -> str {
+    var out = buffer(mem)
+    reserve(&out, len(code))
+    var last = ""
+    var start = 0
+    for i in 0..len(code) {
+        if code[i] != '\n' {
+            continue
+        }
+        let row = code[start..i + 1]
+        start = i + 1
+        let entry = len(row) > 8 and row[..8] == "PY_LINE("
+        if not entry or row != last {
+            put(&out, row)
+        }
+        if entry {
+            last = row
+        }
+    }
+    return content(&out)
+}
+
 // Write a finished body. The symbol is its name in C. The label, a C literal or
 // NULL, is what a list of callers calls it.
 fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
@@ -10,6 +34,9 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
         let p = b.p
         let m = b.mem
         var code = content(&b.out)
+        if p.traced {
+            code = without_repeats(m, code)
+        }
         if b.p.lines {
             put(out, line_directive(b, at))
             code = joined(b.mem, code)

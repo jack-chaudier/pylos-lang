@@ -130,8 +130,9 @@ PY_RAW static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintpt
     if (looking == LIBRARY) f->library.file = NULL;
 }
 /* Where a signal interrupted a thread. The layout belongs to each system's
- * binary interface. The command-line suite compares it with the headers. */
-PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t high) {
+ * binary interface. The command-line suite compares it with the headers. The
+ * fault is the address that could not be used, or 0. */
+PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high) {
     const uintptr_t *words = context;
 #if defined(__APPLE__) && defined(__aarch64__)
     enum { PY_MACHINE = 6, PY_FRAME = 31, PY_STACK = 33, PY_PC = 34 };
@@ -148,8 +149,11 @@ PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t
     words = (const uintptr_t *)words[PY_MACHINE];
 #endif
     uintptr_t frame = words[PY_FRAME], stack = words[PY_STACK], pc = words[PY_PC] & PY_ADDRESS;
+    // After a stack overflow the memory at the stack pointer is missing too, and
+    // reading it here would end the program without a report.
+    bool overflow = fault < high && (fault >= stack || stack - fault <= 4096);
     // Code of the C library can use the frame register for something else.
-    if (frame < stack) frame = high;
+    if (frame < stack || (overflow && frame <= fault)) frame = high;
     if (!py_inside(pc)) {
         // C code that keeps no frame has its return address here, but other C
         // code can leave an old one. It has to be in the function that the
@@ -157,7 +161,7 @@ PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t
 #if defined(__aarch64__)
         uintptr_t back = words[PY_FRAME + 1] & PY_ADDRESS;
 #else
-        uintptr_t back = stack < high && high - stack >= sizeof(uintptr_t) ? *(const uintptr_t *)stack : 0;
+        uintptr_t back = !overflow && stack < high && high - stack >= sizeof(uintptr_t) ? *(const uintptr_t *)stack : 0;
 #endif
         uintptr_t next, at = frame;
         py_place place, other;

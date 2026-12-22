@@ -29,6 +29,7 @@ int setitimer(int, const struct itimerval *, struct itimerval *);
 int setrlimit(int, const struct rlimit *);
 int poll(struct pollfd *, unsigned, int);
 int fork(void);
+int getpid(void);
 int kill(int, int);
 int waitpid(int, int *, int);
 int pipe(int *);
@@ -79,13 +80,6 @@ typedef struct {
 } py_child;
 static py_shared *py_own; // the child's side
 
-static py_str py_keep_text(char *room, size_t size, py_str s) {
-    size_t n = (size_t)s.len < size ? (size_t)s.len : size;
-    // Do not cut a character in half.
-    while (n < (size_t)s.len && n && (s.data[n] & 0xc0) == 0x80) --n;
-    for (size_t i = 0; i < n; ++i) room[i] = (char)s.data[i];
-    return (py_str){(const uint8_t *)room, (int64_t)n};
-}
 /* Record the first failure of any thread. A signal handler can be here too.
  * Leaving ends every thread, so the ones that come second let the first finish. */
 static void py_record(const py_failure *f) {
@@ -96,7 +90,11 @@ static void py_record(const py_failure *f) {
         return;
     }
     s->failure = *f;
-    s->failure.message = py_keep_text(s->message, sizeof(s->message), f->message);
+    size_t n = (size_t)f->message.len, most = sizeof(s->message) - 12;
+    if (n > most) for (n = most; n && (f->message.data[n] & 0xc0) == 0x80;) --n;
+    for (size_t i = 0; i < n; ++i) s->message[i] = (char)f->message.data[i];
+    if (n < (size_t)f->message.len) for (const char *mark = "... (cut)"; *mark; ++mark) s->message[n++] = *mark;
+    s->failure.message = (py_str){(const uint8_t *)s->message, (int64_t)n};
     // Every failure of a test is a runtime error, unless it is a panic.
     if (f->kind[0] == 'r') s->failure.kind = "";
     __atomic_store_n(&s->told, 1, __ATOMIC_SEQ_CST);
@@ -139,7 +137,7 @@ static void py_late(int number, siginfo_t *info, void *context) {
         high = ((py_spare *)((char *)used.ss_sp - __builtin_offsetof(py_spare, stack)))->top;
 #endif
 #ifdef PY_TRACED
-    py_trace_signal(&f, context, high);
+    py_trace_signal(&f, context, 0, high);
 #endif
     (void)number, (void)info, (void)context, (void)used, (void)high;
     py_record_and_leave(&f);
@@ -159,7 +157,7 @@ static void py_lower_limit(int what, uint64_t most) {
 }
 static _Noreturn void py_child_main(py_shared *shared, int output, void (*body)(const void *), const void *input, double seconds) {
     struct sigaction action = {0};
-    int none = open("/dev/null", O_RDONLY);
+    int none = open("/dev/null", O_RDONLY), self = getpid();
     py_own = shared;
     dup2(none, 0);
     dup2(output, 1);
@@ -186,7 +184,8 @@ static _Noreturn void py_child_main(py_shared *shared, int output, void (*body)(
     sigaction(SIGALRM, &action, NULL);
     py_limit(seconds);
     body(input);
-    shared->done = 1;
+    // A process that the test started can get here too.
+    if (getpid() == self) shared->done = 1;
     // Ending normally lets a sanitizer look for leaks.
     exit(py_finish(0));
 }
@@ -290,92 +289,29 @@ static void py_isolate(py_child *c, void (*body)(const void *), const void *inpu
     } else if (code) {
         py_say_status(c, "failed", "ended with status %d", code);
     }
-#ifdef PY_SANITIZED
-    /* Some reports come without a call to __asan_on_error. The first kind says
-     * "SUMMARY: AddressSanitizer: 8 byte(s) leaked in 1 allocation(s)." The
-     * other has a line of its own, "FILE:LINE:COLUMN: runtime error: ...". */
-    char *summary = strstr(c->output, "\nSUMMARY: "), *text = NULL, *place = NULL;
-    if (summary && c->status && !s->told) {
-        if (strstr(summary, "UndefinedBehaviorSanitizer")) place = strstr(c->output, ": runtime error: ");
-        text = place ? place + 17 : strstr(summary, "Sanitizer: ");
-        if (text && !place) text += 11;
-    }
-    if (text) {
-        char *end = strstr(text, "\n");
-        c->status = s->done ? "failed" : "crashed";
-        s->failure.message = py_keep_text(s->message, sizeof(s->message), (py_str){(const uint8_t *)text, end ? end - text : (int64_t)strlen(text)});
-    }
-    if (place) {
-        // Go back over the column and the line to the file. Nothing else in
-        // this report helps, so its room can hold the name.
-        for (int i = 0; i < 2; ++i) {
-            *place = 0;
-            while (place > c->output && *place != ':') --place;
-        }
-        int line = (int)strtol(place + 1, NULL, 10);
-        *place = 0;
-        while (place > c->output && place[-1] != '\n') --place;
-        if (line > 0) s->failure.at = (py_place){NULL, place, line};
-        c->kept = c->written = 0;
-    }
-#endif
 }
 
-#ifdef PY_SANITIZED
-static bool py_line_has(const char *at, const char *end, const char *part) {
-    const char *found = strstr(at, part);
-    return found && found < end;
-}
-/* What a sanitizer's report says about the memory, and the program's own calls
- * below each such line, once each. */
-static bool py_report(py_child *c, py_out *out) {
-    char *at = strstr(c->output, "ERROR: AddressSanitizer"), *summary = strstr(c->output, "\nSUMMARY: "), *calls = at;
-    if (!at || !summary || summary < at) return false;
-    bool muted = false;
-    for (char *next = strstr(at, "\n"); next < summary;) {
-        at = next + 1;
-        next = strstr(at, "\n");
-        bool said = strncmp(at, "READ of", 7) == 0 || strncmp(at, "WRITE of", 8) == 0 || py_line_has(at, next, " is located ") ||
-                    strncmp(at, "freed by", 8) == 0 || strncmp(at, "previously allocated", 20) == 0 || strncmp(at, "allocated by", 12) == 0;
-        char *own = strstr(at, " in py");
-        // Leave out who started a thread.
-        if (!said && *at > ' ' && *at != '=') muted = true;
-        if (said) {
-            calls = next;
-            muted = false;
-            py_out_str(out, (py_str){(const uint8_t *)at, next - at + 1});
-        } else if (!muted && own && own < next && strncmp(at, "    #", 5) == 0 && (strncmp(own, " in pyf_", 8) == 0 || strncmp(own, " in pytest_", 11) == 0)) {
-            size_t size = (size_t)(next - own + 1);
-            char *seen = calls;
-            while (seen < own && memcmp(seen, own, size)) ++seen;
-            if (seen == own) {
-                py_out_str(out, py_text_of("   "));
-                py_out_str(out, (py_str){(const uint8_t *)own, (int64_t)size});
-            }
-        }
-    }
-    return true;
-}
-#endif
-/* The part of the output that is worth reading, usually the last lines. */
-static void py_excerpt(py_child *c, py_out *out) {
-    char *start = c->output, *end = c->output + c->kept;
+/* The part of the output that is worth reading: the last lines, or the start of
+ * a sanitizer's report. The rest is only counted. */
+static py_str py_excerpt(const py_child *c, uint64_t *dropped) {
+    const char *start = c->output, *end = start + c->kept, *from, *seen = end;
     int lines = 0;
-#ifdef PY_SANITIZED
-    if (py_report(c, out)) return;
-#endif
     while (end > start && end[-1] == '\n') --end;
-    char *from = end;
-    while (from > start && end - from < PY_LAST_BYTES && !(from[-1] == '\n' && ++lines == PY_LAST_LINES)) --from;
+    for (from = end; from > start && end - from < PY_LAST_BYTES && !(from[-1] == '\n' && ++lines == PY_LAST_LINES);) --from;
     while (from > start && from < end && ((uint8_t)*from & 0xc0) == 0x80) ++from;
-    uint64_t cut = c->written - (uint64_t)(start + c->kept - from);
-    if (cut) {
-        py_out_str(out, py_text_of("... "));
-        py_out_digits(out, cut, false);
-        py_out_str(out, py_text_of(" bytes before this\n"));
+#ifdef PY_SANITIZED
+    const char *report = strstr(start, "==ERROR: ");
+    if (report) {
+        const char *summary = strstr(report, "\nSUMMARY: ");
+        for (from = report; from > start && from[-1] != '\n';) --from;
+        // What follows describes the memory around the address.
+        if (summary) seen = end = summary;
+        if (end - from > 2 * PY_LAST_BYTES) for (end = from + 2 * PY_LAST_BYTES; end[-1] != '\n';) seen = --end;
     }
-    py_out_str(out, (py_str){(const uint8_t *)from, end - from});
-    if (end > from) py_out_byte(out, '\n');
+#endif
+    if (end < seen && end > from) ++end;
+    *dropped = c->written - (uint64_t)(seen - from);
+    return (py_str){(const uint8_t *)from, end - from};
 }
 
 static void py_json_text(py_out *out, py_str s) {
@@ -411,24 +347,26 @@ static void py_json_place(py_out *out, py_place at) {
     py_out_str(out, py_text_of("\"file\":"));
     py_json_text(out, py_text_of(at.file));
     py_out_str(out, py_text_of(",\"line\":"));
-    py_out_int(out, at.line);
+    if (at.line) py_out_int(out, at.line);
+    else py_out_str(out, py_text_of("null"));
 }
 static void py_test_json(py_out *out, const py_test *test, py_child *c) {
     const py_failure *f = &c->shared->failure;
-    py_out message, output;
+    uint64_t dropped;
+    py_str output = py_excerpt(c, &dropped);
+    py_out message;
     py_note note = {.out = &message, .len = 0};
-    char ms[40];
+    char rest[80];
     py_out_open(&message, "pylos test", 0);
-    py_out_open(&output, "pylos test", 0);
     py_note_message(&note, f);
     py_note_end(&note);
-    py_excerpt(c, &output);
     py_out_str(out, py_text_of("{\"name\":"));
     py_json_text(out, test->name);
-    py_out_str(out, py_text_of(",\"status\":"));
+    snprintf(rest, sizeof(rest), ",\"test_line\":%d,\"status\":", test->line);
+    py_out_str(out, py_text_of(rest));
     py_json_text(out, py_text_of(c->status));
     py_out_byte(out, ',');
-    py_json_place(out, f->at);
+    py_json_place(out, f->at.file ? f->at : (py_place){NULL, test->file, 0});
     py_out_str(out, py_text_of(",\"message\":"));
     py_json_text(out, py_out_text(&message));
     py_out_str(out, py_text_of(",\"callers\":["));
@@ -444,36 +382,46 @@ static void py_test_json(py_out *out, const py_test *test, py_child *c) {
     }
 #endif
     py_out_str(out, py_text_of("],\"output\":"));
-    py_json_text(out, py_out_text(&output));
-    snprintf(ms, sizeof(ms), ",\"ms\":%.1f}", c->seconds * 1000);
-    py_out_str(out, py_text_of(ms));
+    py_json_text(out, output);
+    snprintf(rest, sizeof(rest), ",\"output_dropped\":%llu,\"ms\":%.1f}", (unsigned long long)dropped, c->seconds * 1000);
+    py_out_str(out, py_text_of(rest));
     free(message.spill);
-    free(output.spill);
 }
 /* A failure in the words of an ordinary run, then the end of the output. */
 static void py_test_plain(py_out *out, const py_test *test, py_child *c, bool with_output) {
     py_note note = {.out = out, .len = 0};
-    py_out text;
-    py_out_str(out, py_text_of(c->status));
-    py_out_str(out, py_text_of(": "));
-    py_out_str(out, test->name);
-    py_out_str(out, py_text_of("\n  "));
+    uint64_t dropped;
+    py_str text = py_excerpt(c, &dropped);
+    py_note_say(&note, c->status);
+    py_note_say(&note, ": ");
+    py_note_add(&note, (const char *)test->name.data, (size_t)test->name.len);
+    py_note_say(&note, "\n  ");
+    if (!c->shared->failure.at.file) {
+        py_note_say(&note, "in the test at ");
+        py_note_place(&note, (py_place){NULL, test->file, test->line});
+        py_note_say(&note, ": ");
+    }
     py_note_failure(&note, &c->shared->failure);
     if (!with_output && c->written) {
-        py_out_str(out, py_text_of("  output: "));
-        py_out_digits(out, c->written, false);
-        py_out_str(out, py_text_of(" bytes. Use --filter to see it\n"));
-        return;
+        py_note_say(&note, "  output: ");
+        py_note_number(&note, c->written, 10);
+        py_note_say(&note, " bytes. Use --filter to see it\n");
+        text.len = 0;
+    } else if (c->written) {
+        py_note_say(&note, "  output");
+        if (dropped) {
+            py_note_say(&note, ", without ");
+            py_note_number(&note, dropped, 10);
+            py_note_say(&note, " bytes");
+        }
+        py_note_say(&note, ":\n");
     }
-    py_out_open(&text, "pylos test", 0);
-    py_excerpt(c, &text);
-    py_str s = py_out_text(&text);
-    if (s.len) py_out_str(out, py_text_of("  output:\n"));
-    for (int64_t i = 0; i < s.len; ++i) {
-        if (i == 0 || s.data[i - 1] == '\n') py_out_str(out, py_text_of("    "));
-        py_out_byte(out, (char)s.data[i]);
+    for (int64_t i = 0; i < text.len; ++i) {
+        if (i == 0 || text.data[i - 1] == '\n') py_note_say(&note, "    ");
+        py_note_add(&note, (const char *)text.data + i, 1);
     }
-    free(text.spill);
+    if (text.len && text.data[text.len - 1] != '\n') py_note_say(&note, "\n");
+    py_note_end(&note);
 }
 
 static void (*py_constants_of_program)(void);
@@ -508,8 +456,6 @@ static int py_run_tests(const py_test *tests, int count, void (*constants)(void)
             ++passed;
             continue;
         }
-        py_failure *f = &child.shared->failure;
-        if (!f->at.file) f->at = (py_place){NULL, tests[i].file, tests[i].line};
         int kind = 0;
         while (totals[kind].status && strcmp(totals[kind].status, child.status)) ++kind;
         totals[kind].status = child.status;

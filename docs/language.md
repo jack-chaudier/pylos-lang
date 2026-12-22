@@ -410,7 +410,7 @@ test "foreign call" {
 
 Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Enums with fields have no such layout, so pass a pointer that C does not look into. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
-A failed `assert` shows its condition as written, with the values in it. In a condition made with `and`, `or` and `not`, it shows the parts that decided the result.
+A failed `assert` shows its condition as written, with the values in it. If several parts all have to hold, as with `and`, it shows the first that did not.
 
 ```pylos
 import "std/text"
@@ -435,7 +435,7 @@ test "halves" {
 | --- | --- |
 | `half(n) == 3` | `half(n) == 3 (2 == 3)`, or `(none == 3)` |
 | `a == 1 and b == 2` | The first part that is false |
-| `a == 1 or b == 2` | Both parts |
+| `a == 1 or b == 2` | The whole condition, without values |
 | `word.starts_with("x")` | `word.starts_with("x") (word = "half")`, with the arguments that can be printed and are not literals |
 | `done` | `done` |
 

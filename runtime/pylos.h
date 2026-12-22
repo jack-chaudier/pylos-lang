@@ -258,7 +258,7 @@ static inline bool py_in_library(const char *file) {
 /* Add the places that led to a failure, starting from the code at pc and the
  * frame it runs in. Nothing from high on is read. */
 static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintptr_t high);
-static void py_trace_signal(py_failure *f, const void *context, uintptr_t high);
+static void py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high);
 #endif
 
 /* A handler may only make a few calls. Writing the message and leaving are
@@ -296,7 +296,7 @@ static void py_fault(int number, siginfo_t *info, void *context) {
         // large arrays can skip over the guard page.
         overflow = memory && at < spare->top && spare->top - at < spare->size * 2;
 #ifdef PY_TRACED
-        py_trace_signal(&f, context, spare->top);
+        py_trace_signal(&f, context, memory ? at : 0, spare->top);
 #endif
     }
     (void)context;
@@ -693,15 +693,14 @@ static inline void py_out_float(py_out *out, double x, bool narrow) {
     }
     py_out_str(out, (py_str){(const uint8_t *)buf, size});
 }
-/* A failed assertion. It is on the heap to keep the frames of functions small,
- * and nothing in it runs unless the condition is false. */
-typedef struct { py_out text; int parts, values; } py_claim;
-PY_COLD py_claim *py_claim_open(void) {
-    py_claim *c = calloc(1, sizeof(*c));
-    if (!c) py_fail("assert", 0, "out of memory");
-    py_out_open(&c->text, "assert", 0);
-    py_out_str(&c->text, py_text_of("assertion failed: "));
-    return c;
+/* The text of a failed assertion. It is on the heap to keep the frames of
+ * functions small, and nothing in it runs unless the condition is false. */
+PY_COLD py_out *py_claim_open(void) {
+    py_out *out = malloc(sizeof(*out));
+    if (!out) py_fail("assert", 0, "out of memory");
+    py_out_open(out, "assert", 0);
+    py_out_str(out, py_text_of("assertion failed: "));
+    return out;
 }
 /* Write a string the way a program would, and only the part that matters. */
 PY_COLD void py_show_part(py_out *out, py_str s, int64_t start, int64_t end) {
@@ -736,26 +735,20 @@ PY_COLD void py_show_str(py_out *out, py_str s) {
     while (end < s.len && end > 0 && (s.data[end] & 0xc0) == 0x80) --end;
     py_show_part(out, s, 0, end);
 }
-PY_COLD void py_claim_part(py_claim *c, py_str source) {
-    if (c->parts++) py_out_str(&c->text, py_text_of(" or "));
-    py_out_str(&c->text, source);
-    c->values = 0;
-}
-PY_COLD py_out *py_claim_value(py_claim *c, py_str name) {
-    py_out_str(&c->text, py_text_of(c->values++ ? ", " : " ("));
-    py_out_str(&c->text, name);
-    py_out_str(&c->text, py_text_of(" = "));
-    return &c->text;
+PY_COLD void py_claim_value(py_out *out, const char *before, py_str name) {
+    py_out_str(out, py_text_of(before));
+    py_out_str(out, name);
+    py_out_str(out, py_text_of(" = "));
 }
 // Both sides of a comparison follow its source.
-PY_COLD void py_claim_strings(py_claim *c, py_str a, const char *op, py_str b) {
+PY_COLD void py_claim_strings(py_out *out, py_str a, const char *op, py_str b) {
     int64_t same = 0, start, short_end = a.len < b.len ? a.len : b.len;
-    py_out_str(&c->text, py_text_of(" ("));
+    py_out_str(out, py_text_of(" ("));
     if (a.len <= PY_SHOWN && b.len <= PY_SHOWN) {
-        py_show_str(&c->text, a);
-        py_out_str(&c->text, py_text_of(op));
-        py_show_str(&c->text, b);
-        py_out_byte(&c->text, ')');
+        py_show_str(out, a);
+        py_out_str(out, py_text_of(op));
+        py_show_str(out, b);
+        py_out_byte(out, ')');
         return;
     }
     // Long strings that are nearly equal differ somewhere in the middle.
@@ -766,17 +759,17 @@ PY_COLD void py_claim_strings(py_claim *c, py_str a, const char *op, py_str b) {
         py_str s = side ? b : a;
         int64_t end = start + PY_SHOWN < s.len ? start + PY_SHOWN : s.len;
         while (end < s.len && end > start && (s.data[end] & 0xc0) == 0x80) --end;
-        if (side) py_out_str(&c->text, py_text_of(op));
-        py_show_part(&c->text, s, start, end);
+        if (side) py_out_str(out, py_text_of(op));
+        py_show_part(out, s, start, end);
     }
-    py_out_byte(&c->text, ')');
+    py_out_byte(out, ')');
     char note[96];
     int size = snprintf(note, sizeof(note), ". They differ from byte %lld on, and have %lld and %lld bytes",
                         (long long)same, (long long)a.len, (long long)b.len);
-    if (same < a.len || same < b.len) py_out_str(&c->text, (py_str){(const uint8_t *)note, size});
+    if (same < a.len || same < b.len) py_out_str(out, (py_str){(const uint8_t *)note, size});
 }
-PY_COLD _Noreturn void py_claim_fail(py_claim *c, const char *file, int line) {
-    py_failure f = {.kind = "runtime error: ", .message = py_out_text(&c->text)};
+PY_COLD _Noreturn void py_claim_fail(py_out *out, const char *file, int line) {
+    py_failure f = {.kind = "runtime error: ", .message = py_out_text(out)};
     py_stop(&f, file, line);
 }
 // A short fwrite can set the error flag before the final flush. A small

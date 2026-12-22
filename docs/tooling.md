@@ -70,15 +70,15 @@ timed out: waits for the reply
 - `--filter TEXT` runs the tests whose name contains the text, with the same case. If there is none, the command fails and lists names.
 - `--timeout SECONDS` limits each test, 10 seconds by default. Fractions work.
 - A file without tests is a failure, because a run that checked nothing looks like success.
-- The output of a failing test, stdout and stderr together, is cut to its last 20 lines and 2,000 bytes. If a sanitizer reports a mistake, its report replaces the output, cut to the accesses and your own functions. After ten failures only the size is shown. The output of a passing test is not shown.
+- The output of a failing test, stdout and stderr together, is cut to its last 20 lines and 2,000 bytes. If AddressSanitizer reports a mistake, the start of its report is shown instead. After ten failures only the size is shown. The output of a passing test is not shown.
 - Output goes through memory and never to a file. A test that prints more than 64 MB is stopped. A file it writes can reach 256 MB, and it leaves no core dump. Memory is not limited.
 - A process that a test starts through C is not stopped with it.
-- `--release` tests the optimized program. Errors then name only the line that failed, and a crash or timeout the line of its test.
+- `--release` tests the optimized program. Errors then name only the line that failed, and a crash or timeout only the test.
 
 `--json` writes one object to stdout, after the last test.
 
 ```json
-{"ok":false,"diagnostics":[],"passed":12,"left_out":0,"failures":[{"name":"parses a row","status":"failed","file":"main.pylos","line":14,"message":"assertion failed: len(row) == 3 (2 == 3)","callers":[{"file":"main.pylos","line":31,"function":null}],"output":"reading a,b\n","ms":0.7}]}
+{"ok":false,"diagnostics":[],"passed":12,"left_out":0,"failures":[{"name":"parses a row","test_line":12,"status":"failed","file":"main.pylos","line":14,"message":"assertion failed: len(row) == 3 (2 == 3)","callers":[{"file":"main.pylos","line":31,"function":null}],"output":"reading a,b\n","output_dropped":0,"ms":0.7}]}
 ```
 
 | Field | Meaning |
@@ -87,14 +87,16 @@ timed out: waits for the reply
 | `diagnostics` | Empty when the tests ran. If the program does not compile, has no tests or no name matches, the object has only `ok` and this field, in the format of `check --json`. |
 | `passed`, `left_out` | How many tests passed, and how many `--filter` left out |
 | `failures` | One entry for each test that did not pass, with the fields below |
+| `test_line` | Where the test starts, in the file that declares it |
 | `status` | `failed`, `crashed` or `timed out` |
-| `file`, `line` | Where a test failed, in your source and not in the library. If that is unknown, where the test starts. |
-| `message` | What went wrong, without the place. It can have several lines. |
+| `file`, `line` | Where a test failed, in your source and not in the library. If that is unknown, `line` is null. |
+| `message` | What went wrong, without the place. It can have several lines, and ends with `... (cut)` beyond 4,000 bytes. |
 | `callers` | The calls that led there, the nearest first, each place once and at most eight. `function` is null in the test itself. |
-| `output` | What the test wrote, cut as described above, or the lines of a sanitizer's report about your program. Bytes that are not UTF-8 become U+FFFD. |
+| `output` | What the test wrote, cut as described above. Bytes that are not UTF-8 become U+FFFD. |
+| `output_dropped` | How many bytes of it are left out |
 | `ms` | Milliseconds from the start of the process to its end |
 
-Later versions can add fields. If the C compiler fails, there is no JSON on stdout and the reason is on stderr.
+Later versions can add fields and values of `status`. If the C compiler fails, there is no JSON on stdout and the reason is on stderr.
 
 ## The run cache
 

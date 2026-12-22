@@ -789,7 +789,8 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
     return binary(b, n.at, op, sides.left, sides.right)
 }
 
-// A comparison and what it compared. A side without a type is none.
+// A comparison and what it compared. A side without a type is none. A test of an
+// enum's case has no op, because only the tag was read.
 struct Comparison {
     op str
     left Value
@@ -833,7 +834,7 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
         if may_be_case(left) or may_be_case(right) {
             let tested = compare_case(b, n)
             if tested.ty != null {
-                return tested
+                return Comparison { op: "", left: plain(null, ""), right: plain(null, ""), holds: tested }
             }
         }
         let optional_left = left != null and left.kind == T.Option
