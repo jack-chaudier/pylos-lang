@@ -14,11 +14,7 @@ pylos fmt FILE            # format in place
 pylos build FILE -o PATH  # optimized executable, without memory checks
 ```
 
-`check` reports up to 20 errors, one per function. A syntax, import, constant or signature error is reported alone.
-
-`test` runs each test in its own process, so a crash or an endless loop stops only that one. It prints the failures, then a count. It fails if there are no tests. `--filter TEXT` picks tests by name, `--timeout SECONDS` replaces the limit of 10 for each, and `--json` gives the status, line, message, callers and output of each test that did not pass.
-
-An error names the line and, unless the program is optimized, the calls that led there.
+`check` reports one error per function, so check again after a fix. Each test runs in a process of its own for up to 10 seconds. `test` also takes `--filter TEXT` to pick tests by name, `--timeout SECONDS` and `--json`.
 
 ## A complete program
 
@@ -61,7 +57,7 @@ fn main() -> int {
 }
 ```
 
-A file has either top-level statements or `fn main`, never both. `main` takes no parameters and returns nothing, or a status from 0 to 255 as `i32` or `int`. Functions cannot see top-level variables, only `const`.
+A file has either top-level statements or `fn main`, which returns nothing or an `int` status from 0 to 255. Functions cannot see top-level variables, only `const`.
 
 ## Syntax
 
@@ -94,17 +90,17 @@ println(size)
 ```
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
-- Widths never mix. Convert with `x as float`. A `bool` or an enum without fields converts to an integer, and nothing converts to an enum. Only a literal takes the width beside it. A named value does not, so write `const port i32 = 80`. An index must be `int`. A shift count can be any integer, and the result has the type of the left side. Write `1.0` for a float.
-- Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Integer division by zero, a shift out of range and a bad index stop every build.
-- `let c = 'a'` makes a `byte`, so `s[0] == c` works. `'a' + n` takes the type of `n`. A byte wraps at 256, so write `(c - 'a') as int * 26`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
-- Logic is written `and`, `or` and `not`. `and` and `or` short-circuit. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. Strings compare by bytes. `+` does not join strings.
-- `match` must cover every case or end with `_`. An arm takes one pattern or several, as in `1, 2 => ...`. A pattern can be a string or a `const`. In a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` is only a statement. A function needs `return`.
+- Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`. An index is an `int`. `as` also turns a `bool` or an enum without fields into an integer, but nothing into an enum.
+- Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.
+- `'a'` is a `byte`, like `s[0]`. A byte wraps at 256, so write `(c - 'a') as int * 26`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
+- Logic is written `and`, `or` and `not`. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes.
+- `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` has no value. A function needs `return`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
-- `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`, and `4.0` as `4`. A byte `c` prints with `c as int`, or as a character with `s[i..i + 1]` or `pad("", 1, c)`.
-- A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`, which lasts until the enclosing block ends. An array variable needs `xs[..]` and must be a `var`, even if it is only read.
-- Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
-- A statement ends at the line break, except inside `(` or `[` and after an operator. `test`, `try`, `yield`, `none` and `in` are keywords.
-- Everything runs from left to right, except that an assignment runs its value before its target, and `x[f()]` reads `x` after `f`.
+- `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`. The float `4.0` prints as `4`.
+- A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`. An array variable is passed as `xs[..]` and must be a `var`, even if it is only read.
+- Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer.
+- A statement ends at the line break, except inside `(` or `[` and after an operator.
+- Everything runs from left to right, except that an assignment runs its value before its target.
 - `defer call(...)` runs at the end of the block, the last one first. It evaluates its arguments then, after the return value.
 
 ## Enums with fields
@@ -129,7 +125,7 @@ if s == Shape.Box { // compares only the case
 }
 ```
 
-A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`. In an arm, a field that its cases lack fails `check`. Anywhere else, reading a field of another case stops the program. Store a call result with `let` before reading its fields. Cases can share a field, and `Event.Login, Event.Logout => println(e.name)` reads it. A case holds its own enum through `*T`, `List[T]` or `[]T`. Whole values cannot be compared, printed or hashed. A pointer to a field dies when the case changes.
+A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`. `check` knows the case only in an arm. Anywhere else, reading a field of another case stops the program. Cases can share a field, and `Event.Login, Event.Logout => println(e.name)` reads it. A case holds its own enum through `*T`, `List[T]` or `[]T`. A pointer to a field dies when the case changes.
 
 ## Optionals
 
@@ -195,14 +191,14 @@ if let reason = save_next("/none/port") {
 }
 ```
 
-To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring an optional, an enum or a `bool` of the library, as from `io_read` or `io_flush()`, fails `check`. `let _ = io_flush()` does it on purpose. A plain `xs.pop()` or `m.remove(k)` is fine. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
+To pass a failure on as another `Result`, write `return Result.Error(port.message)`. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
 
 ## Memory
 
 - Free each result marked **owned** below once. Call `free()` on each `List`, `Map` and `Builder`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
 - A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. Only a `Map` lets its loop remove keys, and `m.at(k)` lasts while others are removed. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
 - A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
-- A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. `push` needs a `*List[T]`. `xs[i]` works on both.
+- A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. To add or remove, take a `*List[T]`, where `xs[i]` works too.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
 
 ## Generics
@@ -213,7 +209,7 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 
 | Call | Result |
 | --- | --- |
-| `print(...)`, `println(...)` | Write values in order, with no separators or `{}` placeholders. Records, arrays, slices and optionals cannot be printed. |
+| `print(...)`, `println(...)` | Write strings, numbers, bools and enums in order, with no separators |
 | `eprint(...)`, `eprintln(...)` | The same on stderr, unbuffered |
 | `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
 | `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. `pad(7, 2, '0')` writes `07`. |
@@ -221,7 +217,7 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
-| `assert(cond)`, `assert(cond, ...)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed `assert` shows the part that was false and its values, so write `assert(a == b)`. What follows the condition is printed too, as in `assert(ok, "row ", i)`, and evaluated only then. |
+| `assert(cond)`, `assert(cond, ...)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed `assert(a == b)` shows both values. `assert(ok, "row ", i)` adds a note. |
 | `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. There are no locks. |
 | `time()`, `sleep(s)` | Seconds as `float`, only for elapsed time |
 
@@ -252,7 +248,7 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 | --- | --- |
 | `std/text` | On `str`: `s.trim()` of ASCII whitespace, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
 | `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.truncate(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. |
-| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.clear(), m.free()`, `m.remove(k) -> ?V`, `m.at(k) -> *V` (adds a zero), `for e in m` with copies in `e.key` and `e.value`. The loop may remove keys and change values with `set`, but not add a key. There is no `m[k]`. `var it = m.view()`, a `MapView[K, V]`, then `it.next()` gives the oldest entry. `m.entries()` is an **owned** `[]MapEntry[K, V]` to sort. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.clear(), m.free()`, `m.remove(k) -> ?V`, `m.at(k) -> *V` (adds a zero), `for e in m` with copies in `e.key` and `e.value`. The loop may remove keys and change values with `set`, but not add a key. `var it = m.view()`, a `MapView[K, V]`, then `it.next()` gives the oldest entry. `m.entries()` is an **owned** `[]MapEntry[K, V]` to sort. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`. `sort_by(slice, before)` takes the name of a function that says whether its first argument comes first, as `more` does above. It is false for equal items. Both are stable. `reverse(slice)`. |
 | `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of input, **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. A server must flush, because output to a pipe is held back. |
 | `std/json` | `json_parse(s) -> JsonDoc` copies `s` and gives `JsonDoc.Ok` with `doc.root`, or `JsonDoc.Error` with `doc.line`, `doc.column` and `doc.message`. A `Json` is `Json.Null`, `Json.Bool`, `Json.Number`, `Json.String`, `Json.Array` or `Json.Object`, for `==` and `match`. `v.get("key")` and `v.at(0)` chain, because they give `Json.Null` when nothing is there. `v.has("key")` tells that from `null`. `v.to_int(), v.to_float(), v.to_bool(), v.to_str() -> ?str, v.to_array() -> ?[]Json, v.to_object() -> ?[]JsonEntry` with `e.key` and `e.value` are `none` for another kind, and `to_int` also for `1.0`. `JsonWriter.new()` or `JsonWriter.pretty()` writes your own data: `w.object()` or `w.array()` until `w.end()`, `w.key("id").add(7)`, `w.add(x)` for a string, number, bool or `Json`, `w.view() -> str`, `w.take() -> str` (**owned**), `w.free()`. |
@@ -286,7 +282,7 @@ w.end()
 println(w.view())
 ```
 
-`import "helpers"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it. Write names alone, `parse(s)` and not `helpers.parse(s)`. A name that starts with `_`, also of a field, stays in its file. Two files can each have a `helper`, but using a name that two imports share is an error, and so is declaring one that you import. Files may import each other, but not one with top-level statements.
+`import "helpers"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it. Write names alone, as in `parse(s)`. A name that starts with `_`, also of a field, stays in its file. Do not declare a name that an import has. Files may import each other, but not one with top-level statements.
 
 ## C functions
 
