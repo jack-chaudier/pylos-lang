@@ -99,11 +99,6 @@ def first_names():
     return frozen, [name for file in sorted((ROOT / "std").glob("*.pylos")) for name, _ in declarations(file)]
 
 
-def released():
-    """Whether this is 1.0 or later, when the first names of the library are fixed."""
-    return '"pylos 0.' not in (ROOT / "compiler/main.pylos").read_text()
-
-
 def pylos_doc(name):
     return subprocess.run([PYLOS, "doc", name], check=True, capture_output=True, text=True).stdout
 
@@ -226,10 +221,7 @@ class Docs(unittest.TestCase):
 
     def test_the_library_keeps_its_first_names(self):
         frozen, names = first_names()
-        if released():
-            self.assertLessEqual(set(frozen), set(names), "programs use these, so the library keeps them")
-        else:
-            self.assertEqual(frozen, names, "run python3 tests/docs.py --write")
+        self.assertLessEqual(set(frozen), set(names), "programs use these, so the library keeps them")
 
     def test_editor_colours_type_names_and_not_arguments(self):
         grammar = json.loads((ROOT / "editors/vscode/syntaxes/pylos.tmLanguage.json").read_text())
@@ -263,7 +255,5 @@ if __name__ == "__main__":
     if parser.parse_args().write:
         for page in MEASURED:
             page.write_text(rendered(page))
-        if not released():
-            LOAD.write_text(re.sub(r'(const first_names = ").*?"', lambda m: f'{m[1]} {" ".join(first_names()[1])} "', LOAD.read_text()))
     else:
         unittest.main(argv=["docs"])

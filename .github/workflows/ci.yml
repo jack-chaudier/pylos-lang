@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
 
 permissions:
   contents: read
@@ -14,13 +17,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A Mac can take long to arrive. Only the Linux check is required to merge.
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    name: check (${{ inputs.os || 'ubuntu-24.04' }})
+    runs-on: ${{ inputs.os || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
