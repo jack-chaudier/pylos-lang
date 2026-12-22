@@ -32,6 +32,13 @@ struct Binding {
     next *Binding
 }
 
+// An argument as written and its value.
+struct Witness {
+    n *Node
+    v Value
+    next *Witness
+}
+
 struct Cleanup {
     code str
     next *Cleanup
@@ -67,6 +74,8 @@ struct Body {
     serial int
     id int
     path str
+    // Where the next call lists its arguments, for a failed assertion.
+    witness *Witness
 }
 
 fn enter(b *Body, loop bool) {
@@ -411,10 +420,15 @@ fn line_directive(b *Body, at int) -> str {
     return cat5(b.mem, "#line ", number(b.mem, location(b.src, at)), " ", name, "\n")
 }
 
-// Say which source line the code after this comes from.
+// Say which source line the code after this comes from, to a debugger and to
+// the table for errors. Do so wherever the line changes, also back to an outer
+// statement, because an error finds the last mark before it.
 fn mark(b *Body, at int) {
     if b.emit and b.p.lines {
         put(&b.out, line_directive(b, at))
+    }
+    if b.emit and b.p.traced {
+        put(&b.out, cat3(b.mem, "PY_LINE(", number(b.mem, location(b.src, at)), ");\n"))
     }
 }
 

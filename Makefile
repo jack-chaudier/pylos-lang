@@ -9,7 +9,7 @@ endif
 B := target/bootstrap
 MAIN := compiler/main.pylos
 SOURCES := $(wildcard compiler/*.pylos)
-ASSETS := runtime/pylos.h $(wildcard std/*.pylos) docs/guide.md
+ASSETS := $(wildcard runtime/*.h) $(wildcard std/*.pylos) docs/guide.md
 SEED := $(B)/stage0
 # Keep test programs out of the user's run cache.
 export PYLOS_CACHE ?= $(abspath $(B))/cache

@@ -19,6 +19,8 @@ fn embed(name str, path str) {
 }
 
 embed("runtime_header", "runtime/pylos.h")
+embed("trace_header", "runtime/trace.h")
+embed("test_header", "runtime/test.h")
 embed("std_math", "std/math.pylos")
 embed("std_list", "std/list.pylos")
 embed("std_map", "std/map.pylos")

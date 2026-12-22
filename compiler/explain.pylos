@@ -1,0 +1,162 @@
+// A failed assertion shows the part of its condition that did not hold, as
+// written and with the values in it. Everything is evaluated once. The code
+// that explains runs only after a failure.
+import "calls"
+
+fn call_assert(b *Body, n *Node) -> Value {
+    if n.a == null {
+        reject(b.src, n.at, "'assert' expects a condition, then optionally a message, as in assert(ok, \"cell \", i)")
+    }
+    assert_part(b, n, n.a, true)
+    return plain(b.p.void_ty, "")
+}
+
+fn none_yet() -> Value => plain(null, "")
+
+// Check a condition that has to be true, or false below a not. Parts that all
+// have to hold are checked one after the other.
+fn assert_part(b *Body, call *Node, shown *Node, wanted bool) {
+    let m = b.mem
+    var n = shown
+    var want = wanted
+    while n.kind == K.Unary and n.name == "!" {
+        n = n.a
+        want = not want
+    }
+    if n.kind == K.Binary and ((want and n.name == "&&") or (not want and n.name == "||")) {
+        assert_part(b, call, n.a, want)
+        assert_part(b, call, n.b, want)
+        return
+    }
+    var sides = Comparison { op: "", left: none_yet(), right: none_yet(), holds: none_yet() }
+    var arguments = Witness { n: null, v: none_yet(), next: null }
+    if n.kind == K.Binary and expr_compare(n.name) {
+        sides = comparison(b, n, true)
+    } else {
+        if n.kind == K.Call or n.kind == K.Method {
+            b.witness = &arguments
+        }
+        sides.holds = value(b, n, b.p.bool_ty)
+        b.witness = null
+    }
+    var head = "if (!("
+    if not want {
+        head = "if (("
+    }
+    line(b, cat3(m, head, sides.holds.code, ")) {"))
+    var source_text = source_of(b, shown)
+    if not want and shown == n {
+        source_text = cat3(m, "not (", source_text, ")")
+    }
+    explain(b, call, source_text, sides, arguments.next)
+    line(b, "}")
+}
+
+fn showable(ty *Type) -> bool {
+    if ty == null {
+        return true // a side that is written as none
+    }
+    if ty.kind == T.Option {
+        return printer(ty.inner) != ""
+    }
+    return printer(ty) != ""
+}
+
+fn show(b *Body, out str, v Value) {
+    let m = b.mem
+    if v.ty == null {
+        line(b, cat3(m, "py_out_str(", out, ", py_text_of(\"none\"));"))
+    } else if v.ty.kind == T.Option {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+        show(b, out, plain(v.ty.inner, cat3(m, "(", v.code, ").f_value")))
+        line(b, "} else {")
+        show(b, out, none_yet())
+        line(b, "}")
+    } else if v.ty.kind == T.Str {
+        line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
+    } else {
+        print_value(b, cat3(m, "(*", out, ")"), v)
+    }
+}
+
+// The source of an expression on one line, without comments. Its tokens stay as
+// they are, so a literal keeps its spaces.
+fn source_of(b *Body, n *Node) -> str {
+    var l = Lexer { src: b.src, s: b.src.text, i: n.at }
+    var out = buffer(b.mem)
+    var last = n.at
+    while true {
+        let t = lex_next(&l)
+        if t.kind == TK.Eof or t.start >= n.end {
+            break
+        }
+        if t.kind != TK.Newline and t.kind != TK.LineComment and t.kind != TK.BlockComment {
+            if t.start > last {
+                push_byte(&out, ' ')
+            }
+            put(&out, b.src.text[t.start..t.end])
+            last = t.end
+        }
+    }
+    let whole = content(&out)
+    var end = 120
+    if len(whole) <= end {
+        return whole
+    }
+    while (whole[end] & 0xc0) == 0x80 {
+        end -= 1
+    }
+    return cat(b.mem, whole[..end], "...")
+}
+
+// A value that the source shows already.
+fn literal_node(n *Node) -> bool {
+    let k = n.kind
+    if k == K.Unary and n.name == "-" {
+        return literal_node(n.a)
+    }
+    return k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null
+}
+
+fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Witness) {
+    let m = b.mem
+    let message = pieces(b, call.a.next, false)
+    let out = fresh(b)
+    let add = cat3(m, "py_out_str(", out, ", ")
+    line(b, cat3(m, "py_out *", out, " = py_claim_open();"))
+    if len(message) > 0 {
+        for item in message {
+            write_piece(b, cat3(m, "(*", out, ")"), item, call.at)
+        }
+        line(b, cat(m, add, "py_text_of(\": \"));"))
+    }
+    line(b, cat3(m, add, literal(m, source_text), ");"))
+    let left = sides.left
+    let right = sides.right
+    if sides.op != "" and showable(left.ty) and showable(right.ty) {
+        let op = c_quote(m, cat3(m, " ", sides.op, " "))
+        if left.ty == b.p.str_ty and right.ty == b.p.str_ty {
+            line(b, cat5(m, cat4(m, "py_claim_strings(", out, ", ", left.code), ", ", op, ", ", cat(m, right.code, ");")))
+        } else {
+            line(b, cat(m, add, "py_text_of(\" (\"));"))
+            show(b, out, left)
+            line(b, cat4(m, add, "py_text_of(", op, "));"))
+            show(b, out, right)
+            line(b, cat3(m, "py_out_byte(", out, ", ')');"))
+        }
+    }
+    var before = "\" (\""
+    var item = arguments
+    while item != null {
+        if item.n.end > 0 and not literal_node(item.n) and item.v.ty.kind != T.Ptr and showable(item.v.ty) {
+            line(b, cat5(m, "py_claim_value(", out, ", ", before, cat3(m, ", ", literal(m, source_of(b, item.n)), ");")))
+            show(b, out, item.v)
+            before = "\", \""
+        }
+        item = item.next
+    }
+    if before == "\", \"" {
+        line(b, cat3(m, "py_out_byte(", out, ", ')');"))
+    }
+    line(b, cat5(m, "py_claim_fail(", out, ", ", loc(b, call.at), ");"))
+}

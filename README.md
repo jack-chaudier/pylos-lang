@@ -83,7 +83,7 @@ sudo make install   # optional, copies it to /usr/local/bin
 | --- | --- |
 | `pylos FILE [ARGS...]` | Run a script |
 | `pylos check [--json] FILE` | Find errors without running or compiling |
-| `pylos test FILE` | Run the `test` blocks in a file and its imports |
+| `pylos test FILE` | Run the `test` blocks in a file and its imports, each in its own process |
 | `pylos build FILE [-o PATH]` | Write an optimized executable |
 | `pylos fmt [--check] FILE...` | Format source |
 | `pylos emit-c FILE [-o PATH]` | Write self-contained C11 |

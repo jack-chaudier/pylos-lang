@@ -88,13 +88,13 @@ def anchors(text):
 
 
 class Docs(unittest.TestCase):
-    def run_listing(self, code, *args, test=False):
+    def run_listing(self, code, *args):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "main.pylos"
             file.write_text(code)
             subprocess.run([PYLOS, "fmt", "--check", file], check=True)
             env = {**os.environ, "PYLOS_CACHE": os.environ.get("PYLOS_CACHE", str(ROOT / "target/bootstrap/cache"))}
-            if test:
+            if 'test "' in code:
                 subprocess.run([PYLOS, "test", file], check=True, capture_output=True, env=env)
             return subprocess.run([PYLOS, file, *args], check=True, capture_output=True, text=True, env=env).stdout
 
@@ -123,7 +123,7 @@ class Docs(unittest.TestCase):
         for number, code in enumerate(listings, 1):
             with self.subTest(listing=number):
                 # The arguments are for the listing that computes a divisor.
-                self.run_listing(code, "12", "18", test=True)
+                self.run_listing(code, "12", "18")
 
     def test_the_site_shows_the_readme_install_commands(self):
         block = re.search(r"## Install.*?```sh\n(.*?)```", (ROOT / "README.md").read_text(), re.S)[1]

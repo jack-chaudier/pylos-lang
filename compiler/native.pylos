@@ -264,11 +264,11 @@ fn native_cleanup(mem *Arena, dir str, c str, exe str) {
     }
 }
 
-fn native_program(mem *Arena, exe str, start int) -> Job {
-    var job = native_job(mem, argc() - start + 1)
+fn native_program(mem *Arena, exe str, args []str) -> Job {
+    var job = native_job(mem, len(args) + 1)
     native_arg(&job, exe)
-    for i in start..argc() {
-        native_arg(&job, arg(i))
+    for item in args {
+        native_arg(&job, item)
     }
     return job
 }
@@ -483,7 +483,7 @@ fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
 // control then reach the script directly, and nothing is left to clean up.
 // execv never falls back to a shell. Return only when the script has to run
 // without the cache.
-fn native_script(mem *Arena, files *Source, code str, release bool, start int) -> int {
+fn native_script(mem *Arena, files *Source, code str, release bool, args []str) -> int {
     let root = native_cache(mem)
     if root == "" {
         return -1
@@ -493,7 +493,7 @@ fn native_script(mem *Arena, files *Source, code str, release bool, start int) -
     var compiler = native_compiler(mem, release, false, false)
     let key = native_key(mem, &compiler, code)
     let entry = join_path(mem, root, cat(mem, "run-", native_hash(mem, key)))
-    var job = native_program(mem, join_path(mem, entry, "program"), start)
+    var job = native_program(mem, join_path(mem, entry, "program"), args)
     let found = native_cached(mem, entry, key)
     if found {
         utimes(cstr(mem, entry), null)
@@ -546,9 +546,9 @@ fn native_symbols(mem *Arena, dir str, target str) {
 }
 
 fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, sanitize bool,
-    publish bool, output str, start int) -> int {
+    publish bool, output str, args []str) -> int {
     if not publish and not sanitize {
-        let status = native_script(mem, files, code, release, start)
+        let status = native_script(mem, files, code, release, args)
         if status >= 0 {
             return status
         }
@@ -624,7 +624,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         }
         return 0
     }
-    var job = native_program(mem, exe, start)
+    var job = native_program(mem, exe, args)
     let status = native_launch(&job, "cannot run program")
     if status < 0 {
         return 128 - status

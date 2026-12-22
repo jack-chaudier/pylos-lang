@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYLOS = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else ROOT / "pylos"
 
 
-class Compiler(unittest.TestCase):
+class Commands(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -51,6 +51,8 @@ class Compiler(unittest.TestCase):
         self.assertIn(error, diagnostic["message"])
         return diagnostic
 
+
+class Compiler(Commands):
     def test_layout_height_is_independent_of_declaration_order(self):
         for count in (129, 130):
             rows = [f"struct R{i} {{ field R{i + 1} }}" for i in range(count - 1)]
@@ -153,9 +155,10 @@ test "constants" { assert(answer() == 42) }
 println(gcd(answer(), 21))'''
         self.script(code, b"21\n")
         out = self.invoke("test", "main.pylos").stdout
-        self.assertIn(b"test imported ... ok", out)
-        self.assertTrue(out.endswith(b"2 passed\n"))
-        self.assertNotIn(b"21\n", out)
+        self.assertEqual(out, b"2 passed\n")
+        lib.write_text(lib.read_text().replace("B == 41)", "B == 42)"))
+        out = self.invoke("test", "main.pylos", status=1).stdout.decode()
+        self.assertEqual(out, "failed: imported\n  lib.pls:4: assertion failed: B == 42 (41 == 42)\n1 passed, 1 failed\n")
         (self.root / "lib.pyl").write_text("const answer = 5")
         self.check('import "lib"', "ambiguous import")
         self.script('import "lib.pyl"\nprintln(answer)', b"5\n")
@@ -438,21 +441,25 @@ println(len(s))''')
 
     @unittest.skipUnless(sys.platform == "darwin", "Apple's headers")
     def test_runtime_declarations_match_apple_headers(self):
-        runtime = (ROOT / "runtime/pylos.h").read_text()
-        declared, rest = runtime.split("!defined(PY_ASAN)\n")[1].split("#else\n", 1)
-        code = rest.split("#endif\n\n")[0] + "#include <stddef.h>\n"
+        declared, code = "", "#include <stddef.h>\n"
+        for name in ("pylos.h", "test.h"):
+            part, rest = (ROOT / "runtime" / name).read_text().split("!defined(PY_ASAN)\n")[1].split("#else\n", 1)
+            declared += part
+            code = "\n".join(re.findall("^#(?:define _X|include).*", rest, re.M)) + "\n" + code
+        # Strict C hides this name.
+        declared = declared.replace("#define MAP_ANONYMOUS 0x1000\n", "")
         # Give each structure a second name and compare the layouts.
         pattern = re.compile(r"^(?:typedef )?struct (\w*) ?\{ (.*) \} ?(\w*);\n", re.M)
-        self.assertEqual(len(pattern.findall(declared)), 6)
+        self.assertEqual(len(pattern.findall(declared)), 9)
         for tag, fields, alias in pattern.findall(declared):
             real, copy = alias or f"struct {tag}", f"struct mine_{alias or tag}"
             names = [a or b for a, b in re.findall(r"\b(\w+)(?:\[\d+\])?;|\(\*(\w+)\)", fields)]
             names = [name for name in names if name not in ("si_from", "si_rest")]
             for name in names:
-                code += f"enum {{ real_{name} = offsetof({real}, {name}) }};\n#undef {name}\n"
+                code += f"enum {{ {alias or tag}_{name} = offsetof({real}, {name}) }};\n#undef {name}\n"
             code += f"{copy} {{ {fields} }};\n"
             for name in names:
-                code += f'_Static_assert(real_{name} == offsetof({copy}, {name}), "{name}");\n'
+                code += f'_Static_assert({alias or tag}_{name} == offsetof({copy}, {name}), "{name}");\n'
             code += f'_Static_assert(sizeof({real}) == sizeof({copy}), "{real}");\n'
         for name, value in re.findall(r"^#define ([A-Z]\w+) (.*)$", declared, re.M):
             if name != "NULL":
@@ -535,12 +542,57 @@ fn d() -> int => missing""")
         self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32\nlet none = 4\nprintln(none + 1)")
 
     def test_assertions_show_both_sides(self):
-        cases = [("assert(1 + 1 == 3)", "2 == 3"), ('let s = "a"\nassert(s != "a")', "a != a"),
-                 ("let x f32 = 0.5\nassert(x > 2)" .replace("2)", "2.0)"), "0.5 > 2"), ("assert(1 > 2 or false)", None)]
+        pre = """import "std/text"
+struct Card { suit str, good bool }
+fn Card.beats(c Card, other str, by int) -> bool => c.good and c.suit == other and by > 0
+fn half(n int) -> ?int { if n % 2 == 1 { return none }; return n / 2 }
+let one = 1
+let two = 2
+let s = "a,b"
+let card = Card { suit: "red", good: false }
+"""
+        cases = [
+            ("assert(one + 1 == 3)", "one + 1 == 3 (2 == 3)"),
+            ('assert(s != "a,b")', 's != "a,b" ("a,b" != "a,b")'),
+            ("let x f32 = 0.5\nassert(x > 2.0)", "x > 2.0 (0.5 > 2)"),
+            ("assert(card.good)", "card.good"),
+            ("assert(one == 1 and two == 1)", "two == 1 (2 == 1)"),
+            ("assert(one == 2 or two == 3 or s.ends_with(s[..1]))", "one == 2 or two == 3 or s.ends_with(s[..1])"),
+            ("assert(not (one == 2 or two == 2))", "not (two == 2) (2 == 2)"),
+            ("assert(not (one == 1 and two == 2))", "not (one == 1 and two == 2)"),
+            ("assert(not not (one == 2))", "not not (one == 2) (1 == 2)"),
+            ("assert((one == 2 and two == 2) or one > two)", "(one == 2 and two == 2) or one > two"),
+            ("assert(half(3) != none)", "half(3) != none (none != none)"),
+            ("assert(none == half(4))", "none == half(4) (none == 2)"),
+            ("assert(half(4) == 3)", "half(4) == 3 (2 == 3)"),
+            ("assert(7 == half(3))", "7 == half(3) (7 == none)"),
+            ('assert(s.contains("x"))', 's.contains("x") (s = "a,b")'),
+            ('assert(not s.contains(","))', 'not s.contains(",") (s = "a,b")'),
+            ("assert(card.beats(s, two))", 'card.beats(s, two) (s = "a,b", two = 2)'),
+            ("assert(s ==\n    // why\n    \"\\0\\x01\\n\")", None),
+            ('assert(one == 2, "cell ", two, " of ", fixed(1.0, 2))', "cell 2 of 1.00: one == 2 (1 == 2)"),
+            ('assert(false, "stop")', "stop: false"),
+        ]
         for code, shown in cases:
-            self.source.write_text(code)
-            err = self.invoke("main.pylos", status=1).stderr.decode().strip()
-            self.assertTrue(err.endswith("assertion failed" + (f": {shown}" if shown else "")), err)
+            with self.subTest(code=code):
+                self.source.write_text(pre + code)
+                err = self.invoke("main.pylos", status=1).stderr.decode()
+                line = (pre + code).count("\n") + 1 - (2 if shown is None else 0)
+                if shown is None:
+                    self.assertTrue(err.endswith('("a,b" == "\\0\\x01\\n")\n'), err)
+                else:
+                    self.assertEqual(err, f"main.pylos:{line}: runtime error: assertion failed: {shown}\n")
+        # The message of a true assertion is not evaluated.
+        self.script("""fn loud(n int) -> int { println("evaluated"); return n }
+assert(loud(1) == 1, "never ", loud(2))""", b"evaluated\n")
+        self.check("assert()", "expects a condition")
+        self.check('assert(true, "n = {}", 3)', "no placeholders")
+        self.source.write_text("""let long = concat(pad("", 500, 'x'), "y", pad("", 300, 'z'))
+assert(long == concat(pad("", 500, 'x'), "Y", pad("", 300, 'z')))""")
+        err = self.invoke("main.pylos", status=1).stderr.decode()
+        self.assertIn('xy' + "z" * 89 + '"... == ..."', err)
+        self.assertIn("They differ from byte 500 on, and have 801 and 801 bytes", err)
+        self.assertLess(len(err), 500)
         self.script("""var n = 0
 fn next(n *int) -> int { *n += 1; return *n }
 assert(next(&n) == 1 and next(&n) < next(&n))
@@ -1060,11 +1112,17 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             # Any other fault still ends the program with its own signal.
             self.source.write_text(fault)
             self.invoke("build", mode, "main.pylos")
+            said = {"raise": "runtime error: stopped by signal 11", "read": "runtime error: invalid memory access at 0x1000. "}
             for kind in ("raise", "read"):
                 for where in ("main", "thread"):
                     with self.subTest(mode=mode, kind=kind, where=where):
                         result = self.invoke(kind, where, exe=self.root / "build/main", status=-signal.SIGSEGV)
-                        self.assertEqual(result.stderr, b"")
+                        if mode == "--release":
+                            self.assertEqual(result.stderr, b"")
+                        else:
+                            # A C library without frames can hide the line.
+                            line = "(main.pylos:3: )?" if kind == "raise" else "main.pylos:4: "
+                            self.assertRegex(result.stderr.decode(), "^" + line + said[kind])
 
     def test_sanitizer_reports_and_symbols_name_source_lines(self):
         (self.root / "helper.pylos").write_text("fn poke(p *int, n int) {\n    // Nothing\n\n    p[n] = n\n}\n")
@@ -1463,9 +1521,11 @@ println(positive(3))''', b"3\n")
 
     def test_runtime_failures_identify_the_original_line(self):
         cases = [
-            ("negative", "println(a[-1])", "index"),
-            ("high", "println(a[2])", "index"),
-            ("slice", 'println("hi"[2..1])', "slice"),
+            ("negative", "println(a[-1])", "index -1 is out of bounds for length 2"),
+            ("high", "println(a[2])", "index 2 is out of bounds for length 2"),
+            ("slice", 'println("hi"[2..1])', "slice 2..1 ends before it starts"),
+            ("end", 'println("hi"[1..4])', "slice 1..4 is out of bounds for length 2"),
+            ("argument", "println(arg(3))", "argument 3 is out of bounds for length 1"),
             ("pointer", "println(*p)", "null"),
             ("shift", "println(1 << 64)", "shift"),
             ("zero", "println(42 / 0)", "zero"),
@@ -1476,7 +1536,7 @@ println(positive(3))''', b"3\n")
             ("places", "println(format_float(1.0, 101))", "decimal places"),
             ("fixed", "println(fixed(1.0, -1))", "decimal places"),
             ("width", "println(pad(1, 1000001))", "width outside"),
-            ("popped", "println(xs[1])", "index"),
+            ("popped", "println(xs[1])", "index 1 is out of bounds for length 1"),
             ("popping", "println(xs[(xs.pop() else 0) - 1])", "index"),
             ("list", "xs[-1] = 2", "index"),
             ("part", "println(len(xs[..2]))", "slice"),
@@ -1525,7 +1585,77 @@ for i in 1..100 by 101 { print(xs[i]) }''')
         exe = self.root / "build/main"
         self.assertEqual(self.invoke("ok", exe=exe).stdout, b"1343212")
         for arg in ("shrink", "offset", "low"):
-            self.assertIn(b"index out of bounds", self.invoke(arg, status=1, exe=exe).stderr)
+            self.assertRegex(self.invoke(arg, status=1, exe=exe).stderr, rb"index -?\d is out of bounds for length \d")
+
+    def test_debug_errors_name_the_callers(self):
+        self.source.write_text("""import "std/list"
+fn drop(xs *List[int], at int) {
+    xs.remove(at)
+}
+fn even(n int) -> int => odd(n + 1) + 1
+fn odd(n int) -> int => even(n + 1) + 1
+fn late(p *int) { println(p[0]) }
+fn first(xs []int) -> int {
+    defer drop(null, 1)
+    return xs[
+        9]
+}
+fn main() {
+    var xs List[int] = List.new()
+    xs.push(4)
+    if arg(0) == "library" {
+        drop(&xs, 9)
+    } else if arg(0) == "round" {
+        println(even(1))
+    } else if arg(0) == "thread" {
+        join(spawn late(4096 as *int))
+    } else if arg(0) == "twice" {
+        free(xs.items)
+        free(xs.items)
+    } else {
+        println(first(xs.view()))
+    }
+}
+""")
+        cases = [
+            ("library", 1, "main.pylos:3: runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:52)\n"
+                           "  called from main.pylos:17 in main\n"),
+            ("index", 1, "main.pylos:10: runtime error: index 9 is out of bounds for length 1\n  called from main.pylos:26 in main\n"),
+            ("thread", -signal.SIGSEGV, "main.pylos:7: runtime error: invalid memory access at 0x1000. Run it with --sanitize to find the cause\n"),
+        ]
+        for name, status, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(self.invoke("main.pylos", name, status=status).stderr.decode(), expected)
+        err = self.invoke("-c", 'ulimit -s 8192 && exec "$0" "$@"', PYLOS, "main.pylos", "round", exe="/bin/sh", status=1).stderr.decode()
+        self.assertRegex(err, r"^main.pylos:[56]: runtime error: stack overflow\. .*\n  called from main.pylos:[56] in \w+(, main.pylos:[56] in \w+)?, main.pylos:19 in main\n$")
+        # What the C library says first is its own.
+        err = self.invoke("main.pylos", "twice", status=-signal.SIGABRT).stderr.decode()
+        self.assertRegex(err, "(?m)^(main.pylos:24: )?runtime error: stopped by the C library")
+        # An optimized program has no table of lines.
+        err = self.invoke("run", "--release", "main.pylos", "library", status=1).stderr.decode()
+        self.assertEqual(err, "<std/list>:52: runtime error: assertion failed: at < xs.count (9 < 1)\n")
+        self.assertNotIn(b"PY_LINE", self.invoke("emit-c", "main.pylos").stdout)
+
+    def test_positions_in_an_interrupted_context_match_the_headers(self):
+        trace = (ROOT / "runtime/trace.h").read_text()
+        darwin, arm = sys.platform == "darwin", os.uname().machine in ("arm64", "aarch64")
+        index = trace.index("#if defined(__APPLE__) && defined(__aarch64__)") if darwin else trace.index("#elif defined(__linux__) && defined(__aarch64__)")
+        places = [dict(re.findall(r"PY_(\w+) = (\d+)", row)) for row in re.findall(r"enum \{ (.*) \};", trace[index:])]
+        place = places[0 if arm else 1]
+        if darwin:
+            base, prefix = "struct __darwin_mcontext64", "__ss.__"
+            names = {"FRAME": "fp" if arm else "rbp", "STACK": "sp" if arm else "rsp", "PC": "pc" if arm else "rip"}
+            code = f"_Static_assert(offsetof(ucontext_t, uc_mcontext) == {place['MACHINE']} * 8, \"machine\");\n"
+        else:
+            base, prefix = "ucontext_t", "uc_mcontext."
+            names = {"FRAME": "regs[29]" if arm else "gregs[REG_RBP]", "STACK": "sp" if arm else "gregs[REG_RSP]", "PC": "pc" if arm else "gregs[REG_RIP]"}
+            code = ""
+        for name, field in names.items():
+            code += f'_Static_assert(offsetof({base}, {prefix}{field}) == {place[name]} * 8, "{name}");\n'
+        head = "#define _GNU_SOURCE\n#define _XOPEN_SOURCE 700\n#define _DARWIN_C_SOURCE\n#include <signal.h>\n#include <stddef.h>\n#include <ucontext.h>\n"
+        cc = ["xcrun", "--sdk", "macosx", "cc"] if darwin else ["cc"]
+        result = subprocess.run([*cc, "-std=gnu11", "-fsyntax-only", "-x", "c", "-"], input=(head + code).encode(), capture_output=True)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
 
     def test_flushed_output_leaves_a_running_program(self):
         self.source.write_text('import "std/io"\nprintln("ready")\nassert(io_flush())\nfree(stdin())\n')
@@ -1574,7 +1704,7 @@ print(payload)''')
             if words:
                 self.assertEqual(outputs[-1], b"b                2\na                1\nc                1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
-            self.invoke("test", "main.pylos")
+                self.assertEqual(self.invoke("test", "main.pylos").stdout, b"1 passed\n")
         self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"3 9\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
@@ -1582,6 +1712,340 @@ print(payload)''')
         for doc in ("README.md", "docs/language.md"):
             for code in re.findall(r"```pylos\n(.*?)```", (ROOT / doc).read_text(), re.S):
                 self.check(code)
+
+
+class Runner(Commands):
+    def run_tests(self, code, *args, status=1, **env):
+        self.source.write_text(code)
+        return self.invoke("test", *args, "main.pylos", status=status, **env).stdout.decode()
+
+    def report(self, code, *args, status=1):
+        result = json.loads(self.run_tests(code, "--json", *args, status=status))
+        return result, {test["name"]: test for test in result["failures"]}
+
+    MIXED = """import "std/list"
+test "passes" { println("hidden"); assert(1 + 1 == 2) }
+test "fails" {
+    println("shown")
+    eprintln("in order")
+    assert(1 + 1 == 3)
+}
+fn pick(xs List[int]) -> int => xs[1]
+test "stops" { var xs List[int] = List.new(); println(pick(xs)) }
+test "crashes" { println((4096 as *int)[0]) }
+test "hangs" {
+    println("waiting")
+    while true {
+    }
+}
+test "passes again" {}
+"""
+
+    def test_every_kind_of_failure_leaves_the_others_running(self):
+        out = self.run_tests(self.MIXED, "--timeout", "0.3")
+        self.assertEqual(out, """failed: fails
+  main.pylos:6: assertion failed: 1 + 1 == 3 (2 == 3)
+  output:
+    shown
+    in order
+failed: stops
+  main.pylos:8: index 1 is out of bounds for length 0
+  called from main.pylos:9
+crashed: crashes
+  main.pylos:10: invalid memory access at 0x1000. Run it with --sanitize to find the cause
+timed out: hangs
+  main.pylos:13: still running after 0.3 seconds
+  output:
+    waiting
+2 passed, 2 failed, 1 crashed, 1 timed out
+""")
+        # An optimized test has no lines to name, but finds the same failures.
+        out = self.run_tests(self.MIXED, "--release", "--timeout", "0.3")
+        self.assertIn("timed out: hangs\n  in the test at main.pylos:11: still running after 0.3 seconds\n", out)
+        self.assertTrue(out.endswith("\n2 passed, 2 failed, 1 crashed, 1 timed out\n"), out)
+
+    def test_json_is_exact(self):
+        out = self.run_tests(self.MIXED, "--json", "--timeout", "0.3")
+        self.assertEqual(re.sub(r'"ms":\d+\.\d', '"ms":0', out), '{"ok":false,"diagnostics":[],"passed":2,"left_out":0,"failures":['
+            '{"name":"fails","test_line":3,"status":"failed","file":"main.pylos","line":6,"message":"assertion failed: 1 + 1 == 3 (2 == 3)",'
+            '"callers":[],"output":"shown\\nin order\\n","output_dropped":0,"ms":0},'
+            '{"name":"stops","test_line":9,"status":"failed","file":"main.pylos","line":8,"message":"index 1 is out of bounds for length 0",'
+            '"callers":[{"file":"main.pylos","line":9,"function":null}],"output":"","output_dropped":0,"ms":0},'
+            '{"name":"crashes","test_line":10,"status":"crashed","file":"main.pylos","line":10,'
+            '"message":"invalid memory access at 0x1000. Run it with --sanitize to find the cause","callers":[],"output":"","output_dropped":0,"ms":0},'
+            '{"name":"hangs","test_line":11,"status":"timed out","file":"main.pylos","line":13,"message":"still running after 0.3 seconds",'
+            '"callers":[],"output":"waiting\\n","output_dropped":0,"ms":0}]}\n')
+        self.assertEqual(self.run_tests('test "a" {}', "--json", status=0), '{"ok":true,"diagnostics":[],"passed":1,"left_out":0,"failures":[]}\n')
+        odd = self.run_tests('test "a\\"\\n" { print("\\xff\\x01\\\\é"); panic("one\\ntwo") }', "--json")
+        test, = json.loads(odd)["failures"]
+        self.assertEqual((test["name"], test["output"], test["message"]), ('a"\n', "\ufffd\x01\\é", "panic: one\ntwo"))
+        # A program that does not compile gets the answer of check --json.
+        broken = self.run_tests('test "a" { assert(1) }', "--json")
+        self.assertEqual(broken, '{"ok":false,"diagnostics":[{"file":"main.pylos","line":1,"column":19,"message":"expected bool, found i64"}]}\n')
+
+    def test_no_tests_and_no_match_are_failures(self):
+        self.source.write_text("println(1)")
+        message = 'main.pylos has no tests. Add one, as in test "adds" { assert(1 + 1 == 2) }'
+        result = self.invoke("test", "main.pylos", status=1, CC="must-not-run")
+        self.assertEqual((result.stdout, result.stderr.decode()), (b"", message + "\n"))
+        result = self.invoke("test", "--json", "main.pylos", status=1, CC="must-not-run")
+        self.assertEqual(json.loads(result.stdout), {"ok": False, "diagnostics": [{"file": None, "line": None, "column": None, "message": message}]})
+        code = 'test "one" {}\ntest "two" {}\ntest "twofold" {}'
+        self.assertEqual(self.run_tests(code, "--filter", "two", status=0), "2 passed, 1 left out by --filter\n")
+        self.assertEqual(self.report(code, "--filter", "one", status=0)[0]["left_out"], 2)
+        self.assertEqual(self.run_tests(code, "--filter", "six"), "")
+        message = "no test has a name containing 'six'. The names are 'one', 'two', 'twofold'"
+        self.assertEqual(self.invoke("test", "--filter", "six", "main.pylos", status=1).stderr.decode(), message + "\n")
+        self.assertEqual(json.loads(self.run_tests(code, "--filter", "six", "--json"))["diagnostics"][0]["message"], message)
+        for args in (["--timeout", "0"], ["--timeout", "-1"], ["--timeout", "soon"], ["--timeout", "1.2.3"], ["--timeout"], ["--filter"]):
+            result = self.invoke("test", "main.pylos", *args, status=1)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"expect", result.stderr)
+
+    def test_endless_output_ends_early_and_touches_no_disk(self):
+        code = """extern fn write(fd i32, bytes *byte, count uint) -> int
+fn spam() { while true { println("spam ", 12345) } }
+test "prints" { spam() }
+test "writes" { let xs = alloc(byte, 65536); while true { write(2, data(xs), 65536) } }
+test "says much" { for i in 0..5000 { println("line ", i) }; assert(false) }
+test "fine" {}
+"""
+        start = time.monotonic()
+        result, tests = self.report(code, "--timeout", "30")
+        self.assertLess(time.monotonic() - start, 25)
+        for name in ("prints", "writes"):
+            self.assertEqual((tests[name]["status"], tests[name]["message"]), ("failed", "printed more than 64 MB"))
+            self.assertLess(len(tests[name]["output"]), 2200)
+        lines = tests["says much"]["output"].splitlines()
+        self.assertEqual((len(lines), lines[0], lines[-1], tests["says much"]["output_dropped"]), (20, "line 4980", "line 4999", 48690))
+        self.assertEqual(result["passed"], 1)
+        self.assertEqual({path.name for path in self.root.iterdir()}, {"main.pylos", "a"})
+        self.assertLess(sum(path.stat().st_size for path in self.root.rglob("*") if path.is_file()), 1 << 20)
+
+    def test_a_file_cannot_grow_without_end(self):
+        code = """extern fn creat(path *byte, mode u32) -> i32
+extern fn lseek(fd i32, at int, from i32) -> int
+extern fn write(fd i32, bytes *byte, count uint) -> int
+test "large file" {
+    let fd = creat(data("big\\0"), 384)
+    lseek(fd, 268435456, 0)
+    write(fd, data("x"), 1)
+}"""
+        _, tests = self.report(code)
+        self.assertEqual((tests["large file"]["status"], tests["large file"]["message"]), ("failed", "wrote more than 256 MB to one file"))
+
+    def test_threads_exits_and_other_processes(self):
+        code = """extern fn exit(code i32)
+extern fn abort()
+extern fn fork() -> i32
+fn boom(n int) { let xs = alloc(int, n); println(xs[n]) }
+fn wait() { sleep(60.0) }
+fn deep(n int) -> int { if n == -1 { return 0 }; return deep(n + 1) + 1 }
+test "thread fails" { join(spawn boom(3)) }
+test "thread outlives the test" { spawn wait() }
+test "thread hangs" { join(spawn wait()) }
+test "exits well" { print("bye"); exit(0) }
+test "exits" { exit(3) }
+test "aborts" { abort() }
+test "overflows" { println(deep(0)) }
+test "leaves a process" { if fork() == 0 { sleep(2.0) } }
+test "reads nothing" { let s = stdin(); assert(s == "" and argc() == 0); free(s) }
+test "panics" { panic("no luck") }
+"""
+        _, tests = self.report(code, "--timeout", "0.5")
+        found = {name: (test["status"], test["line"], test["message"]) for name, test in tests.items()}
+        self.assertEqual(found, {
+            "thread fails": ("failed", 4, "index 3 is out of bounds for length 3"),
+            "thread hangs": ("timed out", 9, "still running after 0.5 seconds"),
+            "exits well": ("failed", None, "the test ended the program with status 0"),
+            "exits": ("failed", None, "the test ended the program with status 3"),
+            "aborts": ("crashed", tests["aborts"]["line"], "stopped by the C library, often for freeing something twice. Run it with --sanitize to find the cause"),
+            "overflows": ("crashed", 6, "stack overflow. Look for a function that keeps calling itself or holds a large array"),
+            "panics": ("failed", 16, "panic: no luck"),
+        })
+        self.assertEqual(tests["exits well"]["output"], "bye")
+        self.assertEqual(tests["overflows"]["callers"], [{"file": "main.pylos", "line": 13, "function": None}])
+
+    def test_a_crash_names_the_statement_that_ran(self):
+        code = """extern fn strlen(p *byte) -> uint
+extern fn atoi(p *byte) -> i32
+struct P { x int, y int }
+fn bad() -> *P => 4096 as *P
+fn later() -> ?P => P { x: 1, y: 2 }
+fn freed() -> []int { let xs = alloc(int, 1); free(xs); return xs }
+"""
+        # A loop can be in its first or second line. Code of a C library that
+        # keeps no frames can hide the line, which is None then.
+        cases = [("let q = *bad()", [0]), ("*bad() = P { x: 1, y: 2 }", [0]), ("println(strlen(4096 as *byte))", [0]),
+                 ("*bad() = later() else {\n        println(1)\n        return\n    }", [0]),
+                 ("for x in view(4096 as *int, 3) {\n        println(x)\n    }", [0]),
+                 ("for i in 0..4000000000000 {\n        s += i ^ 3\n    }", [0, 1]),
+                 ("println(atoi(4096 as *byte))", [0, None]), ("free(freed())", [0, None]), ("defer free(freed())", [0, None])]
+        lines = {}
+        for i, (statement, allowed) in enumerate(cases):
+            code += f'test "{i}" {{\n    var s = 0\n    println("before")\n    {statement}\n    println("after", s)\n}}\n'
+            first = code.count("\n") - statement.count("\n") - 2
+            lines[str(i)] = [None if at is None else first + at for at in allowed]
+        _, tests = self.report(code, "--timeout", "0.4")
+        self.assertEqual(set(tests), set(lines))
+        for name, test in tests.items():
+            with self.subTest(statement=cases[int(name)][0]):
+                self.assertIn(test["line"], lines[name])
+
+    def test_c_code_without_frames_does_not_mislead(self):
+        cc = "xcrun --sdk macosx cc" if sys.platform == "darwin" else "cc"
+        (self.root / "leaf.c").write_text("""int leaf(const char *p) { return p[0]; }
+static __attribute__((noinline)) int inner(const char *p) { __asm__ volatile("" ::: "memory"); return p[0]; }
+int outer(const char *p) { return inner(p + 1) + inner(p) + 1; }
+""")
+        subprocess.run([*cc.split(), "-O2", "-fomit-frame-pointer", "-c", "leaf.c"], cwd=self.root, check=True)
+        self.source.write_text("""extern fn leaf(p *byte) -> i32
+extern fn outer(p *byte) -> i32
+fn first() {
+    println("before")
+    println(leaf(4096 as *byte))
+}
+fn second() {
+    println("before")
+    println(outer(4096 as *byte))
+}
+test "leaf" {
+    println("x")
+    first()
+}
+test "outer" {
+    println("x")
+    second()
+}
+""")
+        out = self.invoke("test", "--json", "main.pylos", status=1, CC=f"{cc} {self.root / 'leaf.o'}").stdout
+        leaf, outer = json.loads(out)["failures"]
+        self.assertEqual((leaf["line"], [place["line"] for place in leaf["callers"]]), (5, [13]))
+        self.assertIn(outer["line"], (9, None))
+        self.assertEqual([place["line"] for place in outer["callers"]], [17])
+
+    def test_a_process_of_one_test_answers_for_no_other(self):
+        out = self.run_tests("""extern fn fork() -> i32
+extern fn exit(code i32)
+test "leaves a process" {
+    if fork() == 0 {
+        sleep(0.2)
+        assert(1 == 2, "from the process left behind")
+    }
+}
+test "innocent" { sleep(0.6) }
+test "leaves early" {
+    if fork() == 0 { return }
+    sleep(0.1)
+    exit(0)
+}
+""")
+        self.assertEqual(out, "failed: leaves early\n  in the test at main.pylos:10: the test ended the program with status 0\n2 passed, 1 failed\n")
+
+    def test_threads_that_fail_together_leave_one_whole_message(self):
+        code = "import \"std/text\"\nfn wait(go *bool, i int) { while not *go {}; assert(i < 0, pad(\"\", 3000, 'x')) }\n"
+        code += "".join(f'test "t{i}" {{ var go = false; for i in 0..6 {{ spawn wait(&go, i) }}; sleep(0.001); go = true; sleep(1.0) }}\n' for i in range(40))
+        result, tests = self.report(code)
+        self.assertEqual(len(tests), 40)
+        for test in tests.values():
+            self.assertRegex(test["message"], r"^assertion failed: x{3000}: i < 0 \(\d < 0\)$")
+
+    def test_messages_keep_literals_and_the_exact_limit(self):
+        out = self.run_tests("""fn same(s str) -> str => s
+test "spaces" { assert(same("a b")   ==  "a  b") }
+test "comments" {
+    let n = 1
+    assert(n /* one */ + 1 // the "count
+        == 3)
+}
+test "slow" { sleep(9.0) }
+test "long" { let b = alloc(byte, 6000); b[0] = 'x'; panic(text(b)) }
+test "says summary" { println("ERROR: AddressSanitizer\\nx\\nSUMMARY: y"); assert(false) }
+""", "--timeout", "0.125")
+        self.assertIn('assertion failed: same("a b") == "a  b" ("a b" == "a  b")\n', out)
+        self.assertIn("assertion failed: n + 1 == 3 (2 == 3)\n", out)
+        self.assertIn("still running after 0.125 seconds\n", out)
+        self.assertIn("\0... (cut)\n", out)
+        self.assertIn("    ERROR: AddressSanitizer\n    x\n    SUMMARY: y\n", out)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can always start a process")
+    def test_json_stays_valid_when_no_process_can_start(self):
+        self.source.write_text('test "a" { println("x") }')
+        self.invoke("test", "main.pylos")
+        # Not every sh can set this limit.
+        limited = "import os, resource, sys; resource.setrlimit(resource.RLIMIT_NPROC, (1, 1)); os.execv(sys.argv[1], sys.argv[1:])"
+        out = self.invoke("-c", limited, PYLOS, "test", "--json", "main.pylos", exe=sys.executable, status=1).stdout
+        test, = json.loads(out)["failures"]
+        self.assertRegex(test["message"], "^cannot start a process: ")
+
+    def test_a_stopped_runner_leaves_no_test_behind(self):
+        self.source.write_text("""extern fn getpid() -> i32
+test "spins" {
+    write_file("pid", format_int(getpid() as int))
+    while true {}
+}""")
+        self.invoke("test", "--filter", "none of them", "main.pylos", status=1)
+        env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}
+        run = subprocess.Popen([PYLOS, "test", "--timeout", "1", "main.pylos"], cwd=self.root, env=env)
+        file, deadline = self.root / "pid", time.monotonic() + 20
+        while (not file.exists() or not file.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        child = int(file.read_text())
+        run.kill()
+        run.wait()
+        os.kill(child, 0)
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        os.kill(child, signal.SIGKILL)
+        self.fail("the test outlived its time limit")
+
+    def test_a_failure_shows_output_only_for_the_first_ones(self):
+        code = "".join(f'test "t{i}" {{ println("said {i}"); assert({i} < 0) }}\n' for i in range(12))
+        out = self.run_tests(code)
+        self.assertIn("failed: t9\n  main.pylos:10: assertion failed: 9 < 0 (9 < 0)\n  output:\n    said 9\n", out)
+        self.assertIn("failed: t10\n  main.pylos:11: assertion failed: 10 < 0 (10 < 0)\n  output: 8 bytes. Use --filter to see it\n", out)
+        self.assertTrue(out.endswith("0 passed, 12 failed\n"))
+
+    def test_sanitizer_reports_are_failures_with_a_line(self):
+        code = """fn read(p *int) -> int {
+    return p[0]
+}
+test "stale" {
+    let p = data(alloc(int, 1))
+    free(p)
+    println(read(p))
+}
+fn keeps(s str) -> bool { free(s); return false }
+test "shows no freed text" { assert(keeps(concat("a", "b"))) ; }
+test "shows freed text safely" { let s = concat("a", "b"); assert(keeps(s)) }
+test "shifts" {
+    let p = data(alloc(int, 2)) as *byte
+    println((&p[1] as *int)[0])
+}
+test "fine" {}
+"""
+        result, tests = self.report(code, "--sanitize")
+        stale = tests["stale"]
+        self.assertEqual((stale["status"], stale["line"], stale["message"]), ("crashed", 2, "heap-use-after-free"))
+        self.assertEqual(stale["callers"], [{"file": "main.pylos", "line": 7, "function": None}])
+        self.assertIn("freed by thread", stale["output"])
+        self.assertNotIn("Shadow bytes", stale["output"])
+        self.assertRegex(tests["shifts"]["output"], r"main\.pylos:14:\d+: runtime error: load of misaligned address")
+        self.assertIn("(s = freed memory)", tests["shows freed text safely"]["message"])
+        self.assertEqual(result["passed"], 1)
+
+    @unittest.skipUnless(sys.platform == "linux", "Apple's sanitizer cannot look for leaks")
+    def test_leaks_fail_the_test_that_made_them(self):
+        code = 'fn lose() { let p = alloc(int, 100) }\ntest "leaks" { lose() }\ntest "fine" {}'
+        self.source.write_text(code)
+        out = self.invoke("test", "--sanitize", "main.pylos", status=1, ASAN_OPTIONS="detect_leaks=1").stdout.decode()
+        self.assertTrue(out.startswith("failed: leaks\n"), out)
+        self.assertIn("Direct leak of 800 byte(s) in 1 object(s) allocated from:", out)
+        self.assertTrue(out.endswith("1 passed, 1 failed\n"))
 
 
 if __name__ == "__main__":

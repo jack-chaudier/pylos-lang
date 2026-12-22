@@ -564,6 +564,7 @@ fn parse_expr(p *Parser) -> *Node {
     n.a = first
     parse_enter(p)
     n.b = parse_expr(p)
+    n.end = p.tokens[p.i - 1].end
     p.depth -= 1
     return n
 }
@@ -670,6 +671,7 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
             n.b = pratt(p, precedence + 1, records)
         }
         n.a = lhs
+        n.end = p.tokens[p.i - 1].end
         lhs = n
         parse_grow(p)
     }
@@ -767,6 +769,7 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
             n.a = parse_list(p, "}", K.Init)
         }
     }
+    n.end = p.tokens[p.i - 1].end
     return n
 }
 
