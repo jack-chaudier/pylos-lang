@@ -2976,6 +2976,9 @@ print(payload)''')
                 error = self.invoke("main.pylos", status=1).stderr.decode()
                 self.assertRegex(error, rf"\Amain\.pylos:{2 + len(calls.splitlines())}: .*{re.escape(reason)}")
         self.check('import "std/json"\nlet n int = json_parse("1").root.to_int()', "store this value with let")
+        for value, kind in (("'a'", "byte"), ("Color.Red", "Color"), ('json_parse("1")', "JsonDoc")):
+            self.check(f'import "std/json"\nenum Color {{ Red }}\nvar w = JsonWriter.new()\nw.add({value})',
+                       f"w.add takes a str, number, bool or Json, not {kind}")
 
     def test_examples_in_the_book_and_guide(self):
         count = 0
@@ -3006,7 +3009,7 @@ print(payload)''')
             if 'test "' in code:
                 self.invoke("test", "main.pylos")
         self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n",
-                                       b'{"name":"Ada","totals":[8]}\n'])
+                                       b'{"name":"Ada","points":[3,4]}\n'])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)

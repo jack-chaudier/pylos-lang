@@ -489,12 +489,12 @@ println(bad.message)
 `json_parse` accepts what RFC 8259 defines and nothing else. Comments, trailing commas, `NaN`, leading zeros, half of a surrogate pair and invalid UTF-8 are errors. It skips a byte order mark at the start. More than 256 arrays and objects inside each other are an error too. The text holds one value, so parse JSON Lines line by line.
 
 - The document has its own copy of the text, so the input can be freed at once. `doc.free()` releases everything read from the document, and nothing else in it needs a `free`. Reading `doc.root` after an error stops the program, so compare with `JsonDoc.Error` first.
-- `get` and `at` give `Json.Null` for a missing key or item and for a value that is not an object or array. The `else` after `to_int` and the others therefore covers a missing value, `null` and the wrong kind. To treat the wrong kind as an error, keep the value of `get` and compare it with `Json.Null` before you use a default. Only a loop over `to_object` tells `null` from a missing key.
+- `get` and `at` give `Json.Null` for a missing key or item and for a value that is not an object or array. The `else` after `to_int` and the others therefore covers a missing value, `null` and the wrong kind. To treat the wrong kind as an error, keep the value of `get` and compare it with `Json.Null` before you use a default. `v.has(key)` tells `null` from a missing key.
 - A number keeps its text. `to_int` is `none` for `1.0`, `1e3` and an integer beyond 64 bits and never rounds. `to_float` gives the nearest float for any number, or `none` when it is too large. `w.add(v)` writes the digits as they were.
 - When a key is repeated, `get` finds the last one, and `to_object` has them all.
-- `get` compares the keys of an object with up to 16. A larger one has an index sorted by key, so many lookups in it stay fast, whatever the keys are.
+- `get` and `has` look through the keys from the end. For thousands of lookups in one large object, fill a `Map` from `to_object` first, unless an attacker can choose the keys.
 - `JsonWriter` stops the program at a call in the wrong place, such as a value without a key in an object or `view` before the last `end`, so what it returns is always valid. It does not notice a repeated key. NaN and infinity are written as `null`, and bytes that are not UTF-8 as U+FFFD. `add` does not take a `byte`, an enum of your own, an optional or a slice. Write an array with `w.array()` and a loop.
-- A document cannot be changed. Write a new one, as above, with the values that stay.
+- The slices of `to_array` and `to_object` are the document's own, so `items[i] = v` replaces a value and `get` then finds the new one. Nothing can be added or removed. For that, write a new document, as above, with the values that stay.
 
 ## Threads, C and tests
 

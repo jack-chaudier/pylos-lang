@@ -939,6 +939,9 @@ test "malformed JSON says where and why" {
     let cases = [
         BadJson { s: "", line: 1, column: 1, message: "the text ends too early" },
         BadJson { s: "{\"a\": [1, \"b", line: 1, column: 13, message: "the text ends too early" },
+        BadJson { s: "\"\\", line: 1, column: 3, message: "the text ends too early" },
+        BadJson { s: "\"\\u12", line: 1, column: 6, message: "the text ends too early" },
+        BadJson { s: "\"\\ud83d\\u", line: 1, column: 10, message: "the text ends too early" },
         BadJson { s: "[1,\n 2,\n]", line: 3, column: 1, message: "expected a value" },
         BadJson { s: "{\"\xc3\xa9\": 1,}", line: 1, column: 9, message: "expected a key in double quotes" },
         BadJson { s: "{\"a\" 1}", line: 1, column: 6, message: "expected ':' after the key" },
@@ -991,27 +994,17 @@ test "JSON nests 256 levels and not one more" {
     assert(deeper == JsonDoc.Error and deeper.column == 257)
 }
 
-test "JSON lookup finds the last of repeated keys at any size" {
-    for count in [1, 16, 17, 1000] {
-        var w = JsonWriter.new()
-        defer w.free()
-        w.object()
-        for i in 0..2 * count {
-            let key = concat("k", i * 7919 % count)
-            w.key(key).add(i)
-            free(key)
-        }
-        w.end()
-        let doc = json_parse(w.view())
-        defer doc.free()
-        assert(doc == JsonDoc.Ok)
-        let entries = doc.root.to_object() else return
-        assert(len(entries) == 2 * count and entries[count].key == "k0")
-        for i in 0..count {
-            assert(doc.root.get(entries[i].key).to_int() == count + i)
-        }
-        assert(doc.root.get("") == Json.Null and doc.root.get("k") == Json.Null and doc.root.get("l") == Json.Null)
-    }
+test "JSON lookup finds the last of repeated keys and what replaced it" {
+    let doc = json_parse("{\"a\": 1, \"b\": null, \"a\": 2, \"\": 3}")
+    defer doc.free()
+    assert(doc == JsonDoc.Ok)
+    let root = doc.root
+    let entries = root.to_object() else return
+    assert(len(entries) == 4 and entries[2].key == "a" and root.get("a").to_int() == 2 and root.get("").to_int() == 3)
+    assert(root.has("b") and root.get("b") == Json.Null)
+    assert(not root.has("c") and root.get("c") == Json.Null and not root.get("a").has("a"))
+    entries[2].value = root.get("")
+    assert(root.get("a").to_int() == 3)
 }
 
 fn write_sample(w *JsonWriter, v Json) {

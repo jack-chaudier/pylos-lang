@@ -1,7 +1,6 @@
 // JSON as RFC 8259 defines it. json_parse reads a document and JsonWriter writes one.
-// To change a document, write a new one and add the values that stay.
+// To add or remove values, write a new document with those that stay.
 import "std/list"
-import "std/sort"
 import "std/text"
 
 // What json_parse found: the root value, or where the text is wrong and why.
@@ -38,9 +37,6 @@ struct _Storage {
 // Arrays and objects may nest this deeply, so that no text can overflow the stack.
 const _max_depth = 256
 
-// The entries of an object with more keys than this are followed by a copy sorted by key.
-const _max_scan = 16
-
 // Read one JSON value from s, which may change or be freed afterwards.
 // Call doc.free() on the result, also after an error. A byte order mark at the start is
 // skipped. More than 256 arrays and objects inside each other are an error.
@@ -55,7 +51,7 @@ fn json_parse(s str) -> JsonDoc {
         items += (c == ',' or c == '[') as int
         keys += (c == ':') as int
     }
-    let storage = _Storage { bytes: bytes, items: alloc(Json, items), entries: alloc(JsonEntry, 2 * keys) }
+    let storage = _Storage { bytes: bytes, items: alloc(Json, items), entries: alloc(JsonEntry, keys) }
     let start = 3 * (s.starts_with("\xef\xbb\xbf") as int)
     var r = _Reader { bytes: bytes, at: start, open: List.new(), room: storage, failed: 0, problem: "" }
     defer r.open.free()
@@ -92,32 +88,22 @@ fn JsonDoc.free(doc JsonDoc) {
 
 // The value of a key, or Json.Null when the key is missing or v is not an object.
 // So lookups chain, as in root.get("server").get("port").to_int(). When a key is repeated,
-// the last one counts. It is fast in a large object too.
-fn Json.get(v Json, key str) -> Json {
-    if v != Json.Object {
-        return Json.Null
-    }
-    var entries = v._entries
-    var low = 0
-    var high = len(entries)
-    if high > _max_scan {
-        entries = view(&data(entries)[high], high)
-        // Only the last key that is not greater can be equal.
-        while high - low > 1 {
-            let middle = (low + high) / 2
-            if key < entries[middle].key {
-                high = middle
-            } else {
-                low = middle
+// the last one counts. Each call looks through the keys, so fill a Map for thousands of
+// lookups in one large object.
+fn Json.get(v Json, key str) -> Json => v._find(key) else Json.Null
+
+// Whether v is an object with this key, also when its value is null.
+fn Json.has(v Json, key str) -> bool => v._find(key) != none
+
+fn Json._find(v Json, key str) -> ?Json {
+    if v == Json.Object {
+        for i in len(v._entries) - 1..=0 by -1 {
+            if v._entries[i].key == key {
+                return v._entries[i].value
             }
         }
     }
-    for i in high - 1..=low by -1 {
-        if entries[i].key == key {
-            return entries[i].value
-        }
-    }
-    return Json.Null
+    return none
 }
 
 // The item at a position, or Json.Null when there is none or v is not an array.
@@ -255,14 +241,15 @@ fn _Reader._container(r *_Reader, close byte, depth int) -> Json {
     }
     r.at += 1
     defer r.open.truncate(first)
+    let count = len(r.open) - first
     if close == '}' {
-        let entries = r._entries(r.open[first..])
-        if len(entries) > _max_scan {
-            sort_by(r._entries(entries), _before)
+        let entries = r.room.entries[..count]
+        r.room.entries = r.room.entries[count..]
+        for i in 0..count {
+            entries[i] = r.open[first + i]
         }
         return Json.Object(entries)
     }
-    let count = len(r.open) - first
     let items = r.room.items[..count]
     r.room.items = r.room.items[count..]
     for i in 0..count {
@@ -270,18 +257,6 @@ fn _Reader._container(r *_Reader, close byte, depth int) -> Json {
     }
     return Json.Array(items)
 }
-
-// Copy entries into storage.
-fn _Reader._entries(r *_Reader, from []JsonEntry) -> []JsonEntry {
-    let to = r.room.entries[..len(from)]
-    r.room.entries = r.room.entries[len(from)..]
-    for i in 0..len(from) {
-        to[i] = from[i]
-    }
-    return to
-}
-
-fn _before(a JsonEntry, b JsonEntry) -> bool => a.key < b.key
 
 // The string whose opening quote is next. Decoding never makes it longer, so it stays in
 // its place.
@@ -326,12 +301,14 @@ const _letters = "\"\\/bfnrt"
 // The character that the escape at r.at stands for.
 fn _Reader._escape(r *_Reader) -> int {
     let start = r.at
-    r.at += 2
-    if let i = _letters.find(text(r.bytes[start + 1..start + 2])) {
+    r.at += 1
+    if let i = _letters.find(text(r.bytes[r.at..r.at + 1])) {
+        r.at += 1
         return _escaped[i] as int
     }
     var code = -1
-    if r.bytes[start + 1] == 'u' {
+    if r.bytes[r.at] == 'u' {
+        r.at += 1
         code = r._hex()
     }
     // Characters past 16 bits are a pair of escapes, the high and the low surrogate.
@@ -343,7 +320,9 @@ fn _Reader._escape(r *_Reader) -> int {
         }
     }
     if code < 0 or (code >= 0xd800 and code < 0xe000) {
-        r.at = start
+        if r.at < len(r.bytes) - 1 {
+            r.at = start
+        }
         r._fail(match code {
                 -1 => "invalid escape in a string",
                 _ => "the escape is half of a surrogate pair"
@@ -367,17 +346,13 @@ fn _Reader._hex(r *_Reader) -> int {
 // Write a character as UTF-8 and return the position after it.
 fn _encode(bytes []byte, at int, code int) -> int {
     let size = 1 + (code >= 0x80) as int + (code >= 0x800) as int + (code >= 0x10000) as int
-    if size == 1 {
-        bytes[at] = code as byte
-        return at + 1
-    }
     var rest = code
     for i in size - 1..0 by -1 {
         bytes[at + i] = (0x80 | (rest & 0x3f)) as byte
         rest >>= 6
     }
-    // The first byte starts with one bit for each byte.
-    bytes[at] = ((0xf00 >> size) | rest) as byte
+    // The first byte says how many there are.
+    bytes[at] = "\0\xc0\xe0\xf0"[size - 1] | rest as byte
     return at + size
 }
 
