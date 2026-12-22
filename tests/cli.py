@@ -1286,7 +1286,7 @@ fn change(k *Kind) -> int {
             ("fn f(v ?Value) { match v { Value.Text => {}, _ => {} } }", "?Value may be none. Unwrap it first, as in if let x = value { ... }"),
             ("let v = Value.Text", "'Value.Text' has fields. To make one, write Value.Text(...)"),
             ("let v = Value.Null()", "'Value.Null' has no fields. Write it without parentheses"),
-            ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 arguments, got 2"),
+            ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 argument, got 2"),
             ("let v = Value.Text(1)", "expected str, found int"),
             ('let v = Value.Text(text: "a")', "arguments have no names. Pass them in order"),
             ('let v = Text("a")', "unknown function 'Text'. It is a case of Value, written Value.Text(...)"),

@@ -37,8 +37,11 @@ fn call_arity(b *Body, n *Node, want int) {
     let got = expr_count(n.a)
     if got != want {
         let m = b.mem
-        let prefix = cat3(m, "'", n.name, "' expects ")
-        reject(b.src, n.at, cat4(m, prefix, number(m, want), " arguments, got ", number(m, got)))
+        let unit = match want {
+            1 => " argument, got ",
+            _ => " arguments, got "
+        }
+        reject(b.src, n.at, cat5(m, cat3(m, "'", n.name, "' expects "), number(m, want), unit, number(m, got), ""))
     }
 }
 
