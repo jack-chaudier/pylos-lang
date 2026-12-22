@@ -19,9 +19,13 @@
  * run therefore holds at most what was once in use together with the queue. */
 #define PY_HELD ((size_t)64 << 20)
 
-/* The mark of memory that is not in use is zero. A block starts with both. */
+/* The mark of memory that is not in use is zero. A block starts with the first two.
+ * Where a part of it expired, PY_PARTS replaces PY_USED, and PY_HALF then says for each
+ * 8 bytes whether they are in use. */
 #define PY_USED 1
 #define PY_FIRST 2
+#define PY_PARTS 28
+#define PY_HALF(p) (4 << (PY_OFFSET(p) >> 3 & 1))
 
 /* The place of a block is a file and a line. For code in the library it is py_here,
  * with the line zero. While a block is in use, note says whether it was lent.
@@ -130,7 +134,7 @@ static py_block py_find_dead(const void *p) {
         const py_block *block = py_find(p);
         bool around = block && (size_t)((const uint8_t *)p - (uint8_t *)(block + 1)) < PY_ROOM(block->size);
         if (around && __atomic_load_n(&block->gone, __ATOMIC_ACQUIRE)) dead = *block;
-        around = around && !(PY_MARK(block + 1) & PY_USED);
+        around = around && !(PY_MARK(block + 1) & PY_FIRST);
         py_unlock();
         if (!around) break;
     }
@@ -152,7 +156,10 @@ static const char py_unknown[] = "\n  The pointer is out of bounds, or its memor
 static _Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
     const py_block dead = py_find_dead(p);
     const char *by = dead.gone ? py_marked(dead.gone, dead.note).function : NULL;
-    if (!dead.gone) {
+    if (!dead.gone && PY_MARK(p) & PY_PARTS) {
+        py_problem("use of a removed entry");
+        py_say("\n  Its key was removed from the map. Copy the value first, or look the key up again");
+    } else if (!dead.gone) {
         py_problem("access outside allocated memory");
         py_say(py_unknown);
     } else if (by && !strstr(by, ".free")) {
@@ -168,7 +175,7 @@ static _Noreturn void py_dead(const void *p, const char *file, int line, bool ke
     py_misused(file, line, py_text);
 }
 bool py_usable(const void *p) {
-    return !PY_INSIDE(p) || PY_MARK(p) & PY_USED;
+    return !PY_INSIDE(p) || PY_MARK(p) & PY_USED || PY_MARK(p) & PY_HALF(p);
 }
 /* The check before an access. */
 void py_live(const void *p, const char *file, int line) {
@@ -337,7 +344,7 @@ static _Noreturn void py_not_whole(const void *p, const char *file, int line) {
     if (dead.gone) {
         py_problem("second free of the same memory");
         py_describe(&dead);
-    } else if (PY_MARK(p) & PY_USED) {
+    } else if (py_usable(p)) {
         const py_block *block = py_find(p);
         py_problem("free of a part of an allocation");
         py_say("\n  The pointer is %td bytes into it. Free the original", (const uint8_t *)p - (uint8_t *)(block + 1));
@@ -355,7 +362,7 @@ void py_free(void *p, const char *file, int line) {
         return;
     }
     // Of two threads that free a block at once, one finds it gone.
-    if (!py_whole(p) || !(__atomic_exchange_n(&PY_MARK(p), 0, __ATOMIC_ACQ_REL) & PY_USED)) py_not_whole(p, file, line);
+    if (!py_whole(p) || !(__atomic_exchange_n(&PY_MARK(p), 0, __ATOMIC_ACQ_REL) & PY_FIRST)) py_not_whole(p, file, line);
     py_block *block = (py_block *)p - 1;
     size_t slot = PY_SPAN_OF(p)->slot;
     if (slot < PY_SPAN) {
@@ -425,6 +432,16 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line) {
     old = fresh + 1;
     memcpy(slot, &old, sizeof(old));
     py_free(block + 1, file, line);
+}
+
+/* A part of a block has no use any more. The rest of it stays. */
+void py_expire(const void *p, int64_t bytes) {
+    if (!PY_INSIDE(p)) return;
+    const uint8_t *end = (const uint8_t *)p + bytes;
+    for (const uint8_t *half = (const uint8_t *)p + (-(uintptr_t)p & 7); end - half >= 8; half += 8) {
+        if (PY_MARK(half) & PY_USED) PY_MARK(half) ^= PY_USED | PY_PARTS;
+        PY_MARK(half) &= ~PY_HALF(half);
+    }
 }
 
 /* What is still in use, by the line that allocated it. A thread that still runs may

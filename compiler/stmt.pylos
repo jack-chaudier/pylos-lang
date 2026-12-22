@@ -382,22 +382,31 @@ fn each_loop(b *Body, n *Node) {
         from = settle(b, from)
     }
     var seq = value(b, from, null)
-    let found = elements(b, seq.ty)
-    if found.method != null {
+    // A view is a slice, a string or an iterator.
+    let found = accessor(b, seq.ty, "view")
+    if found.method != null and (elements(b, seq.ty).method != null or accessor(b, found.result, "next").method != null) {
         seq = call_accessor(b, n.a, found, seq)
-    } else {
-        let next = accessor(b, seq.ty, "next")
-        if next.method != null {
-            // A list node often has a next that returns another node. The loop
-            // would call it on the first node every time.
-            let step = next.result.inner
-            if next.method.n.a.a.kind == K.Ptr and next.result.kind == T.Option and (step.kind != T.Ptr or step.inner != pointee(seq.ty)) {
-                iterator_loop(b, n, from, seq, next)
-                return
-            }
-            let name = pointee(seq.ty).name
-            reject(b.src, n.at, cat5(m, "cannot iterate over ", name, ". Its next must take a *", name, cat(m, " and return an optional other than ?*", name)))
+        lend_result(b, found.method, seq)
+    }
+    var gone = ""
+    var fixed = "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"
+    if found.method != null and seq.ty.kind == T.Record and standard(found.method.src) {
+        // The view of a Map. Its next would take a call for each entry.
+        gone = seq.code
+        fixed = cat3(m, "a copy of the entry. Change its value with set(", n.name, ".key, value)")
+        seq = plain(seq.ty.fields.ty, cat(m, gone, ".f__entries"))
+    }
+    let next = accessor(b, seq.ty, "next")
+    if next.method != null {
+        // A list node often has a next that returns another node. The loop
+        // would call it on the first node every time.
+        let step = next.result.inner
+        if next.method.n.a.a.kind == K.Ptr and next.result.kind == T.Option and (step.kind != T.Ptr or step.inner != pointee(seq.ty)) {
+            iterator_loop(b, n, from, seq, next)
+            return
         }
+        let name = pointee(seq.ty).name
+        reject(b.src, n.at, cat5(m, "cannot iterate over ", name, ". Its next must take a *", name, cat(m, " and return an optional other than ?*", name)))
     }
     seq = freeze(b, seq)
     let ty = seq.ty
@@ -410,20 +419,20 @@ fn each_loop(b *Body, n *Node) {
     } else if ty.kind != T.Slice {
         reject(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
     }
-    if ty.kind == T.Slice or found.method != null {
-        lend(b, seq.code)
-    }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
     line(b, cat5(m, head, size, "; ++", i, ") {"))
     enter(b, true)
     let item = cat5(m, "(", seq.code, ").data[", i, "]")
+    if gone != "" {
+        line(b, cat5(m, "if (", gone, ".f__gone[", i, "]) continue;"))
+    }
     if ty.kind != T.Array {
         check_live(b, cat(m, "&", item), n.at)
     }
     var v = temp(b, elem, item)
     v.storage = Storage.Immutable
-    bind_fixed(b, n.name, v, "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]")
+    bind_fixed(b, n.name, v, fixed)
     statements(b, n.b)
     mark(b, n.at)
     leave(b)

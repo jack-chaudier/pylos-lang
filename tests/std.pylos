@@ -363,25 +363,27 @@ test "maps agree with a direct table through collisions and growth" {
     for word in ["b", "a", "b", "", "b"] {
         *words.at(word) += 1
     }
-    let entries = words.view()
-    assert(entries[0].key == "b" and entries[0].value == 3 and entries[2].key == "" and len(entries) == 3)
+    var entries = words.view()
+    let first = entries.next() else MapEntry { key: "none", value: 0 }
+    assert(first.key == "b" and first.value == 3 and len(words) == 3)
     let sorted = words.entries()
     defer free(sorted)
     sort_by(sorted, key_before)
-    assert(sorted[0].key == "" and words.view()[0].key == "b")
+    assert(sorted[0].key == "" and sorted[2].key == "b")
     words.set("a", 9)
     assert(positive(words.get("a")) == 9)
 }
 
-test "updating a full map leaves its views alone" {
+test "updating a full map moves nothing" {
     var m Map[int, int] = Map.new()
     defer m.free()
     for i in 0..8 {
         m.set(i, i)
     }
-    let before = m.view()
+    let value = m.at(3)
     m.set(3, 30)
-    assert(before[3].value == 30 and data(before) == data(m.view()))
+    m.remove(2)
+    assert(*value == 30 and m.at(3) == value)
 }
 
 struct Player {
@@ -593,6 +595,85 @@ test "map removal agrees with a direct table" {
             assert(live == len(m))
         }
     }
+}
+
+fn keys(m Map[int, int]) -> int {
+    var digits = 0
+    for e in m.view() {
+        assert(m.get(e.key) == e.value)
+        digits = digits * 10 + e.key
+    }
+    return digits
+}
+
+test "map removal keeps the order" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    assert(keys(m) == 0 and m.remove(1) == none and len(m) == 0)
+    for i in 1..=6 {
+        m.set(i, i)
+    }
+    for e in m {
+        if e.value % 2 == 0 {
+            m.remove(e.key)
+        }
+    }
+    assert(keys(m) == 135 and len(m) == 3)
+    m.set(2, 2)
+    m.set(1, 7)
+    assert(keys(m) == 1352)
+    // The loop does not visit a key that it removed.
+    var seen = 0
+    for e in m {
+        seen = seen * 10 + e.key
+        m.remove(5)
+        *m.at(3) += 1
+    }
+    assert(seen == 132 and keys(m) == 132 and m.get(3) == 6)
+    for e in m {
+        m.remove(e.key)
+    }
+    assert(keys(m) == 0 and len(m) == 0 and not m.has(1))
+    m.set(4, 4)
+    assert(keys(m) == 4)
+}
+
+test "a map agrees with a list of its keys in order" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    var order List[int] = List.new()
+    defer order.free()
+    var x = 7
+    for round in 0..6000 {
+        x = x * 48271 % 2147483647
+        // The size goes up and down, and stays the same for a while.
+        let wanted = [40, 5, 200, 200, 0, 90][round / 1000]
+        if len(order) > wanted or (len(order) == wanted and wanted > 0) {
+            var at = 0
+            if round % 3 > 0 {
+                at = x % len(order)
+            }
+            assert(m.remove(order.remove(at)) != none)
+        }
+        if len(order) <= wanted {
+            order.push(x)
+            m.set(x, round)
+        }
+        assert(len(m) == len(order))
+        if round % 7 == 0 {
+            var at = 0
+            for e in m {
+                assert(e.key == order[at] and m.get(e.key) == e.value)
+                at += 1
+            }
+            let copy = m.entries()
+            assert(at == len(order) and len(copy) == at and (at == 0 or copy[at - 1].key == order[at - 1]))
+            free(copy)
+        }
+    }
+}
+
+test "maps hold optional values" {
     var maybe Map[str, ?int] = Map.new()
     defer maybe.free()
     maybe.set("a", none)

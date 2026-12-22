@@ -39,7 +39,7 @@ A list passed to a function by value shares its items. The function can read and
 
 ## Count word frequencies
 
-`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for entry in counts` visits them in that order.
+`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for entry in counts` visits them in that order. `counts.remove(word)` leaves the others in order. The loop may remove keys but not add any.
 
 ```pylos
 import "std/io"

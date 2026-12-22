@@ -345,7 +345,7 @@ league.teams[0].scores[0] += 4
 assert(best(league) == 7 and len(league.teams[0].scores[..]) == 1)
 ```
 
-A record whose `view` method takes only the record and returns a slice or `str` stands for those elements. `x[i]`, `x[i] = v`, `&x[i]`, `x[a..b]`, `len(x)` and `for item in x` then mean the same as with `x.view()`, on the record or on a pointer to it. `List`, `Map` and `Builder` are such records, and your own can be.
+A record whose `view` method takes only the record and returns a slice or `str` stands for those elements. `x[i]`, `x[i] = v`, `&x[i]`, `x[a..b]`, `len(x)` and `for item in x` then mean the same as with `x.view()`, on the record or on a pointer to it. `List` and `Builder` are such records, and your own can be.
 
 - `x`, the index and `view` run once each, and `view` runs last. Bounds are those of the view, so a list checks its count and not its capacity. The error names your line.
 - `x[i]` borrows nothing after the expression. `&x[i]`, `x[a..b]` and a `for` loop borrow the elements, so do not add to the collection while you use them.
@@ -358,6 +358,8 @@ A record whose `view` method takes only the record and returns a slice or `str` 
 A record whose `next` method takes a pointer to it and returns an optional is an iterator. A `for` loop calls `next` before each pass and stops at `none`. An iterator in a `var` moves along, so you can take a header line with `rows.next()` and loop over the rest. Any other is copied first. In `for x in w.readers[f()]` the index runs once, and the loop finds that reader again for each pass, so the body may add to the list. It keeps to the pointers it followed at first, so in `for x in node.items` the body may change `node`.
 
 The `next` of a linked list returns another node, not the next value of the same iterator, so `for` rejects a `next` that returns a pointer to its own type. Write a `while` loop.
+
+A `view` can also return an iterator, as that of `Map` does. Then `for item in x` loops over it, and there is no index or slice. `len(x)` calls the `len` method of a record that has one and no slice or `str` to count.
 
 ## Storage and ownership
 
@@ -433,8 +435,9 @@ A name stands for what the file itself declares, or else for what a file it impo
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
 - Free the results of `io_read`, `io_read_line`, `Map.entries` and `Builder.take`. Call `free` on a `List`, `Map` or `Builder` when done with it.
-- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` and `Map.at` borrow the collection until its next addition or removal. A map also borrows its string keys.
-- Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
+- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys.
+- A `Map` keeps its keys in the order they were added. Setting a key again leaves it in its place, and removing it and adding it again moves it to the end. `for e in m` gives copies. Its body may remove any key, which the loop then no longer visits, and change a value with `m.set(e.key, v)` or `*m.at(e.key) = v`. It must not add a key, which can move the entries. `m.view()` is the same iterator, so `var it = m.view()` and `it.next()` give the oldest entry. To sort, use the copy from `Map.entries`.
+- Removing a key takes the same time in a map of any size. Its entry keeps its memory until the map next grows, which leaves removed entries out.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
 - `List.insert`, `List.remove` and `List.truncate` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.

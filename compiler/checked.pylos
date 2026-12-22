@@ -85,6 +85,15 @@ fn renew(b *Body, n *Node) {
     line(b, cat5(m, "py_renew(&(", place.code, ")->data, ", size, cat3(m, ", ", loc(b, n.at), ");")))
 }
 
+// _expire(entry) in the library tells a checked run that a part of its storage has no
+// use any more.
+fn expire(b *Body, n *Node) {
+    if b.p.checked {
+        let part = freeze(b, value(b, n.a, null)).code
+        line(b, cat5(b.mem, "py_expire((", part, ").data, (int64_t)sizeof(*(", part, cat3(b.mem, ").data) * (", part, ").len);")))
+    }
+}
+
 // Reports from the library name the program's own call.
 fn enter_library(b *Body, n *Node, d *Decl) {
     var by = c_quote(b.mem, d.n.name)
@@ -96,15 +105,17 @@ fn enter_library(b *Body, n *Node, d *Decl) {
     line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", loc(b, n.at), "}; py_here = &site; }"))
 }
 
-// A pointer or view from the library reaches into what it was called on.
+// A pointer, view or iterator from the library reaches into what it was called on.
 fn lend_result(b *Body, d *Decl, v Value) {
-    if not b.p.checked or library(b.src) or not library(d.src) or d.params == null {
+    if not b.p.checked or library(b.src) or not library(d.src) {
         return
     }
-    let from = d.params.ty.kind
+    let first = v.ty.fields
     if v.ty.kind == T.Ptr {
         line(b, cat3(b.mem, "py_lend_inside(", v.code, ");"))
-    } else if v.ty.kind == T.Slice or (v.ty.kind == T.Str and (from == T.Record or from == T.Ptr)) {
+    } else if v.ty.kind == T.Record and first != null and first.ty.kind == T.Slice {
+        line(b, cat5(b.mem, "py_lend_inside((", v.code, ").f_", first.name, ".data);"))
+    } else if v.ty.kind == T.Slice or (v.ty.kind == T.Str and d.params != null and (d.params.ty.kind == T.Record or d.params.ty.kind == T.Ptr)) {
         lend(b, v.code)
     }
 }

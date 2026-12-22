@@ -411,6 +411,7 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
             ("println(xs._count)", "'_count' stays in std/list, because it starts with _. Use len(xs)"),
             ("println(xs.count)", "List[int] has no field 'count'. Use len(xs)"), ("xs.items[0] = 1", "List[int] has no field 'items'. Use xs[..]"),
             ("println(len(m.entries))", "Map[int, int] has no field 'entries'. Call m.entries()"),
+            ("println(m.count)", "Map[int, int] has no field 'count'. Use len(m)"), ("println(m[1])", "a Map has no index. Read with m.get(key), write with m.set(key, value) or count with *m.at(key) += 1"),
             ("println(len(b._bytes))", "'_bytes' stays in std/text, because it starts with _. Use b[..]"),
         ):
             with self.subTest(code=code):
@@ -1567,7 +1568,11 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("let p = &xs[0]; xs.remove(1); println(*p)", "stale view", "by List.remove"),
             ("let v = xs.view(); xs.insert(0, 9); println(v[0])", "stale view", "by List.insert"),
             ("for x in xs { xs.push(x) }", "stale view", "by List.push"),
-            ("for e in m { m.remove(e.key) }", "stale view", "by Map.remove"),
+            ("for e in m { m.set(\"c\", 3) }", "stale view", "by Map.set"),
+            ("var it = m.view(); m.set(\"c\", 3); it.next()", "stale view, in _MapView.next (<std/map>:", "by Map.set"),
+            ("let p = m.at(\"a\"); m.remove(\"a\"); println(*p)", "use of a removed entry", "Its key was removed from the map"),
+            ("let p = m.at(\"b\"); m.remove(\"b\"); *p = 1", "use of a removed entry", ""),
+            ("let p = &rows.at(\"a\").few[2]; rows.remove(\"a\"); println(*p)", "use of a removed entry", ""),
             ("let p = m.at(\"a\"); m.set(\"c\", 3); println(*p)", "stale view", "by Map.set"),
             ("let p = &rows.at(\"a\").n; rows.at(\"b\").n = 7; *p = 9", "stale view", "by Map.at"),
             ("let v = rows.at(\"a\").few[..]; rows.at(\"b\").n = 7; v[0] = 9", "stale view", "by Map.at"),
@@ -1675,6 +1680,19 @@ var m Map[str, int] = Map.new()
 *m.at("a") += 1
 *m.at("b") += *m.at("a")
 println(*m.at("b"))
+let kept_entry = m.at("b") // stays while other keys are removed
+m.remove("a")
+m.set("b", 5)
+println(*kept_entry)
+for i in 0..100 { m.set("abcdefghij"[i % 10..i % 10 + 1], i) }
+for e in m { // a loop may remove keys
+    if e.value % 2 == 0 { m.remove(e.key) }
+}
+var small Map[byte, bool] = Map.new()
+for i in 0..200 { small.set(i as byte, true); small.remove((i / 2) as byte) }
+println(len(m), " ", len(small))
+m.free()
+small.free()
 let p = alloc(int, 4)
 let end = &data(p)[4] // the address past the end, only to compare
 var q = data(p)
@@ -1696,7 +1714,7 @@ big[999999] = 'x'
 println(big[999999], " ", io_env("HOME") == none)
 """)
         result = self.invoke("main.pylos")
-        self.assertEqual(result.stdout, b"2 7\n6\n1\nababba\n1\n4\nhello\n120 false\n")
+        self.assertEqual(result.stdout, b"2 7\n6\n1\nababba\n1\n5\n5 100\n4\nhello\n120 false\n")
         self.assertEqual(result.stderr, b"")
         self.assertEqual(self.invoke("run", "--release", "main.pylos").stdout, result.stdout)
 
@@ -1955,7 +1973,7 @@ println(stale(&xs))
             self.assertIn(part, overview)
 
     def test_doc_states_the_edge_cases(self):
-        for name, fact in (("free", "A null pointer is allowed."), ("Map.at", "Adding or removing a key can move the value"),
+        for name, fact in (("free", "A null pointer is allowed."), ("Map.at", "Adding a key can move the value"),
                            ("sort", "NaN"), ("sort_by", "NaN"), ("concat", "rejects a byte, which")):
             with self.subTest(name=name):
                 self.assertIn(fact, self.doc(name))
@@ -2085,6 +2103,7 @@ println(stale(&xs))
             ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, int]"),
             ("fn f(n int) { n += 1 }", "'n' is a parameter"),
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value)"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
             ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue or panic"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),

@@ -454,6 +454,28 @@ fn Countdown.next(c *Countdown) -> ?int {
     return c.left
 }
 
+// A view can be an iterator. len then has a method of its own.
+struct Rocket {
+    stages int
+}
+
+fn Rocket.view(r Rocket) -> Countdown => Countdown { left: r.stages }
+fn Rocket.len(r *Rocket) -> int => r.stages
+
+// This view gives nothing to loop over, so a loop uses next.
+struct Camera {
+    left int
+}
+
+fn Camera.view(c Camera) -> int => c.left
+fn Camera.next(c *Camera) -> ?int {
+    if c.left == 0 {
+        return none
+    }
+    c.left -= 1
+    return c.left
+}
+
 fn chosen(s *Shelf, calls *int) -> *Shelf {
     *calls += 1
     return s
@@ -462,6 +484,21 @@ fn chosen(s *Shelf, calls *int) -> *Shelf {
 fn added(s *Shelf) -> int {
     s.used += 1
     return s.used - 1
+}
+
+test "a view can be an iterator" {
+    var rocket = Rocket { stages: 3 }
+    let p = &rocket
+    var steps = 0
+    for n in p {
+        for m in rocket.view() {
+            steps += 10 * n + m
+        }
+    }
+    for n in (Camera { left: 3 }) {
+        steps += n
+    }
+    assert(steps == 102 and len(rocket) == 3 and len(p) == 3 and rocket.len() == 3)
 }
 
 test "a view method gives a record indexes, slices, length and loops" {

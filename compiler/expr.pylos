@@ -1468,7 +1468,7 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
     let base = written(b, n.a)
     let items = elements(b, ty).method != null
     if name == "len" or name == "length" or name == "size" or name == "count" {
-        if items or ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Array {
+        if items or accessor(b, ty, "len").method != null or ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Array {
             return cat3(m, ". Use len(", base, ")")
         }
         if name != "count" and member(ty, "count") != null {
@@ -1650,8 +1650,10 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
     let found = elements(b, seq.ty)
     var low = plain(null, "")
     var high = low
-    if found.method != null {
+    if accessor(b, seq.ty, "view").method != null {
         reject_key(b, n, seq.ty)
+    }
+    if found.method != null {
         if n.b != null {
             low = freeze(b, value(b, n.b, int_ty))
         }
