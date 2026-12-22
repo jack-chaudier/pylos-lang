@@ -359,7 +359,7 @@ A record whose `next` method takes a pointer to it and returns an optional is an
 
 The `next` of a linked list returns another node, not the next value of the same iterator, so `for` rejects a `next` that returns a pointer to its own type. Write a `while` loop.
 
-A `view` can also return an iterator, as that of `Map` does. Then `for item in x` loops over it, and there is no index or slice. If a record has a `len` method that takes only the record and returns `int`, `len(x)` calls it, whatever its `view` returns.
+A `view` can also return an iterator, as that of `Map` does. Then `for item in x` loops over it, and there is no index or slice. If a record has a `len` method that takes only the record and returns `int`, `len(x)` calls it, whatever its `view` returns. Inside that method, `len(x)` counts the view.
 
 ## Storage and ownership
 
