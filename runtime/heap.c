@@ -125,20 +125,18 @@ static py_block *py_find(const void *p) {
 /* A copy of the dead block around an address, with gone null if there is none.
  * A block leaves the queue only under the lock, and could have a new owner before
  * the report ends. */
-static py_block py_find_dead(const void *p) {
-    py_block dead = {0};
+static void py_find_dead(const void *p, py_block *dead) {
     // The thread that frees it may be about to say where.
-    for (int i = 0; i < 1000 && !dead.gone; ++i) {
+    for (int i = 0; i < 1000 && !dead->gone; ++i) {
         if (i) nanosleep(&(struct timespec){0, 1000}, NULL);
         py_lock();
         const py_block *block = py_find(p);
         bool around = block && (size_t)((const uint8_t *)p - (uint8_t *)(block + 1)) < PY_ROOM(block->size);
-        if (around && __atomic_load_n(&block->gone, __ATOMIC_ACQUIRE)) dead = *block;
+        if (around && __atomic_load_n(&block->gone, __ATOMIC_ACQUIRE)) *dead = *block;
         around = around && !(PY_MARK(block + 1) & PY_FIRST);
         py_unlock();
         if (!around) break;
     }
-    return dead;
 }
 
 static void py_problem(const char *problem) {
@@ -154,7 +152,8 @@ static void py_describe(const py_block *block) {
 }
 static const char py_unknown[] = "\n  The pointer is out of bounds, or its memory was freed long ago";
 static _Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
-    const py_block dead = py_find_dead(p);
+    py_block dead = {0};
+    py_find_dead(p, &dead);
     const char *by = dead.gone ? py_marked(dead.gone, dead.note).function : NULL;
     if (!dead.gone && PY_MARK(p) & PY_PARTS) {
         py_problem("use of a removed entry");
@@ -340,7 +339,8 @@ static bool py_whole(const void *p) {
     return PY_INSIDE(p) && PY_MARK(p) & PY_FIRST && !(PY_OFFSET(p) & 15);
 }
 static _Noreturn void py_not_whole(const void *p, const char *file, int line) {
-    const py_block dead = py_find_dead(p);
+    py_block dead = {0};
+    py_find_dead(p, &dead);
     if (dead.gone) {
         py_problem("second free of the same memory");
         py_describe(&dead);
