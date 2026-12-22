@@ -425,7 +425,7 @@ A failure prints the file, line and a message on stderr and exits with status 1.
 A name stands for what the file itself declares, or else for what a file it imports declares.
 
 - Imports are not passed on. If `a` imports `b` and `b` imports `c`, `a` does not see the names of `c`. `check` lists every missing import between the files of a program at once. A method declared in the file of its type needs no import.
-- A name that starts with `_` is visible only in its file. This covers functions, types, constants and methods, but not fields.
+- A name that starts with `_` is visible only in its file. This covers functions, types, constants, methods and fields. Only that file can then write a literal of the struct, or make the case of an enum, so give other files a function such as `Account.new`. They can still copy, pass and store such a value. The fields of `List`, `Map` and `Builder` are private, because their layout may change.
 - Declaring a name that an import also declares is an error, and so is using one that two imports declare. Neither can silently change what a call means. A name that a standard module gains after 1.0 is the exception. It gives way to the names of the program, so a new release does not break one.
 - Generic code uses the names of the file it is written in.
 - C has a single set of names, so all files that declare a C function must agree on its types. The C functions of the standard modules are hidden and need not match.
@@ -437,7 +437,7 @@ The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [
 - Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
-- `List.insert` and `List.remove` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.
+- `List.insert`, `List.remove` and `List.truncate` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. An optimized program names the line in the module, any other the line that called it.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order.
 
 ## Threads, C and tests

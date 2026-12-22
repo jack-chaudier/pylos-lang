@@ -144,6 +144,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
             return call_add(b, n, d)
         }
     }
+    if constructed(d.n) != null {
+        check_maker(b, n, d)
+    }
     call_arity(b, n, expr_count(d.n.a))
     d = instance(b, n, d, hint)
     var origin = Origin.Unknown

@@ -118,16 +118,23 @@ static py_block *py_find(const void *p) {
     return block->made ? block : NULL;
 }
 #define PY_ROOM(size) (((size) + !(size) + 15) & ~(size_t)15)
-/* The dead block around an address, or null. */
-static py_block *py_find_dead(const void *p) {
-    py_block *block = py_find(p);
-    if (!block || (size_t)((const uint8_t *)p - (uint8_t *)(block + 1)) >= PY_ROOM(block->size)) return NULL;
+/* A copy of the dead block around an address, with gone null if there is none.
+ * A block leaves the queue only under the lock, and could have a new owner before
+ * the report ends. */
+static py_block py_find_dead(const void *p) {
+    py_block dead = {0};
     // The thread that frees it may be about to say where.
-    for (int i = 0; i < 1000 && !(PY_MARK(block + 1) & PY_USED); ++i) {
-        if (__atomic_load_n(&block->gone, __ATOMIC_ACQUIRE)) return block;
-        nanosleep(&(struct timespec){0, 1000}, NULL);
+    for (int i = 0; i < 1000 && !dead.gone; ++i) {
+        if (i) nanosleep(&(struct timespec){0, 1000}, NULL);
+        py_lock();
+        const py_block *block = py_find(p);
+        bool around = block && (size_t)((const uint8_t *)p - (uint8_t *)(block + 1)) < PY_ROOM(block->size);
+        if (around && __atomic_load_n(&block->gone, __ATOMIC_ACQUIRE)) dead = *block;
+        around = around && !(PY_MARK(block + 1) & PY_USED);
+        py_unlock();
+        if (!around) break;
     }
-    return NULL;
+    return dead;
 }
 
 static void py_problem(const char *problem) {
@@ -143,18 +150,18 @@ static void py_describe(const py_block *block) {
 }
 static const char py_unknown[] = "\n  The pointer is out of bounds, or its memory was freed long ago";
 static _Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
-    const py_block *block = py_find_dead(p);
-    const char *by = block ? py_marked(block->gone, block->note).function : NULL;
-    if (!block) {
+    const py_block dead = py_find_dead(p);
+    const char *by = dead.gone ? py_marked(dead.gone, dead.note).function : NULL;
+    if (!dead.gone) {
         py_problem("access outside allocated memory");
         py_say(py_unknown);
     } else if (by && !strstr(by, ".free")) {
         py_problem("stale view");
-        py_say_place("\n  the collection changed at ", py_marked(block->gone, 0));
+        py_say_place("\n  the collection changed at ", py_marked(dead.gone, 0));
         py_say(", which can move its contents\n  Take a view or pointer again after a change, or use an index");
     } else {
         py_problem("use of freed memory");
-        py_describe(block);
+        py_describe(&dead);
     }
     if (key && strcmp(file, "<std/map>") == 0)
         py_say("\n  This is a key of the map. Keys are borrowed, so keep their bytes until the map is freed");
@@ -284,6 +291,7 @@ static py_block *py_take(size_t size) {
             span->ready = *block->next;
         }
         if (++span->taken == py_slots(span)) *open = span->next;
+        block->gone = NULL;
     }
     py_unlock();
     return block;
@@ -312,7 +320,6 @@ void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     }
     block->size = bytes;
     if (block->made) memset(block + 1, 0, room);
-    __atomic_store_n(&block->gone, NULL, __ATOMIC_RELAXED);
     block->note = 0;
     block->made_line = py_mark_place(&block->made, file, line);
     uint8_t *marks = &PY_MARK(block + 1);
@@ -326,12 +333,12 @@ static bool py_whole(const void *p) {
     return PY_INSIDE(p) && PY_MARK(p) & PY_FIRST && !(PY_OFFSET(p) & 15);
 }
 static _Noreturn void py_not_whole(const void *p, const char *file, int line) {
-    py_block *block = py_find_dead(p);
-    if (block) {
+    const py_block dead = py_find_dead(p);
+    if (dead.gone) {
         py_problem("second free of the same memory");
-        py_describe(block);
+        py_describe(&dead);
     } else if (PY_MARK(p) & PY_USED) {
-        block = py_find(p);
+        const py_block *block = py_find(p);
         py_problem("free of a part of an allocation");
         py_say("\n  The pointer is %td bytes into it. Free the original", (const uint8_t *)p - (uint8_t *)(block + 1));
         py_describe(block);

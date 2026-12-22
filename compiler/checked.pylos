@@ -73,14 +73,7 @@ fn lend(b *Body, code str) {
     }
 }
 
-// The program keeps a slice that a field holds, as in let items = xs.items.
-fn lend_field(b *Body, n *Node, v Value) {
-    if n.kind == K.Field and v.ty.kind == T.Slice {
-        lend(b, v.code)
-    }
-}
-
-// _renew(&xs.items) in the library tells a checked run that a collection changes
+// _renew(&xs._items) in the library tells a checked run that a collection changes
 // in a way that ends earlier views.
 fn renew(b *Body, n *Node) {
     if not b.p.checked {

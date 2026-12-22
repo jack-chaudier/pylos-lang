@@ -118,7 +118,7 @@ test "lists grow, shrink and hold any type" {
     names.push("π")
     assert(names[0] == "π")
     names.free()
-    assert(names.count == 0)
+    assert(len(names) == 0)
 }
 
 struct Town {
@@ -352,7 +352,7 @@ test "maps agree with a direct table through collisions and growth" {
         *m.at(x % 997) += i
         direct[x % 997] += i
     }
-    assert(m.count == 997)
+    assert(len(m) == 997)
     for entry in m.view() {
         assert(entry.value == direct[entry.key])
         assert(positive(m.get(entry.key)) == entry.value)
@@ -481,9 +481,13 @@ test "lists insert and remove anywhere" {
     }
     xs.insert(4, 9)
     xs.insert(2, 7)
-    assert(xs.remove(0) == 3 and xs.remove(4) == 9 and xs.count == 4)
+    assert(xs.remove(0) == 3 and xs.remove(4) == 9 and len(xs) == 4)
     let ys = xs.view()
     assert(ys[0] == 2 and ys[1] == 7 and ys[2] == 1 and ys[3] == 0)
+    xs.truncate(4)
+    xs.truncate(1)
+    assert(len(xs) == 1 and xs.pop() == 2)
+    xs.truncate(0)
 }
 
 test "map removal agrees with a direct table" {
@@ -512,7 +516,7 @@ test "map removal agrees with a direct table" {
                     live += 1
                 }
             }
-            assert(live == m.count)
+            assert(live == len(m))
         }
     }
     var maybe Map[str, ?int] = Map.new()
@@ -585,7 +589,7 @@ test "text splits, iterates and builds" {
     for i in 0..6 {
         joined.add(joined.view())
     }
-    assert(joined.count == 13 * 64 and ends_with_text(joined.view()))
+    assert(len(joined) == 13 * 64 and ends_with_text(joined.view()))
     var bare = "a\r".lines()
     let whole = bare.next() else ""
     assert(whole == "a\r")
@@ -614,7 +618,7 @@ test "a builder writes every width of integer" {
     for i in 0..100 {
         b.add_byte('a' + (i % 26) as byte)
     }
-    assert(b.count == 100 and b.view()[26..29] == "abc" and b.view()[99] == 'v')
+    assert(len(b) == 100 and b.view()[26..29] == "abc" and b.view()[99] == 'v')
 }
 
 test "failed file access is a value" {

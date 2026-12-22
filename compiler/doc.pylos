@@ -83,14 +83,16 @@ fn doc_summary(comment str) -> str {
 }
 
 // The declaration that starts at token first, as written, without a function's body.
+// A type of the library shows no fields that only the library can use.
 fn doc_signature(src *Source, tokens []Token, first int, n *Node) -> str {
     var end = n.at
+    let hides = n.kind == K.Struct and standard(src) and n.a != null and underscored(n.a.name)
     for t in tokens[first..] {
         if t.kind == TK.Eof or (n.next != null and t.start >= n.next.at) {
             break
         }
         let s = src.text[t.start..t.end]
-        if (n.kind == K.Fn or n.kind == K.Test) and (s == "{" or s == "=>") {
+        if (n.kind == K.Fn or n.kind == K.Test or hides) and (s == "{" or s == "=>") {
             break
         }
         if t.kind != TK.Newline and t.kind != TK.LineComment and t.kind != TK.BlockComment and s != ";" {

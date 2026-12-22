@@ -124,7 +124,6 @@ fn binding(b *Body, n *Node) {
         v = unwrap_or_leave(b, n, hint)
     } else {
         v = value(b, n.b, hint)
-        lend_field(b, n.b, v)
     }
     var place = v
     if v.storage != Storage.Temporary {
@@ -218,7 +217,6 @@ fn assign(b *Body, n *Node) {
             reject(b.src, n.b.at, cat5(b.mem, "expected ", place.ty.name, ", found ", from.ty.name, ". Keep the target a float, or assign the converted result with ="))
         }
         rhs = value(b, n.b, place.ty)
-        lend_field(b, n.b, rhs)
     }
     if not inert(b, n.a) {
         rhs = freeze(b, rhs)
@@ -247,7 +245,6 @@ fn return_value(b *Body, n *Node) {
         if v.origin == Origin.Local {
             reject(b.src, n.a.at, "cannot return a reference to local storage")
         }
-        lend_field(b, n.a, v)
         code = cat3(b.mem, "return ", freeze(b, v).code, ";")
     }
     cleanup(b, null)

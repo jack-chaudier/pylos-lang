@@ -333,6 +333,48 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         for code in ("struct Date { x int }\nprintln(Date { x: 1 }.days())", "println(fabs(1.0))", "let x _Split = 1"):
             self.assertNotIn("import", self.check(code, "")["message"])
 
+    def test_a_private_field_stays_in_its_file(self):
+        self.files(bank="""struct Account { name str, _cents int }
+struct Box[T] { _item T }
+enum Coin { None, Some(_worth int), Fake(name str) }
+fn Account.new(name str) -> Account => Account { name: name, _cents: 5 }
+fn Account.cents(a Account) -> int => a._cents
+fn Box.new[T](item T) -> Box[T] => Box { _item: item }
+fn Box.item[T](b Box[T]) -> T => b._item
+fn coin() -> Coin => Coin.Some(2)
+fn worth(c Coin) -> int => match c { Coin.Some => c._worth, _ => 0 }
+""")
+        start = 'import "bank"\nimport "std/list"\nimport "std/map"\nimport "std/text"\n'
+        self.script(start + """var a = Account.new("x")
+let b = a
+a.name = "y"
+println(a.name, b.name, b.cents(), Box.new(7).item(), worth(coin()), coin() == Coin.Some, worth(Coin.Fake("z")))
+struct Own { rows List[int], by Map[str, int], out Builder, account Account }
+var own = Own { rows: List.new(), by: Map.new(), out: Builder.new(), account: a }
+own.rows.push(4)
+own.by.set("k", 6)
+own.out.add("hi")
+println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx572true0\n46hiy\n")
+        pre = start + 'var a = Account.new("x")\nvar xs List[int] = List.new()\nlet m Map[int, int] = Map.new()\nlet b = Builder.new()\n'
+        stays = "' stays in bank.pylos, because it starts with _"
+        for code, message in (
+            ("println(a._cents)", "'_cents" + stays + ". Call a.cents()"), ("a._cents = 1", "'_cents" + stays + ". Call a.cents()"),
+            ("println(Box.new(1)._item)", "'_item" + stays + ". Call value.item()"),
+            ("println(a.cent)", "Account has no field 'cent'"), ("println(a.cents)", "Account has no field 'cents'. Call a.cents()"),
+            ('a = Account { name: "", _cents: 1 }', "only bank.pylos can make this Account, because its field '_cents' starts with _. Use Account.new()"),
+            ('a = Account { name: "" }', "only bank.pylos can make this Account, because its field '_cents' starts with _. Use Account.new()"),
+            ("let c = Coin.Some(1)", "only bank.pylos can make this Coin.Some, because its field '_worth' starts with _"),
+            ("let c = coin()\nmatch c { Coin.Some => println(c._worth), _ => {} }", "'_worth" + stays),
+            ("fn peek[T](x T) -> int => x._cents\nprintln(peek(a))", "'_cents" + stays + ". Call x.cents(), in peek[Account] needed at main.pylos:10"),
+            ("println(a == a)", "operator '==' is not defined for Account"), ("println(a)", "cannot print Account. Print its parts"),
+            ("println(xs._count)", "'_count' stays in std/list, because it starts with _. Use len(xs)"),
+            ("println(xs.count)", "List[int] has no field 'count'. Use len(xs)"), ("xs.items[0] = 1", "List[int] has no field 'items'. Use xs[..]"),
+            ("println(len(m.entries))", "Map[int, int] has no field 'entries'. Call m.entries()"),
+            ("println(len(b._bytes))", "'_bytes' stays in std/text, because it starts with _. Use b[..]"),
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(self.check(pre + code, message)["message"], message)
+
     def test_a_file_is_not_a_prefix(self):
         self.files(shapes="const SIDES = 4\nstruct Shape { n int }\nfn area() -> int => 1")
         for use in ("math.min(1, 2)", "shapes.area()", "shapes.SIDES"):
@@ -1496,7 +1538,6 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("let v = xs.view(); xs.push(9); println(v[0])", "stale view", "changed at main.pylos:LINE by List.push"),
             ("let v = xs[1..]; xs.push(9); println(v[0])", "stale view", "by List.push"),
             ("let p = &xs[0]; xs.push(9); println(*p)", "stale view", "by List.push"),
-            ("let v = xs.items; xs.push(9); println(v[0])", "stale view", "by List.push"),
             ("let p = &xs[0]; xs.remove(1); println(*p)", "stale view", "by List.remove"),
             ("let v = xs.view(); xs.insert(0, 9); println(v[0])", "stale view", "by List.insert"),
             ("for x in xs { xs.push(x) }", "stale view", "by List.push"),
@@ -1573,7 +1614,7 @@ extern fn memcpy(to *byte, from *byte, n uint) -> *byte
 extern fn byte.free(p *byte)
 fn grow(xs *List[int]) -> int {
     xs.push(5)
-    return xs.count
+    return len(xs)
 }
 var xs List[int] = List.new()
 xs.push(1)
@@ -1811,7 +1852,7 @@ println(late())
         self.source.write_text("""import "helper"
 import "std/list"
 fn stale(xs *List[int]) -> int {
-    let p = data(xs.items)
+    let p = data(xs[..])
     xs.reserve(100)
     return match argc() {
         0 => 0,
@@ -1870,7 +1911,7 @@ println(stale(&xs))
         for owner in ("List", "Map", "Builder"):
             self.assertIn(f"fn {owner}.free", every)
         builder = self.doc("Builder")
-        self.assertIn("\nstruct Builder {\n    bytes []byte\n    count int\n}\nfn Builder.new() -> Builder  // ", builder)
+        self.assertIn("\nstruct Builder\nfn Builder.new() -> Builder  // ", builder)
         self.assertIn('\nimport "std/time"\nfn Builder.add_date(b *Builder, d Date)  // ', builder)
         self.assertRegex(self.doc("str"), r'(?s)\Aimport "std/text"\n.*fn str\.trim.*\nimport "std/time"\nfn str\.to_date')
         module = self.doc("std/sort")
@@ -2604,7 +2645,6 @@ println(positive(3))''', b"3\n")
             ("popping", "println(xs[(xs.pop() else 0) - 1])", "index"),
             ("list", "xs[-1] = 2", "index"),
             ("part", "println(len(xs[..2]))", "slice"),
-            ("count", "xs.count = 9; println(xs[8])", "slice"),
             ("missing", "println(len(gone))", "null"),
             ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
@@ -2696,8 +2736,9 @@ fn main() {
     } else if arg(0) == "thread" {
         join(spawn late(4096 as *int))
     } else if arg(0) == "twice" {
-        free(xs.items)
-        free(xs.items)
+        var p = data(xs[..])
+        free(p)
+        free(p)
     } else {
         println(first(xs.view()))
     }
@@ -2706,11 +2747,11 @@ fn main() {
         library = (ROOT / "std/list.pylos").read_text().splitlines()
         inside = next(i for i, text in enumerate(library, 1) if text.startswith("fn List.remove")) + 1
         cases = [
-            ("library", 1, f"main.pylos:3: runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:{inside})\n"
+            ("library", 1, f"main.pylos:3: runtime error: assertion failed: at < len(xs) (9 < 1), in List.remove (<std/list>:{inside})\n"
                            "  called from main.pylos:17 in main\n"),
-            ("index", 1, "main.pylos:10: runtime error: index 9 is out of bounds for length 1\n  called from main.pylos:26 in main\n"),
-            ("twice", 1, "main.pylos:24: runtime error: second free of the same memory\n"
-                         "  64 bytes allocated at main.pylos:15 by List.push, freed at main.pylos:23\n"),
+            ("index", 1, "main.pylos:10: runtime error: index 9 is out of bounds for length 1\n  called from main.pylos:27 in main\n"),
+            ("twice", 1, "main.pylos:25: runtime error: second free of the same memory\n"
+                         "  64 bytes allocated at main.pylos:15 by List.push, freed at main.pylos:24\n"),
             ("thread", -signal.SIGSEGV, "main.pylos:7: runtime error: invalid memory access at 0x1000. Run it with --sanitize to find the cause\n"),
         ]
         for name, status, expected in cases:
@@ -2720,7 +2761,7 @@ fn main() {
         self.assertRegex(err, r"^main.pylos:[56]: runtime error: stack overflow\. .*\n  called from main.pylos:[56] in \w+(, main.pylos:[56] in \w+)?, main.pylos:19 in main\n$")
         # An optimized program has no table of lines.
         err = self.invoke("run", "--release", "main.pylos", "library", status=1).stderr.decode()
-        self.assertEqual(err, f"<std/list>:{inside}: runtime error: assertion failed: at < xs.count (9 < 1)\n")
+        self.assertEqual(err, f"<std/list>:{inside}: runtime error: assertion failed: at < len(xs) (9 < 1)\n")
         self.assertNotIn(b"PY_LINE", self.invoke("emit-c", "main.pylos").stdout)
 
     def test_positions_in_an_interrupted_context_match_the_headers(self):
