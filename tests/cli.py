@@ -453,11 +453,17 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
     def test_exit_status_arguments_and_staged_output(self):
         self.source.write_text('fn main() -> int { println(argc(), ":", arg(0), "-", arg(1)); return 37 }')
         args = ["--help", "with spaces"]
-        run = self.invoke("main.pylos", "--", *args, status=37)
+        run = self.invoke("main.pylos", *args, status=37)
         self.assertEqual(run.stdout, b"2:--help-with spaces\n")
         name = "dir with spaces/program"
         self.invoke("build", "main.pylos", "-o", name)
         self.assertEqual(self.invoke(*args, exe=self.root / name, status=37).stdout, run.stdout)
+        # A run passes on the same arguments as the built program, also a --.
+        for given in (("--", "a"), ("-", "--")):
+            expected = self.invoke(*given, exe=self.root / name, status=37).stdout
+            self.assertEqual(expected, "2:{}-{}\n".format(*given).encode())
+            for command in ((), ("run", "--release")):
+                self.assertEqual(self.invoke(*command, "main.pylos", *given, status=37).stdout, expected)
         self.invoke("build", "main.pylos", "-o", name, status=1, CC="missing-pylos-cc")
         self.assertEqual(self.invoke(*args, exe=self.root / name, status=37).stdout, run.stdout)
         alias = self.root / "link"
@@ -467,10 +473,24 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
             self.assertIn(b"refusing to overwrite", failed.stderr)
         self.assertFalse(list(self.root.rglob(".pylos-*")))
 
+    def test_a_status_that_does_not_fit_is_an_error(self):
+        message = "exit status {} is outside 0..=255. Return 1 for a failure".format
+        for ty in ("int", "i32"):
+            self.source.write_text(f"fn status(n {ty}) -> {ty} => n * 256\nfn main() -> {ty} {{\n    println(1)\n    return status(argc() as {ty} - 1)\n}}")
+            for mode in ("--debug", "--release", "--sanitize"):
+                for args, value in (((), -256), (("a", "b"), 256)):
+                    failed = self.invoke("run", mode, "main.pylos", *args, status=1)
+                    self.assertEqual((failed.stdout, failed.stderr), (b"1\n", f"main.pylos:4: runtime error: {message(value)}\n".encode()))
+                self.invoke("run", mode, "main.pylos", "a")
+            for value in (256, -1):
+                self.check(f"fn main() -> {ty} => {value}", message(value))
+        # Only the main that starts the program has a status.
+        self.check("fn f() -> int => 256\nfn main() -> int => 255")
+
     def test_output_failure_keeps_a_failing_status(self):
         self.source.write_text('import "std/text"\nfn main() -> int { println(1); return (arg(0).to_int() else 1) }')
         self.invoke("build", "main.pylos")
-        for status, expected in ((0, 1), (2, 2), (256, 1), (37, 37)):
+        for status, expected in ((0, 1), (2, 2), (255, 255), (37, 37)):
             with open(os.devnull, "rb") as sink:
                 out = subprocess.run([self.root / "build/main", str(status)], stdout=sink, stderr=subprocess.PIPE)
             self.assertEqual(out.returncode, expected)

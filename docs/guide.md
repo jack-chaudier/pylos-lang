@@ -61,7 +61,7 @@ fn main() -> int {
 }
 ```
 
-A file has either top-level statements or `fn main`, never both. `main` takes no parameters and returns nothing, `i32` or `int`. Functions cannot see top-level variables, only `const`.
+A file has either top-level statements or `fn main`, never both. `main` takes no parameters and returns nothing, or a status from 0 to 255 as `i32` or `int`. Functions cannot see top-level variables, only `const`.
 
 ## Syntax
 

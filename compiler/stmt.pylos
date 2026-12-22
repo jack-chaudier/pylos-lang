@@ -228,6 +228,18 @@ fn assign(b *Body, n *Node) {
     line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
 }
 
+// A caller sees only eight bits of a status, so 256 would look like success.
+fn check_status(b *Body, n *Node, v Value) {
+    let m = b.mem
+    let status = v.exact else {
+        line(b, cat5(m, "py_status(", v.code, ", ", loc(b, n.at), ");"))
+        return
+    }
+    if status < 0 or status > 255 {
+        reject(b.src, n.a.at, cat3(m, "exit status ", number(m, status), " is outside 0..=255. Return 1 for a failure"))
+    }
+}
+
 fn return_value(b *Body, n *Node) {
     var code = "return;"
     if b.ret.kind == T.Void {
@@ -245,7 +257,11 @@ fn return_value(b *Body, n *Node) {
         if v.origin == Origin.Local {
             reject(b.src, n.a.at, "cannot return a reference to local storage")
         }
-        code = cat3(b.mem, "return ", freeze(b, v).code, ";")
+        let result = freeze(b, v)
+        if b.p.current != null and b.p.current.n.name == "main" and find(b.p, b.p.files, "main", null, -1) == b.p.current {
+            check_status(b, n, result)
+        }
+        code = cat3(b.mem, "return ", result.code, ";")
     }
     cleanup(b, null)
     mark(b, n.at)
