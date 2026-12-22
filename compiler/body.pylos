@@ -72,6 +72,8 @@ struct Body {
     constant bool
     script bool
     serial int
+    // How many times this function has started a print, concat or Builder.add.
+    writes int
     id int
     path str
     // Where the next call lists its arguments, for a failed assertion.

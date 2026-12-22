@@ -301,7 +301,8 @@ println(gcd(answer(), 21))'''
         selected = subprocess.run(["xcode-select", "-p"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(self.invoke("main.pylos", DEVELOPER_DIR=selected).stdout, b"1\n")
         self.source.write_text("println(2)")
-        self.invoke("main.pylos", DEVELOPER_DIR=str(self.root), status=1)
+        # For a directory that exists, macOS would open a window that offers to install tools.
+        self.invoke("main.pylos", DEVELOPER_DIR=str(self.root / "missing"), status=1)
 
     @unittest.skipUnless(os.access("/Library/Developer/CommandLineTools/usr/bin/clang", os.X_OK), "Apple's command line tools")
     def test_the_default_compiler_is_run_directly(self):
@@ -1153,12 +1154,13 @@ fn g(n int) -> int {{
 println(f(0), " ", f(2), " ", f(2999), " ", f(3000), " ", g(0), " ", g(299), " ", g(300))""", b"0 6 8997 -1 0 299 -1\n")
 
     def test_stack_overflow_is_reported_after_the_output(self):
-        # The recursion ends by itself and works after each call. Then a C
-        # compiler that turns it into a loop cannot make it print forever.
+        # The recursion ends by itself, so it cannot print forever. Using each
+        # result twice keeps a C compiler from turning the recursion into a loop.
         deep = """fn deep(n int) -> int {
     if n == 1000000 { return 0 }
     println(n)
-    return deep(n + 1) * 3 + n
+    let rest = deep(n + 1)
+    return rest % 7 + rest / 3 + n
 }
 fn wide(n int) -> int {
     var a = [n; 30000]
@@ -1765,6 +1767,27 @@ for i in 0..9 by s { print(i, " ") }
         self.source.with_suffix(".c").write_bytes(code)
         flags = ["-std=c11", "-pthread", "-Werror=overflow", "-Werror=pointer-to-int-cast", "-c", "-o", os.devnull]
         subprocess.run(["cc", *flags, "main.c"], cwd=self.root, check=True)
+
+    def test_writes_are_called_where_they_run_once(self):
+        # Inlining thousands of writes into one function takes quadratic time.
+        self.script("""import "std/text"
+fn often(b *Builder, n int) { b.add("often ", n) }
+var b = Builder.new()
+defer b.free()
+b.add("once ", 1)
+often(&b, 2)
+let s = concat("join ", 3)
+defer free(s)
+println("top ", b.view(), s)
+for i in 0..2 { println("loop ", i) }
+fn long(n int) {
+""" + "\n".join(f'    println("row ", n + {i})' for i in range(260)) + "\n}\nlong(0)",
+                    b"top once 1often 2join 3\nloop 0\nloop 1\n" + b"".join(b"row %d\n" % i for i in range(260)))
+        code = self.invoke("emit-c", "main.pylos").stdout.decode().splitlines()
+        for text, expected in (('"once ", 5}', [True]), ('"join ", 5}', [True]), ('"top ", 4}', [True]), ('"often ", 6}', [False]),
+                               ('"loop ", 5}', [False]), ('"row ", 4}', [False] * 256 + [True] * 4)):
+            with self.subTest(text=text):
+                self.assertEqual([line.startswith("PY_CALL ") for line in code if text in line], expected)
 
     def test_sanitized_programs_keep_their_status(self):
         self.source.write_text('fn main() -> int {\n    println(concat("a", "b"))\n    return 3\n}')
