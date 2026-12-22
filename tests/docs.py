@@ -16,6 +16,7 @@ PYLOS = ROOT / "target/bootstrap/stage2"
 PAGES = [p for p in ROOT.rglob("*.md")
          if not any(part.startswith(".") or part in ("target", "node_modules", "build") for part in p.relative_to(ROOT).parts)]
 SITE = ROOT / "site/index.html"
+LOAD = ROOT / "compiler/load.pylos"
 MEASURED = [ROOT / "bench/README.md", ROOT / "README.md", SITE]
 LABELS = {
     "mix": "Integer mix", "sieve": "Sieve", "stride": "Sieve, stepped range", "pointer": "Sieve, raw pointer",
@@ -79,21 +80,28 @@ def intrinsics():
 
 
 def declarations(file):
-    """Yield the name and comment of each function and type in a standard module."""
+    """Yield the name and comment of what a program sees of a standard module."""
     comment = []
     for line in file.read_text().split("\n"):
         if line.startswith("//"):
             comment.append(line[3:])
             continue
-        match = re.match(r"(extern )?(?:fn|struct|enum|const) (\w+(?:\.\w+)?)", line)
-        # A plain extern is a C function that the module uses itself.
-        if match and not (match[1] and "." not in match[2]):
+        match = re.match(r"(extern )?(?:fn|struct|enum|const) ((?:\w+\.)?(\w+))", line)
+        # Names that start with _ and plain C functions stay in the module.
+        if match and "_" not in (match[2][0], match[3][0]) and not (match[1] and "." not in match[2]):
             yield match[2], comment
         comment = []
 
 
-def internal(comment):
-    return bool(comment) and comment[0].startswith("Internal")
+def first_names():
+    """Return the frozen names of the library and its present ones, in order."""
+    frozen = re.search(r'const first_names = "(.*?)"', LOAD.read_text())[1].split()
+    return frozen, [name for file in sorted((ROOT / "std").glob("*.pylos")) for name, _ in declarations(file)]
+
+
+def released():
+    """Whether this is 1.0 or later, when the first names of the library are fixed."""
+    return '"pylos 0.' not in (ROOT / "compiler/main.pylos").read_text()
 
 
 def pylos_doc(name):
@@ -189,14 +197,12 @@ class Docs(unittest.TestCase):
     def test_pylos_doc_explains_every_library_function(self):
         for file in (ROOT / "std").glob("*.pylos"):
             listing = pylos_doc(f"std/{file.stem}")
+            self.assertEqual(re.findall(r"^(?:fn|struct|enum|const) ([\w.]+)", listing, re.M), [name for name, _ in declarations(file)])
             for name, comment in declarations(file):
                 with self.subTest(module=file.stem, name=name):
                     row = re.search(rf"^(?:fn|struct|enum|const) {re.escape(name)}\b.*$", listing, re.M)
-                    if internal(comment):
-                        self.assertIsNone(row)
-                        continue
                     self.assertTrue(comment and comment[0].endswith("."),
-                                    "say what it does in a comment whose first line is a sentence, or start it with Internal.")
+                                    "say what it does in a comment whose first line is a sentence, or start the name with _")
                     self.assertIn(f"  // {comment[0]}", row[0])
                     # Say who owns a result that points at memory.
                     if re.search(r"\) -> .*(str|\[\]|\*|List|Map|Builder|Split|Words|Lines)", row[0]):
@@ -208,17 +214,22 @@ class Docs(unittest.TestCase):
             row = re.search(rf"^\| `std/{file.stem}` \|(.*)\|$", guide, re.M)
             with self.subTest(module=file.stem):
                 self.assertIsNotNone(row, "add a row under Standard modules in docs/guide.md")
-            names = re.findall(r"^(?:extern )?fn (\w+\.\w+|(?<!extern fn )\w+)", file.read_text(), re.M)
-            hidden = OLD | {name for name, comment in declarations(file) if internal(comment)}
-            for name in set(names) - hidden:
+            for name in {name for name, _ in declarations(file)} - OLD:
                 owner, _, method = name.rpartition(".")
                 pattern = rf"\.{method}\b" if owner and owner != "byte" else rf"\b{method}\b"
                 with self.subTest(module=file.stem, name=name):
-                    self.assertRegex(row[1], pattern, "document it in docs/guide.md or list it as internal")
-            known = {name.rpartition(".")[2] for name in names} | set(intrinsics())
+                    self.assertRegex(row[1], pattern, "document it in docs/guide.md, or start it with _")
+            known = set(re.findall(r"\bfn (?:\w+\.)?(\w+)", file.read_text())) | set(intrinsics())
             for name in re.findall(r"(\w+)\(", row[1]):
                 with self.subTest(module=file.stem, listed=name):
                     self.assertIn(name, known, "docs/guide.md lists a function the module does not have")
+
+    def test_the_library_keeps_its_first_names(self):
+        frozen, names = first_names()
+        if released():
+            self.assertLessEqual(set(frozen), set(names), "programs use these, so the library keeps them")
+        else:
+            self.assertEqual(frozen, names, "run python3 tests/docs.py --write")
 
     def test_editor_colours_type_names_and_not_arguments(self):
         grammar = json.loads((ROOT / "editors/vscode/syntaxes/pylos.tmLanguage.json").read_text())
@@ -256,5 +267,7 @@ if __name__ == "__main__":
     if parser.parse_args().write:
         for page in MEASURED:
             page.write_text(rendered(page))
+        if not released():
+            LOAD.write_text(re.sub(r'(const first_names = ").*?"', lambda m: f'{m[1]} {" ".join(first_names()[1])} "', LOAD.read_text()))
     else:
         unittest.main(argv=["docs"])

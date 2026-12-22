@@ -1,6 +1,9 @@
 // Recursive descent for declarations, statements and types. Expressions use
 // Pratt parsing with independent bounds on recursion and constructed height.
+import "ast"
+import "core"
 import "lex"
+import "types"
 
 struct Parser {
     src *Source
@@ -88,7 +91,7 @@ fn foreign(word str) -> str => match word {
     "try" => "there are no exceptions. Failure is an optional: let x = f() else return none",
     "raise" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
     "throw" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
-    "pub" => "remove pub. Every declaration is visible to importers",
+    "pub" => "remove pub. Importers see every name that does not start with _",
     "async" => "there is no async. Use spawn and join",
     "loop" => "write while true { }",
     "use" => "write import with the path in quotes, as in import \"std/text\"",
@@ -274,7 +277,7 @@ fn parse_name(p *Parser) -> str {
         parse_error(p, "try is a reserved word without a meaning. Choose another name, or handle a failure with let x = value else return")
     }
     if parse_keyword(t.value) {
-        parse_error(p, cat3(p.src.mem, "expected an identifier, found keyword '", t.value, "'"))
+        parse_error(p, cat3(p.src.mem, "expected an identifier, found keyword '", t.value, "'. Choose another name"))
     }
     p.i += 1
     return t.value
@@ -323,6 +326,9 @@ fn parse_type(p *Parser) -> *Node {
             parse_error(p, "expected a type")
         }
         n.name = parse_name(p)
+        if parse_word(p) == "." {
+            parse_error(p, "write a type alone, without the name of its file")
+        }
         // p as *byte[0] still indexes the result of the cast.
         if not scalar_name(n.name) and eat(p, "[") {
             n.a = parse_types(p)

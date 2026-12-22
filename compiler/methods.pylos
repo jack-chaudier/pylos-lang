@@ -1,6 +1,14 @@
 // value.method(args) stands for Type.method(value, args), and
 // Type.function(args) for a function that belongs to the type.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "enums"
 import "expr"
+import "load"
+import "program"
+import "types"
 
 fn owner_name(ty *Type) -> str {
     if ty.generic != null {
@@ -10,23 +18,28 @@ fn owner_name(ty *Type) -> str {
 }
 
 // The type a name refers to when no variable has that name.
-fn named_type(b *Body, n *Node) -> str {
-    if n.kind != K.Name or lookup(b, n.name).ty != null {
-        return ""
+fn named_type(b *Body, n *Node) -> *Type {
+    if n.kind != K.Name or lookup(b, n).ty != null {
+        return null
     }
     let bound = type_argument(b.p.args, n.name)
     if bound != null {
-        return owner_name(bound.ty)
+        return bound.ty
     }
-    let builtin = builtin_type(b.p, n.name)
-    if builtin != null {
-        return builtin.name
+    let d = global(b.p, n)
+    if d == null {
+        return builtin_type(b.p, n.name)
     }
-    let d = global(b.p, n.name)
-    if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
-        return n.name
+    if d.n.kind != K.Fn and d.n.d != null {
+        // Without its arguments, a generic type can only name methods.
+        let ty = new_type(b.p, T.Record, n.name, "", 0)
+        ty.decl = d
+        return ty
     }
-    return ""
+    return match d.n.kind == K.Struct or d.n.kind == K.Enum {
+        true => d.ty,
+        false => null
+    }
 }
 
 fn wrap(b *Body, op str, inner *Node) -> *Node {
@@ -51,15 +64,10 @@ fn find_method(b *Body, n *Node) -> *Node {
     let receiver = n.a
     let call = node(b.src, K.Call, n.at)
     let owner = named_type(b, receiver)
-    if owner != "" {
-        call.name = cat3(b.src.mem, owner, ".", n.name)
-        call.a = receiver.next
-        if global(b.p, call.name) == null {
-            return null
-        }
-        return call
+    var ty = owner
+    if owner == null {
+        ty = probe(b, receiver).ty
     }
-    var ty = probe(b, receiver).ty
     if receiver.kind == K.Int and b.src.text[receiver.at] == '\'' {
         // A quoted character asks for byte methods, though it adapts elsewhere.
         ty = b.p.byte_ty
@@ -67,14 +75,19 @@ fn find_method(b *Body, n *Node) -> *Node {
     if ty == null {
         return null
     }
-    let pointed = ty.kind == T.Ptr
+    let pointed = owner == null and ty.kind == T.Ptr
     if pointed {
         ty = ty.inner
     }
     call.name = cat3(b.src.mem, owner_name(ty), ".", n.name)
-    let d = global(b.p, call.name)
+    let d = use(b.p, b.src, call.name, type_decl(ty), n.at)
     if d == null {
         return null
+    }
+    call.target = d as *byte
+    if owner != null {
+        call.a = receiver.next
+        return call
     }
     call.a = receiver
     let first = d.n.a
@@ -90,10 +103,11 @@ fn find_method(b *Body, n *Node) -> *Node {
     return call
 }
 
-// Find the standard module that declares something, unless it is imported.
-fn module_with(p *Program, declaration str) -> str {
+// Find the standard module that declares a name for programs, unless some file
+// already imports it.
+fn module_with(p *Program, kind str, name str) -> str {
     for module in standard_modules {
-        if declares(standard_source(module), declaration) and not imported(p, module) {
+        if not underscored(name) and declares(standard_source(module), cat(p.mem, kind, name)) and not imported(p, module) {
             return module
         }
     }
@@ -126,7 +140,7 @@ fn declares(code str, declaration str) -> bool {
 
 fn unknown_type(p *Program, src *Source, n *Node, at int) {
     let msg = cat3(p.mem, "unknown type '", n.name, "'")
-    let module = module_with(p, cat(p.mem, "struct ", n.name))
+    let module = module_with(p, "\nstruct ", n.name)
     if module != "" {
         reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
     }
@@ -135,33 +149,31 @@ fn unknown_type(p *Program, src *Source, n *Node, at int) {
 
 fn unknown_method(b *Body, n *Node) {
     let m = b.mem
-    var owner = named_type(b, n.a)
-    var label = owner
-    let kind = global(b.p, owner)
-    if kind != null and kind.n.kind == K.Enum and find_variant(kind.n.a, n.name) != null {
-        reject(b.src, n.at, cat4(m, "'", owner, ".", cat(m, n.name, "' has no fields. Write it without parentheses")))
-    }
-    if owner == "" {
+    var ty = named_type(b, n.a)
+    if ty == null {
         // Report a mistake in the receiver itself first.
-        var ty = value(b, n.a, null).ty
+        ty = value(b, n.a, null).ty
         if ty.kind == T.Ptr {
             ty = ty.inner
         }
-        owner = owner_name(ty)
-        label = ty.name
         if ty.kind == T.Option {
-            reject(b.src, n.at, cat(m, label, " may be none. Unwrap it first, as in if let x = value { ... }"))
+            reject(b.src, n.at, cat(m, ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))
         }
+    } else if type_decl(ty) != null and type_decl(ty).n.kind == K.Enum and find_variant(type_decl(ty).n.a, n.name) != null {
+        reject(b.src, n.at, cat4(m, "'", n.a.name, ".", cat(m, n.name, "' has no fields. Write it without parentheses")))
     }
+    let owner = owner_name(ty)
+    let label = ty.name
     let msg = cat4(m, label, " has no method '", n.name, "'")
-    let module = module_with(b.p, cat4(m, "fn ", owner, ".", n.name))
-    if module != "" {
+    let home = type_decl(ty)
+    let module = module_with(b.p, "fn ", cat3(m, owner, ".", n.name))
+    if module != "" and (home == null or standard(home.src)) {
         reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
     }
-    if n.name == "append" and global(b.p, cat(m, owner, ".push")) != null {
+    if n.name == "append" and method(b, ty, "push") != null {
         reject(b.src, n.at, cat(m, msg, ". Use push"))
     }
-    let free_fn = global(b.p, n.name)
+    let free_fn = find(b.p, b.src, n.name, null, -1)
     if n.name == "join" and owner != "thread" {
         reject(b.src, n.at, cat(m, msg, ". std has no join. Add the pieces to a Builder from std/text"))
     }
@@ -178,7 +190,7 @@ fn unknown_method(b *Body, n *Node) {
     var d = b.p.first
     while d != null {
         let dot = method_dot(d.n.name)
-        if d.n.kind == K.Fn and dot >= 0 and d.n.name[..dot] == owner {
+        if d.n.kind == K.Fn and dot >= 0 and d.owner == home and d.n.name[..dot] == owner and (d.src == b.src or in_view(b.src, d)) {
             consider(&g, d.n.name[dot + 1..])
         }
         d = d.next

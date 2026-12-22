@@ -1,6 +1,12 @@
 // Topological order costs one visit per declaration and dependency edge,
 // including when a file lists a long chain of constants in reverse.
-import "decl"
+import "ast"
+import "body"
+import "core"
+import "enums"
+import "expr"
+import "program"
+import "types"
 
 struct Ready {
     head *Decl
@@ -19,7 +25,7 @@ fn enqueue(queue *Ready, d *Decl) {
 fn dependencies(p *Program, d *Decl, n *Node) {
     let k = n.kind
     if k == K.Name {
-        let base = global(p, n.name)
+        let base = global(p, n)
         if base != null and base.n.kind == K.Const {
             let edge = take(p.mem, sizeof(Edge)) as *Edge
             edge.user = d
@@ -83,10 +89,10 @@ fn constants(p *Program, globals *Buf, init *Buf) {
         d.ty = v.ty
         d.exact = v.exact
         if not p.checking {
-            put(globals, cat5(&mem, "static ", v.ty.c, " pyc_", n.name, ";\n"))
+            put(globals, cat5(&mem, "static ", v.ty.c, " pyc_", d.symbol, ";\n"))
             put(init, "{\n")
             put(init, content(&b.out))
-            put(init, cat5(&mem, "pyc_", n.name, " = ", v.code, ";\n}\n"))
+            put(init, cat5(&mem, "pyc_", d.symbol, " = ", v.code, ";\n}\n"))
         }
         var edge = d.users
         while edge != null {

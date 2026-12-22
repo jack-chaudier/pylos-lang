@@ -2,8 +2,7 @@
 
 // The square root of x, or NaN when x is negative.
 extern fn float.sqrt(x float) -> float
-// Internal. Use abs.
-extern fn float.fabs(x float) -> float
+extern fn fabs(x float) -> float
 // The largest whole number not above x, as a float, so -2.5 gives -3.
 extern fn float.floor(x float) -> float
 // The smallest whole number not below x, as a float, so -2.5 gives -2.
@@ -22,7 +21,7 @@ extern fn float.log(x float) -> float
 extern fn float.pow(x float, y float) -> float
 
 // x without its sign.
-fn float.abs(x float) -> float => x.fabs()
+fn float.abs(x float) -> float => fabs(x)
 
 // The smaller of a and b, or a when neither is smaller.
 // For numbers and str, which compares by bytes. A str result borrows the argument. With

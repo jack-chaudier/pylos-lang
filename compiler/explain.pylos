@@ -1,7 +1,13 @@
 // A failed assertion shows the part of its condition that did not hold, as
 // written and with the values in it. Everything is evaluated once. The code
 // that explains runs only after a failure.
+import "ast"
+import "body"
 import "calls"
+import "core"
+import "expr"
+import "program"
+import "types"
 
 fn call_assert(b *Body, n *Node) -> Value {
     if n.a == null {

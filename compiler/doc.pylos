@@ -1,9 +1,14 @@
 // pylos doc answers what something does without a probe program. Library text is
 // read from the standard modules in this binary, so it matches this version.
-// Built-ins have their entries here. In a module, a comment that starts with
-// Internal hides a declaration.
-import "load"
+// Built-ins have their entries here.
+import "ast"
 import "body"
+import "core"
+import "lex"
+import "load"
+import "main"
+import "parse"
+import "types"
 
 // Each entry is its comment and then its signature, as pylos doc prints it.
 const builtin_docs = [
@@ -132,8 +137,7 @@ fn doc_collect(last *DocItem, src *Source, module str) -> *DocItem {
             }
             let comment = doc_comment(src, tokens, i)
             let summary = doc_summary(comment)
-            // A module's C imports and helpers are not for programs.
-            if module == "" or not ((len(summary) >= 8 and summary[..8] == "Internal") or (n.flag and method_dot(n.name) < 0)) {
+            if not standard(src) or (n.name[0] != '_' and not private(src, n)) {
                 let item = take(mem, sizeof(DocItem)) as *DocItem
                 item.name = n.name
                 item.kind = k
@@ -331,7 +335,9 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
     } else {
         var last = head
         for module in standard_modules {
-            last = doc_collect(last, source(mem, module, standard_source(module), false), module)
+            let src = source(mem, module, standard_source(module), false)
+            src.id = cat3(mem, "<", module, ">")
+            last = doc_collect(last, src, module)
         }
     }
     let first = head.next

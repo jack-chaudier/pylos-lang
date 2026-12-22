@@ -1,6 +1,17 @@
 // Evaluate arguments before the call, in source order. Printing likewise
 // captures every argument before acquiring the stream lock.
+import "ast"
+import "body"
+import "core"
+import "enums"
+import "explain"
+import "expr"
+import "methods"
+import "parse"
+import "program"
+import "stmt"
 import "trace"
+import "types"
 
 const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "read_file", "write_file", "stdin", "parse_int", "format_int", "format_float", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
 
@@ -51,7 +62,7 @@ fn unknown_function(b *Body, n *Node) {
     var method = b.p.first
     while method != null {
         let dot = method_dot(method.n.name)
-        if method.n.kind == K.Fn and dot >= 0 and method.n.name[dot + 1..] == n.name {
+        if method.n.kind == K.Fn and dot >= 0 and method.n.name[dot + 1..] == n.name and visible(b.src, method) {
             let owner = method.n.name[..dot]
             if constructed(method.n) != null {
                 reject(b.src, n.at, cat5(m, prefix, ". It is a case of ", owner, ", written ", cat4(m, owner, ".", n.name, "(...)")))
@@ -64,7 +75,7 @@ fn unknown_function(b *Body, n *Node) {
         }
         method = method.next
     }
-    let module = module_with(b.p, cat(m, "fn ", n.name))
+    let module = module_with(b.p, "\nfn ", n.name)
     if module != "" {
         reject(b.src, n.at, cat5(m, prefix, ". Add import \"", module, "\"", ""))
     }
@@ -80,7 +91,7 @@ fn unknown_function(b *Body, n *Node) {
     consider(&g, "sizeof")
     var d = b.p.first
     while d != null {
-        if d.n.kind == K.Fn {
+        if d.n.kind == K.Fn and visible(b.src, d) {
             consider(&g, d.n.name)
         }
         d = d.next
@@ -104,7 +115,7 @@ fn all_inert(b *Body, first *Node) -> bool {
 fn moved(b *Body, call *Node, n *Node) -> bool => n.kind == K.Unary and n.name == "&" and not all_inert(b, call.a.next)
 
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
-    var d = global(b.p, n.name)
+    var d = global(b.p, n)
     if d == null or d.n.kind != K.Fn {
         unknown_function(b, n)
     }
@@ -236,7 +247,7 @@ struct Piece {
 }
 
 // A program may have its own function named fixed or pad.
-fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name == name and global(b.p, name) == null
+fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name == name and find(b.p, b.src, name, null, -1) == null
 
 // Lower the values to write, in order. Text for a Builder or concat rejects a
 // lone byte, which could mean a character or a number.

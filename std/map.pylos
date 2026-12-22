@@ -1,11 +1,10 @@
 // Hash maps that keep insertion order. The hash is fast and unseeded, so do not fill a
 // map with keys chosen by an attacker.
 
-// Internal. The C memset.
-extern fn byte.memset(p *byte, value i32, size uint) -> *byte
+extern fn memset(p *byte, value i32, size uint) -> *byte
 
 // One key and its value, as for e in m and m.view() give them.
-struct Entry[K, V] {
+struct MapEntry[K, V] {
     key K
     value V
 }
@@ -14,7 +13,7 @@ struct Entry[K, V] {
 // Keys are str, integers, bools or enums. A str key is borrowed, so its bytes must stay
 // alive and unchanged while the map is used.
 struct Map[K, V] {
-    entries []Entry[K, V]
+    entries []MapEntry[K, V]
     count int
     slots []int
 }
@@ -22,14 +21,14 @@ struct Map[K, V] {
 // An empty map, which allocates nothing until a key is added.
 // Release it with free.
 fn Map.new[K, V]() -> Map[K, V] {
-    let entries *Entry[K, V] = null
+    let entries *MapEntry[K, V] = null
     let slots *int = null
     return Map { entries: view(entries, 0), count: 0, slots: view(slots, 0) }
 }
 
-// Internal. The slot holding this key, or the empty slot where it belongs. A slot
+// The slot holding this key, or the empty slot where it belongs. A slot
 // stores an entry's index plus one. Zero means empty.
-fn Map.slot[K, V](m Map[K, V], key K) -> int {
+fn Map._slot[K, V](m Map[K, V], key K) -> int {
     let mask = (len(m.slots) - 1) as uint
     var slot = hash_of(key) & mask
     while true {
@@ -41,13 +40,13 @@ fn Map.slot[K, V](m Map[K, V], key K) -> int {
     }
 }
 
-// Internal. Double the storage and index the entries again.
-fn Map.grow[K, V](m *Map[K, V]) {
+// Double the storage and index the entries again.
+fn Map._grow[K, V](m *Map[K, V]) {
     let size = match len(m.slots) {
         0 => 16,
         _ => 2 * len(m.slots)
     }
-    let entries = alloc(Entry[K, V], size / 2)
+    let entries = alloc(MapEntry[K, V], size / 2)
     for i in 0..m.count {
         entries[i] = m.entries[i]
     }
@@ -56,7 +55,7 @@ fn Map.grow[K, V](m *Map[K, V]) {
     m.entries = entries
     m.slots = alloc(int, size)
     for i in 0..m.count {
-        m.slots[m.slot(entries[i].key)] = i + 1
+        m.slots[m._slot(entries[i].key)] = i + 1
     }
 }
 
@@ -65,14 +64,14 @@ fn Map.grow[K, V](m *Map[K, V]) {
 // good until then. Updating through it never moves anything.
 fn Map.at[K, V](m *Map[K, V], key K) -> *V {
     if m.count == 0 and len(m.slots) == 0 {
-        m.grow()
+        m._grow()
     }
-    var slot = m.slot(key)
+    var slot = m._slot(key)
     if m.slots[slot] == 0 {
         // Grow only for a new key, so an update never moves the entries.
         if m.count == len(m.entries) {
-            m.grow()
-            slot = m.slot(key)
+            m._grow()
+            slot = m._slot(key)
         }
         m.entries[m.count].key = key
         m.count += 1
@@ -93,7 +92,7 @@ fn Map.get[K, V](m Map[K, V], key K) -> ?V {
     if m.count == 0 {
         return none
     }
-    let index = m.slots[m.slot(key)]
+    let index = m.slots[m._slot(key)]
     if index == 0 {
         return none
     }
@@ -101,7 +100,7 @@ fn Map.get[K, V](m Map[K, V], key K) -> ?V {
 }
 
 // Whether the key is present.
-fn Map.has[K, V](m Map[K, V], key K) -> bool => m.count > 0 and m.slots[m.slot(key)] != 0
+fn Map.has[K, V](m Map[K, V], key K) -> bool => m.count > 0 and m.slots[m._slot(key)] != 0
 
 // Remove a key and return its value, or none when it is absent.
 // The last entry takes its place, so the order changes. Keys and values are not freed.
@@ -110,7 +109,7 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
         return none
     }
     let mask = (len(m.slots) - 1) as uint
-    var gap = m.slot(key) as uint
+    var gap = m._slot(key) as uint
     let index = m.slots[gap as int] - 1
     if index < 0 {
         return none
@@ -133,11 +132,11 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
     let value = m.entries[index].value
     let last = m.count - 1
     if index != last {
-        m.slots[m.slot(m.entries[last].key)] = index + 1
+        m.slots[m._slot(m.entries[last].key)] = index + 1
         m.entries[index] = m.entries[last]
     }
     // A new key expects a zeroed value here.
-    byte.memset(&m.entries[last] as *byte, 0, sizeof(Entry[K, V]) as uint)
+    memset(&m.entries[last] as *byte, 0, sizeof(MapEntry[K, V]) as uint)
     m.count = last
     return value
 }
@@ -145,12 +144,12 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
 // The entries in insertion order as a slice that borrows the map.
 // A value may change. Changing a key or the order breaks the map, and nothing checks it.
 // Adding or removing a key changes it. An old view can then end in a zeroed entry.
-fn Map.view[K, V](m Map[K, V]) -> []Entry[K, V] => m.entries[..m.count]
+fn Map.view[K, V](m Map[K, V]) -> []MapEntry[K, V] => m.entries[..m.count]
 
 // A copy of the entries in insertion order, to sort or to keep while the map changes.
 // The slice is owned, so free it. Its keys and values still borrow what they did before.
-fn Map.entries[K, V](m Map[K, V]) -> []Entry[K, V] {
-    let copy = alloc(Entry[K, V], m.count)
+fn Map.entries[K, V](m Map[K, V]) -> []MapEntry[K, V] {
+    let copy = alloc(MapEntry[K, V], m.count)
     for i in 0..m.count {
         copy[i] = m.entries[i]
     }

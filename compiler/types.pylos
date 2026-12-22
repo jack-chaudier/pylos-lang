@@ -1,7 +1,14 @@
 // Each distinct type has a stable address for the duration of one compilation.
 // Named types are nominal. Array length, slice and pointer constructors are
 // cached on their element type, so equality is a single pointer comparison.
+import "ast"
+import "core"
+import "decl"
+import "enums"
+import "load"
+import "methods"
 import "parse"
+import "program"
 
 enum T {
     Void,
@@ -31,6 +38,8 @@ struct Type {
     fields *Member
     // The cases of an enum, in order.
     variants *Node
+    // The struct or enum that declares it, unless that is generic.
+    decl *Decl
     depth int
     ptr *Type
     slice *Type
@@ -87,6 +96,8 @@ struct Decl {
     args *TypeArg
     // The first declaration of the same C function.
     declared *Decl
+    // The type that a method belongs to, or null for a built-in one.
+    owner *Decl
     // The next instance in the same bucket.
     sibling *Decl
     // How many instances a generic declaration has.
@@ -171,12 +182,136 @@ fn bucket(name str, slots int) -> int {
     return (hash_of(name) & ((slots - 1) as uint)) as int
 }
 
-fn global(p *Program, name str) -> *Decl {
+// Standard sources have paths such as <std/map>.
+fn standard(src *Source) -> bool => src.id != "" and src.id[0] == '<'
+
+fn file_name(p *Program, src *Source) -> str {
+    let path = display_text(p.mem, src.path)
+    return match standard(src) {
+        true => path[1..len(path) - 1],
+        false => path
+    }
+}
+
+fn added_later(d *Decl) -> bool => standard(d.src) and not declares(first_names, cat(d.src.mem, " ", d.n.name))
+
+// A name that starts with _ stays in its file, and so does a C function that a
+// standard module declares for its own use.
+fn private(src *Source, n *Node) -> bool => underscored(n.name) or (n.kind == K.Fn and n.flag and method_dot(n.name) < 0 and standard(src))
+
+fn underscored(name str) -> bool => name[method_dot(name) + 1] == '_'
+
+// A type and its file, for an error about two types of one name.
+fn placed(p *Program, d *Decl) -> str => cat3(p.mem, d.n.name, " in ", file_name(p, d.src))
+
+// Whether a file imports the one that has a declaration. A type also brings the
+// methods declared beside it.
+fn in_view(src *Source, d *Decl) -> bool {
+    var item = src.imports
+    while item != null and item.file != d.src {
+        item = item.next
+    }
+    return not private(d.src, d.n) and (item != null or (d.owner != null and d.owner.src == d.src))
+}
+
+// Whether a hint in a file may name a declaration.
+fn visible(src *Source, d *Decl) -> bool => d.src == src or (in_view(src, d) and (d.owner == null or visible(src, d.owner)))
+
+// The declaration that a name stands for in a file. A use, which has a position,
+// is an error when there are two.
+fn find(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
+    var found *Decl = null
     var d = p.names[bucket(name, len(p.names))]
-    while d != null and d.n.name != name {
+    while d != null {
+        if d.n.name == name and d.owner == owner {
+            if d.src == src {
+                return first_declared(d)
+            }
+            if in_view(src, d) {
+                let first = first_declared(d)
+                if found == null or added_later(found) {
+                    found = first
+                } else if found != first and not added_later(d) and at >= 0 {
+                    let files = cat3(p.mem, file_name(p, found.src), " and ", file_name(p, d.src))
+                    reject(src, at, cat5(p.mem, "'", name, "' is in both ", files, ". Rename one"))
+                }
+            }
+        }
         d = d.chain
     }
+    return found
+}
+
+fn first_declared(d *Decl) -> *Decl => match d.declared == null {
+    true => d,
+    false => d.declared,
+}
+
+// Find a name for a use. When only an import is missing, say so once and go on
+// as if it were there, so that one check reports every missing import.
+fn use(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
+    let found = find(p, src, name, owner, at)
+    var d = p.names[bucket(name, len(p.names))]
+    while found == null and d != null {
+        if d.n.name == name and d.owner == owner and d.src.id != "" and (underscored(name) or not private(d.src, d.n)) {
+            let place = cat4(p.mem, "'", name, "' is in ", file_name(p, d.src))
+            if underscored(name) {
+                reject(src, at, cat(p.mem, place, " and stays there, because it starts with _"))
+            }
+            if d.src == p.files and p.script != null {
+                reject(src, at, cat(p.mem, place, ", which has top-level statements, so no file can import it"))
+            }
+            report(src, at, cat4(p.mem, place, ". Add import \"", import_name(p, src, d.src), "\""))
+            add_import(src, d.src)
+            return first_declared(d)
+        }
+        d = d.chain
+    }
+    return found
+}
+
+fn global(p *Program, n *Node) -> *Decl {
+    if n.target != null {
+        return n.target as *Decl
+    }
+    if n.name == "none" or type_argument(p.args, n.name) != null {
+        return find(p, n.src, n.name, null, n.at)
+    }
+    let d = use(p, n.src, n.name, null, n.at)
+    n.target = d as *byte
     return d
+}
+
+// What a file writes to import another. Resolved paths have no . or .. to
+// compare, but standard input has none.
+fn import_name(p *Program, src *Source, other *Source) -> str {
+    if standard(other) {
+        return file_name(p, other)
+    }
+    var from = src.id
+    var path = other.id
+    if from == "" {
+        from = src.path
+        path = other.path
+    }
+    var up = ""
+    var start = len(from)
+    while start > 0 and (from[start - 1] != '/' or start > len(path) or path[..start] != from[..start]) {
+        start -= 1
+        if from[start] == '/' {
+            up = cat(p.mem, "../", up)
+        }
+    }
+    var end = len(path)
+    if end > 6 and path[end - 6..] == ".pylos" and not load_extension(path[..end - 6]) {
+        end -= 6
+    }
+    return display_text(p.mem, cat(p.mem, up, path[start..end]))
+}
+
+fn type_decl(ty *Type) -> *Decl => match ty.generic == null {
+    true => ty.decl,
+    false => ty.generic,
 }
 
 fn member(ty *Type, name str) -> *Member {
@@ -474,7 +609,7 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
 }
 
 fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
-    let d = global(p, n.name)
+    let d = global(p, n)
     if d == null and src != null {
         unknown_type(p, src, n, at)
     }
@@ -557,7 +692,7 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
         }
         var t = builtin_type(p, n.name)
         if t == null {
-            let d = global(p, n.name)
+            let d = global(p, n)
             if d != null and d.n.kind != K.Fn and d.n.d != null {
                 if src != null {
                     reject(src, at, cat5(p.mem, "'", n.name, "' needs type arguments, such as ", n.name, "[int]"))
@@ -663,7 +798,14 @@ fn convert_inside(mem *Arena, n *Node, from str, to *Type) -> str {
 // how to repeat it. An operand can start where the whole expression does.
 fn mismatch(src *Source, at int, expected *Type, got *Type, given *Node, shown str) {
     let m = src.mem
-    let msg = cat4(m, "expected ", expected.name, ", found ", got.name)
+    var msg = cat4(m, "expected ", expected.name, ", found ", got.name)
+    if expected.name == got.name {
+        msg = cat(m, msg, " from another file")
+        if expected.decl != null and got.decl != null {
+            let p = src.program as *Program
+            msg = cat4(m, "expected ", placed(p, expected.decl), ", found ", placed(p, got.decl))
+        }
+    }
     if numeric(expected) and numeric(got) {
         let cast = cat3(m, shown, "as ", expected.name)
         if integer(expected) and got.kind == T.Float {

@@ -1,7 +1,10 @@
 // Follow results back to where they came from, across calls. Every answer is
 // about all results of a function, so a check that uses it reports only
 // mistakes that happen whenever the call returns.
-import "methods"
+import "ast"
+import "core"
+import "expr"
+import "types"
 
 struct Statement {
     n *Node
@@ -42,7 +45,11 @@ fn returns_parameter(p *Program, d *Decl, index int) -> bool {
     if ty.kind == K.Ptr {
         ty = ty.a
     }
-    var collection = ty.kind == K.Named and global(p, cat(p.mem, ty.name, ".view")) != null
+    var collection = false
+    if ty.kind == K.Named {
+        let owner = find(p, d.src, ty.name, null, -1)
+        collection = owner != null and find(p, d.src, cat(p.mem, ty.name, ".view"), owner, -1) != null
+    }
     // So can any type parameter be.
     var generic = d.n.d
     while generic != null {
@@ -153,7 +160,7 @@ fn parameter_named(d *Decl, name str) -> bool {
 fn returns_none(t *Trace, at *Statement) -> bool {
     let n = at.n.a
     return n != null and n.kind == K.Name and n.name == "none" and binder(at, "none") == null and
-    not parameter_named(t.d, "none") and global(t.p, "none") == null
+    not parameter_named(t.d, "none") and global(t.p, n) == null
 }
 
 fn trace_results(t *Trace) -> bool {
@@ -228,7 +235,7 @@ fn trace_call(t *Trace, at *Statement, n *Node) -> bool {
     if n.name == "arg" {
         return t.name == ""
     }
-    let d = global(t.p, n.name)
+    let d = global(t.p, n)
     if d == null or d.n.kind != K.Fn {
         return false
     }

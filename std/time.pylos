@@ -12,11 +12,15 @@ struct Date {
     day int
 }
 
-// Internal. The C time function.
-extern fn Date.time(result *int) -> int
+extern fn clock_gettime(clock i32, now *int) -> i32
 
 // Whole seconds since the start of 1970, UTC.
-fn unix_time() -> int => Date.time(null)
+fn unix_time() -> int {
+    // The seconds, then the nanoseconds.
+    var now = [0, 0]
+    clock_gettime(0, &now[0])
+    return now[0]
+}
 
 // Today's date in UTC, which can differ from the local date.
 fn Date.today() -> Date => Date.from_days(unix_time() / 86400)
@@ -27,15 +31,15 @@ fn Date.today() -> Date => Date.from_days(unix_time() / 86400)
 fn Date.days(d Date) -> int {
     // Count years from March, so a leap day is the last day of its year.
     let months = d.year * 12 + d.month - 3
-    let year = Date.floor(months, 12)
+    let year = Date._floor(months, 12)
     let start = ((months - year * 12) * 153 + 2) / 5
-    return year * 365 + Date.floor(year, 4) - Date.floor(year, 100) + Date.floor(year, 400) + start + d.day - 719469
+    return year * 365 + Date._floor(year, 4) - Date._floor(year, 100) + Date._floor(year, 400) + start + d.day - 719469
 }
 
 // The date that many days after 1970-01-01, or before it when negative.
 fn Date.from_days(days int) -> Date {
     let shifted = days + 719468
-    let era = Date.floor(shifted, 146097)
+    let era = Date._floor(shifted, 146097)
     let left = shifted - era * 146097
     let year = (left - left / 1460 + left / 36524 - left / 146096) / 365
     let day = left - (year * 365 + year / 4 - year / 100)
@@ -47,8 +51,8 @@ fn Date.from_days(days int) -> Date {
     }
 }
 
-// Internal. Division that rounds down.
-fn Date.floor(a int, b int) -> int {
+// Division that rounds down.
+fn Date._floor(a int, b int) -> int {
     if a < 0 {
         return -((b - 1 - a) / b)
     }

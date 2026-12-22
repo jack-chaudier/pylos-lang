@@ -86,6 +86,7 @@ enum K {
 // lists are null.
 struct Node {
     kind K
+    src *Source
     // Where the source of an expression starts and ends.
     at int
     end int
@@ -104,6 +105,14 @@ struct Node {
     // The ordinary call a method call stands for in one body. For Held, a *Value.
     call *Node
     call_body int
+    // The declaration that the name stands for, once known.
+    target *byte
+}
+
+// A file that another one imports.
+struct Import {
+    file *Source
+    next *Import
 }
 
 struct Source {
@@ -114,6 +123,7 @@ struct Source {
     lines []int
     id str
     root *Node
+    imports *Import
     // Set once lowering begins, when an error no longer ends the check.
     program *byte
     next *Source
@@ -122,8 +132,16 @@ struct Source {
 fn node(src *Source, kind K, at int) -> *Node {
     let n = take(src.mem, sizeof(Node)) as *Node
     n.kind = kind
+    n.src = src
     n.at = at
     return n
+}
+
+fn add_import(src *Source, file *Source) {
+    let item = take(src.mem, sizeof(Import)) as *Import
+    item.file = file
+    item.next = src.imports
+    src.imports = item
 }
 
 fn newline_at(s str, i int) -> bool {

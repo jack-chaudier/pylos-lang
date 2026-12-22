@@ -1,6 +1,9 @@
 // POSIX driver for Darwin and Linux. Paths and arguments stay byte strings
 // all the way to execvp.
+import "ast"
+import "core"
 import "load"
+import "types"
 
 extern fn getenv(name *byte) -> *byte
 extern fn uname(info *byte) -> i32
@@ -451,7 +454,7 @@ fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
     while file != null {
         var n = file.root
         while n != null {
-            if n.kind == K.Fn and n.flag and (file.id == "" or file.id[0] != '<') {
+            if n.kind == K.Fn and n.flag and not standard(file) {
                 return
             }
             n = n.next
