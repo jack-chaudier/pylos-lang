@@ -23,6 +23,14 @@ fn byte.to_lower(c byte) -> byte {
     return c
 }
 
+// c in upper case when it is a to z, and c itself otherwise.
+fn byte.to_upper(c byte) -> byte {
+    if c >= 'a' and c <= 'z' {
+        return c - 32
+    }
+    return c
+}
+
 // Whether s begins with prefix, which an empty prefix always does.
 fn str.starts_with(s str, prefix str) -> bool {
     return len(s) >= len(prefix) and s[..len(prefix)] == prefix
@@ -231,6 +239,23 @@ fn _Lines.next(it *_Lines) -> ?str {
         return line[..len(line) - 1]
     }
     return line
+}
+
+// A copy of s with each from replaced by to, from left to right.
+// The result is owned, so free it. An empty from stops the program.
+fn str.replace(s str, from str, to str) -> str {
+    if from == "" {
+        panic("replace needs a text to look for that is not empty")
+    }
+    var b = Builder.new()
+    var rest = s
+    while let i = rest.find(from) {
+        b.add(rest[..i])
+        b.add(to)
+        rest = rest[i + len(from)..]
+    }
+    b.add(rest)
+    return b.take()
 }
 
 // A growable string that owns its storage, so release it with free.

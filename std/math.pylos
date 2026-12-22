@@ -1,4 +1,4 @@
-// Numbers: min, max, clamp, gcd and C math functions as methods on float.
+// Numbers: min, max, clamp, gcd, abs and C math functions as methods on float.
 
 // The square root of x, or NaN when x is negative.
 extern fn float.sqrt(x float) -> float
@@ -7,6 +7,8 @@ extern fn fabs(x float) -> float
 extern fn float.floor(x float) -> float
 // The smallest whole number not below x, as a float, so -2.5 gives -2.
 extern fn float.ceil(x float) -> float
+// The nearest whole number to x, as a float. Halves go away from zero, so -2.5 gives -3.
+extern fn float.round(x float) -> float
 // The sine of x, an angle in radians.
 extern fn float.sin(x float) -> float
 // The cosine of x, an angle in radians.
@@ -22,6 +24,15 @@ extern fn float.pow(x float, y float) -> float
 
 // x without its sign.
 fn float.abs(x float) -> float => fabs(x)
+
+// n without its sign.
+// The smallest int has no positive counterpart, so it overflows like -n.
+fn int.abs(n int) -> int {
+    if n < 0 {
+        return -n
+    }
+    return n
+}
 
 // The smaller of a and b, or a when neither is smaller.
 // For numbers and str, which compares by bytes. A str result borrows the argument. With

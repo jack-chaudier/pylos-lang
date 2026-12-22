@@ -3008,6 +3008,13 @@ print(payload)''')
         self.assertEqual(self.invoke("main.pylos", data=payload).stdout, payload)
         self.assertEqual((self.root / "payload.bin").read_bytes(), payload)
 
+    def test_split_and_replace_need_a_text_to_look_for(self):
+        for call, reason in (('for x in "ab".split("") {}', "panic: split needs a separator that is not empty"),
+                             ('free("ab".replace("", "-"))', "panic: replace needs a text to look for that is not empty")):
+            self.source.write_text('import "std/text"\n' + call)
+            error = self.invoke("main.pylos", status=1).stderr.decode()
+            self.assertTrue(error.startswith("main.pylos:2: " + reason), error)
+
     def test_json_calls_in_the_wrong_place_stop_the_program(self):
         for calls, reason in (
                 ("w.object()\nw.add(1)", "a value in an object needs w.key() first"),

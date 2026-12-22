@@ -1088,3 +1088,19 @@ test "split takes a separator of any length" {
     }
     assert(out.view() == "[a][b,][c] [][] [] [a,b] [,][,] [a][] ")
 }
+
+test "round, abs, to_upper and replace" {
+    assert((2.5).round() == 3.0 and (-2.5).round() == -3.0 and (0.4).round() == 0.0)
+    assert((-7).abs() == 7 and (7).abs() == 7 and (-9223372036854775807).abs() == 9223372036854775807)
+    assert('a'.to_upper() == 'A' and 'z'.to_upper() == 'Z' and '{'.to_upper() == '{' and 'A'.to_upper() == 'A')
+    let longer = "a-b--c".replace("-", ", ")
+    defer free(longer)
+    assert(longer == "a, b, , c")
+    let gone = "aaa".replace("aa", "")
+    defer free(gone)
+    let same = "abc".replace("x", "y")
+    defer free(same)
+    let empty = "ab".replace("ab", "")
+    defer free(empty)
+    assert(gone == "a" and same == "abc" and empty == "" and same.contains("abc"))
+}
