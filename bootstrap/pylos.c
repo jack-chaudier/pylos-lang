@@ -974,10 +974,7 @@ static py_str pyf_expr_index_check(pyt_22 * a0, int64_t a1, py_str a2, py_str a3
 static pyt_18 pyf_expr_sequence(pyt_22 * a0, pyt_7 * a1);
 static bool pyf_array_literal(pyt_7 * a0);
 static pyt_18 pyf_argument(pyt_22 * a0, pyt_7 * a1, pyt_7 * a2, pyt_7 * a3, pyt_24 * a4);
-static uint64_t pyf_array_count(pyt_7 * a0);
-static void pyf_store_element(pyt_22 * a0, py_str a1, int64_t a2, py_str a3);
 static pyt_18 pyf_expr_array(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2);
-static pyt_18 pyf_fill_array(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2, py_str a3);
 static pyt_18 pyf_expr_record(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2);
 static bool pyf_expr_pattern(pyt_37 a0, py_str a1);
 static pyt_17 pyf_match_cases(pyt_22 * a0, pyt_7 * a1);
@@ -1602,60 +1599,65 @@ py_str v1 = pyf_canonical(a0, a1);
 bool v2 = py_str_eq(v1, ((py_str){NULL, 0}));
 bool v3 = v2;
 if (!v3) {
-bool v4 = pyf_native_test(a0, ((py_str){(const uint8_t *)"[ -f \"$0\" ]", 11}), v1);
-bool v5 = ((bool)!(v4));
-v3 = v5;
+uint8_t * v4 = pyf_cstr(a0, v1);
+int32_t v5 = pyf_access(v4, INT64_C(2));
+bool v6 = (v5) != (INT64_C(0));
+v3 = v6;
 }
-if (v3) {
-bool v6 = pyf_native_write(a0, a1, a2);
-return v6;
+bool v7 = v3;
+if (!v7) {
+bool v8 = pyf_native_test(a0, ((py_str){(const uint8_t *)"[ -f \"$0\" ]", 11}), v1);
+bool v9 = ((bool)!(v8));
+v7 = v9;
 }
-py_str v7 = pyf_parent_dir(v1);
-py_str v8 = pyf_join_path(a0, v7, ((py_str){(const uint8_t *)".pylos-XXXXXX", 13}));
-uint8_t * v9 = pyf_cstr(a0, v8);
-uint8_t * v10 = pyf_mkdtemp(v9);
-bool v11 = (v10) == (((uint8_t *)NULL));
-if (v11) {
-py_str v12 = pyf_cat(a0, ((py_str){(const uint8_t *)"cannot write beside ", 20}), a1);
+if (v7) {
+bool v10 = pyf_native_write(a0, a1, a2);
+return v10;
+}
+py_str v11 = pyf_parent_dir(v1);
+py_str v12 = pyf_join_path(a0, v11, ((py_str){(const uint8_t *)".pylos-XXXXXX", 13}));
 uint8_t * v13 = pyf_cstr(a0, v12);
-pyf_perror(v13);
-return false;
+uint8_t * v14 = pyf_mkdtemp(v13);
+bool v15 = (v14) == (((uint8_t *)NULL));
+if (v15) {
+bool v16 = pyf_native_write(a0, a1, a2);
+return v16;
 }
-py_str v14 = pyf_from_c(v10);
-py_str v15 = pyf_join_path(a0, v14, ((py_str){(const uint8_t *)"source", 6}));
-pyt_1 v16 = pyf_native_job(a0, INT64_C(4));
-pyf_native_arg((&(v16)), ((py_str){(const uint8_t *)"cp", 2}));
-pyf_native_arg((&(v16)), ((py_str){(const uint8_t *)"-p", 2}));
-pyf_native_arg((&(v16)), v1);
-pyf_native_arg((&(v16)), v15);
-int64_t v17 = pyf_native_launch((&(v16)), ((py_str){(const uint8_t *)"cannot run cp", 13}));
-bool v18 = (v17) != (INT64_C(0));
-bool v19 = v18;
-if (!v19) {
-bool v20 = pyf_native_write(a0, v15, a2);
-bool v21 = ((bool)!(v20));
-v19 = v21;
+py_str v17 = pyf_from_c(v14);
+py_str v18 = pyf_join_path(a0, v17, ((py_str){(const uint8_t *)"source", 6}));
+pyt_1 v19 = pyf_native_job(a0, INT64_C(4));
+pyf_native_arg((&(v19)), ((py_str){(const uint8_t *)"cp", 2}));
+pyf_native_arg((&(v19)), ((py_str){(const uint8_t *)"-p", 2}));
+pyf_native_arg((&(v19)), v1);
+pyf_native_arg((&(v19)), v18);
+int64_t v20 = pyf_native_launch((&(v19)), ((py_str){(const uint8_t *)"cannot run cp", 13}));
+bool v21 = (v20) != (INT64_C(0));
+bool v22 = v21;
+if (!v22) {
+bool v23 = pyf_native_write(a0, v18, a2);
+bool v24 = ((bool)!(v23));
+v22 = v24;
 }
-if (v19) {
+if (v22) {
 {
-pyf_native_cleanup(a0, v14, v15, v15);
-}
-return false;
-}
-uint8_t * v22 = pyf_cstr(a0, v15);
-uint8_t * v23 = pyf_cstr(a0, v1);
-int32_t v24 = pyf_rename(v22, v23);
-bool v25 = (v24) != (INT64_C(0));
-if (v25) {
-uint8_t * v26 = pyf_cstr(a0, a1);
-pyf_perror(v26);
-{
-pyf_native_cleanup(a0, v14, v15, v15);
+pyf_native_cleanup(a0, v17, v18, v18);
 }
 return false;
 }
+uint8_t * v25 = pyf_cstr(a0, v18);
+uint8_t * v26 = pyf_cstr(a0, v1);
+int32_t v27 = pyf_rename(v25, v26);
+bool v28 = (v27) != (INT64_C(0));
+if (v28) {
+uint8_t * v29 = pyf_cstr(a0, a1);
+pyf_perror(v29);
 {
-pyf_native_cleanup(a0, v14, v15, v15);
+pyf_native_cleanup(a0, v17, v18, v18);
+}
+return false;
+}
+{
+pyf_native_cleanup(a0, v17, v18, v18);
 }
 return true;
 }
@@ -1668,7 +1670,7 @@ int64_t v4 = (a1).len;
 bool v5 = (v2) < (v4);
 bool v6 = v5;
 if (v6) {
-int64_t v7 = py_index(v2, (a1).len, "compiler/native.pylos", 94);
+int64_t v7 = py_index(v2, (a1).len, "compiler/native.pylos", 93);
 uint8_t v8 = (a1).data[v7];
 bool v9 = (v8) != (UINT64_C(47));
 v6 = v9;
@@ -1676,7 +1678,7 @@ v6 = v9;
 if (v6) {
 continue;
 }
-py_bounds(0, v2, (a1).len, "compiler/native.pylos", 97);
+py_bounds(0, v2, (a1).len, "compiler/native.pylos", 96);
 py_str v10 = (py_str){0 ? (a1).data + 0 : (a1).data, v2 - 0};
 uint8_t * v11 = pyf_cstr(a0, v10);
 int32_t v12 = pyf_access(v11, INT64_C(0));
@@ -1707,7 +1709,7 @@ int64_t v2 = (int64_t)(((uint64_t)(v1) * (uint64_t)(((int64_t)sizeof(uint8_t *))
 uint8_t * v3 = pyf_take(a0, v2);
 uint8_t * * v4 = ((uint8_t * *)(v3));
 int64_t v5 = (int64_t)(((uint64_t)(a1) + (uint64_t)(INT64_C(1))));
-if (v5 < 0 || (v5 && !(v4))) py_fail("compiler/native.pylos", 115, "invalid view");
+if (v5 < 0 || (v5 && !(v4))) py_fail("compiler/native.pylos", 114, "invalid view");
 pyt_33 v6 = (pyt_33){v4, v5};
 pyt_1 v7 = {0};
 v7.f_mem = a0;
@@ -1718,22 +1720,22 @@ return v7;
 }
 
 static void pyf_native_arg(pyt_1 * a0, py_str a1) {
-py_nonnull(a0, "compiler/native.pylos", 120);
+py_nonnull(a0, "compiler/native.pylos", 119);
 pyt_33 v1 = ((*a0)).f_argv;
-py_nonnull(a0, "compiler/native.pylos", 120);
-int64_t v2 = py_index(((*a0)).f_count, (v1).len, "compiler/native.pylos", 120);
-py_nonnull(a0, "compiler/native.pylos", 120);
+py_nonnull(a0, "compiler/native.pylos", 119);
+int64_t v2 = py_index(((*a0)).f_count, (v1).len, "compiler/native.pylos", 119);
+py_nonnull(a0, "compiler/native.pylos", 119);
 pyt_10 * v3 = ((*a0)).f_mem;
 uint8_t * v4 = pyf_cstr(v3, a1);
 (v1).data[v2] = v4;
-py_nonnull(a0, "compiler/native.pylos", 121);
+py_nonnull(a0, "compiler/native.pylos", 120);
 int64_t v5 = ((*a0)).f_count;
 int64_t v6 = (int64_t)(((uint64_t)(v5) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_count = v6;
 }
 
 static int64_t pyf_native_launch(pyt_1 * a0, py_str a1) {
-py_nonnull(a0, "compiler/native.pylos", 127);
+py_nonnull(a0, "compiler/native.pylos", 126);
 pyt_10 * v1 = ((*a0)).f_mem;
 uint8_t * v2 = pyf_cstr(v1, a1);
 int32_t v3 = pyf_fork();
@@ -1744,21 +1746,21 @@ return INT64_C(1);
 }
 bool v5 = (v3) == (INT64_C(0));
 if (v5) {
-py_nonnull(a0, "compiler/native.pylos", 134);
+py_nonnull(a0, "compiler/native.pylos", 133);
 if (((*a0)).f_tools) {
-py_nonnull(a0, "compiler/native.pylos", 135);
+py_nonnull(a0, "compiler/native.pylos", 134);
 pyt_10 * v6 = ((*a0)).f_mem;
 uint8_t * v7 = pyf_cstr(v6, ((py_str){(const uint8_t *)"DEVELOPER_DIR", 13}));
-py_nonnull(a0, "compiler/native.pylos", 135);
+py_nonnull(a0, "compiler/native.pylos", 134);
 pyt_10 * v8 = ((*a0)).f_mem;
 uint8_t * v9 = pyf_cstr(v8, ((py_str){(const uint8_t *)"/Library/Developer/CommandLineTools", 35}));
 int32_t v10 = pyf_setenv(v7, v9, INT64_C(0));
 }
-py_nonnull(a0, "compiler/native.pylos", 137);
+py_nonnull(a0, "compiler/native.pylos", 136);
 pyt_33 v11 = ((*a0)).f_argv;
-int64_t v12 = py_index(INT64_C(0), (v11).len, "compiler/native.pylos", 137);
+int64_t v12 = py_index(INT64_C(0), (v11).len, "compiler/native.pylos", 136);
 uint8_t * v13 = (v11).data[v12];
-py_nonnull(a0, "compiler/native.pylos", 137);
+py_nonnull(a0, "compiler/native.pylos", 136);
 pyt_33 v14 = ((*a0)).f_argv;
 uint8_t * * v15 = (v14).data;
 int32_t v16 = pyf_execvp(v13, v15);
@@ -1781,7 +1783,7 @@ return v23;
 }
 int64_t v24 = ((int64_t)(v17));
 int64_t v25 = INT64_C(8);
-if ((uint64_t)v25 >= 64) py_fail("compiler/native.pylos", 150, "shift count out of range");
+if ((uint64_t)v25 >= 64) py_fail("compiler/native.pylos", 149, "shift count out of range");
 int64_t v26 = (int64_t)(((int64_t)(v24) >> v25));
 int64_t v27 = (int64_t)(((uint64_t)(v26) & (uint64_t)(INT64_C(255))));
 return v27;
@@ -1865,7 +1867,7 @@ bool v44 = (v41) < (v43);
 bool v45 = v44;
 if (v45) {
 py_str v46 = v32;
-int64_t v47 = py_index(v40, (v46).len, "compiler/native.pylos", 173);
+int64_t v47 = py_index(v40, (v46).len, "compiler/native.pylos", 172);
 uint8_t v48 = (v46).data[v47];
 bool v49 = (v48) != (UINT64_C(32));
 v45 = v49;
@@ -1880,7 +1882,7 @@ bool v53 = (v52) > (INT64_C(0));
 if (v53) {
 py_str v54 = v32;
 int64_t v55 = v40;
-py_bounds(0, v55, (v54).len, "compiler/native.pylos", 177);
+py_bounds(0, v55, (v54).len, "compiler/native.pylos", 176);
 py_str v56 = (py_str){0 ? (v54).data + 0 : (v54).data, v55 - 0};
 pyf_native_arg((&(v12)), v56);
 }
@@ -1900,12 +1902,12 @@ if (v63) {
 py_str v64 = v32;
 int64_t v65 = v40;
 int64_t v66 = (int64_t)(((uint64_t)(v65) + (uint64_t)(INT64_C(1))));
-py_bounds(v66, (v64).len, (v64).len, "compiler/native.pylos", 181);
+py_bounds(v66, (v64).len, (v64).len, "compiler/native.pylos", 180);
 py_str v67 = (py_str){v66 ? (v64).data + v66 : (v64).data, (v64).len - v66};
 v61 = v67;
 break;
 }
-py_fail("compiler/native.pylos", 179, "invalid match value");
+py_fail("compiler/native.pylos", 178, "invalid match value");
 } while (0);
 v32 = v61;
 }
@@ -1946,7 +1948,7 @@ pyf_native_arg((&(v1)), ((py_str){(const uint8_t *)"-lm", 3}));
 pyf_native_arg((&(v1)), ((py_str){(const uint8_t *)"-o", 2}));
 pyf_native_arg((&(v1)), a3);
 pyt_33 v2 = (v1).f_argv;
-int64_t v3 = py_index(INT64_C(0), (v2).len, "compiler/native.pylos", 216);
+int64_t v3 = py_index(INT64_C(0), (v2).len, "compiler/native.pylos", 215);
 uint8_t * v4 = (v2).data[v3];
 py_str v5 = pyf_from_c(v4);
 py_str v6 = pyf_cat3(a0, ((py_str){(const uint8_t *)"could not run \"", 15}), v5, ((py_str){(const uint8_t *)"\". Install a C11 compiler or set CC", 35}));
@@ -2000,7 +2002,7 @@ pyt_1 v4 = pyf_native_job(a0, v3);
 pyf_native_arg((&(v4)), a1);
 int64_t v5 = (int64_t)py_argc - 1;
 for (int64_t v6 = a2; v6 < v5; ++v6) {
-py_str v7 = py_arg(v6, "compiler/native.pylos", 252);
+py_str v7 = py_arg(v6, "compiler/native.pylos", 251);
 pyf_native_arg((&(v4)), v7);
 }
 pyt_1 v8 = v4;
@@ -2071,14 +2073,14 @@ bool v34 = (v30) == (v33);
 bool v35 = v34;
 if (!v35) {
 py_str v36 = v1;
-int64_t v37 = py_index(v30, (v36).len, "compiler/native.pylos", 280);
+int64_t v37 = py_index(v30, (v36).len, "compiler/native.pylos", 279);
 uint8_t v38 = (v36).data[v37];
 bool v39 = (v38) == (UINT64_C(47));
 v35 = v39;
 }
 if (v35) {
 py_str v40 = v1;
-py_bounds(0, v30, (v40).len, "compiler/native.pylos", 281);
+py_bounds(0, v30, (v40).len, "compiler/native.pylos", 280);
 py_str v41 = (py_str){0 ? (v40).data + 0 : (v40).data, v30 - 0};
 uint8_t * v42 = pyf_cstr(a0, v41);
 int32_t v43 = pyf_mkdir(v42, UINT64_C(448));
@@ -2116,14 +2118,14 @@ int64_t v12 = (v3).len;
 bool v13 = (v10) == (v12);
 bool v14 = v13;
 if (!v14) {
-int64_t v15 = py_index(v10, (v3).len, "compiler/native.pylos", 301);
+int64_t v15 = py_index(v10, (v3).len, "compiler/native.pylos", 300);
 uint8_t v16 = (v3).data[v15];
 bool v17 = (v16) == (UINT64_C(58));
 v14 = v17;
 }
 if (v14) {
 int64_t v18 = v8;
-py_bounds(v18, v10, (v3).len, "compiler/native.pylos", 302);
+py_bounds(v18, v10, (v3).len, "compiler/native.pylos", 301);
 py_str v19 = (py_str){v18 ? (v3).data + v18 : (v3).data, v10 - v18};
 py_str v20 = pyf_join_path(a0, v19, a1);
 uint8_t * v21 = pyf_cstr(a0, v20);
@@ -2159,25 +2161,25 @@ py_str v10 = pyf_from_c(v4);
 pyf_put((&(v1)), v10);
 pyf_push_byte((&(v1)), UINT64_C(32));
 int64_t v11 = (int64_t)(((uint64_t)(INT64_C(4)) * (uint64_t)(v7)));
-py_nonnull(v4, "compiler/native.pylos", 325);
+py_nonnull(v4, "compiler/native.pylos", 324);
 py_str v12 = pyf_from_c((&((v4)[v11])));
 pyf_put((&(v1)), v12);
 pyf_push_byte((&(v1)), UINT64_C(0));
 }
-py_nonnull(a1, "compiler/native.pylos", 328);
+py_nonnull(a1, "compiler/native.pylos", 327);
 pyt_33 v13 = ((*a1)).f_argv;
-int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 328);
+int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 327);
 uint8_t * v15 = (v13).data[v14];
 py_str v16 = pyf_from_c(v15);
 py_str v17 = pyf_native_which(a0, v16);
 pyf_put((&(v1)), v17);
 pyf_push_byte((&(v1)), UINT64_C(0));
-py_nonnull(a1, "compiler/native.pylos", 330);
+py_nonnull(a1, "compiler/native.pylos", 329);
 int64_t v18 = ((*a1)).f_count;
 for (int64_t v19 = INT64_C(0); v19 < v18; ++v19) {
-py_nonnull(a1, "compiler/native.pylos", 331);
+py_nonnull(a1, "compiler/native.pylos", 330);
 pyt_33 v20 = ((*a1)).f_argv;
-int64_t v21 = py_index(v19, (v20).len, "compiler/native.pylos", 331);
+int64_t v21 = py_index(v19, (v20).len, "compiler/native.pylos", 330);
 uint8_t * v22 = (v20).data[v21];
 py_str v23 = pyf_from_c(v22);
 pyf_put((&(v1)), v23);
@@ -2213,7 +2215,7 @@ v1 = v7;
 }
 py_str v8 = ((py_str){(const uint8_t *)"0123456789abcdef", 16});
 pyt_12 v9 = pyf_buffer(a0);
-if ((-INT64_C(4)) == 0) py_fail("compiler/native.pylos", 354, "zero range step");
+if ((-INT64_C(4)) == 0) py_fail("compiler/native.pylos", 353, "zero range step");
 bool v11 = (-INT64_C(4)) > 0;
 bool v12 = v11 ? INT64_C(60) <= INT64_C(0) : INT64_C(0) <= INT64_C(60);
 uint64_t v13 = v11 ? (uint64_t)(-INT64_C(4)) : 0 - (uint64_t)(-INT64_C(4));
@@ -2222,11 +2224,11 @@ for (int64_t v10 = INT64_C(60); v12; v12 = v13 <= v14, v14 -= v13, v10 = (int64_
 uint64_t v15 = v1;
 uint64_t v16 = ((uint64_t)(v10));
 uint64_t v17 = v16;
-if ((uint64_t)v17 >= 64) py_fail("compiler/native.pylos", 355, "shift count out of range");
+if ((uint64_t)v17 >= 64) py_fail("compiler/native.pylos", 354, "shift count out of range");
 uint64_t v18 = (uint64_t)(((uint64_t)(v15) >> v17));
 uint64_t v19 = (uint64_t)(((uint64_t)(v18) & (uint64_t)(UINT64_C(15))));
 int64_t v20 = ((int64_t)(v19));
-int64_t v21 = py_index(v20, (v8).len, "compiler/native.pylos", 355);
+int64_t v21 = py_index(v20, (v8).len, "compiler/native.pylos", 354);
 uint8_t v22 = (v8).data[v21];
 pyf_push_byte((&(v9)), v22);
 }
@@ -2284,14 +2286,14 @@ return false;
 int64_t v8 = (v1).len;
 int64_t v9 = (int64_t)(((uint64_t)(v8) + (uint64_t)(INT64_C(1))));
 uint8_t * v10 = pyf_take(a0, v9);
-if (v9 < 0 || (v9 && !(v10))) py_fail("compiler/native.pylos", 393, "invalid view");
+if (v9 < 0 || (v9 && !(v10))) py_fail("compiler/native.pylos", 392, "invalid view");
 pyt_36 v11 = (pyt_36){v10, v9};
 uint8_t * v12 = (v11).data;
 uint64_t v13 = ((uint64_t)(v9));
 uint64_t v14 = pyf_fread(v12, UINT64_C(1), v13, v6);
 int64_t v15 = ((int64_t)(v14));
 int32_t v16 = pyf_fclose(v6);
-py_bounds(0, v15, (v11).len, "compiler/native.pylos", 396);
+py_bounds(0, v15, (v11).len, "compiler/native.pylos", 395);
 pyt_36 v17 = (pyt_36){0 ? (v11).data + 0 : (v11).data, v15 - 0};
 py_str v18 = (py_str){(v17).data, (v17).len};
 bool v19 = py_str_eq(v18, v1);
@@ -2368,7 +2370,7 @@ if (v10) {
 uint8_t * v11 = pyf_cstr(a0, v7);
 int32_t v12 = pyf_utimes(v11, ((uint8_t *)NULL));
 pyt_33 v13 = (v9).f_argv;
-int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 450);
+int64_t v14 = py_index(INT64_C(0), (v13).len, "compiler/native.pylos", 449);
 uint8_t * v15 = (v13).data[v14];
 pyt_33 v16 = (v9).f_argv;
 uint8_t * * v17 = (v16).data;
@@ -2413,7 +2415,7 @@ pyf_native_remove(a0, v23);
 bool v38 = pyf_native_cached(a0, v7, v4);
 if (v38) {
 pyt_33 v39 = (v9).f_argv;
-int64_t v40 = py_index(INT64_C(0), (v39).len, "compiler/native.pylos", 475);
+int64_t v40 = py_index(INT64_C(0), (v39).len, "compiler/native.pylos", 474);
 uint8_t * v41 = (v39).data[v40];
 pyt_33 v42 = (v9).f_argv;
 uint8_t * * v43 = (v42).data;
@@ -2447,135 +2449,142 @@ bool v11 = ((bool)!(v10));
 if (v11) {
 return INT64_C(1);
 }
-py_str v12 = pyf_canonical(a0, a7);
-bool v13 = !py_str_eq(v12, ((py_str){NULL, 0}));
-if (v13) {
-bool v14 = pyf_native_test(a0, ((py_str){(const uint8_t *)"[ -f \"$0\" ] || [ -d \"$0\" ]", 26}), v12);
-bool v15 = ((bool)!(v14));
+uint8_t * v12 = pyf_cstr(a0, a7);
+int32_t v13 = pyf_access(v12, INT64_C(0));
+bool v14 = (v13) == (INT64_C(0));
+bool v15 = v14;
 if (v15) {
-py_str v16 = pyf_cat3(a0, ((py_str){(const uint8_t *)"refusing to replace '", 21}), a7, ((py_str){(const uint8_t *)"', which is not a regular file\012", 31}));
-pyf_stderr(v16);
+bool v16 = pyf_native_test(a0, ((py_str){(const uint8_t *)"[ -f \"$0\" ] || [ -d \"$0\" ]", 26}), a7);
+bool v17 = ((bool)!(v16));
+v15 = v17;
+}
+if (v15) {
+py_str v18 = pyf_cat3(a0, ((py_str){(const uint8_t *)"refusing to replace '", 21}), a7, ((py_str){(const uint8_t *)"', which is not a regular file\012", 31}));
+pyf_stderr(v18);
 return INT64_C(1);
 }
-v7 = v12;
-py_str v17 = pyf_parent_dir(v12);
-v6 = v17;
+py_str v19 = pyf_canonical(a0, a7);
+bool v20 = !py_str_eq(v19, ((py_str){NULL, 0}));
+if (v20) {
+v7 = v19;
+py_str v21 = pyf_parent_dir(v19);
+v6 = v21;
 }
-pyt_8 * v18 = a1;
+pyt_8 * v22 = a1;
 for (;;) {
-pyt_8 * v19 = v18;
-bool v20 = (v19) != (((pyt_8 *)NULL));
-if (!(v20)) break;
-bool v21 = !py_str_eq(v12, ((py_str){NULL, 0}));
-bool v22 = v21;
-if (v22) {
-pyt_8 * v23 = v18;
-py_nonnull(v23, "compiler/native.pylos", 509);
-bool v24 = py_str_eq(v12, ((*v23)).f_id);
-v22 = v24;
+pyt_8 * v23 = v22;
+bool v24 = (v23) != (((pyt_8 *)NULL));
+if (!(v24)) break;
+bool v25 = !py_str_eq(v19, ((py_str){NULL, 0}));
+bool v26 = v25;
+if (v26) {
+pyt_8 * v27 = v22;
+py_nonnull(v27, "compiler/native.pylos", 508);
+bool v28 = py_str_eq(v19, ((*v27)).f_id);
+v26 = v28;
 }
-if (v22) {
-py_str v25 = pyf_cat3(a0, ((py_str){(const uint8_t *)"refusing to overwrite source '", 30}), a7, ((py_str){(const uint8_t *)"'\012", 2}));
-pyf_stderr(v25);
+if (v26) {
+py_str v29 = pyf_cat3(a0, ((py_str){(const uint8_t *)"refusing to overwrite source '", 30}), a7, ((py_str){(const uint8_t *)"'\012", 2}));
+pyf_stderr(v29);
 return INT64_C(1);
 }
-pyt_8 * v26 = v18;
-py_nonnull(v26, "compiler/native.pylos", 513);
-v18 = ((*v26)).f_next;
+pyt_8 * v30 = v22;
+py_nonnull(v30, "compiler/native.pylos", 512);
+v22 = ((*v30)).f_next;
 }
 }
 else {
-uint8_t * v27 = pyf_cstr(a0, ((py_str){(const uint8_t *)"TMPDIR", 6}));
-uint8_t * v28 = pyf_getenv(v27);
-bool v29 = (v28) != (((uint8_t *)NULL));
-if (v29) {
-py_str v30 = pyf_from_c(v28);
-v6 = v30;
-}
-}
-py_str v31 = v6;
-py_str v32 = pyf_canonical(a0, v31);
-bool v33 = py_str_eq(v32, ((py_str){NULL, 0}));
+uint8_t * v31 = pyf_cstr(a0, ((py_str){(const uint8_t *)"TMPDIR", 6}));
+uint8_t * v32 = pyf_getenv(v31);
+bool v33 = (v32) != (((uint8_t *)NULL));
 if (v33) {
-py_str v34 = v6;
-py_str v35 = pyf_cat3(a0, ((py_str){(const uint8_t *)"cannot stage output in '", 24}), v34, ((py_str){(const uint8_t *)"'\012", 2}));
-pyf_stderr(v35);
+py_str v34 = pyf_from_c(v32);
+v6 = v34;
+}
+}
+py_str v35 = v6;
+py_str v36 = pyf_canonical(a0, v35);
+bool v37 = py_str_eq(v36, ((py_str){NULL, 0}));
+if (v37) {
+py_str v38 = v6;
+py_str v39 = pyf_cat3(a0, ((py_str){(const uint8_t *)"cannot stage output in '", 24}), v38, ((py_str){(const uint8_t *)"'\012", 2}));
+pyf_stderr(v39);
 return INT64_C(1);
 }
-py_str v36 = pyf_join_path(a0, v32, ((py_str){(const uint8_t *)".pylos-XXXXXX", 13}));
-uint8_t * v37 = pyf_cstr(a0, v36);
-uint8_t * v38 = pyf_mkdtemp(v37);
-bool v39 = (v38) == (((uint8_t *)NULL));
-if (v39) {
-py_str v40 = pyf_cat3(a0, ((py_str){(const uint8_t *)"cannot stage output in '", 24}), v32, ((py_str){(const uint8_t *)"'", 1}));
+py_str v40 = pyf_join_path(a0, v36, ((py_str){(const uint8_t *)".pylos-XXXXXX", 13}));
 uint8_t * v41 = pyf_cstr(a0, v40);
-pyf_perror(v41);
+uint8_t * v42 = pyf_mkdtemp(v41);
+bool v43 = (v42) == (((uint8_t *)NULL));
+if (v43) {
+py_str v44 = pyf_cat3(a0, ((py_str){(const uint8_t *)"cannot stage output in '", 24}), v36, ((py_str){(const uint8_t *)"'", 1}));
+uint8_t * v45 = pyf_cstr(a0, v44);
+pyf_perror(v45);
 return INT64_C(1);
 }
-py_str v42 = pyf_from_c(v38);
-py_str v43 = pyf_join_path(a0, v42, ((py_str){(const uint8_t *)"program.c", 9}));
-py_str v44 = pyf_join_path(a0, v42, ((py_str){(const uint8_t *)"program", 7}));
-bool v45 = pyf_native_write(a0, v43, a2);
-bool v46 = ((bool)!(v45));
-if (v46) {
+py_str v46 = pyf_from_c(v42);
+py_str v47 = pyf_join_path(a0, v46, ((py_str){(const uint8_t *)"program.c", 9}));
+py_str v48 = pyf_join_path(a0, v46, ((py_str){(const uint8_t *)"program", 7}));
+bool v49 = pyf_native_write(a0, v47, a2);
+bool v50 = ((bool)!(v49));
+if (v50) {
 {
-pyf_native_cleanup(a0, v42, v43, v44);
+pyf_native_cleanup(a0, v46, v47, v48);
 }
 return INT64_C(1);
 }
-bool v47 = ((bool)!(a3));
-bool v48 = v47;
-if (v48) {
-pyt_1 v49 = pyf_native_compiler(a0, a4, a5, true);
-bool v50 = pyf_native_compile(a0, v49, v43, v44);
-bool v51 = ((bool)!(v50));
-v48 = v51;
+bool v51 = ((bool)!(a3));
+bool v52 = v51;
+if (v52) {
+pyt_1 v53 = pyf_native_compiler(a0, a4, a5, true);
+bool v54 = pyf_native_compile(a0, v53, v47, v48);
+bool v55 = ((bool)!(v54));
+v52 = v55;
 }
-if (v48) {
+if (v52) {
 {
-pyf_native_cleanup(a0, v42, v43, v44);
+pyf_native_cleanup(a0, v46, v47, v48);
 }
 return INT64_C(1);
 }
 if (a6) {
-py_str v52 = v44;
+py_str v56 = v48;
 if (a3) {
-v52 = v43;
+v56 = v47;
 }
-py_str v53 = pyf_cat3(a0, ((py_str){(const uint8_t *)"cannot write '", 14}), a7, ((py_str){(const uint8_t *)"'", 1}));
-uint8_t * v54 = pyf_cstr(a0, v53);
-py_str v55 = v52;
-uint8_t * v56 = pyf_cstr(a0, v55);
-py_str v57 = v7;
+py_str v57 = pyf_cat3(a0, ((py_str){(const uint8_t *)"cannot write '", 14}), a7, ((py_str){(const uint8_t *)"'", 1}));
 uint8_t * v58 = pyf_cstr(a0, v57);
-int32_t v59 = pyf_rename(v56, v58);
-bool v60 = (v59) != (INT64_C(0));
-if (v60) {
-pyf_perror(v54);
+py_str v59 = v56;
+uint8_t * v60 = pyf_cstr(a0, v59);
+py_str v61 = v7;
+uint8_t * v62 = pyf_cstr(a0, v61);
+int32_t v63 = pyf_rename(v60, v62);
+bool v64 = (v63) != (INT64_C(0));
+if (v64) {
+pyf_perror(v58);
 {
-pyf_native_cleanup(a0, v42, v43, v44);
+pyf_native_cleanup(a0, v46, v47, v48);
 }
 return INT64_C(1);
 }
 {
-pyf_native_cleanup(a0, v42, v43, v44);
+pyf_native_cleanup(a0, v46, v47, v48);
 }
 return INT64_C(0);
 }
-pyt_1 v61 = pyf_native_program(a0, v44, a8);
-int64_t v62 = pyf_native_launch((&(v61)), ((py_str){(const uint8_t *)"cannot run program", 18}));
-bool v63 = (v62) < (INT64_C(0));
-if (v63) {
-int64_t v64 = (int64_t)(((uint64_t)(INT64_C(128)) - (uint64_t)(v62)));
+pyt_1 v65 = pyf_native_program(a0, v48, a8);
+int64_t v66 = pyf_native_launch((&(v65)), ((py_str){(const uint8_t *)"cannot run program", 18}));
+bool v67 = (v66) < (INT64_C(0));
+if (v67) {
+int64_t v68 = (int64_t)(((uint64_t)(INT64_C(128)) - (uint64_t)(v66)));
 {
-pyf_native_cleanup(a0, v42, v43, v44);
+pyf_native_cleanup(a0, v46, v47, v48);
 }
-return v64;
+return v68;
 }
 {
-pyf_native_cleanup(a0, v42, v43, v44);
+pyf_native_cleanup(a0, v46, v47, v48);
 }
-return v62;
+return v66;
 }
 
 static bool pyf_module_present(pyt_8 * a0, int64_t a1, py_str a2) {
@@ -3962,67 +3971,60 @@ int64_t v5 = py_index(((*a0)).f_i, (v4).len, "compiler/parse.pylos", 230);
 int64_t v6 = ((v4).data[v5]).f_start;
 pyt_7 * v7 = pyf_node(v3, a1, v6);
 bool v8 = (a1) == (46);
-if (v8) {
-bool v9 = pyf_eat(a0, ((py_str){(const uint8_t *)"_", 1}));
-bool v10 = ((bool)!(v9));
-if (v10) {
+bool v9 = v8;
+if (!v9) {
+bool v10 = (a1) == (22);
+v9 = v10;
+}
+if (v9) {
+bool v11 = pyf_eat(a0, ((py_str){(const uint8_t *)"_", 1}));
+bool v12 = ((bool)!(v11));
+if (v12) {
 py_nonnull(v7, "compiler/parse.pylos", 233);
-pyt_7 * v11 = pyf_parse_expr(a0);
-((*v7)).f_a = v11;
+pyt_7 * v13 = pyf_parse_expr(a0);
+((*v7)).f_a = v13;
 }
 pyf_expect(a0, ((py_str){(const uint8_t *)"=>", 2}));
-py_nonnull(v7, "compiler/parse.pylos", 236);
-pyt_7 * v12 = pyf_parse_expr(a0);
-((*v7)).f_b = v12;
+pyf_parse_lines(a0);
+bool v14 = (a1) == (46);
+if (v14) {
+py_nonnull(v7, "compiler/parse.pylos", 238);
+pyt_7 * v15 = pyf_parse_expr(a0);
+((*v7)).f_b = v15;
 }
 else {
-bool v13 = (a1) == (22);
-if (v13) {
-bool v14 = pyf_eat(a0, ((py_str){(const uint8_t *)"_", 1}));
-bool v15 = ((bool)!(v14));
-if (v15) {
-py_nonnull(v7, "compiler/parse.pylos", 239);
-pyt_7 * v16 = pyf_parse_expr(a0);
-((*v7)).f_a = v16;
-}
-pyf_expect(a0, ((py_str){(const uint8_t *)"=>", 2}));
-py_nonnull(v7, "compiler/parse.pylos", 242);
-py_str v17 = pyf_parse_word(a0);
-pyt_7 * v18;
-do {
-bool v19 = py_str_eq(v17, ((py_str){(const uint8_t *)"{", 1}));
-if (v19) {
-pyt_7 * v20 = pyf_parse_block(a0);
-v18 = v20;
-break;
-}
-{
-pyt_7 * v21 = pyf_parse_statement(a0);
-v18 = v21;
-break;
-}
-} while (0);
+py_str v16 = pyf_parse_word(a0);
+bool v17 = py_str_eq(v16, ((py_str){(const uint8_t *)"{", 1}));
+if (v17) {
+py_nonnull(v7, "compiler/parse.pylos", 240);
+pyt_7 * v18 = pyf_parse_block(a0);
 ((*v7)).f_b = v18;
 }
 else {
-py_nonnull(v7, "compiler/parse.pylos", 247);
-py_str v22 = pyf_parse_name(a0);
-((*v7)).f_name = v22;
-bool v23 = (a1) == (4);
-if (v23) {
-bool v24 = pyf_eat(a0, ((py_str){(const uint8_t *)":", 1}));
-py_nonnull(v7, "compiler/parse.pylos", 250);
-pyt_7 * v25 = pyf_parse_type(a0);
-((*v7)).f_a = v25;
+py_nonnull(v7, "compiler/parse.pylos", 242);
+pyt_7 * v19 = pyf_parse_statement(a0);
+((*v7)).f_b = v19;
+}
+}
 }
 else {
-bool v26 = (a1) == (44);
-if (v26) {
-pyf_expect(a0, ((py_str){(const uint8_t *)":", 1}));
-py_nonnull(v7, "compiler/parse.pylos", 253);
-pyt_7 * v27 = pyf_parse_expr(a0);
-((*v7)).f_a = v27;
+py_nonnull(v7, "compiler/parse.pylos", 245);
+py_str v20 = pyf_parse_name(a0);
+((*v7)).f_name = v20;
+bool v21 = (a1) == (4);
+if (v21) {
+bool v22 = pyf_eat(a0, ((py_str){(const uint8_t *)":", 1}));
+py_nonnull(v7, "compiler/parse.pylos", 248);
+pyt_7 * v23 = pyf_parse_type(a0);
+((*v7)).f_a = v23;
 }
+else {
+bool v24 = (a1) == (44);
+if (v24) {
+pyf_expect(a0, ((py_str){(const uint8_t *)":", 1}));
+py_nonnull(v7, "compiler/parse.pylos", 251);
+pyt_7 * v25 = pyf_parse_expr(a0);
+((*v7)).f_a = v25;
 }
 }
 }
@@ -4038,16 +4040,16 @@ for (;;) {
 bool v2 = pyf_eat(a0, a1);
 bool v3 = ((bool)!(v2));
 if (!(v3)) break;
-py_nonnull(a0, "compiler/parse.pylos", 263);
+py_nonnull(a0, "compiler/parse.pylos", 261);
 pyt_34 v4 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 263);
-int64_t v5 = py_index(((*a0)).f_i, (v4).len, "compiler/parse.pylos", 263);
+py_nonnull(a0, "compiler/parse.pylos", 261);
+int64_t v5 = py_index(((*a0)).f_i, (v4).len, "compiler/parse.pylos", 261);
 int32_t v6 = ((v4).data[v5]).f_kind;
 bool v7 = (v6) == (8);
 if (v7) {
-py_nonnull(a0, "compiler/parse.pylos", 264);
+py_nonnull(a0, "compiler/parse.pylos", 262);
 pyt_8 * v8 = ((*a0)).f_src;
-py_nonnull(v8, "compiler/parse.pylos", 264);
+py_nonnull(v8, "compiler/parse.pylos", 262);
 pyt_10 * v9 = ((*v8)).f_mem;
 py_str v10 = pyf_cat3(v9, ((py_str){(const uint8_t *)"expected '", 10}), a1, ((py_str){(const uint8_t *)"'", 1}));
 pyf_parse_error(a0, v10);
@@ -4100,9 +4102,9 @@ v29 = v31;
 v27 = v29;
 }
 if (v27) {
-py_nonnull(a0, "compiler/parse.pylos", 273);
+py_nonnull(a0, "compiler/parse.pylos", 271);
 pyt_8 * v32 = ((*a0)).f_src;
-py_nonnull(v32, "compiler/parse.pylos", 273);
+py_nonnull(v32, "compiler/parse.pylos", 271);
 pyt_10 * v33 = ((*v32)).f_mem;
 py_str v34 = pyf_cat3(v33, ((py_str){(const uint8_t *)"expected ',' or '", 17}), a1, ((py_str){(const uint8_t *)"'", 1}));
 pyf_parse_error(a0, v34);
@@ -4118,12 +4120,12 @@ py_str v1 = pyf_parse_word(a0);
 bool v2 = py_str_eq(v1, ((py_str){(const uint8_t *)"mut", 3}));
 bool v3 = v2;
 if (v3) {
-py_nonnull(a0, "compiler/parse.pylos", 280);
+py_nonnull(a0, "compiler/parse.pylos", 278);
 pyt_34 v4 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 280);
+py_nonnull(a0, "compiler/parse.pylos", 278);
 int64_t v5 = ((*a0)).f_i;
 int64_t v6 = (int64_t)(((uint64_t)(v5) + (uint64_t)(INT64_C(1))));
-int64_t v7 = py_index(v6, (v4).len, "compiler/parse.pylos", 280);
+int64_t v7 = py_index(v6, (v4).len, "compiler/parse.pylos", 278);
 int32_t v8 = ((v4).data[v7]).f_kind;
 bool v9 = (v8) == (0);
 v3 = v9;
@@ -4131,16 +4133,16 @@ v3 = v9;
 if (v3) {
 pyf_parse_error(a0, ((py_str){(const uint8_t *)"write var instead of let mut", 28}));
 }
-py_nonnull(a1, "compiler/parse.pylos", 283);
+py_nonnull(a1, "compiler/parse.pylos", 281);
 py_str v10 = pyf_parse_name(a0);
 ((*a1)).f_name = v10;
 bool v11 = pyf_eat(a0, ((py_str){(const uint8_t *)":", 1}));
 bool v12 = v11;
 if (!v12) {
-py_nonnull(a0, "compiler/parse.pylos", 284);
+py_nonnull(a0, "compiler/parse.pylos", 282);
 pyt_34 v13 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 284);
-int64_t v14 = py_index(((*a0)).f_i, (v13).len, "compiler/parse.pylos", 284);
+py_nonnull(a0, "compiler/parse.pylos", 282);
+int64_t v14 = py_index(((*a0)).f_i, (v13).len, "compiler/parse.pylos", 282);
 int32_t v15 = ((v13).data[v14]).f_kind;
 bool v16 = (v15) == (0);
 v12 = v16;
@@ -4164,12 +4166,12 @@ bool v25 = py_str_eq(v24, ((py_str){(const uint8_t *)"\077", 1}));
 v23 = v25;
 }
 if (v23) {
-py_nonnull(a1, "compiler/parse.pylos", 285);
+py_nonnull(a1, "compiler/parse.pylos", 283);
 pyt_7 * v26 = pyf_parse_type(a0);
 ((*a1)).f_a = v26;
 }
 pyf_expect(a0, ((py_str){(const uint8_t *)"=", 1}));
-py_nonnull(a1, "compiler/parse.pylos", 288);
+py_nonnull(a1, "compiler/parse.pylos", 286);
 pyt_7 * v27 = pyf_parse_expr(a0);
 ((*a1)).f_b = v27;
 }
@@ -4188,17 +4190,17 @@ v4.f_first = ((pyt_7 *)NULL);
 v4.f_last = ((pyt_7 *)NULL);
 bool v5 = pyf_parse_separators(v3);
 for (;;) {
-py_nonnull(v3, "compiler/parse.pylos", 296);
+py_nonnull(v3, "compiler/parse.pylos", 294);
 pyt_34 v6 = ((*v3)).f_tokens;
-py_nonnull(v3, "compiler/parse.pylos", 296);
-int64_t v7 = py_index(((*v3)).f_i, (v6).len, "compiler/parse.pylos", 296);
+py_nonnull(v3, "compiler/parse.pylos", 294);
+int64_t v7 = py_index(((*v3)).f_i, (v6).len, "compiler/parse.pylos", 294);
 int32_t v8 = ((v6).data[v7]).f_kind;
 bool v9 = (v8) != (8);
 if (!(v9)) break;
-py_nonnull(v3, "compiler/parse.pylos", 297);
+py_nonnull(v3, "compiler/parse.pylos", 295);
 pyt_34 v10 = ((*v3)).f_tokens;
-py_nonnull(v3, "compiler/parse.pylos", 297);
-int64_t v11 = py_index(((*v3)).f_i, (v10).len, "compiler/parse.pylos", 297);
+py_nonnull(v3, "compiler/parse.pylos", 295);
+int64_t v11 = py_index(((*v3)).f_i, (v10).len, "compiler/parse.pylos", 295);
 int64_t v12 = ((v10).data[v11]).f_start;
 py_str v13 = pyf_parse_word(v3);
 pyt_7 * v14 = ((pyt_7 *)NULL);
@@ -4207,7 +4209,7 @@ if (v15) {
 pyt_7 * v16 = pyf_node(a0, 0, v12);
 v14 = v16;
 pyt_7 * v17 = v14;
-py_nonnull(v17, "compiler/parse.pylos", 302);
+py_nonnull(v17, "compiler/parse.pylos", 300);
 py_str v18 = pyf_parse_label(v3, ((py_str){(const uint8_t *)"import path", 11}));
 ((*v17)).f_name = v18;
 }
@@ -4222,13 +4224,13 @@ if (v20) {
 pyt_7 * v22 = pyf_node(a0, 1, v12);
 v14 = v22;
 pyt_7 * v23 = v14;
-py_nonnull(v23, "compiler/parse.pylos", 305);
+py_nonnull(v23, "compiler/parse.pylos", 303);
 py_str v24 = pyf_parse_name(v3);
 ((*v23)).f_name = v24;
 bool v25 = py_str_eq(v13, ((py_str){(const uint8_t *)"struct", 6}));
 if (v25) {
 pyt_7 * v26 = v14;
-py_nonnull(v26, "compiler/parse.pylos", 307);
+py_nonnull(v26, "compiler/parse.pylos", 305);
 pyt_7 * v27 = pyf_parse_parameters(v3);
 ((*v26)).f_d = v27;
 }
@@ -4237,16 +4239,16 @@ pyf_expect(v3, ((py_str){(const uint8_t *)"{", 1}));
 bool v28 = py_str_eq(v13, ((py_str){(const uint8_t *)"enum", 4}));
 if (v28) {
 pyt_7 * v29 = v14;
-py_nonnull(v29, "compiler/parse.pylos", 312);
+py_nonnull(v29, "compiler/parse.pylos", 310);
 ((*v29)).f_kind = 2;
 pyt_7 * v30 = v14;
-py_nonnull(v30, "compiler/parse.pylos", 313);
+py_nonnull(v30, "compiler/parse.pylos", 311);
 pyt_7 * v31 = pyf_parse_list(v3, ((py_str){(const uint8_t *)"}", 1}), 3);
 ((*v30)).f_a = v31;
 }
 else {
 pyt_7 * v32 = v14;
-py_nonnull(v32, "compiler/parse.pylos", 315);
+py_nonnull(v32, "compiler/parse.pylos", 313);
 pyt_7 * v33 = pyf_parse_list(v3, ((py_str){(const uint8_t *)"}", 1}), 4);
 ((*v32)).f_a = v33;
 }
@@ -4265,11 +4267,11 @@ if (v37) {
 pyt_7 * v38 = pyf_node(a0, 6, v12);
 v14 = v38;
 pyt_7 * v39 = v14;
-py_nonnull(v39, "compiler/parse.pylos", 322);
+py_nonnull(v39, "compiler/parse.pylos", 320);
 py_str v40 = pyf_parse_label(v3, ((py_str){(const uint8_t *)"test name", 9}));
 ((*v39)).f_name = v40;
 pyt_7 * v41 = v14;
-py_nonnull(v41, "compiler/parse.pylos", 323);
+py_nonnull(v41, "compiler/parse.pylos", 321);
 pyt_7 * v42 = pyf_parse_block(v3);
 ((*v41)).f_c = v42;
 }
@@ -4301,53 +4303,53 @@ return v49;
 }
 
 static pyt_7 * pyf_parse_function(pyt_3 * a0) {
-py_nonnull(a0, "compiler/parse.pylos", 336);
+py_nonnull(a0, "compiler/parse.pylos", 334);
 pyt_8 * v1 = ((*a0)).f_src;
-py_nonnull(a0, "compiler/parse.pylos", 336);
+py_nonnull(a0, "compiler/parse.pylos", 334);
 pyt_34 v2 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 336);
-int64_t v3 = py_index(((*a0)).f_i, (v2).len, "compiler/parse.pylos", 336);
+py_nonnull(a0, "compiler/parse.pylos", 334);
+int64_t v3 = py_index(((*a0)).f_i, (v2).len, "compiler/parse.pylos", 334);
 int64_t v4 = ((v2).data[v3]).f_start;
 pyt_7 * v5 = pyf_node(v1, 5, v4);
-py_nonnull(v5, "compiler/parse.pylos", 337);
+py_nonnull(v5, "compiler/parse.pylos", 335);
 bool v6 = pyf_eat(a0, ((py_str){(const uint8_t *)"extern", 6}));
 ((*v5)).f_flag = v6;
 pyf_expect(a0, ((py_str){(const uint8_t *)"fn", 2}));
-py_nonnull(v5, "compiler/parse.pylos", 339);
+py_nonnull(v5, "compiler/parse.pylos", 337);
 py_str v7 = pyf_parse_name(a0);
 ((*v5)).f_name = v7;
 bool v8 = pyf_eat(a0, ((py_str){(const uint8_t *)".", 1}));
 if (v8) {
-py_nonnull(v5, "compiler/parse.pylos", 341);
-py_nonnull(a0, "compiler/parse.pylos", 341);
+py_nonnull(v5, "compiler/parse.pylos", 339);
+py_nonnull(a0, "compiler/parse.pylos", 339);
 pyt_8 * v9 = ((*a0)).f_src;
-py_nonnull(v9, "compiler/parse.pylos", 341);
+py_nonnull(v9, "compiler/parse.pylos", 339);
 pyt_10 * v10 = ((*v9)).f_mem;
-py_nonnull(v5, "compiler/parse.pylos", 341);
+py_nonnull(v5, "compiler/parse.pylos", 339);
 py_str v11 = ((*v5)).f_name;
 py_str v12 = pyf_parse_name(a0);
 py_str v13 = pyf_cat3(v10, v11, ((py_str){(const uint8_t *)".", 1}), v12);
 ((*v5)).f_name = v13;
 }
-py_nonnull(v5, "compiler/parse.pylos", 343);
+py_nonnull(v5, "compiler/parse.pylos", 341);
 bool v14 = ((bool)!(((*v5)).f_flag));
 if (v14) {
-py_nonnull(v5, "compiler/parse.pylos", 344);
+py_nonnull(v5, "compiler/parse.pylos", 342);
 pyt_7 * v15 = pyf_parse_parameters(a0);
 ((*v5)).f_d = v15;
 }
 pyf_expect(a0, ((py_str){(const uint8_t *)"(", 1}));
-py_nonnull(v5, "compiler/parse.pylos", 347);
+py_nonnull(v5, "compiler/parse.pylos", 345);
 pyt_7 * v16 = pyf_parse_list(a0, ((py_str){(const uint8_t *)")", 1}), 4);
 ((*v5)).f_a = v16;
 bool v17 = pyf_eat(a0, ((py_str){(const uint8_t *)"->", 2}));
 if (v17) {
 pyf_parse_lines(a0);
-py_nonnull(v5, "compiler/parse.pylos", 350);
+py_nonnull(v5, "compiler/parse.pylos", 348);
 pyt_7 * v18 = pyf_parse_type(a0);
 ((*v5)).f_b = v18;
 }
-py_nonnull(v5, "compiler/parse.pylos", 352);
+py_nonnull(v5, "compiler/parse.pylos", 350);
 if (((*v5)).f_flag) {
 py_str v19 = pyf_parse_word(a0);
 bool v20 = py_str_eq(v19, ((py_str){(const uint8_t *)"{", 1}));
@@ -4362,12 +4364,12 @@ pyf_parse_error(a0, ((py_str){(const uint8_t *)"extern functions cannot have bod
 }
 return v5;
 }
-py_nonnull(a0, "compiler/parse.pylos", 358);
+py_nonnull(a0, "compiler/parse.pylos", 356);
 pyt_34 v24 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 358);
-int64_t v25 = py_index(((*a0)).f_i, (v24).len, "compiler/parse.pylos", 358);
+py_nonnull(a0, "compiler/parse.pylos", 356);
+int64_t v25 = py_index(((*a0)).f_i, (v24).len, "compiler/parse.pylos", 356);
 pyt_6 v26 = (v24).data[v25];
-py_nonnull(v5, "compiler/parse.pylos", 359);
+py_nonnull(v5, "compiler/parse.pylos", 357);
 pyt_7 * v27 = ((*v5)).f_b;
 bool v28 = (v27) == (((pyt_7 *)NULL));
 bool v29 = v28;
@@ -4412,20 +4414,20 @@ pyf_parse_lines(a0);
 bool v46 = pyf_eat(a0, ((py_str){(const uint8_t *)"=>", 2}));
 if (v46) {
 pyt_7 * v47 = pyf_parse_expr(a0);
-py_nonnull(v5, "compiler/parse.pylos", 365);
-py_nonnull(a0, "compiler/parse.pylos", 365);
+py_nonnull(v5, "compiler/parse.pylos", 363);
+py_nonnull(a0, "compiler/parse.pylos", 363);
 pyt_8 * v48 = ((*a0)).f_src;
-py_nonnull(v47, "compiler/parse.pylos", 365);
+py_nonnull(v47, "compiler/parse.pylos", 363);
 int64_t v49 = ((*v47)).f_at;
 pyt_7 * v50 = pyf_node(v48, 17, v49);
 ((*v5)).f_c = v50;
-py_nonnull(v5, "compiler/parse.pylos", 366);
+py_nonnull(v5, "compiler/parse.pylos", 364);
 pyt_7 * v51 = ((*v5)).f_c;
-py_nonnull(v51, "compiler/parse.pylos", 366);
+py_nonnull(v51, "compiler/parse.pylos", 364);
 ((*v51)).f_a = v47;
 }
 else {
-py_nonnull(v5, "compiler/parse.pylos", 368);
+py_nonnull(v5, "compiler/parse.pylos", 366);
 pyt_7 * v52 = pyf_parse_block(a0);
 ((*v5)).f_c = v52;
 }
@@ -4443,10 +4445,10 @@ for (;;) {
 bool v3 = pyf_eat(a0, ((py_str){(const uint8_t *)"}", 1}));
 bool v4 = ((bool)!(v3));
 if (!(v4)) break;
-py_nonnull(a0, "compiler/parse.pylos", 379);
+py_nonnull(a0, "compiler/parse.pylos", 377);
 pyt_34 v5 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 379);
-int64_t v6 = py_index(((*a0)).f_i, (v5).len, "compiler/parse.pylos", 379);
+py_nonnull(a0, "compiler/parse.pylos", 377);
+int64_t v6 = py_index(((*a0)).f_i, (v5).len, "compiler/parse.pylos", 377);
 int32_t v7 = ((v5).data[v6]).f_kind;
 bool v8 = (v7) == (8);
 if (v8) {
@@ -4518,7 +4520,7 @@ return v20;
 static void pyf_parse_unwrap(pyt_3 * a0, pyt_7 * a1) {
 bool v1 = pyf_eat(a0, ((py_str){(const uint8_t *)"let", 3}));
 if (v1) {
-py_nonnull(a1, "compiler/parse.pylos", 394);
+py_nonnull(a1, "compiler/parse.pylos", 392);
 py_str v2 = pyf_parse_name(a0);
 ((*a1)).f_name = v2;
 pyf_expect(a0, ((py_str){(const uint8_t *)"=", 1}));
@@ -4527,12 +4529,12 @@ pyf_expect(a0, ((py_str){(const uint8_t *)"=", 1}));
 
 static pyt_7 * pyf_parse_statement(pyt_3 * a0) {
 pyf_parse_enter(a0);
-py_nonnull(a0, "compiler/parse.pylos", 401);
+py_nonnull(a0, "compiler/parse.pylos", 399);
 pyt_34 v1 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 401);
-int64_t v2 = py_index(((*a0)).f_i, (v1).len, "compiler/parse.pylos", 401);
+py_nonnull(a0, "compiler/parse.pylos", 399);
+int64_t v2 = py_index(((*a0)).f_i, (v1).len, "compiler/parse.pylos", 399);
 pyt_6 v3 = (v1).data[v2];
-py_nonnull(a0, "compiler/parse.pylos", 402);
+py_nonnull(a0, "compiler/parse.pylos", 400);
 pyt_8 * v4 = ((*a0)).f_src;
 pyt_7 * v5 = pyf_node(v4, 16, (v3).f_start);
 bool v6 = pyf_eat(a0, ((py_str){(const uint8_t *)"let", 3}));
@@ -4542,19 +4544,19 @@ bool v8 = pyf_eat(a0, ((py_str){(const uint8_t *)"var", 3}));
 v7 = v8;
 }
 if (v7) {
-py_nonnull(v5, "compiler/parse.pylos", 404);
+py_nonnull(v5, "compiler/parse.pylos", 402);
 ((*v5)).f_kind = 13;
 bool v9 = py_str_eq((v3).f_value, ((py_str){(const uint8_t *)"var", 3}));
 if (v9) {
-py_nonnull(v5, "compiler/parse.pylos", 406);
+py_nonnull(v5, "compiler/parse.pylos", 404);
 ((*v5)).f_kind = 14;
 }
 pyf_parse_binding(a0, v5);
 bool v10 = pyf_eat(a0, ((py_str){(const uint8_t *)"else", 4}));
 if (v10) {
-py_nonnull(v5, "compiler/parse.pylos", 410);
+py_nonnull(v5, "compiler/parse.pylos", 408);
 ((*v5)).f_flag = true;
-py_nonnull(v5, "compiler/parse.pylos", 411);
+py_nonnull(v5, "compiler/parse.pylos", 409);
 pyt_7 * v11 = pyf_parse_block(a0);
 ((*v5)).f_c = v11;
 }
@@ -4563,43 +4565,43 @@ else {
 bool v12 = ((v3).f_kind) == (0);
 bool v13 = v12;
 if (v13) {
-py_nonnull(a0, "compiler/parse.pylos", 413);
+py_nonnull(a0, "compiler/parse.pylos", 411);
 pyt_34 v14 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 413);
+py_nonnull(a0, "compiler/parse.pylos", 411);
 int64_t v15 = ((*a0)).f_i;
 int64_t v16 = (int64_t)(((uint64_t)(v15) + (uint64_t)(INT64_C(1))));
-int64_t v17 = py_index(v16, (v14).len, "compiler/parse.pylos", 413);
+int64_t v17 = py_index(v16, (v14).len, "compiler/parse.pylos", 411);
 int32_t v18 = ((v14).data[v17]).f_kind;
 bool v19 = (v18) == (4);
 v13 = v19;
 }
 bool v20 = v13;
 if (v20) {
-py_nonnull(a0, "compiler/parse.pylos", 413);
+py_nonnull(a0, "compiler/parse.pylos", 411);
 pyt_34 v21 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 413);
+py_nonnull(a0, "compiler/parse.pylos", 411);
 int64_t v22 = ((*a0)).f_i;
 int64_t v23 = (int64_t)(((uint64_t)(v22) + (uint64_t)(INT64_C(1))));
-int64_t v24 = py_index(v23, (v21).len, "compiler/parse.pylos", 413);
+int64_t v24 = py_index(v23, (v21).len, "compiler/parse.pylos", 411);
 py_str v25 = ((v21).data[v24]).f_value;
 bool v26 = py_str_eq(v25, ((py_str){(const uint8_t *)":=", 2}));
 v20 = v26;
 }
 if (v20) {
-py_nonnull(v5, "compiler/parse.pylos", 414);
+py_nonnull(v5, "compiler/parse.pylos", 412);
 ((*v5)).f_kind = 14;
-py_nonnull(v5, "compiler/parse.pylos", 415);
+py_nonnull(v5, "compiler/parse.pylos", 413);
 py_str v27 = pyf_parse_name(a0);
 ((*v5)).f_name = v27;
 pyf_expect(a0, ((py_str){(const uint8_t *)":=", 2}));
-py_nonnull(v5, "compiler/parse.pylos", 417);
+py_nonnull(v5, "compiler/parse.pylos", 415);
 pyt_7 * v28 = pyf_parse_expr(a0);
 ((*v5)).f_b = v28;
 }
 else {
 bool v29 = pyf_eat(a0, ((py_str){(const uint8_t *)"return", 6}));
 if (v29) {
-py_nonnull(v5, "compiler/parse.pylos", 419);
+py_nonnull(v5, "compiler/parse.pylos", 417);
 ((*v5)).f_kind = 17;
 bool v30 = pyf_statement_end(a0);
 bool v31 = ((bool)!(v30));
@@ -4610,7 +4612,7 @@ bool v34 = !py_str_eq(v33, ((py_str){(const uint8_t *)",", 1}));
 v32 = v34;
 }
 if (v32) {
-py_nonnull(v5, "compiler/parse.pylos", 421);
+py_nonnull(v5, "compiler/parse.pylos", 419);
 pyt_7 * v35 = pyf_parse_expr(a0);
 ((*v5)).f_a = v35;
 }
@@ -4618,50 +4620,50 @@ pyt_7 * v35 = pyf_parse_expr(a0);
 else {
 bool v36 = pyf_eat(a0, ((py_str){(const uint8_t *)"defer", 5}));
 if (v36) {
-py_nonnull(v5, "compiler/parse.pylos", 424);
+py_nonnull(v5, "compiler/parse.pylos", 422);
 ((*v5)).f_kind = 18;
-py_nonnull(v5, "compiler/parse.pylos", 425);
+py_nonnull(v5, "compiler/parse.pylos", 423);
 pyt_7 * v37 = pyf_parse_expr(a0);
 ((*v5)).f_a = v37;
 }
 else {
 bool v38 = pyf_eat(a0, ((py_str){(const uint8_t *)"break", 5}));
 if (v38) {
-py_nonnull(v5, "compiler/parse.pylos", 427);
+py_nonnull(v5, "compiler/parse.pylos", 425);
 ((*v5)).f_kind = 25;
 }
 else {
 bool v39 = pyf_eat(a0, ((py_str){(const uint8_t *)"continue", 8}));
 if (v39) {
-py_nonnull(v5, "compiler/parse.pylos", 429);
+py_nonnull(v5, "compiler/parse.pylos", 427);
 ((*v5)).f_kind = 26;
 }
 else {
 bool v40 = pyf_eat(a0, ((py_str){(const uint8_t *)"while", 5}));
 if (v40) {
-py_nonnull(v5, "compiler/parse.pylos", 431);
+py_nonnull(v5, "compiler/parse.pylos", 429);
 ((*v5)).f_kind = 20;
 pyf_parse_unwrap(a0, v5);
-py_nonnull(v5, "compiler/parse.pylos", 433);
+py_nonnull(v5, "compiler/parse.pylos", 431);
 pyt_7 * v41 = pyf_parse_header(a0);
 ((*v5)).f_a = v41;
-py_nonnull(v5, "compiler/parse.pylos", 434);
+py_nonnull(v5, "compiler/parse.pylos", 432);
 pyt_7 * v42 = pyf_parse_block(a0);
 ((*v5)).f_b = v42;
 }
 else {
 bool v43 = pyf_eat(a0, ((py_str){(const uint8_t *)"if", 2}));
 if (v43) {
-py_nonnull(v5, "compiler/parse.pylos", 436);
+py_nonnull(v5, "compiler/parse.pylos", 434);
 ((*v5)).f_kind = 19;
 pyf_parse_unwrap(a0, v5);
-py_nonnull(v5, "compiler/parse.pylos", 438);
+py_nonnull(v5, "compiler/parse.pylos", 436);
 pyt_7 * v44 = pyf_parse_header(a0);
 ((*v5)).f_a = v44;
-py_nonnull(v5, "compiler/parse.pylos", 439);
+py_nonnull(v5, "compiler/parse.pylos", 437);
 pyt_7 * v45 = pyf_parse_block(a0);
 ((*v5)).f_b = v45;
-py_nonnull(a0, "compiler/parse.pylos", 440);
+py_nonnull(a0, "compiler/parse.pylos", 438);
 int64_t v46 = ((*a0)).f_i;
 pyf_parse_lines(a0);
 bool v47 = pyf_eat(a0, ((py_str){(const uint8_t *)"else", 4}));
@@ -4670,43 +4672,43 @@ pyf_parse_lines(a0);
 py_str v48 = pyf_parse_word(a0);
 bool v49 = py_str_eq(v48, ((py_str){(const uint8_t *)"if", 2}));
 if (v49) {
-py_nonnull(v5, "compiler/parse.pylos", 445);
+py_nonnull(v5, "compiler/parse.pylos", 443);
 pyt_7 * v50 = pyf_parse_statement(a0);
 ((*v5)).f_c = v50;
 }
 else {
-py_nonnull(v5, "compiler/parse.pylos", 447);
+py_nonnull(v5, "compiler/parse.pylos", 445);
 pyt_7 * v51 = pyf_parse_block(a0);
 ((*v5)).f_c = v51;
 }
 }
 else {
-py_nonnull(a0, "compiler/parse.pylos", 450);
+py_nonnull(a0, "compiler/parse.pylos", 448);
 ((*a0)).f_i = v46;
 }
 }
 else {
 bool v52 = pyf_eat(a0, ((py_str){(const uint8_t *)"match", 5}));
 if (v52) {
-py_nonnull(v5, "compiler/parse.pylos", 453);
+py_nonnull(v5, "compiler/parse.pylos", 451);
 ((*v5)).f_kind = 21;
-py_nonnull(v5, "compiler/parse.pylos", 454);
+py_nonnull(v5, "compiler/parse.pylos", 452);
 pyt_7 * v53 = pyf_parse_header(a0);
 ((*v5)).f_a = v53;
 pyf_parse_lines(a0);
 pyf_expect(a0, ((py_str){(const uint8_t *)"{", 1}));
-py_nonnull(v5, "compiler/parse.pylos", 457);
+py_nonnull(v5, "compiler/parse.pylos", 455);
 pyt_7 * v54 = pyf_parse_list(a0, ((py_str){(const uint8_t *)"}", 1}), 22);
 ((*v5)).f_b = v54;
 }
 else {
 bool v55 = pyf_eat(a0, ((py_str){(const uint8_t *)"for", 3}));
 if (v55) {
-py_nonnull(v5, "compiler/parse.pylos", 459);
+py_nonnull(v5, "compiler/parse.pylos", 457);
 py_str v56 = pyf_parse_name(a0);
 ((*v5)).f_name = v56;
 pyf_expect(a0, ((py_str){(const uint8_t *)"in", 2}));
-py_nonnull(v5, "compiler/parse.pylos", 461);
+py_nonnull(v5, "compiler/parse.pylos", 459);
 pyt_7 * v57 = pyf_parse_header(a0);
 ((*v5)).f_a = v57;
 py_str v58 = pyf_parse_word(a0);
@@ -4718,53 +4720,53 @@ bool v62 = py_str_eq(v61, ((py_str){(const uint8_t *)"..=", 3}));
 v60 = v62;
 }
 if (v60) {
-py_nonnull(v5, "compiler/parse.pylos", 463);
+py_nonnull(v5, "compiler/parse.pylos", 461);
 ((*v5)).f_kind = 23;
-py_nonnull(v5, "compiler/parse.pylos", 464);
+py_nonnull(v5, "compiler/parse.pylos", 462);
 py_str v63 = pyf_parse_word(a0);
 bool v64 = py_str_eq(v63, ((py_str){(const uint8_t *)"..=", 3}));
 ((*v5)).f_flag = v64;
-py_nonnull(a0, "compiler/parse.pylos", 465);
+py_nonnull(a0, "compiler/parse.pylos", 463);
 int64_t v65 = ((*a0)).f_i;
 int64_t v66 = (int64_t)(((uint64_t)(v65) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_i = v66;
-py_nonnull(v5, "compiler/parse.pylos", 466);
+py_nonnull(v5, "compiler/parse.pylos", 464);
 pyt_7 * v67 = pyf_parse_header(a0);
 ((*v5)).f_b = v67;
 bool v68 = pyf_eat(a0, ((py_str){(const uint8_t *)"by", 2}));
 if (v68) {
-py_nonnull(v5, "compiler/parse.pylos", 468);
+py_nonnull(v5, "compiler/parse.pylos", 466);
 pyt_7 * v69 = pyf_parse_header(a0);
 ((*v5)).f_c = v69;
 }
-py_nonnull(v5, "compiler/parse.pylos", 470);
+py_nonnull(v5, "compiler/parse.pylos", 468);
 pyt_7 * v70 = pyf_parse_block(a0);
 ((*v5)).f_d = v70;
 }
 else {
-py_nonnull(v5, "compiler/parse.pylos", 472);
+py_nonnull(v5, "compiler/parse.pylos", 470);
 ((*v5)).f_kind = 24;
-py_nonnull(v5, "compiler/parse.pylos", 473);
+py_nonnull(v5, "compiler/parse.pylos", 471);
 pyt_7 * v71 = pyf_parse_block(a0);
 ((*v5)).f_b = v71;
 }
 }
 else {
-py_nonnull(v5, "compiler/parse.pylos", 476);
+py_nonnull(v5, "compiler/parse.pylos", 474);
 pyt_7 * v72 = pyf_parse_expr(a0);
 ((*v5)).f_a = v72;
 py_str v73 = pyf_parse_word(a0);
 bool v74 = pyf_parse_assignment(v73);
 if (v74) {
-py_nonnull(v5, "compiler/parse.pylos", 479);
+py_nonnull(v5, "compiler/parse.pylos", 477);
 ((*v5)).f_kind = 15;
-py_nonnull(v5, "compiler/parse.pylos", 480);
+py_nonnull(v5, "compiler/parse.pylos", 478);
 ((*v5)).f_name = v73;
-py_nonnull(a0, "compiler/parse.pylos", 481);
+py_nonnull(a0, "compiler/parse.pylos", 479);
 int64_t v75 = ((*a0)).f_i;
 int64_t v76 = (int64_t)(((uint64_t)(v75) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_i = v76;
-py_nonnull(v5, "compiler/parse.pylos", 482);
+py_nonnull(v5, "compiler/parse.pylos", 480);
 pyt_7 * v77 = pyf_parse_expr(a0);
 ((*v5)).f_b = v77;
 py_str v78 = pyf_parse_word(a0);
@@ -4783,7 +4785,7 @@ pyf_parse_error(a0, ((py_str){(const uint8_t *)"only let and var take an else bl
 }
 }
 }
-py_nonnull(a0, "compiler/parse.pylos", 488);
+py_nonnull(a0, "compiler/parse.pylos", 486);
 int64_t v80 = ((*a0)).f_depth;
 int64_t v81 = (int64_t)(((uint64_t)(v80) - (uint64_t)(INT64_C(1))));
 ((*a0)).f_depth = v81;
@@ -4792,14 +4794,14 @@ return v5;
 
 static pyt_7 * pyf_parse_expr(pyt_3 * a0) {
 pyt_7 * v1 = pyf_pratt(a0, INT64_C(0), true);
-py_nonnull(a0, "compiler/parse.pylos", 494);
+py_nonnull(a0, "compiler/parse.pylos", 492);
 pyt_34 v2 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 494);
+py_nonnull(a0, "compiler/parse.pylos", 492);
 int64_t v3 = ((*a0)).f_i;
-py_nonnull(a0, "compiler/parse.pylos", 494);
+py_nonnull(a0, "compiler/parse.pylos", 492);
 pyt_34 v4 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 494);
-int64_t v5 = py_index(((*a0)).f_i, (v4).len, "compiler/parse.pylos", 494);
+py_nonnull(a0, "compiler/parse.pylos", 492);
+int64_t v5 = py_index(((*a0)).f_i, (v4).len, "compiler/parse.pylos", 492);
 int32_t v6 = ((v4).data[v5]).f_kind;
 bool v7 = (v6) == (8);
 int64_t v8;
@@ -4814,10 +4816,10 @@ if (v10) {
 v8 = INT64_C(1);
 break;
 }
-py_fail("compiler/parse.pylos", 494, "invalid match value");
+py_fail("compiler/parse.pylos", 492, "invalid match value");
 } while (0);
 int64_t v11 = (int64_t)(((uint64_t)(v3) + (uint64_t)(v8)));
-int64_t v12 = py_index(v11, (v2).len, "compiler/parse.pylos", 494);
+int64_t v12 = py_index(v11, (v2).len, "compiler/parse.pylos", 492);
 pyt_6 v13 = (v2).data[v12];
 py_str v14 = pyf_parse_word(a0);
 bool v15 = !py_str_eq(v14, ((py_str){(const uint8_t *)"else", 4}));
@@ -4834,18 +4836,18 @@ v18 = v19;
 if (v18) {
 return v1;
 }
-py_nonnull(a0, "compiler/parse.pylos", 501);
+py_nonnull(a0, "compiler/parse.pylos", 499);
 int64_t v20 = ((*a0)).f_i;
 int64_t v21 = (int64_t)(((uint64_t)(v20) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_i = v21;
-py_nonnull(a0, "compiler/parse.pylos", 502);
+py_nonnull(a0, "compiler/parse.pylos", 500);
 pyt_8 * v22 = ((*a0)).f_src;
-py_nonnull(v1, "compiler/parse.pylos", 502);
+py_nonnull(v1, "compiler/parse.pylos", 500);
 int64_t v23 = ((*v1)).f_at;
 pyt_7 * v24 = pyf_node(v22, 50, v23);
-py_nonnull(v24, "compiler/parse.pylos", 503);
+py_nonnull(v24, "compiler/parse.pylos", 501);
 ((*v24)).f_a = v1;
-py_nonnull(v24, "compiler/parse.pylos", 504);
+py_nonnull(v24, "compiler/parse.pylos", 502);
 pyt_7 * v25 = pyf_parse_expr(a0);
 ((*v24)).f_b = v25;
 return v24;
@@ -4941,11 +4943,11 @@ return (-INT64_C(1));
 }
 
 static void pyf_parse_grow(pyt_3 * a0) {
-py_nonnull(a0, "compiler/parse.pylos", 547);
+py_nonnull(a0, "compiler/parse.pylos", 545);
 int64_t v1 = ((*a0)).f_height;
 int64_t v2 = (int64_t)(((uint64_t)(v1) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_height = v2;
-py_nonnull(a0, "compiler/parse.pylos", 548);
+py_nonnull(a0, "compiler/parse.pylos", 546);
 int64_t v3 = ((*a0)).f_height;
 bool v4 = (v3) > (INT64_C(64));
 if (v4) {
@@ -4956,14 +4958,14 @@ pyf_parse_error(a0, ((py_str){(const uint8_t *)"expression is too deeply nested"
 static pyt_7 * pyf_pratt(pyt_3 * a0, int64_t a1, bool a2) {
 pyf_parse_enter(a0);
 pyf_parse_lines(a0);
-py_nonnull(a0, "compiler/parse.pylos", 556);
+py_nonnull(a0, "compiler/parse.pylos", 554);
 int64_t v1 = ((*a0)).f_height;
-py_nonnull(a0, "compiler/parse.pylos", 557);
+py_nonnull(a0, "compiler/parse.pylos", 555);
 ((*a0)).f_height = INT64_C(0);
-py_nonnull(a0, "compiler/parse.pylos", 558);
+py_nonnull(a0, "compiler/parse.pylos", 556);
 pyt_34 v2 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 558);
-int64_t v3 = py_index(((*a0)).f_i, (v2).len, "compiler/parse.pylos", 558);
+py_nonnull(a0, "compiler/parse.pylos", 556);
+int64_t v3 = py_index(((*a0)).f_i, (v2).len, "compiler/parse.pylos", 556);
 int64_t v4 = ((v2).data[v3]).f_start;
 pyt_7 * v5 = pyf_parse_prefix(a0, a2);
 pyf_parse_grow(a0);
@@ -4974,21 +4976,21 @@ pyt_7 * v7 = ((pyt_7 *)NULL);
 bool v8 = pyf_eat(a0, ((py_str){(const uint8_t *)".", 1}));
 if (v8) {
 pyf_parse_lines(a0);
-py_nonnull(a0, "compiler/parse.pylos", 566);
+py_nonnull(a0, "compiler/parse.pylos", 564);
 pyt_8 * v9 = ((*a0)).f_src;
 pyt_7 * v10 = pyf_node(v9, 37, v4);
 v7 = v10;
 pyt_7 * v11 = v7;
-py_nonnull(v11, "compiler/parse.pylos", 567);
+py_nonnull(v11, "compiler/parse.pylos", 565);
 py_str v12 = pyf_parse_name(a0);
 ((*v11)).f_name = v12;
 bool v13 = pyf_eat(a0, ((py_str){(const uint8_t *)"(", 1}));
 if (v13) {
 pyt_7 * v14 = v7;
-py_nonnull(v14, "compiler/parse.pylos", 570);
+py_nonnull(v14, "compiler/parse.pylos", 568);
 ((*v14)).f_kind = 36;
 pyt_7 * v15 = v5;
-py_nonnull(v15, "compiler/parse.pylos", 571);
+py_nonnull(v15, "compiler/parse.pylos", 569);
 pyt_7 * v16 = pyf_parse_list(a0, ((py_str){(const uint8_t *)")", 1}), 16);
 ((*v15)).f_next = v16;
 }
@@ -5008,12 +5010,12 @@ v20 = v21;
 }
 if (v20) {
 pyf_parse_lines(a0);
-py_nonnull(a0, "compiler/parse.pylos", 577);
+py_nonnull(a0, "compiler/parse.pylos", 575);
 pyt_8 * v22 = ((*a0)).f_src;
 pyt_7 * v23 = pyf_node(v22, 40, v4);
 v7 = v23;
 pyt_7 * v24 = v7;
-py_nonnull(v24, "compiler/parse.pylos", 578);
+py_nonnull(v24, "compiler/parse.pylos", 576);
 pyt_7 * v25 = pyf_parse_type(a0);
 ((*v24)).f_b = v25;
 }
@@ -5034,7 +5036,7 @@ bool v32 = (v31) < (a1);
 if (v32) {
 break;
 }
-py_nonnull(a0, "compiler/parse.pylos", 590);
+py_nonnull(a0, "compiler/parse.pylos", 588);
 int64_t v33 = ((*a0)).f_i;
 int64_t v34 = (int64_t)(((uint64_t)(v33) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_i = v34;
@@ -5054,29 +5056,29 @@ v40 = v42;
 }
 bool v43 = v40;
 if (v43) {
-py_nonnull(a0, "compiler/parse.pylos", 591);
+py_nonnull(a0, "compiler/parse.pylos", 589);
 pyt_34 v44 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 591);
-int64_t v45 = py_index(((*a0)).f_i, (v44).len, "compiler/parse.pylos", 591);
+py_nonnull(a0, "compiler/parse.pylos", 589);
+int64_t v45 = py_index(((*a0)).f_i, (v44).len, "compiler/parse.pylos", 589);
 int64_t v46 = ((v44).data[v45]).f_start;
-py_nonnull(a0, "compiler/parse.pylos", 591);
+py_nonnull(a0, "compiler/parse.pylos", 589);
 pyt_34 v47 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 591);
+py_nonnull(a0, "compiler/parse.pylos", 589);
 int64_t v48 = ((*a0)).f_i;
 int64_t v49 = (int64_t)(((uint64_t)(v48) - (uint64_t)(INT64_C(1))));
-int64_t v50 = py_index(v49, (v47).len, "compiler/parse.pylos", 591);
+int64_t v50 = py_index(v49, (v47).len, "compiler/parse.pylos", 589);
 int64_t v51 = ((v47).data[v50]).f_start;
 int64_t v52 = (int64_t)(((uint64_t)(v51) + (uint64_t)(INT64_C(1))));
 bool v53 = (v46) == (v52);
 v43 = v53;
 }
 if (v43) {
-py_nonnull(a0, "compiler/parse.pylos", 592);
+py_nonnull(a0, "compiler/parse.pylos", 590);
 pyt_34 v54 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 592);
+py_nonnull(a0, "compiler/parse.pylos", 590);
 int64_t v55 = ((*a0)).f_i;
 int64_t v56 = (int64_t)(((uint64_t)(v55) + (uint64_t)(INT64_C(1))));
-int64_t v57 = py_index(v56, (v54).len, "compiler/parse.pylos", 592);
+int64_t v57 = py_index(v56, (v54).len, "compiler/parse.pylos", 590);
 pyt_6 v58 = (v54).data[v57];
 bool v59 = ((v58).f_kind) == (5);
 bool v60 = v59;
@@ -5089,63 +5091,73 @@ if (!v62) {
 bool v63 = py_str_eq((v58).f_value, ((py_str){(const uint8_t *)"}", 1}));
 v62 = v63;
 }
-if (v62) {
-py_nonnull(a0, "compiler/parse.pylos", 594);
-pyt_8 * v64 = ((*a0)).f_src;
-py_nonnull(v64, "compiler/parse.pylos", 594);
-pyt_10 * v65 = ((*v64)).f_mem;
-py_str v66 = v6;
-py_str v67 = v6;
-py_nonnull(a0, "compiler/parse.pylos", 594);
+bool v64 = v62;
+if (!v64) {
+bool v65 = py_str_eq((v58).f_value, ((py_str){(const uint8_t *)";", 1}));
+v64 = v65;
+}
+bool v66 = v64;
+if (!v66) {
+bool v67 = py_str_eq((v58).f_value, ((py_str){(const uint8_t *)",", 1}));
+v66 = v67;
+}
+if (v66) {
+py_nonnull(a0, "compiler/parse.pylos", 592);
 pyt_8 * v68 = ((*a0)).f_src;
-py_nonnull(v68, "compiler/parse.pylos", 594);
+py_nonnull(v68, "compiler/parse.pylos", 592);
 pyt_10 * v69 = ((*v68)).f_mem;
 py_str v70 = v6;
-py_str v71 = pyf_cat3(v69, ((py_str){(const uint8_t *)". Write ", 8}), v70, ((py_str){(const uint8_t *)"= 1", 3}));
-py_str v72 = pyf_cat4(v65, ((py_str){(const uint8_t *)"there is no ", 12}), v66, v67, v71);
-pyf_parse_error(a0, v72);
+py_str v71 = v6;
+py_nonnull(a0, "compiler/parse.pylos", 592);
+pyt_8 * v72 = ((*a0)).f_src;
+py_nonnull(v72, "compiler/parse.pylos", 592);
+pyt_10 * v73 = ((*v72)).f_mem;
+py_str v74 = v6;
+py_str v75 = pyf_cat3(v73, ((py_str){(const uint8_t *)". Write ", 8}), v74, ((py_str){(const uint8_t *)"= 1", 3}));
+py_str v76 = pyf_cat4(v69, ((py_str){(const uint8_t *)"there is no ", 12}), v70, v71, v75);
+pyf_parse_error(a0, v76);
 }
 }
-py_nonnull(a0, "compiler/parse.pylos", 597);
-pyt_8 * v73 = ((*a0)).f_src;
-pyt_7 * v74 = pyf_node(v73, 34, v4);
-v7 = v74;
-pyt_7 * v75 = v7;
-py_nonnull(v75, "compiler/parse.pylos", 598);
-((*v75)).f_name = v6;
-pyt_7 * v76 = v7;
-py_nonnull(v76, "compiler/parse.pylos", 599);
-int64_t v77 = (int64_t)(((uint64_t)(v31) + (uint64_t)(INT64_C(1))));
-pyt_7 * v78 = pyf_pratt(a0, v77, a2);
-((*v76)).f_b = v78;
-}
-}
-}
+py_nonnull(a0, "compiler/parse.pylos", 595);
+pyt_8 * v77 = ((*a0)).f_src;
+pyt_7 * v78 = pyf_node(v77, 34, v4);
+v7 = v78;
 pyt_7 * v79 = v7;
-py_nonnull(v79, "compiler/parse.pylos", 601);
-((*v79)).f_a = v5;
+py_nonnull(v79, "compiler/parse.pylos", 596);
+((*v79)).f_name = v6;
+pyt_7 * v80 = v7;
+py_nonnull(v80, "compiler/parse.pylos", 597);
+int64_t v81 = (int64_t)(((uint64_t)(v31) + (uint64_t)(INT64_C(1))));
+pyt_7 * v82 = pyf_pratt(a0, v81, a2);
+((*v80)).f_b = v82;
+}
+}
+}
+pyt_7 * v83 = v7;
+py_nonnull(v83, "compiler/parse.pylos", 599);
+((*v83)).f_a = v5;
 v5 = v7;
 pyf_parse_grow(a0);
 }
-py_nonnull(a0, "compiler/parse.pylos", 605);
-bool v80 = (v1) > (((*a0)).f_height);
-if (v80) {
-py_nonnull(a0, "compiler/parse.pylos", 606);
+py_nonnull(a0, "compiler/parse.pylos", 603);
+bool v84 = (v1) > (((*a0)).f_height);
+if (v84) {
+py_nonnull(a0, "compiler/parse.pylos", 604);
 ((*a0)).f_height = v1;
 }
-py_nonnull(a0, "compiler/parse.pylos", 608);
-int64_t v81 = ((*a0)).f_depth;
-int64_t v82 = (int64_t)(((uint64_t)(v81) - (uint64_t)(INT64_C(1))));
-((*a0)).f_depth = v82;
-pyt_7 * v83 = v5;
-return v83;
+py_nonnull(a0, "compiler/parse.pylos", 606);
+int64_t v85 = ((*a0)).f_depth;
+int64_t v86 = (int64_t)(((uint64_t)(v85) - (uint64_t)(INT64_C(1))));
+((*a0)).f_depth = v86;
+pyt_7 * v87 = v5;
+return v87;
 }
 
 static pyt_7 * pyf_parse_prefix(pyt_3 * a0, bool a1) {
-py_nonnull(a0, "compiler/parse.pylos", 613);
+py_nonnull(a0, "compiler/parse.pylos", 611);
 pyt_34 v1 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 613);
-int64_t v2 = py_index(((*a0)).f_i, (v1).len, "compiler/parse.pylos", 613);
+py_nonnull(a0, "compiler/parse.pylos", 611);
+int64_t v2 = py_index(((*a0)).f_i, (v1).len, "compiler/parse.pylos", 611);
 pyt_6 v3 = (v1).data[v2];
 bool v4 = pyf_eat(a0, ((py_str){(const uint8_t *)"(", 1}));
 if (v4) {
@@ -5158,19 +5170,19 @@ pyf_parse_error(a0, ((py_str){(const uint8_t *)"there are no tuples. Use a struc
 pyf_expect(a0, ((py_str){(const uint8_t *)")", 1}));
 return v5;
 }
-py_nonnull(a0, "compiler/parse.pylos", 622);
+py_nonnull(a0, "compiler/parse.pylos", 620);
 pyt_8 * v8 = ((*a0)).f_src;
 pyt_7 * v9 = pyf_node(v8, 32, (v3).f_start);
 py_str v10 = (v3).f_value;
 bool v11 = ((v3).f_kind) == (1);
 if (v11) {
-py_nonnull(a0, "compiler/parse.pylos", 625);
+py_nonnull(a0, "compiler/parse.pylos", 623);
 int64_t v12 = ((*a0)).f_i;
 int64_t v13 = (int64_t)(((uint64_t)(v12) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_i = v13;
-py_nonnull(v9, "compiler/parse.pylos", 626);
+py_nonnull(v9, "compiler/parse.pylos", 624);
 ((*v9)).f_kind = 27;
-py_nonnull(v9, "compiler/parse.pylos", 627);
+py_nonnull(v9, "compiler/parse.pylos", 625);
 ((*v9)).f_number = (v3).f_number;
 }
 else {
@@ -5181,18 +5193,18 @@ bool v16 = ((v3).f_kind) == (3);
 v15 = v16;
 }
 if (v15) {
-py_nonnull(a0, "compiler/parse.pylos", 629);
+py_nonnull(a0, "compiler/parse.pylos", 627);
 int64_t v17 = ((*a0)).f_i;
 int64_t v18 = (int64_t)(((uint64_t)(v17) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_i = v18;
-py_nonnull(v9, "compiler/parse.pylos", 630);
+py_nonnull(v9, "compiler/parse.pylos", 628);
 ((*v9)).f_kind = 29;
 bool v19 = ((v3).f_kind) == (2);
 if (v19) {
-py_nonnull(v9, "compiler/parse.pylos", 632);
+py_nonnull(v9, "compiler/parse.pylos", 630);
 ((*v9)).f_kind = 28;
 }
-py_nonnull(v9, "compiler/parse.pylos", 634);
+py_nonnull(v9, "compiler/parse.pylos", 632);
 ((*v9)).f_name = v10;
 }
 else {
@@ -5233,20 +5245,20 @@ bool v33 = py_str_eq(v10, ((py_str){(const uint8_t *)"not", 3}));
 v32 = v33;
 }
 if (v32) {
-py_nonnull(a0, "compiler/parse.pylos", 638);
+py_nonnull(a0, "compiler/parse.pylos", 636);
 int64_t v34 = ((*a0)).f_i;
 int64_t v35 = (int64_t)(((uint64_t)(v34) + (uint64_t)(INT64_C(1))));
 ((*a0)).f_i = v35;
-py_nonnull(v9, "compiler/parse.pylos", 639);
+py_nonnull(v9, "compiler/parse.pylos", 637);
 ((*v9)).f_kind = 33;
-py_nonnull(v9, "compiler/parse.pylos", 640);
+py_nonnull(v9, "compiler/parse.pylos", 638);
 ((*v9)).f_name = v10;
 bool v36 = py_str_eq(v10, ((py_str){(const uint8_t *)"not", 3}));
 if (v36) {
-py_nonnull(v9, "compiler/parse.pylos", 642);
+py_nonnull(v9, "compiler/parse.pylos", 640);
 ((*v9)).f_name = ((py_str){(const uint8_t *)"!", 1});
 }
-py_nonnull(v9, "compiler/parse.pylos", 644);
+py_nonnull(v9, "compiler/parse.pylos", 642);
 pyt_7 * v37 = pyf_pratt(a0, INT64_C(12), a1);
 ((*v9)).f_a = v37;
 }
@@ -5268,29 +5280,29 @@ bool v42 = pyf_eat(a0, ((py_str){(const uint8_t *)"false", 5}));
 v41 = v42;
 }
 if (v41) {
-py_nonnull(v9, "compiler/parse.pylos", 650);
+py_nonnull(v9, "compiler/parse.pylos", 648);
 ((*v9)).f_kind = 30;
-py_nonnull(v9, "compiler/parse.pylos", 651);
+py_nonnull(v9, "compiler/parse.pylos", 649);
 bool v43 = py_str_eq(v10, ((py_str){(const uint8_t *)"true", 4}));
 ((*v9)).f_flag = v43;
 }
 else {
 bool v44 = pyf_eat(a0, ((py_str){(const uint8_t *)"null", 4}));
 if (v44) {
-py_nonnull(v9, "compiler/parse.pylos", 653);
+py_nonnull(v9, "compiler/parse.pylos", 651);
 ((*v9)).f_kind = 31;
 }
 else {
 bool v45 = pyf_eat(a0, ((py_str){(const uint8_t *)"match", 5}));
 if (v45) {
-py_nonnull(v9, "compiler/parse.pylos", 655);
+py_nonnull(v9, "compiler/parse.pylos", 653);
 ((*v9)).f_kind = 45;
-py_nonnull(v9, "compiler/parse.pylos", 656);
+py_nonnull(v9, "compiler/parse.pylos", 654);
 pyt_7 * v46 = pyf_parse_header(a0);
 ((*v9)).f_a = v46;
 pyf_parse_lines(a0);
 pyf_expect(a0, ((py_str){(const uint8_t *)"{", 1}));
-py_nonnull(v9, "compiler/parse.pylos", 659);
+py_nonnull(v9, "compiler/parse.pylos", 657);
 pyt_7 * v47 = pyf_parse_list(a0, ((py_str){(const uint8_t *)"}", 1}), 46);
 ((*v9)).f_b = v47;
 }
@@ -5298,12 +5310,12 @@ else {
 bool v48 = pyf_eat(a0, ((py_str){(const uint8_t *)"spawn", 5}));
 if (v48) {
 pyt_7 * v49 = pyf_pratt(a0, INT64_C(12), false);
-py_nonnull(v49, "compiler/parse.pylos", 663);
+py_nonnull(v49, "compiler/parse.pylos", 661);
 int32_t v50 = ((*v49)).f_kind;
 bool v51 = (v50) != (35);
 bool v52 = v51;
 if (v52) {
-py_nonnull(v49, "compiler/parse.pylos", 663);
+py_nonnull(v49, "compiler/parse.pylos", 661);
 int32_t v53 = ((*v49)).f_kind;
 bool v54 = (v53) != (36);
 v52 = v54;
@@ -5311,35 +5323,35 @@ v52 = v54;
 if (v52) {
 pyf_parse_error(a0, ((py_str){(const uint8_t *)"expected '('", 12}));
 }
-py_nonnull(v49, "compiler/parse.pylos", 666);
-py_nonnull(v9, "compiler/parse.pylos", 666);
+py_nonnull(v49, "compiler/parse.pylos", 664);
+py_nonnull(v9, "compiler/parse.pylos", 664);
 ((*v49)).f_at = ((*v9)).f_at;
-py_nonnull(v49, "compiler/parse.pylos", 667);
+py_nonnull(v49, "compiler/parse.pylos", 665);
 int32_t v55 = ((*v49)).f_kind;
 bool v56 = (v55) == (35);
 if (v56) {
-py_nonnull(v49, "compiler/parse.pylos", 668);
+py_nonnull(v49, "compiler/parse.pylos", 666);
 ((*v49)).f_kind = 49;
 return v49;
 }
-py_nonnull(v9, "compiler/parse.pylos", 671);
+py_nonnull(v9, "compiler/parse.pylos", 669);
 ((*v9)).f_kind = 49;
-py_nonnull(v9, "compiler/parse.pylos", 672);
+py_nonnull(v9, "compiler/parse.pylos", 670);
 ((*v9)).f_flag = true;
-py_nonnull(v9, "compiler/parse.pylos", 673);
+py_nonnull(v9, "compiler/parse.pylos", 671);
 ((*v9)).f_a = v49;
 }
 else {
 bool v57 = pyf_eat(a0, ((py_str){(const uint8_t *)"alloc", 5}));
 if (v57) {
-py_nonnull(v9, "compiler/parse.pylos", 675);
+py_nonnull(v9, "compiler/parse.pylos", 673);
 ((*v9)).f_kind = 47;
 pyf_expect(a0, ((py_str){(const uint8_t *)"(", 1}));
-py_nonnull(v9, "compiler/parse.pylos", 677);
+py_nonnull(v9, "compiler/parse.pylos", 675);
 pyt_7 * v58 = pyf_parse_type(a0);
 ((*v9)).f_a = v58;
 pyf_expect(a0, ((py_str){(const uint8_t *)",", 1}));
-py_nonnull(v9, "compiler/parse.pylos", 679);
+py_nonnull(v9, "compiler/parse.pylos", 677);
 pyt_7 * v59 = pyf_parse_expr(a0);
 ((*v9)).f_b = v59;
 bool v60 = pyf_eat(a0, ((py_str){(const uint8_t *)",", 1}));
@@ -5348,31 +5360,31 @@ pyf_expect(a0, ((py_str){(const uint8_t *)")", 1}));
 else {
 bool v61 = pyf_eat(a0, ((py_str){(const uint8_t *)"sizeof", 6}));
 if (v61) {
-py_nonnull(v9, "compiler/parse.pylos", 683);
+py_nonnull(v9, "compiler/parse.pylos", 681);
 ((*v9)).f_kind = 48;
 pyf_expect(a0, ((py_str){(const uint8_t *)"(", 1}));
-py_nonnull(v9, "compiler/parse.pylos", 685);
+py_nonnull(v9, "compiler/parse.pylos", 683);
 pyt_7 * v62 = pyf_parse_type(a0);
 ((*v9)).f_a = v62;
 pyf_expect(a0, ((py_str){(const uint8_t *)")", 1}));
 }
 else {
-py_nonnull(v9, "compiler/parse.pylos", 688);
+py_nonnull(v9, "compiler/parse.pylos", 686);
 py_str v63 = pyf_parse_name(a0);
 ((*v9)).f_name = v63;
 bool v64 = pyf_eat(a0, ((py_str){(const uint8_t *)"(", 1}));
 if (v64) {
-py_nonnull(v9, "compiler/parse.pylos", 690);
+py_nonnull(v9, "compiler/parse.pylos", 688);
 ((*v9)).f_kind = 35;
-py_nonnull(v9, "compiler/parse.pylos", 691);
+py_nonnull(v9, "compiler/parse.pylos", 689);
 pyt_7 * v65 = pyf_parse_list(a0, ((py_str){(const uint8_t *)")", 1}), 16);
 ((*v9)).f_a = v65;
 }
 else {
-py_nonnull(a0, "compiler/parse.pylos", 692);
+py_nonnull(a0, "compiler/parse.pylos", 690);
 pyt_34 v66 = ((*a0)).f_tokens;
-py_nonnull(a0, "compiler/parse.pylos", 692);
-int64_t v67 = py_index(((*a0)).f_i, (v66).len, "compiler/parse.pylos", 692);
+py_nonnull(a0, "compiler/parse.pylos", 690);
+int64_t v67 = py_index(((*a0)).f_i, (v66).len, "compiler/parse.pylos", 690);
 int32_t v68 = ((v66).data[v67]).f_kind;
 bool v69 = (v68) == (3);
 if (v69) {
@@ -5385,9 +5397,9 @@ bool v71 = pyf_eat(a0, ((py_str){(const uint8_t *)"{", 1}));
 v70 = v71;
 }
 if (v70) {
-py_nonnull(v9, "compiler/parse.pylos", 695);
+py_nonnull(v9, "compiler/parse.pylos", 693);
 ((*v9)).f_kind = 43;
-py_nonnull(v9, "compiler/parse.pylos", 696);
+py_nonnull(v9, "compiler/parse.pylos", 694);
 pyt_7 * v72 = pyf_parse_list(a0, ((py_str){(const uint8_t *)"}", 1}), 44);
 ((*v9)).f_a = v72;
 }
@@ -5409,26 +5421,26 @@ return v9;
 }
 
 static void pyf_parse_array(pyt_3 * a0, pyt_7 * a1) {
-py_nonnull(a1, "compiler/parse.pylos", 703);
+py_nonnull(a1, "compiler/parse.pylos", 701);
 ((*a1)).f_kind = 41;
 bool v1 = pyf_eat(a0, ((py_str){(const uint8_t *)"]", 1}));
 if (v1) {
 return;
 }
-py_nonnull(a1, "compiler/parse.pylos", 707);
+py_nonnull(a1, "compiler/parse.pylos", 705);
 pyt_7 * v2 = pyf_parse_expr(a0);
 ((*a1)).f_a = v2;
 bool v3 = pyf_eat(a0, ((py_str){(const uint8_t *)";", 1}));
 if (v3) {
-py_nonnull(a1, "compiler/parse.pylos", 709);
+py_nonnull(a1, "compiler/parse.pylos", 707);
 ((*a1)).f_kind = 42;
-py_nonnull(a1, "compiler/parse.pylos", 710);
+py_nonnull(a1, "compiler/parse.pylos", 708);
 uint64_t v4 = pyf_parse_length(a0);
 ((*a1)).f_number = v4;
 pyf_expect(a0, ((py_str){(const uint8_t *)"]", 1}));
 return;
 }
-py_nonnull(a1, "compiler/parse.pylos", 714);
+py_nonnull(a1, "compiler/parse.pylos", 712);
 pyt_7 * v5 = ((*a1)).f_a;
 for (;;) {
 bool v6 = pyf_eat(a0, ((py_str){(const uint8_t *)"]", 1}));
@@ -5440,34 +5452,34 @@ if (v8) {
 break;
 }
 pyt_7 * v9 = v5;
-py_nonnull(v9, "compiler/parse.pylos", 720);
+py_nonnull(v9, "compiler/parse.pylos", 718);
 pyt_7 * v10 = pyf_parse_expr(a0);
 ((*v9)).f_next = v10;
 pyt_7 * v11 = v5;
-py_nonnull(v11, "compiler/parse.pylos", 721);
+py_nonnull(v11, "compiler/parse.pylos", 719);
 v5 = ((*v11)).f_next;
 }
 }
 
 static pyt_7 * pyf_parse_index(pyt_3 * a0, int64_t a1) {
-py_nonnull(a0, "compiler/parse.pylos", 726);
+py_nonnull(a0, "compiler/parse.pylos", 724);
 pyt_8 * v1 = ((*a0)).f_src;
 pyt_7 * v2 = pyf_node(v1, 38, a1);
 py_str v3 = pyf_parse_word(a0);
 bool v4 = !py_str_eq(v3, ((py_str){(const uint8_t *)"..", 2}));
 if (v4) {
-py_nonnull(v2, "compiler/parse.pylos", 728);
+py_nonnull(v2, "compiler/parse.pylos", 726);
 pyt_7 * v5 = pyf_parse_expr(a0);
 ((*v2)).f_b = v5;
 }
 bool v6 = pyf_eat(a0, ((py_str){(const uint8_t *)"..", 2}));
 if (v6) {
-py_nonnull(v2, "compiler/parse.pylos", 731);
+py_nonnull(v2, "compiler/parse.pylos", 729);
 ((*v2)).f_kind = 39;
 py_str v7 = pyf_parse_word(a0);
 bool v8 = !py_str_eq(v7, ((py_str){(const uint8_t *)"]", 1}));
 if (v8) {
-py_nonnull(v2, "compiler/parse.pylos", 733);
+py_nonnull(v2, "compiler/parse.pylos", 731);
 pyt_7 * v9 = pyf_parse_expr(a0);
 ((*v2)).f_c = v9;
 }
@@ -16065,127 +16077,105 @@ py_nonnull(a2, "compiler/expr.pylos", 1067);
 int64_t v14 = ((*a2)).f_at;
 pyf_reject(v13, v14, ((py_str){(const uint8_t *)"a thread can outlive an array literal. Pass memory from alloc, or a slice of a var that lives until join", 104}));
 }
-py_nonnull(a0, "compiler/expr.pylos", 1069);
-pyt_29 * v15 = ((*a0)).f_p;
-py_nonnull(a0, "compiler/expr.pylos", 1069);
-pyt_8 * v16 = ((*a0)).f_src;
 py_nonnull(a2, "compiler/expr.pylos", 1069);
-int64_t v17 = ((*a2)).f_at;
-uint64_t v18 = pyf_array_count(a2);
-py_nonnull(a4, "compiler/expr.pylos", 1069);
-pyt_24 * v19 = ((*a4)).f_inner;
-pyt_24 * v20 = pyf_array_type(v15, v16, v17, v18, v19);
-py_str v21 = pyf_fresh(a0);
-py_nonnull(a0, "compiler/expr.pylos", 1071);
-py_nonnull(a0, "compiler/expr.pylos", 1071);
-pyt_10 * v22 = ((*a0)).f_mem;
-py_nonnull(v20, "compiler/expr.pylos", 1071);
-py_str v23 = ((*v20)).f_c;
-py_str v24 = pyf_cat4(v22, v23, ((py_str){(const uint8_t *)" ", 1}), v21, ((py_str){(const uint8_t *)";\012", 2}));
-pyf_put((&(((*a0)).f_storage)), v24);
-pyt_18 v25 = pyf_fill_array(a0, a2, v20, v21);
-bool v26 = ((v25).f_ty) != (v20);
-if (v26) {
-py_nonnull(a0, "compiler/expr.pylos", 1074);
-pyt_8 * v27 = ((*a0)).f_src;
-py_nonnull(a2, "compiler/expr.pylos", 1074);
-int64_t v28 = ((*a2)).f_at;
-pyf_mismatch(v27, v28, v20, (v25).f_ty);
+int32_t v15 = ((*a2)).f_kind;
+uint64_t v16;
+do {
+bool v17 = (v15) == (41);
+if (v17) {
+py_nonnull(a2, "compiler/expr.pylos", 1070);
+pyt_7 * v18 = ((*a2)).f_a;
+int64_t v19 = pyf_expr_count(v18);
+uint64_t v20 = ((uint64_t)(v19));
+v16 = v20;
+break;
 }
+{
+py_nonnull(a2, "compiler/expr.pylos", 1071);
+v16 = ((*a2)).f_number;
+break;
+}
+} while (0);
+py_nonnull(a0, "compiler/expr.pylos", 1073);
+pyt_29 * v21 = ((*a0)).f_p;
+py_nonnull(a0, "compiler/expr.pylos", 1073);
+pyt_8 * v22 = ((*a0)).f_src;
+py_nonnull(a2, "compiler/expr.pylos", 1073);
+int64_t v23 = ((*a2)).f_at;
+py_nonnull(a4, "compiler/expr.pylos", 1073);
+pyt_24 * v24 = ((*a4)).f_inner;
+pyt_24 * v25 = pyf_array_type(v21, v22, v23, v16, v24);
+pyt_18 v26 = pyf_value(a0, a2, v25);
+py_str v27 = pyf_fresh(a0);
 py_nonnull(a0, "compiler/expr.pylos", 1076);
-pyt_10 * v29 = ((*a0)).f_mem;
-py_nonnull(a4, "compiler/expr.pylos", 1076);
-py_str v30 = ((*a4)).f_c;
 py_nonnull(a0, "compiler/expr.pylos", 1076);
+pyt_10 * v28 = ((*a0)).f_mem;
+py_nonnull(v25, "compiler/expr.pylos", 1076);
+py_str v29 = ((*v25)).f_c;
+py_str v30 = pyf_cat4(v28, v29, ((py_str){(const uint8_t *)" ", 1}), v27, ((py_str){(const uint8_t *)";\012", 2}));
+pyf_put((&(((*a0)).f_storage)), v30);
+py_nonnull(a0, "compiler/expr.pylos", 1078);
 pyt_10 * v31 = ((*a0)).f_mem;
-py_nonnull(a0, "compiler/expr.pylos", 1076);
-pyt_10 * v32 = ((*a0)).f_mem;
-py_nonnull(v20, "compiler/expr.pylos", 1076);
-int64_t v33 = ((*v20)).f_count;
-py_str v34 = pyf_number(v32, v33);
-py_str v35 = pyf_cat3(v31, ((py_str){(const uint8_t *)".data, ", 7}), v34, ((py_str){(const uint8_t *)"}", 1}));
-py_str v36 = pyf_cat5(v29, ((py_str){(const uint8_t *)"(", 1}), v30, ((py_str){(const uint8_t *)"){", 2}), v21, v35);
-pyt_18 v37 = pyf_temp(a0, a4, v36);
-return v37;
-}
-
-static uint64_t pyf_array_count(pyt_7 * a0) {
-py_nonnull(a0, "compiler/expr.pylos", 1080);
-int32_t v1 = ((*a0)).f_kind;
-bool v2 = (v1) == (41);
-if (v2) {
-py_nonnull(a0, "compiler/expr.pylos", 1081);
-pyt_7 * v3 = ((*a0)).f_a;
-int64_t v4 = pyf_expr_count(v3);
-uint64_t v5 = ((uint64_t)(v4));
-return v5;
-}
-py_nonnull(a0, "compiler/expr.pylos", 1083);
-uint64_t v6 = ((*a0)).f_number;
-return v6;
-}
-
-static void pyf_store_element(pyt_22 * a0, py_str a1, int64_t a2, py_str a3) {
-py_nonnull(a0, "compiler/expr.pylos", 1087);
-pyt_10 * v1 = ((*a0)).f_mem;
-py_nonnull(a0, "compiler/expr.pylos", 1087);
-pyt_10 * v2 = ((*a0)).f_mem;
-py_str v3 = pyf_number(v2, a2);
-py_nonnull(a0, "compiler/expr.pylos", 1087);
-pyt_10 * v4 = ((*a0)).f_mem;
-py_str v5 = pyf_cat(v4, a3, ((py_str){(const uint8_t *)";", 1}));
-py_str v6 = pyf_cat5(v1, a1, ((py_str){(const uint8_t *)".data[", 6}), v3, ((py_str){(const uint8_t *)"] = ", 4}), v5);
-pyf_line(a0, v6);
+py_str v32 = pyf_cat4(v31, v27, ((py_str){(const uint8_t *)" = ", 3}), (v26).f_code, ((py_str){(const uint8_t *)";", 1}));
+pyf_line(a0, v32);
+py_nonnull(a0, "compiler/expr.pylos", 1079);
+pyt_10 * v33 = ((*a0)).f_mem;
+py_nonnull(a4, "compiler/expr.pylos", 1079);
+py_str v34 = ((*a4)).f_c;
+py_nonnull(a0, "compiler/expr.pylos", 1079);
+pyt_10 * v35 = ((*a0)).f_mem;
+py_nonnull(a0, "compiler/expr.pylos", 1079);
+pyt_10 * v36 = ((*a0)).f_mem;
+py_str v37 = pyf_decimal(v36, v16);
+py_str v38 = pyf_cat3(v35, ((py_str){(const uint8_t *)".data, ", 7}), v37, ((py_str){(const uint8_t *)"}", 1}));
+py_str v39 = pyf_cat5(v33, ((py_str){(const uint8_t *)"(", 1}), v34, ((py_str){(const uint8_t *)"){", 2}), v27, v38);
+pyt_18 v40 = pyf_temp(a0, a4, v39);
+return v40;
 }
 
 static pyt_18 pyf_expr_array(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2) {
-pyt_18 v1 = pyf_fill_array(a0, a1, a2, ((py_str){NULL, 0}));
-return v1;
-}
-
-static pyt_18 pyf_fill_array(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2, py_str a3) {
-py_nonnull(a0, "compiler/expr.pylos", 1095);
+py_nonnull(a0, "compiler/expr.pylos", 1083);
 pyt_10 * v1 = ((*a0)).f_mem;
-py_nonnull(a1, "compiler/expr.pylos", 1096);
+py_nonnull(a1, "compiler/expr.pylos", 1084);
 pyt_7 * v2 = ((*a1)).f_a;
 bool v3 = (v2) == (((pyt_7 *)NULL));
 if (v3) {
 bool v4 = (a2) != (((pyt_24 *)NULL));
 bool v5 = v4;
 if (v5) {
-py_nonnull(a2, "compiler/expr.pylos", 1097);
+py_nonnull(a2, "compiler/expr.pylos", 1085);
 int32_t v6 = ((*a2)).f_kind;
 bool v7 = (v6) == (8);
 v5 = v7;
 }
 bool v8 = v5;
 if (v8) {
-py_nonnull(a2, "compiler/expr.pylos", 1097);
+py_nonnull(a2, "compiler/expr.pylos", 1085);
 pyt_28 * v9 = ((*a2)).f_generic;
 bool v10 = (v9) != (((pyt_28 *)NULL));
 v8 = v10;
 }
 bool v11 = v8;
 if (v11) {
-py_nonnull(a2, "compiler/expr.pylos", 1097);
+py_nonnull(a2, "compiler/expr.pylos", 1085);
 pyt_28 * v12 = ((*a2)).f_generic;
-py_nonnull(v12, "compiler/expr.pylos", 1097);
+py_nonnull(v12, "compiler/expr.pylos", 1085);
 pyt_7 * v13 = ((*v12)).f_n;
-py_nonnull(v13, "compiler/expr.pylos", 1097);
+py_nonnull(v13, "compiler/expr.pylos", 1085);
 py_str v14 = ((*v13)).f_name;
 bool v15 = py_str_eq(v14, ((py_str){(const uint8_t *)"List", 4}));
 v11 = v15;
 }
 if (v11) {
-py_nonnull(a0, "compiler/expr.pylos", 1098);
+py_nonnull(a0, "compiler/expr.pylos", 1086);
 pyt_8 * v16 = ((*a0)).f_src;
-py_nonnull(a1, "compiler/expr.pylos", 1098);
+py_nonnull(a1, "compiler/expr.pylos", 1086);
 int64_t v17 = ((*a1)).f_at;
 pyf_reject(v16, v17, ((py_str){(const uint8_t *)"[] is not a list. Use List.new()", 32}));
 }
-py_nonnull(a0, "compiler/expr.pylos", 1100);
+py_nonnull(a0, "compiler/expr.pylos", 1088);
 pyt_8 * v18 = ((*a0)).f_src;
-py_nonnull(a1, "compiler/expr.pylos", 1100);
+py_nonnull(a1, "compiler/expr.pylos", 1088);
 int64_t v19 = ((*a1)).f_at;
 pyf_reject(v18, v19, ((py_str){(const uint8_t *)"fixed arrays cannot be empty", 28}));
 }
@@ -16193,29 +16183,29 @@ pyt_24 * v20 = ((pyt_24 *)NULL);
 bool v21 = (a2) != (((pyt_24 *)NULL));
 bool v22 = v21;
 if (v22) {
-py_nonnull(a2, "compiler/expr.pylos", 1103);
+py_nonnull(a2, "compiler/expr.pylos", 1091);
 int32_t v23 = ((*a2)).f_kind;
 bool v24 = (v23) == (11);
 v22 = v24;
 }
 if (v22) {
-py_nonnull(a2, "compiler/expr.pylos", 1104);
+py_nonnull(a2, "compiler/expr.pylos", 1092);
 v20 = ((*a2)).f_inner;
 }
 pyt_24 * v25 = v20;
 bool v26 = (v25) == (((pyt_24 *)NULL));
 bool v27 = v26;
 if (v27) {
-py_nonnull(a1, "compiler/expr.pylos", 1106);
+py_nonnull(a1, "compiler/expr.pylos", 1094);
 pyt_7 * v28 = ((*a1)).f_a;
 pyt_24 * v29 = pyf_known_type(a0, v28);
 bool v30 = (v29) == (((pyt_24 *)NULL));
 v27 = v30;
 }
 if (v27) {
-py_nonnull(a1, "compiler/expr.pylos", 1107);
+py_nonnull(a1, "compiler/expr.pylos", 1095);
 pyt_7 * v31 = ((*a1)).f_a;
-py_nonnull(v31, "compiler/expr.pylos", 1107);
+py_nonnull(v31, "compiler/expr.pylos", 1095);
 pyt_7 * v32 = ((*v31)).f_next;
 for (;;) {
 pyt_7 * v33 = v32;
@@ -16231,119 +16221,93 @@ pyt_7 * v38 = v32;
 pyt_24 * v39 = pyf_known_type(a0, v38);
 v20 = v39;
 pyt_7 * v40 = v32;
-py_nonnull(v40, "compiler/expr.pylos", 1110);
+py_nonnull(v40, "compiler/expr.pylos", 1098);
 v32 = ((*v40)).f_next;
 }
 }
-py_nonnull(a1, "compiler/expr.pylos", 1113);
+py_nonnull(a1, "compiler/expr.pylos", 1101);
 pyt_7 * v41 = ((*a1)).f_a;
 pyt_24 * v42 = v20;
 pyt_18 v43 = pyf_value(a0, v41, v42);
-py_nonnull(a0, "compiler/expr.pylos", 1114);
-pyt_29 * v44 = ((*a0)).f_p;
-py_nonnull(a0, "compiler/expr.pylos", 1114);
-pyt_8 * v45 = ((*a0)).f_src;
-py_nonnull(a1, "compiler/expr.pylos", 1114);
-int64_t v46 = ((*a1)).f_at;
-uint64_t v47 = pyf_array_count(a1);
-pyt_24 * v48 = (v43).f_ty;
-pyt_24 * v49 = pyf_array_type(v44, v45, v46, v47, v48);
-py_str v50 = a3;
-py_str v51 = v50;
-bool v52 = py_str_eq(v51, ((py_str){NULL, 0}));
-if (v52) {
-py_str v53 = pyf_fresh(a0);
-v50 = v53;
-py_nonnull(v49, "compiler/expr.pylos", 1118);
-py_str v54 = ((*v49)).f_c;
-py_str v55 = v50;
-py_str v56 = pyf_cat4(v1, v54, ((py_str){(const uint8_t *)" ", 1}), v55, ((py_str){(const uint8_t *)";", 1}));
-pyf_line(a0, v56);
+py_nonnull(a1, "compiler/expr.pylos", 1102);
+uint64_t v44 = ((*a1)).f_number;
+py_nonnull(a1, "compiler/expr.pylos", 1103);
+int32_t v45 = ((*a1)).f_kind;
+bool v46 = (v45) == (41);
+if (v46) {
+py_nonnull(a1, "compiler/expr.pylos", 1104);
+pyt_7 * v47 = ((*a1)).f_a;
+int64_t v48 = pyf_expr_count(v47);
+uint64_t v49 = ((uint64_t)(v48));
+v44 = v49;
 }
-else {
-pyt_18 v57 = v43;
-pyt_18 v58 = pyf_freeze(a0, v57);
-v43 = v58;
-}
-py_nonnull(a1, "compiler/expr.pylos", 1122);
-int32_t v59 = ((*a1)).f_kind;
-bool v60 = (v59) == (42);
-if (v60) {
-py_str v61 = pyf_fresh(a0);
-py_str v62 = pyf_cat5(v1, ((py_str){(const uint8_t *)"for (int64_t ", 13}), v61, ((py_str){(const uint8_t *)" = 0; ", 6}), v61, ((py_str){(const uint8_t *)" < ", 3}));
-py_nonnull(a1, "compiler/expr.pylos", 1125);
-uint64_t v63 = ((*a1)).f_number;
+py_nonnull(a0, "compiler/expr.pylos", 1106);
+pyt_29 * v50 = ((*a0)).f_p;
+py_nonnull(a0, "compiler/expr.pylos", 1106);
+pyt_8 * v51 = ((*a0)).f_src;
+py_nonnull(a1, "compiler/expr.pylos", 1106);
+int64_t v52 = ((*a1)).f_at;
+uint64_t v53 = v44;
+pyt_24 * v54 = pyf_array_type(v50, v51, v52, v53, (v43).f_ty);
+py_str v55 = pyf_fresh(a0);
+py_nonnull(v54, "compiler/expr.pylos", 1108);
+py_str v56 = ((*v54)).f_c;
+py_str v57 = pyf_cat4(v1, v56, ((py_str){(const uint8_t *)" ", 1}), v55, ((py_str){(const uint8_t *)";", 1}));
+pyf_line(a0, v57);
+py_nonnull(a1, "compiler/expr.pylos", 1109);
+int32_t v58 = ((*a1)).f_kind;
+bool v59 = (v58) == (42);
+if (v59) {
+py_str v60 = pyf_fresh(a0);
+pyt_12 v61 = pyf_buffer(v1);
+py_str v62 = pyf_cat5(v1, ((py_str){(const uint8_t *)"for (int64_t ", 13}), v60, ((py_str){(const uint8_t *)" = 0; ", 6}), v60, ((py_str){(const uint8_t *)" < ", 3}));
+pyf_put((&(v61)), v62);
+uint64_t v63 = v44;
 py_str v64 = pyf_decimal(v1, v63);
-py_str v65 = v50;
-py_str v66 = pyf_cat5(v1, v64, ((py_str){(const uint8_t *)"; ++", 4}), v61, ((py_str){(const uint8_t *)") ", 2}), v65);
-py_str v67 = (v43).f_code;
-py_str v68 = pyf_cat3(v1, ((py_str){(const uint8_t *)"] = ", 4}), v67, ((py_str){(const uint8_t *)";", 1}));
-py_str v69 = pyf_cat5(v1, v62, v66, ((py_str){(const uint8_t *)".data[", 6}), v61, v68);
-pyf_line(a0, v69);
-py_str v70 = v50;
-pyt_18 v71 = pyf_temporary(v49, v70);
-return v71;
-}
-py_nonnull(a1, "compiler/expr.pylos", 1129);
-pyt_7 * v72 = ((*a1)).f_a;
-int64_t v73 = pyf_expr_count(v72);
-int64_t v74 = (int64_t)(((uint64_t)(v73) * (uint64_t)(((int64_t)sizeof(py_str)))));
-uint8_t * v75 = pyf_take(v1, v74);
-py_str * v76 = ((py_str *)(v75));
-if (v73 < 0 || (v73 && !(v76))) py_fail("compiler/expr.pylos", 1130, "invalid view");
-pyt_37 v77 = (pyt_37){v76, v73};
-py_nonnull(a1, "compiler/expr.pylos", 1131);
-pyt_7 * v78 = ((*a1)).f_a;
-for (int64_t v79 = INT64_C(0); v79 < v73; ++v79) {
-bool v80 = (v79) == (INT64_C(0));
-if (v80) {
-int64_t v81 = py_index(v79, (v77).len, "compiler/expr.pylos", 1134);
-(v77).data[v81] = (v43).f_code;
+py_str v65 = pyf_cat5(v1, v64, ((py_str){(const uint8_t *)"; ++", 4}), v60, ((py_str){(const uint8_t *)") ", 2}), v55);
+pyf_put((&(v61)), v65);
+py_str v66 = pyf_cat5(v1, ((py_str){(const uint8_t *)".data[", 6}), v60, ((py_str){(const uint8_t *)"] = ", 4}), (v43).f_code, ((py_str){(const uint8_t *)";", 1}));
+pyf_put((&(v61)), v66);
+py_str v67 = pyf_content((&(v61)));
+pyf_line(a0, v67);
 }
 else {
-pyt_7 * v82 = v78;
-pyt_24 * v83 = (v43).f_ty;
-pyt_18 v84 = pyf_value(a0, v82, v83);
-int64_t v85 = py_index(v79, (v77).len, "compiler/expr.pylos", 1137);
-(v77).data[v85] = (v84).f_code;
-bool v86 = !py_str_eq(a3, ((py_str){NULL, 0}));
-if (v86) {
-int64_t v87 = py_index(v79, (v77).len, "compiler/expr.pylos", 1139);
-pyt_18 v88 = pyf_freeze(a0, v84);
-(v77).data[v87] = (v88).f_code;
+py_str v68 = pyf_cat4(v1, v55, ((py_str){(const uint8_t *)".data[0] = ", 11}), (v43).f_code, ((py_str){(const uint8_t *)";", 1}));
+pyf_line(a0, v68);
+py_nonnull(a1, "compiler/expr.pylos", 1118);
+pyt_7 * v69 = ((*a1)).f_a;
+py_nonnull(v69, "compiler/expr.pylos", 1118);
+pyt_7 * v70 = ((*v69)).f_next;
+int64_t v71 = INT64_C(1);
+for (;;) {
+pyt_7 * v72 = v70;
+bool v73 = (v72) != (((pyt_7 *)NULL));
+if (!(v73)) break;
+pyt_7 * v74 = v70;
+pyt_18 v75 = pyf_value(a0, v74, (v43).f_ty);
+int64_t v76 = v71;
+py_str v77 = pyf_number(v1, v76);
+py_str v78 = pyf_cat3(v1, v55, ((py_str){(const uint8_t *)".data[", 6}), v77);
+py_str v79 = pyf_cat4(v1, v78, ((py_str){(const uint8_t *)"] = ", 4}), (v75).f_code, ((py_str){(const uint8_t *)";", 1}));
+pyf_line(a0, v79);
+int64_t v80 = v71;
+int64_t v81 = (int64_t)(((uint64_t)(v80) + (uint64_t)(INT64_C(1))));
+v71 = v81;
+pyt_7 * v82 = v70;
+py_nonnull(v82, "compiler/expr.pylos", 1125);
+v70 = ((*v82)).f_next;
 }
 }
-pyt_7 * v89 = v78;
-py_nonnull(v89, "compiler/expr.pylos", 1142);
-v78 = ((*v89)).f_next;
-bool v90 = py_str_eq(a3, ((py_str){NULL, 0}));
-if (v90) {
-py_str v91 = v50;
-int64_t v92 = py_index(v79, (v77).len, "compiler/expr.pylos", 1144);
-py_str v93 = (v77).data[v92];
-pyf_store_element(a0, v91, v79, v93);
-}
-}
-bool v94 = !py_str_eq(a3, ((py_str){NULL, 0}));
-if (v94) {
-for (int64_t v95 = INT64_C(0); v95 < v73; ++v95) {
-py_str v96 = v50;
-int64_t v97 = py_index(v95, (v77).len, "compiler/expr.pylos", 1149);
-py_str v98 = (v77).data[v97];
-pyf_store_element(a0, v96, v95, v98);
-}
-}
-py_str v99 = v50;
-pyt_18 v100 = pyf_temporary(v49, v99);
-return v100;
+pyt_18 v83 = pyf_temporary(v54, v55);
+return v83;
 }
 
 static pyt_18 pyf_expr_record(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2) {
-py_nonnull(a0, "compiler/expr.pylos", 1156);
+py_nonnull(a0, "compiler/expr.pylos", 1132);
 pyt_10 * v1 = ((*a0)).f_mem;
-py_nonnull(a0, "compiler/expr.pylos", 1157);
+py_nonnull(a0, "compiler/expr.pylos", 1133);
 pyt_29 * v2 = ((*a0)).f_p;
-py_nonnull(a1, "compiler/expr.pylos", 1157);
+py_nonnull(a1, "compiler/expr.pylos", 1133);
 py_str v3 = ((*a1)).f_name;
 pyt_28 * v4 = pyf_global(v2, v3);
 pyt_28 * v5 = v4;
@@ -16351,19 +16315,19 @@ bool v6 = (v5) == (((pyt_28 *)NULL));
 bool v7 = v6;
 if (!v7) {
 pyt_28 * v8 = v4;
-py_nonnull(v8, "compiler/expr.pylos", 1158);
+py_nonnull(v8, "compiler/expr.pylos", 1134);
 pyt_7 * v9 = ((*v8)).f_n;
-py_nonnull(v9, "compiler/expr.pylos", 1158);
+py_nonnull(v9, "compiler/expr.pylos", 1134);
 int32_t v10 = ((*v9)).f_kind;
 bool v11 = (v10) != (1);
 v7 = v11;
 }
 if (v7) {
-py_nonnull(a0, "compiler/expr.pylos", 1159);
+py_nonnull(a0, "compiler/expr.pylos", 1135);
 pyt_8 * v12 = ((*a0)).f_src;
-py_nonnull(a1, "compiler/expr.pylos", 1159);
+py_nonnull(a1, "compiler/expr.pylos", 1135);
 int64_t v13 = ((*a1)).f_at;
-py_nonnull(a1, "compiler/expr.pylos", 1159);
+py_nonnull(a1, "compiler/expr.pylos", 1135);
 py_str v14 = ((*a1)).f_name;
 py_str v15 = pyf_cat3(v1, ((py_str){(const uint8_t *)"unknown struct '", 16}), v14, ((py_str){(const uint8_t *)"'", 1}));
 pyf_reject(v12, v13, v15);
@@ -16372,118 +16336,118 @@ pyt_28 * v16 = v4;
 pyt_28 * v17 = pyf_instance(a0, a1, v16, a2);
 v4 = v17;
 pyt_28 * v18 = v4;
-py_nonnull(v18, "compiler/expr.pylos", 1162);
+py_nonnull(v18, "compiler/expr.pylos", 1138);
 pyt_24 * v19 = ((*v18)).f_ty;
 pyt_18 v20 = pyf_temp(a0, v19, ((py_str){(const uint8_t *)"{0}", 3}));
 pyt_28 * v21 = v4;
-py_nonnull(v21, "compiler/expr.pylos", 1163);
+py_nonnull(v21, "compiler/expr.pylos", 1139);
 pyt_24 * v22 = ((*v21)).f_ty;
-py_nonnull(v22, "compiler/expr.pylos", 1163);
+py_nonnull(v22, "compiler/expr.pylos", 1139);
 int64_t v23 = ((*v22)).f_count;
 uint8_t * v24 = pyf_take(v1, v23);
 pyt_28 * v25 = v4;
-py_nonnull(v25, "compiler/expr.pylos", 1163);
+py_nonnull(v25, "compiler/expr.pylos", 1139);
 pyt_24 * v26 = ((*v25)).f_ty;
-py_nonnull(v26, "compiler/expr.pylos", 1163);
+py_nonnull(v26, "compiler/expr.pylos", 1139);
 int64_t v27 = ((*v26)).f_count;
-if (v27 < 0 || (v27 && !(v24))) py_fail("compiler/expr.pylos", 1163, "invalid view");
+if (v27 < 0 || (v27 && !(v24))) py_fail("compiler/expr.pylos", 1139, "invalid view");
 pyt_36 v28 = (pyt_36){v24, v27};
-py_nonnull(a1, "compiler/expr.pylos", 1164);
+py_nonnull(a1, "compiler/expr.pylos", 1140);
 pyt_7 * v29 = ((*a1)).f_a;
 for (;;) {
 pyt_7 * v30 = v29;
 bool v31 = (v30) != (((pyt_7 *)NULL));
 if (!(v31)) break;
 pyt_28 * v32 = v4;
-py_nonnull(v32, "compiler/expr.pylos", 1166);
+py_nonnull(v32, "compiler/expr.pylos", 1142);
 pyt_24 * v33 = ((*v32)).f_ty;
 pyt_7 * v34 = v29;
-py_nonnull(v34, "compiler/expr.pylos", 1166);
+py_nonnull(v34, "compiler/expr.pylos", 1142);
 py_str v35 = ((*v34)).f_name;
 pyt_26 * v36 = pyf_member(v33, v35);
 bool v37 = (v36) == (((pyt_26 *)NULL));
 if (v37) {
-py_nonnull(a0, "compiler/expr.pylos", 1168);
+py_nonnull(a0, "compiler/expr.pylos", 1144);
 pyt_8 * v38 = ((*a0)).f_src;
 pyt_7 * v39 = v29;
-py_nonnull(v39, "compiler/expr.pylos", 1168);
+py_nonnull(v39, "compiler/expr.pylos", 1144);
 pyt_7 * v40 = ((*v39)).f_a;
-py_nonnull(v40, "compiler/expr.pylos", 1168);
+py_nonnull(v40, "compiler/expr.pylos", 1144);
 int64_t v41 = ((*v40)).f_at;
-py_nonnull(a1, "compiler/expr.pylos", 1168);
+py_nonnull(a1, "compiler/expr.pylos", 1144);
 py_str v42 = ((*a1)).f_name;
 pyt_7 * v43 = v29;
-py_nonnull(v43, "compiler/expr.pylos", 1168);
+py_nonnull(v43, "compiler/expr.pylos", 1144);
 py_str v44 = ((*v43)).f_name;
 py_str v45 = pyf_cat4(v1, v42, ((py_str){(const uint8_t *)" has no field '", 15}), v44, ((py_str){(const uint8_t *)"'", 1}));
 pyf_reject(v38, v41, v45);
 }
-py_nonnull(v36, "compiler/expr.pylos", 1170);
-int64_t v46 = py_index(((*v36)).f_index, (v28).len, "compiler/expr.pylos", 1170);
+py_nonnull(v36, "compiler/expr.pylos", 1146);
+int64_t v46 = py_index(((*v36)).f_index, (v28).len, "compiler/expr.pylos", 1146);
 uint8_t v47 = (v28).data[v46];
 bool v48 = (v47) != (UINT64_C(0));
 if (v48) {
-py_nonnull(a0, "compiler/expr.pylos", 1171);
+py_nonnull(a0, "compiler/expr.pylos", 1147);
 pyt_8 * v49 = ((*a0)).f_src;
 pyt_7 * v50 = v29;
-py_nonnull(v50, "compiler/expr.pylos", 1171);
+py_nonnull(v50, "compiler/expr.pylos", 1147);
 pyt_7 * v51 = ((*v50)).f_a;
-py_nonnull(v51, "compiler/expr.pylos", 1171);
+py_nonnull(v51, "compiler/expr.pylos", 1147);
 int64_t v52 = ((*v51)).f_at;
 pyt_7 * v53 = v29;
-py_nonnull(v53, "compiler/expr.pylos", 1171);
+py_nonnull(v53, "compiler/expr.pylos", 1147);
 py_str v54 = ((*v53)).f_name;
 py_str v55 = pyf_cat3(v1, ((py_str){(const uint8_t *)"duplicate field '", 17}), v54, ((py_str){(const uint8_t *)"'", 1}));
 pyf_reject(v49, v52, v55);
 }
-py_nonnull(v36, "compiler/expr.pylos", 1173);
-int64_t v56 = py_index(((*v36)).f_index, (v28).len, "compiler/expr.pylos", 1173);
+py_nonnull(v36, "compiler/expr.pylos", 1149);
+int64_t v56 = py_index(((*v36)).f_index, (v28).len, "compiler/expr.pylos", 1149);
 (v28).data[v56] = UINT64_C(1);
 pyt_7 * v57 = v29;
-py_nonnull(v57, "compiler/expr.pylos", 1174);
+py_nonnull(v57, "compiler/expr.pylos", 1150);
 pyt_7 * v58 = ((*v57)).f_a;
-py_nonnull(v36, "compiler/expr.pylos", 1174);
+py_nonnull(v36, "compiler/expr.pylos", 1150);
 pyt_24 * v59 = ((*v36)).f_ty;
 pyt_18 v60 = pyf_value(a0, v58, v59);
 pyt_7 * v61 = v29;
-py_nonnull(v61, "compiler/expr.pylos", 1175);
+py_nonnull(v61, "compiler/expr.pylos", 1151);
 py_str v62 = ((*v61)).f_name;
 py_str v63 = pyf_cat3(v1, (v20).f_code, ((py_str){(const uint8_t *)".f_", 3}), v62);
 py_str v64 = pyf_cat4(v1, v63, ((py_str){(const uint8_t *)" = ", 3}), (v60).f_code, ((py_str){(const uint8_t *)";", 1}));
 pyf_line(a0, v64);
 pyt_7 * v65 = v29;
-py_nonnull(v65, "compiler/expr.pylos", 1177);
+py_nonnull(v65, "compiler/expr.pylos", 1153);
 v29 = ((*v65)).f_next;
 }
 pyt_28 * v66 = v4;
-py_nonnull(v66, "compiler/expr.pylos", 1179);
+py_nonnull(v66, "compiler/expr.pylos", 1155);
 pyt_24 * v67 = ((*v66)).f_ty;
-py_nonnull(v67, "compiler/expr.pylos", 1179);
+py_nonnull(v67, "compiler/expr.pylos", 1155);
 pyt_26 * v68 = ((*v67)).f_fields;
 for (;;) {
 pyt_26 * v69 = v68;
 bool v70 = (v69) != (((pyt_26 *)NULL));
 if (!(v70)) break;
 pyt_26 * v71 = v68;
-py_nonnull(v71, "compiler/expr.pylos", 1181);
-int64_t v72 = py_index(((*v71)).f_index, (v28).len, "compiler/expr.pylos", 1181);
+py_nonnull(v71, "compiler/expr.pylos", 1157);
+int64_t v72 = py_index(((*v71)).f_index, (v28).len, "compiler/expr.pylos", 1157);
 uint8_t v73 = (v28).data[v72];
 bool v74 = (v73) == (UINT64_C(0));
 if (v74) {
-py_nonnull(a0, "compiler/expr.pylos", 1182);
+py_nonnull(a0, "compiler/expr.pylos", 1158);
 pyt_8 * v75 = ((*a0)).f_src;
-py_nonnull(a1, "compiler/expr.pylos", 1182);
+py_nonnull(a1, "compiler/expr.pylos", 1158);
 int64_t v76 = ((*a1)).f_at;
 pyt_26 * v77 = v68;
-py_nonnull(v77, "compiler/expr.pylos", 1182);
+py_nonnull(v77, "compiler/expr.pylos", 1158);
 py_str v78 = ((*v77)).f_name;
-py_nonnull(a1, "compiler/expr.pylos", 1182);
+py_nonnull(a1, "compiler/expr.pylos", 1158);
 py_str v79 = ((*a1)).f_name;
 py_str v80 = pyf_cat4(v1, ((py_str){(const uint8_t *)"missing field '", 15}), v78, ((py_str){(const uint8_t *)"' for ", 6}), v79);
 pyf_reject(v75, v76, v80);
 }
 pyt_26 * v81 = v68;
-py_nonnull(v81, "compiler/expr.pylos", 1184);
+py_nonnull(v81, "compiler/expr.pylos", 1160);
 v68 = ((*v81)).f_next;
 }
 return v20;
@@ -16503,16 +16467,16 @@ uint64_t v8 = v1;
 int64_t v9 = (a0).len;
 uint64_t v10 = ((uint64_t)(v9));
 uint64_t v11 = v10;
-if (v11 == 0) py_fail("compiler/expr.pylos", 1196, "division by zero");
+if (v11 == 0) py_fail("compiler/expr.pylos", 1172, "division by zero");
 uint64_t v12 = (uint64_t)((v8) % v11);
 int64_t v13 = ((int64_t)(v12));
 for (;;) {
-int64_t v14 = py_index(v13, (a0).len, "compiler/expr.pylos", 1197);
+int64_t v14 = py_index(v13, (a0).len, "compiler/expr.pylos", 1173);
 py_str v15 = (a0).data[v14];
 int64_t v16 = (v15).len;
 bool v17 = (v16) > (INT64_C(0));
 if (!(v17)) break;
-int64_t v18 = py_index(v13, (a0).len, "compiler/expr.pylos", 1198);
+int64_t v18 = py_index(v13, (a0).len, "compiler/expr.pylos", 1174);
 py_str v19 = (a0).data[v18];
 bool v20 = py_str_eq(v19, a1);
 if (v20) {
@@ -16522,28 +16486,28 @@ int64_t v21 = v13;
 int64_t v22 = (int64_t)(((uint64_t)(v21) + (uint64_t)(INT64_C(1))));
 int64_t v23 = (a0).len;
 int64_t v24 = v23;
-if (v24 == 0) py_fail("compiler/expr.pylos", 1201, "division by zero");
-if ((v22) == INT64_MIN && v24 == -1) py_fail("compiler/expr.pylos", 1201, "integer division overflow");
+if (v24 == 0) py_fail("compiler/expr.pylos", 1177, "division by zero");
+if ((v22) == INT64_MIN && v24 == -1) py_fail("compiler/expr.pylos", 1177, "integer division overflow");
 int64_t v25 = (int64_t)((v22) % v24);
 v13 = v25;
 }
-int64_t v26 = py_index(v13, (a0).len, "compiler/expr.pylos", 1203);
+int64_t v26 = py_index(v13, (a0).len, "compiler/expr.pylos", 1179);
 (a0).data[v26] = a1;
 return true;
 }
 
 static pyt_17 pyf_match_cases(pyt_22 * a0, pyt_7 * a1) {
-py_nonnull(a1, "compiler/expr.pylos", 1215);
+py_nonnull(a1, "compiler/expr.pylos", 1191);
 pyt_7 * v1 = ((*a1)).f_b;
 int64_t v2 = pyf_expr_count(v1);
 int64_t v3 = (int64_t)(((uint64_t)(INT64_C(2)) * (uint64_t)(v2)));
 int64_t v4 = (int64_t)(((uint64_t)(v3) + (uint64_t)(INT64_C(1))));
-py_nonnull(a0, "compiler/expr.pylos", 1216);
+py_nonnull(a0, "compiler/expr.pylos", 1192);
 pyt_10 * v5 = ((*a0)).f_mem;
 int64_t v6 = (int64_t)(((uint64_t)(((int64_t)sizeof(py_str))) * (uint64_t)(v4)));
 uint8_t * v7 = pyf_take(v5, v6);
 py_str * v8 = ((py_str *)(v7));
-if (v4 < 0 || (v4 && !(v8))) py_fail("compiler/expr.pylos", 1216, "invalid view");
+if (v4 < 0 || (v4 && !(v8))) py_fail("compiler/expr.pylos", 1192, "invalid view");
 pyt_37 v9 = (pyt_37){v8, v4};
 pyt_17 v10 = {0};
 v10.f_seen = v9;
@@ -16553,24 +16517,24 @@ return v10;
 }
 
 static void pyf_match_arm(pyt_22 * a0, pyt_18 a1, pyt_7 * a2, pyt_17 * a3) {
-py_nonnull(a3, "compiler/expr.pylos", 1222);
+py_nonnull(a3, "compiler/expr.pylos", 1198);
 if (((*a3)).f_wildcard) {
-py_nonnull(a0, "compiler/expr.pylos", 1223);
+py_nonnull(a0, "compiler/expr.pylos", 1199);
 pyt_8 * v1 = ((*a0)).f_src;
-py_nonnull(a2, "compiler/expr.pylos", 1223);
+py_nonnull(a2, "compiler/expr.pylos", 1199);
 int64_t v2 = ((*a2)).f_at;
 pyf_reject(v1, v2, ((py_str){(const uint8_t *)"unreachable arm after '_'", 25}));
 }
-py_nonnull(a2, "compiler/expr.pylos", 1225);
+py_nonnull(a2, "compiler/expr.pylos", 1201);
 pyt_7 * v3 = ((*a2)).f_a;
 bool v4 = (v3) == (((pyt_7 *)NULL));
 if (v4) {
-py_nonnull(a3, "compiler/expr.pylos", 1226);
+py_nonnull(a3, "compiler/expr.pylos", 1202);
 ((*a3)).f_wildcard = true;
 pyf_line(a0, ((py_str){(const uint8_t *)"{", 1}));
 return;
 }
-py_nonnull(a2, "compiler/expr.pylos", 1230);
+py_nonnull(a2, "compiler/expr.pylos", 1206);
 pyt_7 * v5 = ((*a2)).f_a;
 pyt_18 v6 = pyf_value(a0, v5, (a1).f_ty);
 bool v7 = ((v6).f_storage) == (0);
@@ -16580,53 +16544,53 @@ bool v9 = ((v6).f_storage) == (1);
 v8 = v9;
 }
 if (v8) {
-py_nonnull(a3, "compiler/expr.pylos", 1232);
+py_nonnull(a3, "compiler/expr.pylos", 1208);
 pyt_37 v10 = ((*a3)).f_seen;
 bool v11 = pyf_expr_pattern(v10, (v6).f_code);
 bool v12 = ((bool)!(v11));
 if (v12) {
-py_nonnull(a0, "compiler/expr.pylos", 1233);
+py_nonnull(a0, "compiler/expr.pylos", 1209);
 pyt_8 * v13 = ((*a0)).f_src;
-py_nonnull(a2, "compiler/expr.pylos", 1233);
+py_nonnull(a2, "compiler/expr.pylos", 1209);
 pyt_7 * v14 = ((*a2)).f_a;
-py_nonnull(v14, "compiler/expr.pylos", 1233);
+py_nonnull(v14, "compiler/expr.pylos", 1209);
 int64_t v15 = ((*v14)).f_at;
 pyf_reject(v13, v15, ((py_str){(const uint8_t *)"duplicate match pattern", 23}));
 }
 bool v16 = ((v6).f_storage) == (1);
 if (v16) {
-py_nonnull(a3, "compiler/expr.pylos", 1236);
+py_nonnull(a3, "compiler/expr.pylos", 1212);
 int64_t v17 = ((*a3)).f_covered;
 int64_t v18 = (int64_t)(((uint64_t)(v17) + (uint64_t)(INT64_C(1))));
 ((*a3)).f_covered = v18;
 }
 }
-py_nonnull(a2, "compiler/expr.pylos", 1239);
+py_nonnull(a2, "compiler/expr.pylos", 1215);
 pyt_7 * v19 = ((*a2)).f_a;
-py_nonnull(v19, "compiler/expr.pylos", 1239);
+py_nonnull(v19, "compiler/expr.pylos", 1215);
 int64_t v20 = ((*v19)).f_at;
 pyt_18 v21 = pyf_binary(a0, v20, ((py_str){(const uint8_t *)"==", 2}), a1, v6);
-py_nonnull(a0, "compiler/expr.pylos", 1240);
+py_nonnull(a0, "compiler/expr.pylos", 1216);
 pyt_10 * v22 = ((*a0)).f_mem;
 py_str v23 = pyf_cat3(v22, ((py_str){(const uint8_t *)"if (", 4}), (v21).f_code, ((py_str){(const uint8_t *)") {", 3}));
 pyf_line(a0, v23);
 }
 
 static void pyf_match_end(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2, pyt_17 a3) {
-py_nonnull(a1, "compiler/expr.pylos", 1244);
+py_nonnull(a1, "compiler/expr.pylos", 1220);
 pyt_7 * v1 = ((*a1)).f_b;
 bool v2 = (v1) == (((pyt_7 *)NULL));
 if (v2) {
-py_nonnull(a0, "compiler/expr.pylos", 1245);
+py_nonnull(a0, "compiler/expr.pylos", 1221);
 pyt_8 * v3 = ((*a0)).f_src;
-py_nonnull(a1, "compiler/expr.pylos", 1245);
+py_nonnull(a1, "compiler/expr.pylos", 1221);
 int64_t v4 = ((*a1)).f_at;
 pyf_reject(v3, v4, ((py_str){(const uint8_t *)"empty match", 11}));
 }
 if ((a3).f_wildcard) {
 return;
 }
-py_nonnull(a2, "compiler/expr.pylos", 1250);
+py_nonnull(a2, "compiler/expr.pylos", 1226);
 int32_t v5 = ((*a2)).f_kind;
 bool v6 = (v5) == (1);
 bool v7 = v6;
@@ -16636,12 +16600,12 @@ v7 = v8;
 }
 bool v9 = v7;
 if (!v9) {
-py_nonnull(a2, "compiler/expr.pylos", 1250);
+py_nonnull(a2, "compiler/expr.pylos", 1226);
 int32_t v10 = ((*a2)).f_kind;
 bool v11 = (v10) == (7);
 bool v12 = v11;
 if (v12) {
-py_nonnull(a2, "compiler/expr.pylos", 1250);
+py_nonnull(a2, "compiler/expr.pylos", 1226);
 bool v13 = ((a3).f_covered) == (((*a2)).f_count);
 v12 = v13;
 }
@@ -16649,15 +16613,15 @@ v9 = v12;
 }
 bool v14 = ((bool)!(v9));
 if (v14) {
-py_nonnull(a0, "compiler/expr.pylos", 1251);
+py_nonnull(a0, "compiler/expr.pylos", 1227);
 pyt_8 * v15 = ((*a0)).f_src;
-py_nonnull(a1, "compiler/expr.pylos", 1251);
+py_nonnull(a1, "compiler/expr.pylos", 1227);
 int64_t v16 = ((*a1)).f_at;
 pyf_reject(v15, v16, ((py_str){(const uint8_t *)"non-exhaustive match, add a '_ => ...' arm", 42}));
 }
-py_nonnull(a0, "compiler/expr.pylos", 1253);
+py_nonnull(a0, "compiler/expr.pylos", 1229);
 pyt_10 * v17 = ((*a0)).f_mem;
-py_nonnull(a1, "compiler/expr.pylos", 1253);
+py_nonnull(a1, "compiler/expr.pylos", 1229);
 int64_t v18 = ((*a1)).f_at;
 py_str v19 = pyf_loc(a0, v18);
 py_str v20 = pyf_cat3(v17, ((py_str){(const uint8_t *)"py_fail(", 8}), v19, ((py_str){(const uint8_t *)", \"invalid match value\");", 25}));
@@ -16665,9 +16629,9 @@ pyf_line(a0, v20);
 }
 
 static pyt_18 pyf_expr_match(pyt_22 * a0, pyt_7 * a1, pyt_24 * a2) {
-py_nonnull(a0, "compiler/expr.pylos", 1257);
+py_nonnull(a0, "compiler/expr.pylos", 1233);
 pyt_10 * v1 = ((*a0)).f_mem;
-py_nonnull(a1, "compiler/expr.pylos", 1258);
+py_nonnull(a1, "compiler/expr.pylos", 1234);
 pyt_7 * v2 = ((*a1)).f_a;
 pyt_18 v3 = pyf_value(a0, v2, ((pyt_24 *)NULL));
 pyt_18 v4 = pyf_freeze(a0, v3);
@@ -16680,13 +16644,13 @@ if (v9) {
 pyt_24 * v10 = pyf_known_type(a0, a1);
 v7 = v10;
 }
-py_nonnull(a0, "compiler/expr.pylos", 1265);
+py_nonnull(a0, "compiler/expr.pylos", 1241);
 pyt_12 v11 = ((*a0)).f_out;
-py_nonnull(a0, "compiler/expr.pylos", 1266);
+py_nonnull(a0, "compiler/expr.pylos", 1242);
 pyt_12 v12 = pyf_buffer(v1);
 ((*a0)).f_out = v12;
 pyf_line(a0, ((py_str){(const uint8_t *)"do {", 4}));
-py_nonnull(a1, "compiler/expr.pylos", 1270);
+py_nonnull(a1, "compiler/expr.pylos", 1246);
 pyt_7 * v13 = ((*a1)).f_b;
 int32_t v14 = 1;
 for (;;) {
@@ -16696,7 +16660,7 @@ if (!(v16)) break;
 pyt_7 * v17 = v13;
 pyf_match_arm(a0, v4, v17, (&(v5)));
 pyt_7 * v18 = v13;
-py_nonnull(v18, "compiler/expr.pylos", 1274);
+py_nonnull(v18, "compiler/expr.pylos", 1250);
 pyt_7 * v19 = ((*v18)).f_b;
 pyt_24 * v20 = v7;
 pyt_18 v21 = pyf_value(a0, v19, v20);
@@ -16720,24 +16684,24 @@ pyf_line(a0, v27);
 pyf_line(a0, ((py_str){(const uint8_t *)"break;", 6}));
 pyf_line(a0, ((py_str){(const uint8_t *)"}", 1}));
 pyt_7 * v28 = v13;
-py_nonnull(v28, "compiler/expr.pylos", 1285);
+py_nonnull(v28, "compiler/expr.pylos", 1261);
 v13 = ((*v28)).f_next;
 }
 pyt_17 v29 = v5;
 pyf_match_end(a0, a1, (v4).f_ty, v29);
 pyf_line(a0, ((py_str){(const uint8_t *)"} while (0);", 12}));
-py_nonnull(a0, "compiler/expr.pylos", 1289);
+py_nonnull(a0, "compiler/expr.pylos", 1265);
 py_str v30 = pyf_content((&(((*a0)).f_out)));
-py_nonnull(a0, "compiler/expr.pylos", 1290);
+py_nonnull(a0, "compiler/expr.pylos", 1266);
 ((*a0)).f_out = v11;
 pyt_24 * v31 = v7;
-py_nonnull(v31, "compiler/expr.pylos", 1291);
+py_nonnull(v31, "compiler/expr.pylos", 1267);
 py_str v32 = ((*v31)).f_c;
 py_str v33 = pyf_cat4(v1, v32, ((py_str){(const uint8_t *)" ", 1}), v6, ((py_str){(const uint8_t *)";", 1}));
 pyf_line(a0, v33);
-py_nonnull(a0, "compiler/expr.pylos", 1292);
+py_nonnull(a0, "compiler/expr.pylos", 1268);
 if (((*a0)).f_emit) {
-py_nonnull(a0, "compiler/expr.pylos", 1293);
+py_nonnull(a0, "compiler/expr.pylos", 1269);
 pyf_put((&(((*a0)).f_out)), v30);
 }
 pyt_24 * v34 = v7;
@@ -17043,7 +17007,7 @@ pyt_8 * v44 = ((*a0)).f_src;
 py_nonnull(a0, "compiler/body.pylos", 180);
 pyt_10 * v45 = ((*a0)).f_mem;
 py_str v46 = v23;
-py_str v47 = pyf_cat4(v45, a3, ((py_str){(const uint8_t *)" requires a mutable place. ", 27}), v46, ((py_str){NULL, 0}));
+py_str v47 = pyf_cat3(v45, a3, ((py_str){(const uint8_t *)" requires a mutable place. ", 27}), v46);
 pyf_reject(v44, a1, v47);
 }
 
@@ -19701,35 +19665,39 @@ return 11;
 else {
 bool v28 = py_str_eq(a2, ((py_str){(const uint8_t *)"{", 1}));
 if (v28) {
-py_nonnull(a0, "compiler/fmt.pylos", 131);
-int64_t v29 = ((*a0)).f_matches;
-bool v30 = (v29) > (INT64_C(0));
-if (v30) {
-py_nonnull(a0, "compiler/fmt.pylos", 132);
-int64_t v31 = ((*a0)).f_matches;
-int64_t v32 = (int64_t)(((uint64_t)(v31) - (uint64_t)(INT64_C(1))));
-((*a0)).f_matches = v32;
-return 4;
+bool v29 = py_str_eq(a1, ((py_str){(const uint8_t *)"=>", 2}));
+if (v29) {
+return 1;
 }
 py_nonnull(a0, "compiler/fmt.pylos", 135);
-int32_t v33 = ((*a0)).f_header;
+int64_t v30 = ((*a0)).f_matches;
+bool v31 = (v30) > (INT64_C(0));
+if (v31) {
 py_nonnull(a0, "compiler/fmt.pylos", 136);
+int64_t v32 = ((*a0)).f_matches;
+int64_t v33 = (int64_t)(((uint64_t)(v32) - (uint64_t)(INT64_C(1))));
+((*a0)).f_matches = v33;
+return 4;
+}
+py_nonnull(a0, "compiler/fmt.pylos", 139);
+int32_t v34 = ((*a0)).f_header;
+py_nonnull(a0, "compiler/fmt.pylos", 140);
 ((*a0)).f_header = 0;
-bool v34 = (v33) == (0);
-if (v34) {
+bool v35 = (v34) == (0);
+if (v35) {
 return 5;
 }
-return v33;
+return v34;
 }
 else {
-bool v35 = py_str_eq(a2, ((py_str){(const uint8_t *)"=>", 2}));
-bool v36 = v35;
-if (!v36) {
-bool v37 = py_str_eq(a2, ((py_str){(const uint8_t *)";", 1}));
-v36 = v37;
+bool v36 = py_str_eq(a2, ((py_str){(const uint8_t *)"=>", 2}));
+bool v37 = v36;
+if (!v37) {
+bool v38 = py_str_eq(a2, ((py_str){(const uint8_t *)";", 1}));
+v37 = v38;
 }
-if (v36) {
-py_nonnull(a0, "compiler/fmt.pylos", 142);
+if (v37) {
+py_nonnull(a0, "compiler/fmt.pylos", 146);
 ((*a0)).f_header = 0;
 }
 }
@@ -19745,14 +19713,14 @@ return 0;
 
 static py_str pyf_format_source(pyt_8 * a0) {
 pyt_34 v1 = pyf_lex(a0);
-py_nonnull(a0, "compiler/fmt.pylos", 149);
+py_nonnull(a0, "compiler/fmt.pylos", 153);
 pyt_10 * v2 = ((*a0)).f_mem;
 pyt_12 v3 = pyf_buffer(v2);
-py_nonnull(a0, "compiler/fmt.pylos", 150);
+py_nonnull(a0, "compiler/fmt.pylos", 154);
 py_str v4 = ((*a0)).f_text;
 int64_t v5 = (v4).len;
 pyf_reserve((&(v3)), v5);
-pyt_49 v6 = (pyt_49){py_alloc(sizeof(pyt_31), INT64_C(257), "compiler/fmt.pylos", 151), INT64_C(257)};
+pyt_49 v6 = (pyt_49){py_alloc(sizeof(pyt_31), INT64_C(257), "compiler/fmt.pylos", 155), INT64_C(257)};
 int64_t v7 = INT64_C(0);
 pyt_32 v8 = {0};
 v8.f_spelling = ((py_str){NULL, 0});
@@ -19780,9 +19748,9 @@ v9 = v19;
 }
 continue;
 }
-py_nonnull(a0, "compiler/fmt.pylos", 168);
+py_nonnull(a0, "compiler/fmt.pylos", 172);
 py_str v20 = ((*a0)).f_text;
-py_bounds((v13).f_start, (v13).f_end, (v20).len, "compiler/fmt.pylos", 168);
+py_bounds((v13).f_start, (v13).f_end, (v20).len, "compiler/fmt.pylos", 172);
 py_str v21 = (py_str){(v13).f_start ? (v20).data + (v13).f_start : (v20).data, (v13).f_end - (v13).f_start};
 bool v22 = ((v13).f_kind) == (6);
 bool v23 = v22;
@@ -19801,13 +19769,13 @@ if (!v28) {
 bool v29 = py_str_eq(v21, ((py_str){(const uint8_t *)"}", 1}));
 v28 = v29;
 }
-int64_t v30 = py_index(v7, (v6).len, "compiler/fmt.pylos", 171);
+int64_t v30 = py_index(v7, (v6).len, "compiler/fmt.pylos", 175);
 int32_t v31 = ((v6).data[v30]).f_group;
 if (v28) {
 py_str v32 = pyf_delimiter(v31);
 bool v33 = !py_str_eq(v32, v21);
 if (v33) {
-py_nonnull(a0, "compiler/fmt.pylos", 174);
+py_nonnull(a0, "compiler/fmt.pylos", 178);
 pyt_10 * v34 = ((*a0)).f_mem;
 py_str v35 = pyf_cat3(v34, ((py_str){(const uint8_t *)"unexpected '", 12}), v21, ((py_str){(const uint8_t *)"'", 1}));
 pyf_fail(a0, (v13).f_start, v35);
@@ -19915,7 +19883,7 @@ v11 = v23;
 if (v11) {
 continue;
 }
-int64_t v74 = py_index(v7, (v6).len, "compiler/fmt.pylos", 202);
+int64_t v74 = py_index(v7, (v6).len, "compiler/fmt.pylos", 206);
 bool v75 = (v8).f_ty;
 bool v76 = (v8).f_type_name;
 int32_t v77 = pyf_next_group((&((v6).data[v74])), v38, v21, v75, v76);
@@ -19929,7 +19897,7 @@ pyf_fail(a0, (v13).f_start, ((py_str){(const uint8_t *)"nesting too deep", 16}))
 int64_t v81 = v7;
 int64_t v82 = (int64_t)(((uint64_t)(v81) + (uint64_t)(INT64_C(1))));
 v7 = v82;
-int64_t v83 = py_index(v7, (v6).len, "compiler/fmt.pylos", 208);
+int64_t v83 = py_index(v7, (v6).len, "compiler/fmt.pylos", 212);
 pyt_31 v84 = {0};
 v84.f_group = v77;
 v84.f_header = 0;
@@ -20195,12 +20163,12 @@ v8 = v178;
 int64_t v183 = v7;
 bool v184 = (v183) != (INT64_C(0));
 if (v184) {
-py_nonnull(a0, "compiler/fmt.pylos", 227);
+py_nonnull(a0, "compiler/fmt.pylos", 231);
 py_str v185 = ((*a0)).f_text;
 int64_t v186 = (v185).len;
-py_nonnull(a0, "compiler/fmt.pylos", 227);
+py_nonnull(a0, "compiler/fmt.pylos", 231);
 pyt_10 * v187 = ((*a0)).f_mem;
-int64_t v188 = py_index(v7, (v6).len, "compiler/fmt.pylos", 227);
+int64_t v188 = py_index(v7, (v6).len, "compiler/fmt.pylos", 231);
 int32_t v189 = ((v6).data[v188]).f_group;
 py_str v190 = pyf_delimiter(v189);
 py_str v191 = pyf_cat3(v187, ((py_str){(const uint8_t *)"expected '", 10}), v190, ((py_str){(const uint8_t *)"'", 1}));
@@ -20263,16 +20231,16 @@ pyc_std_map = ((py_str){(const uint8_t *)"// A hash map that keeps insertion ord
 pyc_std_sort = ((py_str){(const uint8_t *)"// Stable sorting in ascending order for any type that supports <.\012fn sort[T](xs []T) {\012    let nothing *int = null\012    sort_start(xs, view(nothing, 0))\012}\012\012// Reorder both slices so that the keys ascend. Equal keys keep their order.\012// Sort by the least important key first to order by several.\012fn sort_by[K, V](keys []K, values []V) {\012    let count = len(keys)\012    assert(count == len(values))\012    let order = alloc(int, count)\012    defer free(order)\012    let old = alloc(V, count)\012    defer free(old)\012    for i in 0..count {\012        order[i] = i\012        old[i] = values[i]\012    }\012    sort_start(keys, order)\012    for i in 0..count {\012        values[i] = old[order[i]]\012    }\012}\012\012// Turn ascending order into descending, or the reverse.\012fn reverse[T](xs []T) {\012    let count = len(xs)\012    for i in 0..count / 2 {\012        let item = xs[i]\012        xs[i] = xs[count - 1 - i]\012        xs[count - 1 - i] = item\012    }\012}\012\012// The keys being sorted, scratch space of the same size and, for sort_by, the\012// original position of each key. The loops below use raw pointers. Their\012// indexes stay under the count that sort_start checked.\012struct SortSpan[K] {\012    keys *K\012    spare *K\012    order *int\012    spare_order *int\012    paired bool\012}\012\012fn SortSpan.skip[K](s SortSpan[K], count int) -> SortSpan[K] {\012    if not s.paired {\012        return SortSpan { keys: &s.keys[count], spare: s.spare, order: s.order, spare_order: s.order, paired: false }\012    }\012    return SortSpan { keys: &s.keys[count], spare: s.spare, order: &s.order[count], spare_order: s.spare_order, paired: true }\012}\012\012fn sort_start[K](keys []K, order []int) {\012    let count = len(keys)\012    var sorted = true\012    for i in 1..count {\012        if keys[i] < keys[i - 1] {\012            sorted = false\012            break\012        }\012    }\012    if sorted {\012        return\012    }\012    let spare = alloc(K, count)\012    defer free(spare)\012    let spare_order = alloc(int, len(order))\012    defer free(spare_order)\012    var limit = 0\012    var size = count\012    while size > 0 {\012        limit += 2\012        size /= 2\012    }\012    let span = SortSpan { keys: data(keys), spare: data(spare), order: data(order), spare_order: data(spare_order), paired: len(order) > 0 }\012    span.quick(count, limit)\012}\012\012// Partition around a pivot until a span is short. Repeated bad pivots use up\012// the limit and hand the span to a merge sort, which has no bad case.\012fn SortSpan.quick[K](whole SortSpan[K], total int, depth int) {\012    var s = whole\012    var count = total\012    var limit = depth\012    while count > 20 {\012        if limit == 0 {\012            s.merge(count)\012            return\012        }\012        limit -= 1\012        let pivot = s.pivot(count)\012        var left = s.partition(count, pivot)\012        if left == 0 {\012            left = s.partition_equal(count, pivot)\012        } else {\012            s.quick(left, limit)\012        }\012        s = s.skip(left)\012        count -= left\012    }\012    s.insert(count)\012}\012\012fn sort_middle[K](a K, b K, c K) -> K {\012    if a < b {\012        if b < c {\012            return b\012        }\012        if a < c {\012            return c\012        }\012        return a\012    }\012    if a < c {\012        return a\012    }\012    if b < c {\012        return c\012    }\012    return b\012}\012\012fn SortSpan.pivot[K](s SortSpan[K], count int) -> K {\012    let k = s.keys\012    let step = count / 8\012    if count < 200 {\012        return sort_middle(k[step], k[4 * step], k[7 * step])\012    }\012    let low = sort_middle(k[0], k[step], k[2 * step])\012    let middle = sort_middle(k[3 * step], k[4 * step], k[5 * step])\012    let high = sort_middle(k[6 * step], k[7 * step], k[count - 1])\012    return sort_middle(low, middle, high)\012}\012\012// Move the keys below the pivot to the front, in order, and return their\012// count. Writing every key to both places avoids a branch per key.\012fn SortSpan.partition[K](s SortSpan[K], count int, pivot K) -> int {\012    let keys = s.keys\012    let spare = s.spare\012    var left = 0\012    if s.paired {\012        let order = s.order\012        let spare_order = s.spare_order\012        for i in 0..count {\012            let key = keys[i]\012            let id = order[i]\012            keys[left] = key\012            spare[i - left] = key\012            order[left] = id\012            spare_order[i - left] = id\012            left += (key < pivot) as int\012        }\012        for i in 0..count - left {\012            order[left + i] = spare_order[i]\012        }\012    } else {\012        for i in 0..count {\012            let key = keys[i]\012            keys[left] = key\012            spare[i - left] = key\012            left += (key < pivot) as int\012        }\012    }\012    for i in 0..count - left {\012        keys[left + i] = spare[i]\012    }\012    return left\012}\012\012// When no key is below the pivot, move the equal ones to the front.\012fn SortSpan.partition_equal[K](s SortSpan[K], count int, pivot K) -> int {\012    var left = 0\012    for i in 0..count {\012        let key = s.keys[i]\012        s.keys[left] = key\012        s.spare[i - left] = key\012        if s.paired {\012            let id = s.order[i]\012            s.order[left] = id\012            s.spare_order[i - left] = id\012        }\012        if not (pivot < key) {\012            left += 1\012        }\012    }\012    for i in 0..count - left {\012        s.keys[left + i] = s.spare[i]\012        if s.paired {\012            s.order[left + i] = s.spare_order[i]\012        }\012    }\012    return left\012}\012\012fn SortSpan.insert[K](s SortSpan[K], count int) {\012    let keys = s.keys\012    for i in 1..count {\012        let key = keys[i]\012        var j = i\012        while j > 0 and key < keys[j - 1] {\012            keys[j] = keys[j - 1]\012            j -= 1\012        }\012        keys[j] = key\012        if s.paired {\012            let id = s.order[i]\012            for k in i..j by -1 {\012                s.order[k] = s.order[k - 1]\012            }\012            s.order[j] = id\012        }\012    }\012}\012\012fn SortSpan.merge[K](s SortSpan[K], count int) {\012    var width = 1\012    while width < count {\012        for start in 0..count by 2 * width {\012            let middle = sort_least(start + width, count)\012            let end = sort_least(start + 2 * width, count)\012            var a = start\012            var b = middle\012            for out in start..end {\012                var pick = a\012                if a == middle or (b < end and s.keys[b] < s.keys[a]) {\012                    pick = b\012                    b += 1\012                } else {\012                    a += 1\012                }\012                s.spare[out] = s.keys[pick]\012                if s.paired {\012                    s.spare_order[out] = s.order[pick]\012                }\012            }\012        }\012        for i in 0..count {\012            s.keys[i] = s.spare[i]\012            if s.paired {\012                s.order[i] = s.spare_order[i]\012            }\012        }\012        width *= 2\012    }\012}\012\012fn sort_least(a int, b int) -> int {\012    if a < b {\012        return a\012    }\012    return b\012}\012", 6720});
 }
 {
-pyc_std_text = ((py_str){(const uint8_t *)"// Text is bytes. Character tests and case cover ASCII only. Results borrow the\012// input unless they say otherwise.\012extern fn memcpy(dst *byte, src *byte, n uint) -> *byte\012extern fn strtod(s *byte, end **byte) -> float\012\012fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'\012\012fn byte.is_letter(c byte) -> bool => (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')\012\012fn byte.is_space(c byte) -> bool => c == ' ' or (c >= '\\t' and c <= '\\r')\012\012fn byte.to_lower(c byte) -> byte {\012    if c >= 'A' and c <= 'Z' {\012        return c + 32\012    }\012    return c\012}\012\012fn str.starts_with(s str, prefix str) -> bool {\012    return len(s) >= len(prefix) and s[..len(prefix)] == prefix\012}\012\012fn str.ends_with(s str, suffix str) -> bool {\012    return len(s) >= len(suffix) and s[len(s) - len(suffix)..] == suffix\012}\012\012// The byte offset of the first match.\012fn str.find(s str, needle str) -> \077int {\012    for i in 0..=len(s) - len(needle) {\012        if s[i..i + len(needle)] == needle {\012            return i\012        }\012    }\012    return none\012}\012\012fn str.contains(s str, needle str) -> bool => s.find(needle) != none\012\012// The part of s without spaces at either end.\012fn str.trim(s str) -> str {\012    var start = 0\012    var end = len(s)\012    while start < end and s[start].is_space() {\012        start += 1\012    }\012    while start < end and s[end - 1].is_space() {\012        end -= 1\012    }\012    return s[start..end]\012}\012\012// A signed decimal integer with no surrounding space, or none.\012fn str.to_int(s str) -> \077int {\012    if len(s) == 0 {\012        return none\012    }\012    let negative = s[0] == '-'\012    var start = 0\012    if negative or s[0] == '+' {\012        start = 1\012    }\012    if start == len(s) {\012        return none\012    }\012    // Count down, because the negative range is one larger.\012    let low = -9223372036854775808\012    var n = 0\012    for c in s[start..] {\012        if not c.is_digit() {\012            return none\012        }\012        let digit = (c - '0') as int\012        if n < (low + digit) / 10 {\012            return none\012        }\012        n = n * 10 - digit\012    }\012    if negative {\012        return n\012    }\012    if n == low {\012        return none\012    }\012    return -n\012}\012\012// A decimal number such as -2.5 or 1e9 with no surrounding space, or none.\012fn str.to_float(s str) -> \077float {\012    var digits = 0\012    for i in 0..len(s) {\012        let c = s[i]\012        if c.is_digit() {\012            digits += 1\012        } else if c != '.' and c != '-' and c != '+' and c != 'e' and c != 'E' {\012            return none\012        }\012    }\012    if digits == 0 {\012        return none\012    }\012    let copy = alloc(byte, len(s) + 1)\012    defer free(copy)\012    memcpy(data(copy), data(s), len(s) as uint)\012    var end = data(copy)\012    let value = strtod(data(copy), &end)\012    // Too large for a float is not a number the caller wrote.\012    if end != &copy[len(s)] or value - value != 0.0 {\012        return none\012    }\012    return value\012}\012\012struct Split {\012    rest str\012    separator byte\012    done bool\012}\012\012// Pieces borrow the input. An empty string has one empty piece.\012fn str.split(s str, separator byte) -> Split => Split { rest: s, separator: separator, done: false }\012\012fn Split.next(it *Split) -> \077str {\012    if it.done {\012        return none\012    }\012    for i in 0..len(it.rest) {\012        if it.rest[i] == it.separator {\012            let piece = it.rest[..i]\012            it.rest = it.rest[i + 1..]\012            return piece\012        }\012    }\012    it.done = true\012    return it.rest\012}\012\012struct Words {\012    rest str\012}\012\012// Runs of bytes that are not space. There are no empty words.\012fn str.words(s str) -> Words => Words { rest: s }\012\012fn Words.next(it *Words) -> \077str {\012    let s = it.rest.trim()\012    if len(s) == 0 {\012        return none\012    }\012    var end = 0\012    while end < len(s) and not s[end].is_space() {\012        end += 1\012    }\012    it.rest = s[end..]\012    return s[..end]\012}\012\012struct Lines {\012    pieces Split\012}\012\012// Lines end at \\n or \\r\\n. A final newline does not start another line.\012fn str.lines(s str) -> Lines {\012    return Lines { pieces: Split { rest: s, separator: '\\n', done: len(s) == 0 } }\012}\012\012fn Lines.next(it *Lines) -> \077str {\012    let line = it.pieces.next() else {\012        return none\012    }\012    let ended = not it.pieces.done\012    it.pieces.done = it.pieces.done or len(it.pieces.rest) == 0\012    if ended and len(line) > 0 and line[len(line) - 1] == '\\r' {\012        return line[..len(line) - 1]\012    }\012    return line\012}\012\012// A growable string. It owns its storage. Release it with free.\012struct Builder {\012    bytes []byte\012    count int\012}\012\012fn Builder.new() -> Builder {\012    let empty *byte = null\012    return Builder { bytes: view(empty, 0), count: 0 }\012}\012\012// s may be a view of this builder. Release the old storage after copying.\012fn Builder.add(b *Builder, s str) {\012    if len(s) == 0 {\012        return\012    }\012    let old = b.bytes\012    if len(s) > len(old) - b.count {\012        b.bytes = alloc(byte, 2 * len(old) + len(s) + 32)\012        if b.count > 0 {\012            memcpy(data(b.bytes), data(old), b.count as uint)\012        }\012    }\012    memcpy(&b.bytes[b.count], data(s), len(s) as uint)\012    b.count += len(s)\012    if data(old) != data(b.bytes) {\012        free(old)\012    }\012}\012\012fn Builder.add_byte(b *Builder, c byte) {\012    var one = [c]\012    b.add(text(one[..]))\012}\012\012fn Builder.add_int(b *Builder, n int) {\012    let digits = format_int(n)\012    defer free(digits)\012    b.add(digits)\012}\012\012// Add x with a fixed number of decimal places.\012fn Builder.add_float(b *Builder, x float, places int) {\012    let digits = format_float(x, places)\012    defer free(digits)\012    b.add(digits)\012}\012\012// Borrow the text. Adding more can move it.\012fn Builder.view(b *Builder) -> str => text(b.bytes[..b.count])\012\012fn Builder.free(b *Builder) {\012    free(b.bytes)\012    *b = Builder.new()\012}\012", 5638});
+pyc_std_text = ((py_str){(const uint8_t *)"// Text is bytes. Character tests and case cover ASCII only. Results borrow the\012// input unless they say otherwise.\012extern fn memcpy(dst *byte, src *byte, n uint) -> *byte\012extern fn strtod(s *byte, end **byte) -> float\012\012fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'\012\012fn byte.is_letter(c byte) -> bool => (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')\012\012fn byte.is_space(c byte) -> bool => c == ' ' or (c >= '\\t' and c <= '\\r')\012\012fn byte.to_lower(c byte) -> byte {\012    if c >= 'A' and c <= 'Z' {\012        return c + 32\012    }\012    return c\012}\012\012fn str.starts_with(s str, prefix str) -> bool {\012    return len(s) >= len(prefix) and s[..len(prefix)] == prefix\012}\012\012fn str.ends_with(s str, suffix str) -> bool {\012    return len(s) >= len(suffix) and s[len(s) - len(suffix)..] == suffix\012}\012\012// The byte offset of the first match.\012fn str.find(s str, needle str) -> \077int {\012    for i in 0..=len(s) - len(needle) {\012        if s[i..i + len(needle)] == needle {\012            return i\012        }\012    }\012    return none\012}\012\012fn str.contains(s str, needle str) -> bool => s.find(needle) != none\012\012// The part of s without spaces at either end.\012fn str.trim(s str) -> str {\012    var start = 0\012    var end = len(s)\012    while start < end and s[start].is_space() {\012        start += 1\012    }\012    while start < end and s[end - 1].is_space() {\012        end -= 1\012    }\012    return s[start..end]\012}\012\012// A signed decimal integer with no surrounding space, or none.\012fn str.to_int(s str) -> \077int {\012    if len(s) == 0 {\012        return none\012    }\012    let negative = s[0] == '-'\012    var start = 0\012    if negative or s[0] == '+' {\012        start = 1\012    }\012    if start == len(s) {\012        return none\012    }\012    // Count down, because the negative range is one larger.\012    let low = -9223372036854775808\012    var n = 0\012    for c in s[start..] {\012        if not c.is_digit() {\012            return none\012        }\012        let digit = (c - '0') as int\012        if n < (low + digit) / 10 {\012            return none\012        }\012        n = n * 10 - digit\012    }\012    if negative {\012        return n\012    }\012    if n == low {\012        return none\012    }\012    return -n\012}\012\012// A decimal number such as -2.5 or 1e9 with no surrounding space, or none.\012fn str.to_float(s str) -> \077float {\012    var digits = 0\012    for i in 0..len(s) {\012        let c = s[i]\012        if c.is_digit() {\012            digits += 1\012        } else if c != '.' and c != '-' and c != '+' and c != 'e' and c != 'E' {\012            return none\012        }\012    }\012    if digits == 0 {\012        return none\012    }\012    let copy = alloc(byte, len(s) + 1)\012    defer free(copy)\012    memcpy(data(copy), data(s), len(s) as uint)\012    var end = data(copy)\012    let value = strtod(data(copy), &end)\012    // Too large for a float is not a number the caller wrote.\012    if end != &copy[len(s)] or value - value != 0.0 {\012        return none\012    }\012    return value\012}\012\012struct Split {\012    rest str\012    separator byte\012    done bool\012}\012\012// Pieces borrow the input. An empty string has one empty piece.\012fn str.split(s str, separator byte) -> Split => Split { rest: s, separator: separator, done: false }\012\012fn Split.next(it *Split) -> \077str {\012    if it.done {\012        return none\012    }\012    for i in 0..len(it.rest) {\012        if it.rest[i] == it.separator {\012            let piece = it.rest[..i]\012            it.rest = it.rest[i + 1..]\012            return piece\012        }\012    }\012    it.done = true\012    return it.rest\012}\012\012struct Words {\012    rest str\012}\012\012// Runs of bytes that are not space. There are no empty words.\012fn str.words(s str) -> Words => Words { rest: s }\012\012fn Words.next(it *Words) -> \077str {\012    let s = it.rest.trim()\012    if len(s) == 0 {\012        return none\012    }\012    var end = 0\012    while end < len(s) and not s[end].is_space() {\012        end += 1\012    }\012    it.rest = s[end..]\012    return s[..end]\012}\012\012struct Lines {\012    pieces Split\012}\012\012// Lines end at \\n or \\r\\n. A final newline does not start another line.\012fn str.lines(s str) -> Lines {\012    return Lines { pieces: Split { rest: s, separator: '\\n', done: len(s) == 0 } }\012}\012\012fn Lines.next(it *Lines) -> \077str {\012    let line = it.pieces.next() else {\012        return none\012    }\012    let ended = not it.pieces.done\012    it.pieces.done = it.pieces.done or len(it.pieces.rest) == 0\012    if ended and len(line) > 0 and line[len(line) - 1] == '\\r' {\012        return line[..len(line) - 1]\012    }\012    return line\012}\012\012// A growable string. It owns its storage. Release it with free.\012struct Builder {\012    bytes []byte\012    count int\012}\012\012fn Builder.new() -> Builder {\012    let empty *byte = null\012    return Builder { bytes: view(empty, 0), count: 0 }\012}\012\012// s may be a view of this builder. Release the old storage after copying.\012fn Builder.add(b *Builder, s str) {\012    if len(s) == 0 {\012        return\012    }\012    let old = b.bytes\012    if len(s) > len(old) - b.count {\012        b.bytes = alloc(byte, 2 * len(old) + len(s) + 32)\012        if b.count > 0 {\012            memcpy(data(b.bytes), data(old), b.count as uint)\012        }\012    }\012    memcpy(&b.bytes[b.count], data(s), len(s) as uint)\012    b.count += len(s)\012    if data(old) != data(b.bytes) {\012        free(old)\012    }\012}\012\012fn Builder.add_byte(b *Builder, c byte) {\012    var one = [c]\012    b.add(text(one[..]))\012}\012\012fn Builder.add_int(b *Builder, n int) {\012    let digits = format_int(n)\012    defer free(digits)\012    b.add(digits)\012}\012\012// Add x with a fixed number of decimal places.\012fn Builder.add_float(b *Builder, x float, places int) {\012    let digits = format_float(x, places)\012    defer free(digits)\012    b.add(digits)\012}\012\012// Borrow the text. Adding more can move it.\012fn Builder.view(b *Builder) -> str => text(b.bytes[..b.count])\012\012// Empty the builder and keep its storage for the next text.\012fn Builder.clear(b *Builder) {\012    b.count = 0\012}\012\012fn Builder.free(b *Builder) {\012    free(b.bytes)\012    *b = Builder.new()\012}\012", 5749});
 }
 {
-pyc_std_time = ((py_str){(const uint8_t *)"// Dates in the Gregorian calendar and the wall clock, both in UTC. To measure\012// how long something takes, use the built-in time() instead.\012import \"std/text\"\012\012struct Date {\012    year int\012    month int\012    day int\012}\012\012extern fn Date.time(result *int) -> int\012\012// Seconds since the start of 1970.\012fn unix_time() -> int => Date.time(null)\012\012fn Date.today() -> Date => Date.from_days(unix_time() / 86400)\012\012// Days since the start of 1970, for arithmetic and comparison. A month or day\012// past the end carries over.\012fn Date.days(d Date) -> int {\012    // Count years from March, so a leap day is the last day of its year.\012    let months = d.year * 12 + d.month - 3\012    let year = Date.floor(months, 12)\012    let start = ((months - year * 12) * 153 + 2) / 5\012    return year * 365 + Date.floor(year, 4) - Date.floor(year, 100) + Date.floor(year, 400) + start + d.day - 719469\012}\012\012fn Date.from_days(days int) -> Date {\012    let shifted = days + 719468\012    let era = Date.floor(shifted, 146097)\012    let left = shifted - era * 146097\012    let year = (left - left / 1460 + left / 36524 - left / 146096) / 365\012    let day = left - (year * 365 + year / 4 - year / 100)\012    let month = (5 * day + 2) / 153\012    return Date {\012        year: era * 400 + year + (month + 2) / 12,\012        month: (month + 2) % 12 + 1,\012        day: day - (153 * month + 2) / 5 + 1\012    }\012}\012\012fn Date.floor(a int, b int) -> int {\012    if a < 0 {\012        return -((b - 1 - a) / b)\012    }\012    return a / b\012}\012\012// A real date written as YYYY-MM-DD, or none.\012fn str.to_date(s str) -> \077Date {\012    if len(s) != 10 or s[4] != '-' or s[7] != '-' {\012        return none\012    }\012    for i in 0..10 {\012        if i != 4 and i != 7 and not s[i].is_digit() {\012            return none\012        }\012    }\012    let d = Date { year: parse_int(s[..4]), month: parse_int(s[5..7]), day: parse_int(s[8..]) }\012    let real = Date.from_days(d.days())\012    if real.month != d.month or real.day != d.day {\012        return none\012    }\012    return d\012}\012\012// Add a date as YYYY-MM-DD.\012fn Builder.add_date(b *Builder, d Date) {\012    let places = [1000, 100, 10, 1]\012    for place in places {\012        b.add_int(d.year / place % 10)\012    }\012    for part in [d.month, d.day] {\012        b.add_byte('-')\012        b.add_int(part / 10)\012        b.add_int(part % 10)\012    }\012}\012", 2262});
+pyc_std_time = ((py_str){(const uint8_t *)"// Dates in the Gregorian calendar and the wall clock, both in UTC. To measure\012// how long something takes, use the built-in time() instead.\012import \"std/text\"\012\012struct Date {\012    year int\012    month int\012    day int\012}\012\012extern fn Date.time(result *int) -> int\012\012// Seconds since the start of 1970.\012fn unix_time() -> int => Date.time(null)\012\012fn Date.today() -> Date => Date.from_days(unix_time() / 86400)\012\012// Days since the start of 1970, for arithmetic and comparison. A month or day\012// past the end carries over.\012fn Date.days(d Date) -> int {\012    // Count years from March, so a leap day is the last day of its year.\012    let months = d.year * 12 + d.month - 3\012    let year = Date.floor(months, 12)\012    let start = ((months - year * 12) * 153 + 2) / 5\012    return year * 365 + Date.floor(year, 4) - Date.floor(year, 100) + Date.floor(year, 400) + start + d.day - 719469\012}\012\012fn Date.from_days(days int) -> Date {\012    let shifted = days + 719468\012    let era = Date.floor(shifted, 146097)\012    let left = shifted - era * 146097\012    let year = (left - left / 1460 + left / 36524 - left / 146096) / 365\012    let day = left - (year * 365 + year / 4 - year / 100)\012    let month = (5 * day + 2) / 153\012    return Date {\012        year: era * 400 + year + (month + 2) / 12,\012        month: (month + 2) % 12 + 1,\012        day: day - (153 * month + 2) / 5 + 1\012    }\012}\012\012fn Date.floor(a int, b int) -> int {\012    if a < 0 {\012        return -((b - 1 - a) / b)\012    }\012    return a / b\012}\012\012// A real date written as YYYY-MM-DD, or none.\012fn str.to_date(s str) -> \077Date {\012    if len(s) != 10 or s[4] != '-' or s[7] != '-' {\012        return none\012    }\012    for i in 0..10 {\012        if i != 4 and i != 7 and not s[i].is_digit() {\012            return none\012        }\012    }\012    let d = Date { year: parse_int(s[..4]), month: parse_int(s[5..7]), day: parse_int(s[8..]) }\012    let real = Date.from_days(d.days())\012    if real.month != d.month or real.day != d.day {\012        return none\012    }\012    return d\012}\012\012// Add a date as YYYY-MM-DD. A year past 9999 takes more digits.\012fn Builder.add_date(b *Builder, d Date) {\012    assert(d.year >= 0)\012    for place in [1000, 100, 10] {\012        if d.year < place {\012            b.add_byte('0')\012        }\012    }\012    b.add_int(d.year)\012    for part in [d.month, d.day] {\012        b.add_byte('-')\012        b.add_int(part / 10)\012        b.add_int(part % 10)\012    }\012}\012", 2344});
 }
 {
 pyc_std_io = ((py_str){(const uint8_t *)"// File and environment access that reports failure instead of stopping.\012extern fn fopen(path *byte, mode *byte) -> *byte\012extern fn fclose(file *byte) -> i32\012extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint\012extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint\012extern fn ferror(file *byte) -> i32\012extern fn fflush(file *byte) -> i32\012extern fn getenv(name *byte) -> *byte\012extern fn strlen(s *byte) -> uint\012\012// C strings end at the first zero byte, so a name containing one is invalid.\012fn io_name(s str) -> \077[]byte {\012    for c in s {\012        if c == 0 {\012            return none\012        }\012    }\012    let name = alloc(byte, len(s) + 1)\012    for i in 0..len(s) {\012        name[i] = s[i]\012    }\012    return name\012}\012\012fn io_open(path str, mode byte) -> \077*byte {\012    let name = io_name(path) else {\012        return none\012    }\012    defer free(name)\012    var flags = [mode, 'b', 0]\012    let file = fopen(data(name), data(flags[..]))\012    if file == null {\012        return none\012    }\012    return file\012}\012\012// The whole file, or none when it cannot be read. Free the result.\012fn io_read(path str) -> \077str {\012    let file = io_open(path, 'r') else {\012        return none\012    }\012    defer fclose(file)\012    var bytes = alloc(byte, 4096)\012    var count = 0\012    while true {\012        let space = len(bytes) - count\012        let got = fread(&bytes[count], 1, space as uint, file) as int\012        count += got\012        if got < space {\012            break\012        }\012        let bigger = alloc(byte, 2 * len(bytes))\012        for i in 0..count {\012            bigger[i] = bytes[i]\012        }\012        free(bytes)\012        bytes = bigger\012    }\012    if ferror(file) != 0 {\012        free(bytes)\012        return none\012    }\012    return text(bytes[..count])\012}\012\012// Replace a file. False means it may be missing or incomplete.\012fn io_write(path str, s str) -> bool {\012    let file = io_open(path, 'w') else {\012        return false\012    }\012    let count = len(s) as uint\012    let wrote = count == 0 or fwrite(data(s), 1, count, file) == count\012    return fclose(file) == 0 and wrote\012}\012\012// An environment variable, borrowed from the process.\012fn io_env(name str) -> \077str {\012    let key = io_name(name) else {\012        return none\012    }\012    defer free(key)\012    let found = getenv(data(key))\012    if found == null {\012        return none\012    }\012    return text(view(found, strlen(found) as int))\012}\012\012// Output to a file or pipe is held back until a buffer fills or the program\012// ends. Send it now, so a waiting process can read it.\012fn io_flush() -> bool => fflush(null) == 0\012", 2533});
 }
 {
-pyc_language_guide = ((py_str){(const uint8_t *)"# Pylos in one page\012\012Pylos is a small, statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, closures, exceptions, string interpolation or garbage collector.\012\012## Loop\012\012```sh\012pylos check --json FILE   # types only, a few ms, errors as JSON on stdout\012pylos FILE ARGS...        # compile without optimizing and run, cached when unchanged\012pylos test FILE           # run test blocks in the file and its imports\012pylos run --sanitize FILE # find invalid memory use, not races or leaks\012pylos fmt FILE            # format in place, one field or statement per line\012pylos build FILE -o PATH  # optimized executable\012```\012\012`check --json` prints `{\"ok\":true,\"diagnostics\":[]}` or up to 20 errors, each with `file`, `line`, `column` and `message`. Lines and columns start at 1. It reports one error per function, so fix them all and check again. Many messages name the fix.\012\012## A complete program\012\012```pylos\012import \"std/io\"\012import \"std/map\"\012import \"std/sort\"\012import \"std/text\"\012\012fn count_words(s str, counts *Map[str, int]) {\012    var rows = s.lines()\012    while let row = rows.next() {\012        var words = row.split(' ')\012        while let word = words.next() {\012            if word != \"\" {\012                *counts.at(word) += 1\012            }\012        }\012    }\012}\012\012fn main() -> int {\012    if argc() == 0 {\012        eprintln(\"usage: words FILE [LIMIT]\")\012        return 2\012    }\012    var limit = 10\012    if argc() > 1 {\012        let n = arg(1).to_int() else {\012            eprintln(\"not a number: \", arg(1))\012            return 2\012        }\012        limit = n\012    }\012    let s = io_read(arg(0)) else {\012        eprintln(\"cannot read \", arg(0))\012        return 2\012    }\012    defer free(s)\012    var counts Map[str, int] = Map.new()\012    defer counts.free()\012    count_words(s, &counts)\012    let entries = counts.entries()\012    defer free(entries)\012    let order = alloc(int, len(entries))\012    defer free(order)\012    for i in 0..len(entries) {\012        order[i] = -entries[i].value\012    }\012    sort_by(order, entries)\012    for i in 0..len(entries) {\012        if i == limit {\012            break\012        }\012        println(entries[i].key, \" \", entries[i].value)\012    }\012    return 0\012}\012\012test \"words are counted across lines\" {\012    var counts Map[str, int] = Map.new()\012    defer counts.free()\012    count_words(\"b a\\r\\nb\", &counts)\012    let b = counts.get(\"b\") else 0\012    assert(b == 2 and counts.count == 2)\012}\012```\012\012A file has either top-level statements or `fn main`, never both. `main` takes no parameters and returns nothing, `i32` or `int`. Top-level variables are invisible inside functions. Pass them as arguments or use `const`.\012\012## Syntax\012\012```pylos\012let fixed = 7                    // immutable\012var count i32 = 0                // mutable, the type follows the name\012count += 1\012let ratio = (fixed as float) / 2.0\012var grid [4]int = [0; 4]         // fixed array, copied on assignment\012let part = grid[1..3]            // []int slice, shares storage, also [1..] and [..3]\012part[0] = 9\012if fixed > 5 and not (count == 0) {\012    println(\"yes\")\012} else {\012    println(\"no\")\012}\012for i in 0..4 { print(grid[i], \" \") }\012for i in 6..=0 by -2 { print(i, \" \") }\012for item in grid { print(item, \" \") }\012while count < 3 { count += 1 }\012let size = match fixed { 0 => \"none\", 7 => \"seven\", _ => \"many\" }\012println(size)\012let name = \"pylos\"\012if name[0] == 'p' and name[1..3] == \"yl\" and name < \"z\" { println(len(name)) }\012```\012\012- Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.\012- Widths never mix. Convert with `as`. A literal takes the width beside it, but `1` is never a float. Write `1.0`. `+ - *` wrap. Integer division by zero, division overflow and shifts out of range stop the program.\012- `'a'` is a byte value, but `let c = 'a'` makes an `int`. Write `let c byte = 'a'`. `\"a\"` is a string. Escapes are `\\n \\r \\t \\0 \\\\ \\\" \\' \\xNN`.\012- Operators: `+ - * / %`, `& | ^ ~ << >>`, `== != < <= > >=`, `and or not`. Strings compare by bytes. `break`, `continue` and `else if` work as usual.\012- `match` must cover every case or end with `_`. Each arm has one pattern. As a value its arms are expressions. As a statement each arm is one statement or a block, as in `match op { Op.Add => { total += n }, _ => return }`. `if` is only a statement. A function needs `return`.\012- `fn f(x int) -> int => x * 2` is a one-expression function. Parameters are immutable. Functions are not values.\012- `enum Color { Red, Green }` defines `Color.Red`. Enums and bytes print as numbers, and `4.0` prints as `4`.\012- A function taking `[]T` also accepts an array literal, as in `total([1, 2, 3])`. An array variable needs `xs[..]`. The literal lasts until the enclosing block ends, so use `alloc` for a slice that is kept.\012- Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.\012- A statement ends at the line break, except inside `(` or `[` and after an operator.\012- `defer call(...)` runs at the end of the block and evaluates its arguments then.\012- Conditions must be `bool`. There is no truthiness, `++`, ternary or implicit conversion.\012\012## Optionals\012\012`\077T` is a `T` or `none`. A `T` converts to `\077T` by itself. Going back is always explicit. `maybe == 3` is true when it holds 3.\012\012```pylos\012import \"std/text\"\012\012struct User { name str, age \077int }\012\012fn next_age(u User) -> \077int {\012    let age = u.age else { return none }    // the block must leave\012    return age + 1\012}\012\012let ann = User { name: \"Ann\", age: \"41\".to_int() }\012if let age = next_age(ann) { println(age) } else { println(\"unknown\") }\012let port = \"x\".to_int() else 8080            // a default, computed only for none\012println(port, \" \", (\"7\".to_int() else 0) + 1, \" \", next_age(User { name: \"Bo\", age: none }) == none)\012```\012\012`while let item = next(&it) { ... }` repeats until `none`.\012\012## Generics\012\012```pylos\012struct Pair[A, B] { left A, right B }\012\012fn swap[A, B](p Pair[A, B]) -> Pair[B, A] => Pair { left: p.right, right: p.left }\012\012let p = swap(Pair { left: 1, right: \"one\" })\012println(p.left, \" \", p.right)\012```\012\012Type arguments appear only in types. Calls and record literals infer them from their arguments or the expected type, as in `var xs List[int] = List.new()`. A generic body is checked for each set of types that is used.\012\012## Built-in functions\012\012| Call | Result |\012| --- | --- |\012| `print(...)`, `println(...)` | Write values with no separators. Records, arrays, slices and optionals cannot be printed. |\012| `eprint(...)`, `eprintln(...)` | The same on stderr |\012| `len(x)`, `argc()`, `arg(i)` | Length, argument count, argument. The program name is excluded. |\012| `stdin()`, `concat(a, b)`, `format_int(n)`, `format_float(x, places)` | A new `str`. Free it. `concat(s, \"\")` copies. `format_float(2.0 / 3.0, 2)` is `0.67`. |\012| `read_file(path)`, `write_file(path, s)`, `parse_int(s)` | Stop the program on failure. Prefer `io_read`, `io_write` and `to_int`. |\012| `alloc(T, n)`, `free(x)` | A zeroed `[]T`. Free the original once, never a literal, argument or subslice. |\012| `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | `[]byte` to `str`, slice or `str` to pointer, pointer to slice, size in bytes |\012| `hash_of(x)` | A `uint` hash of a string, integer, bool or enum |\012| `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed comparison shows both sides. |\012| `spawn f(...)`, `join(t)` | Run a void function or method on a thread, then wait for it. Keep several in `alloc(thread, n)`. |\012| `time()`, `sleep(s)` | Seconds as `float`. `time()` only measures elapsed time. It is not the date, which is in `std/time`. |\012\012## Methods\012\012```pylos\012struct Counter { count int }\012\012fn Counter.new() -> Counter => Counter { count: 0 }\012fn Counter.add(c *Counter, n int) { c.count += n }\012fn int.is_even(n int) -> bool => n % 2 == 0\012\012var c = Counter.new()\012c.add(4)\012println(c.count, \" \", c.count.is_even())\012```\012\012A function named `Type.name` belongs to a type. `value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. `Type.name(args)` calls it directly. Generic methods put type parameters after the name, as in `fn List.push[T](xs *List[T], item T)`.\012\012## Standard modules\012\012| Import | Adds |\012| --- | --- |\012| `std/text` | On `str`: `s.trim()`, `s.starts_with(p)`, `s.ends_with(p)`, `s.contains(p)`, `s.find(p) -> \077int`, `s.to_int() -> \077int`, `s.to_float() -> \077float`, and `s.split(',')`, `s.lines()` and `s.words()`, whose `it.next()` returns `\077str`. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(s)`, `b.add_byte(c)`, `b.add_int(n)`, `b.add_float(x, places)`, `b.view()`, `b.free()`. |\012| `std/list` | `List[T]`: `List.new()`, `xs.push(x)`, `xs.pop() -> \077T`, `xs.insert(at, x)`, `xs.remove(at) -> T`, `xs.view() -> []T`, `xs.count`, `xs.reserve(n)`, `xs.free()` |\012| `std/map` | `Map[K, V]` in insertion order: `Map.new()`, `m.set(k, v)`, `m.get(k) -> \077V`, `m.has(k)`, `m.remove(k) -> \077V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.count`, `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for a copy to sort (free it), `m.free()`. String keys are borrowed. Not for keys chosen by an attacker. |\012| `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |\012| `std/io` | `io_read(path) -> \077str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> \077str`, `io_flush() -> bool`. Output to a pipe is held until exit, so a server or a child process must flush. |\012| `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date { year: 2026, month: 1, day: 31 }`, `d.days() -> int` since 1970 to compare or subtract, `Date.from_days(n)`, `s.to_date() -> \077Date` for `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |\012| `std/math` | `min(a, b)`, `max(a, b)`, `clamp(x, low, high)`, `gcd(a, b)`. On `float`: `x.sqrt()`, `x.abs()`, `x.floor()`, `x.ceil()`, `x.sin()`, `x.cos()`, `x.exp()`, `x.log()`, `x.pow(y)`. |\012\012`to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. A result of `view` or `at` is invalid after the next addition. `import \"helpers\"` loads `helpers.pylos` beside the importer, and `\"../lib/helpers\"` also works. All imports share one namespace.\012\012Declare C functions with `extern fn puts(s *byte) -> i32`. libc, libm and pthreads are linked. A missing pointer is `null`, not `none`: `if p == null { ... }`. `*p` reads through a pointer and `p as *int` casts it. A `struct` has the layout of the same C struct, so `&record` can be passed. Function pointers, callbacks and variadic functions such as `printf` cannot be declared. A `str` is a pointer and a length without a terminating zero. Pass `data(s)` and `len(s)` separately, or `data(\"literal\\0\")` where C expects a terminated string.\012", 10978});
+pyc_language_guide = ((py_str){(const uint8_t *)"# Pylos in one page\012\012Pylos is a small, statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, closures, exceptions, string interpolation or garbage collector.\012\012## Loop\012\012```sh\012pylos check --json FILE   # types only, a few ms, errors as JSON on stdout\012pylos FILE ARGS...        # compile without optimizing and run, cached when unchanged\012pylos test FILE           # run test blocks in the file and its imports\012pylos run --sanitize FILE # find invalid memory use, not races. Also for test and build\012ASAN_OPTIONS=detect_leaks=1 pylos run --sanitize FILE # on Linux, find leaks too\012pylos fmt FILE            # format in place, one field or statement per line\012pylos build FILE -o PATH  # optimized executable\012```\012\012`check --json` prints `{\"ok\":true,\"diagnostics\":[]}` or up to 20 errors, each with `file`, `line`, `column` and `message`. Lines and columns start at 1. It reports one error per function, so fix them all and check again. A syntax error is reported alone and can hide others. Many messages name the fix.\012\012## A complete program\012\012```pylos\012import \"std/io\"\012import \"std/map\"\012import \"std/sort\"\012import \"std/text\"\012\012fn count_words(s str, counts *Map[str, int]) {\012    var rows = s.lines()\012    while let row = rows.next() {\012        var words = row.split(' ')\012        while let word = words.next() {\012            if word != \"\" {\012                *counts.at(word) += 1\012            }\012        }\012    }\012}\012\012fn main() -> int {\012    if argc() == 0 {\012        eprintln(\"usage: words FILE [LIMIT]\")\012        return 2\012    }\012    var limit = 10\012    if argc() > 1 {\012        let n = arg(1).to_int() else {\012            eprintln(\"not a number: \", arg(1))\012            return 2\012        }\012        limit = n\012    }\012    let s = io_read(arg(0)) else {\012        eprintln(\"cannot read \", arg(0))\012        return 2\012    }\012    defer free(s)\012    var counts Map[str, int] = Map.new()\012    defer counts.free()\012    count_words(s, &counts)\012    let entries = counts.entries()\012    defer free(entries)\012    let order = alloc(int, len(entries))\012    defer free(order)\012    for i in 0..len(entries) {\012        order[i] = -entries[i].value\012    }\012    sort_by(order, entries)\012    for i in 0..len(entries) {\012        if i == limit {\012            break\012        }\012        println(entries[i].key, \" \", entries[i].value)\012    }\012    return 0\012}\012\012test \"words are counted across lines\" {\012    var counts Map[str, int] = Map.new()\012    defer counts.free()\012    count_words(\"b a\\r\\nb\", &counts)\012    let b = counts.get(\"b\") else 0\012    assert(b == 2 and counts.count == 2)\012}\012```\012\012A file has either top-level statements or `fn main`, never both. `main` takes no parameters and returns nothing, `i32` or `int`. Top-level variables are invisible inside functions. Pass them as arguments or use `const`.\012\012## Syntax\012\012```pylos\012let fixed = 7                    // immutable\012var count i32 = 0                // mutable, the type follows the name\012count += 1\012let ratio = (fixed as float) / 2.0\012var grid [4]int = [0; 4]         // fixed array, copied on assignment\012let part = grid[1..3]            // []int slice, shares storage, also [1..] and [..3]\012part[0] = 9\012if fixed > 5 and not (count == 0) {\012    println(\"yes\")\012} else {\012    println(\"no\")\012}\012for i in 0..4 { print(grid[i], \" \") }\012for i in 6..=0 by -2 { print(i, \" \") }\012for item in grid { print(item, \" \") }\012while count < 3 { count += 1 }\012let size = match fixed { 0 => \"none\", 7 => \"seven\", _ => \"many\" }\012println(size)\012let name = \"pylos\"\012if name[0] == 'p' and name[1..3] == \"yl\" and name < \"z\" { println(len(name)) }\012```\012\012- Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.\012- Widths never mix. Convert with `as`. A literal takes the width beside it, but `1` is never a float. Write `1.0`. `+ - *` wrap. Integer division by zero, division overflow and shifts out of range stop the program.\012- `'a'` is a byte value, but `let c = 'a'` makes an `int`. Write `let c byte = 'a'`. `\"a\"` is a string. Escapes are `\\n \\r \\t \\0 \\\\ \\\" \\' \\xNN`.\012- Operators: `+ - * / %`, `& | ^ ~ << >>`, `== != < <= > >=`, `and or not`. Precedence follows C, so write `(x & 4) != 0`. `as` binds tighter than `*`. Strings compare by bytes. `break`, `continue` and `else if` work as usual.\012- `match` must cover every case or end with `_`. Each arm has one pattern. As a value its arms are expressions. As a statement each arm is one statement or a block, as in `match op { Op.Add => { total += n }, _ => return }`. `if` is only a statement. A function needs `return`.\012- `fn f(x int) -> int => x * 2` is a one-expression function. Parameters are immutable. Functions are not values.\012- `enum Color { Red, Green }` defines `Color.Red`. Enums and bytes print as numbers, and `4.0` prints as `4`.\012- A function taking `[]T` also accepts an array literal, as in `total([1, 2, 3])`. An array variable needs `xs[..]`. The literal lasts until the enclosing block or match arm ends, so use `alloc` for a slice that is kept.\012- Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.\012- A statement ends at the line break, except inside `(` or `[` and after an operator.\012- `defer call(...)` runs at the end of the block and evaluates its arguments then.\012- Conditions must be `bool`. There is no truthiness, `++`, ternary or implicit conversion.\012\012## Optionals\012\012`\077T` is a `T` or `none`. A `T` converts to `\077T` by itself. Going back is always explicit. `maybe == 3` is true when it holds 3.\012\012```pylos\012import \"std/text\"\012\012struct User { name str, age \077int }\012\012fn next_age(u User) -> \077int {\012    let age = u.age else { return none }    // the block must leave\012    return age + 1\012}\012\012let ann = User { name: \"Ann\", age: \"41\".to_int() }\012if let age = next_age(ann) { println(age) } else { println(\"unknown\") }\012let port = \"x\".to_int() else 8080            // a default, computed only for none\012println(port, \" \", (\"7\".to_int() else 0) + 1, \" \", next_age(User { name: \"Bo\", age: none }) == none)\012```\012\012`while let item = next(&it) { ... }` repeats until `none`.\012\012## Generics\012\012```pylos\012struct Pair[A, B] { left A, right B }\012\012fn swap[A, B](p Pair[A, B]) -> Pair[B, A] => Pair { left: p.right, right: p.left }\012\012let p = swap(Pair { left: 1, right: \"one\" })\012println(p.left, \" \", p.right)\012```\012\012Type arguments appear only in types. Calls and record literals infer them from their arguments or the expected type, as in `var xs List[int] = List.new()`. A generic body is checked for each set of types that is used.\012\012## Built-in functions\012\012| Call | Result |\012| --- | --- |\012| `print(...)`, `println(...)` | Write values with no separators. Records, arrays, slices and optionals cannot be printed. |\012| `eprint(...)`, `eprintln(...)` | The same on stderr |\012| `len(x)`, `argc()`, `arg(i)` | Length, argument count, argument. The program name is excluded. |\012| `stdin()`, `concat(a, b)`, `format_int(n)`, `format_float(x, places)` | A new `str`. Free it. `concat(s, \"\")` copies. `format_float(2.0 / 3.0, 2)` is `0.67`. |\012| `read_file(path)`, `write_file(path, s)`, `parse_int(s)` | Stop the program on failure. Prefer `io_read`, `io_write` and `to_int`. |\012| `alloc(T, n)`, `free(x)` | A zeroed `[]T`. Free the original once, never a literal, argument or subslice. |\012| `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | `[]byte` to `str`, slice or `str` to pointer, pointer to slice, size in bytes |\012| `hash_of(x)` | A `uint` hash of a string, integer, bool or enum |\012| `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed comparison shows both sides. |\012| `spawn f(...)`, `join(t)` | Run a void function or method on a thread, then wait for it. Keep several in `alloc(thread, n)`. |\012| `time()`, `sleep(s)` | Seconds as `float`. `time()` only measures elapsed time. For the date, use `std/time`. |\012\012## Methods\012\012```pylos\012struct Counter { count int }\012\012fn Counter.new() -> Counter => Counter { count: 0 }\012fn Counter.add(c *Counter, n int) { c.count += n }\012fn int.is_even(n int) -> bool => n % 2 == 0\012\012var c = Counter.new()\012c.add(4)\012println(c.count, \" \", c.count.is_even())\012```\012\012A function named `Type.name` belongs to a type. `value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. `Type.name(args)` calls it directly. Generic methods put type parameters after the name, as in `fn List.push[T](xs *List[T], item T)`.\012\012## Standard modules\012\012| Import | Adds |\012| --- | --- |\012| `std/text` | On `str`: `s.trim()`, `s.starts_with(p)`, `s.ends_with(p)`, `s.contains(p)`, `s.find(p) -> \077int`, `s.to_int() -> \077int`, `s.to_float() -> \077float`, and `s.split(',')`, `s.lines()` and `s.words()`, whose `it.next()` returns `\077str`. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(s)`, `b.add_byte(c)`, `b.add_int(n)`, `b.add_float(x, places)`, `b.view()`, `b.clear()` to reuse it, `b.free()`. |\012| `std/list` | `List[T]`: `List.new()`, `xs.push(x)`, `xs.pop() -> \077T`, `xs.insert(at, x)`, `xs.remove(at) -> T`, `xs.view() -> []T`, `xs.count`, `xs.reserve(n)`, `xs.free()` |\012| `std/map` | `Map[K, V]` in insertion order: `Map.new()`, `m.set(k, v)`, `m.get(k) -> \077V`, `m.has(k)`, `m.remove(k) -> \077V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.count`, `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for a copy to sort (free it), `m.free()`. String keys are borrowed. Not for keys chosen by an attacker. |\012| `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |\012| `std/io` | `io_read(path) -> \077str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> \077str`, `io_flush() -> bool`. Output to a pipe is held until exit, so a server or a child process must flush. |\012| `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date { year: 2026, month: 1, day: 31 }`, `d.days() -> int` since 1970 to compare or subtract, `Date.from_days(n)`, `s.to_date() -> \077Date` for `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |\012| `std/math` | `min(a, b)`, `max(a, b)`, `clamp(x, low, high)`, `gcd(a, b)`. On `float`: `x.sqrt()`, `x.abs()`, `x.floor()`, `x.ceil()`, `x.sin()`, `x.cos()`, `x.exp()`, `x.log()`, `x.pow(y)`. |\012\012`to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. A result of `view` or `at` is invalid after the next addition. `import \"helpers\"` loads `helpers.pylos` beside the importer, and `\"../lib/helpers\"` also works. All imports share one namespace.\012\012Declare C functions with `extern fn puts(s *byte) -> i32`. libc, libm and pthreads are linked. A missing pointer is `null`, not `none`: `if p == null { ... }`. `*p` reads through a pointer and `p as *int` casts it. A `struct` has the layout of the same C struct, so `&record` can be passed. Function pointers and callbacks are not supported. Do not declare a variadic function such as `printf`. A `str` is a pointer and a length without a terminating zero, and `data(\"\")` is null. Pass `data(s)` and `len(s)` separately, or `data(\"literal\\0\")` where C expects a terminated string.\012", 11268});
 }
 {
 pyt_42 v1;

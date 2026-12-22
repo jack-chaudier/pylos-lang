@@ -226,6 +226,11 @@ fn Builder.add_float(b *Builder, x float, places int) {
 // Borrow the text. Adding more can move it.
 fn Builder.view(b *Builder) -> str => text(b.bytes[..b.count])
 
+// Empty the builder and keep its storage for the next text.
+fn Builder.clear(b *Builder) {
+    b.count = 0
+}
+
 fn Builder.free(b *Builder) {
     free(b.bytes)
     *b = Builder.new()

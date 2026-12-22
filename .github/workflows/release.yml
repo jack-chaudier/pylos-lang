@@ -66,9 +66,10 @@ jobs:
       - name: Name the commit in a nightly version
         if: github.event_name != 'push'
         run: |
-          perl -pi -e 's/"pylos [\d.]+/$&-nightly+$ENV{GITHUB_SHA}/ and s/(\+\w{7})\w+/$1/' compiler/main.pylos
+          export SHORT="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          perl -pi -e 's/"pylos [\d.]+/$&-nightly+$ENV{SHORT}/' compiler/main.pylos
           make
-          ./pylos --version | grep -F -- "-nightly+$(echo "$GITHUB_SHA" | cut -c1-7)"
+          ./pylos --version | grep -F -- "-nightly+$SHORT"
           ./pylos test tests/semantics.pylos
       - name: Package
         env:
@@ -101,7 +102,8 @@ jobs:
         run: |
           sha256sum *.tar.gz > SHA256SUMS
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            gh release create "$TAG" --title "Pylos ${TAG#v}" --generate-notes *.tar.gz SHA256SUMS
+            last=$(gh release view --json tagName --jq .tagName)
+            gh release create "$TAG" --title "Pylos ${TAG#v}" --generate-notes --notes-start-tag "$last" *.tar.gz SHA256SUMS
           else
             gh release delete nightly --cleanup-tag --yes || true
             gh release create nightly --prerelease --target "$GITHUB_SHA" --title "Pylos nightly" \

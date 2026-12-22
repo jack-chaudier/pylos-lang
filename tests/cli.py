@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -535,6 +536,10 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             result = self.invoke(command, "main.pylos", "-o", "pipe", status=1)
             self.assertIn(b"not a regular file", result.stderr)
             self.assertTrue(pipe.is_fifo())
+        # A link to an open pipe has no path of its own to resolve.
+        (self.root / "stdout").symlink_to("/dev/fd/1")
+        self.invoke("emit-c", "main.pylos", "-o", "stdout", status=1)
+        self.assertTrue((self.root / "stdout").is_symlink())
         (self.root / "real").mkdir()
         (self.root / "real/out").write_text("old")
         (self.root / "link").symlink_to("real/out")
@@ -668,6 +673,9 @@ for i in 0..9 by s { print(i, " ") }
              "let xs [4]int = [-2; 4]\nx := xs[1] * *p + (-3)\ny := alloc(*int, 4) as **int\n"),
             ('fn f(x int)->int=>match x{0=>-1,_=>x}\np:=Person{name:"Jo",age:2}',
              'fn f(x int) -> int => match x {\n    0 => -1,\n    _ => x\n}\np := Person { name: "Jo", age: 2 }\n'),
+            ("fn f(x int){match x{0=>{g();h()},1=>return\n_=>{for i in 0..x{g()}}}}",
+             "fn f(x int) {\n    match x {\n        0 => {\n            g();\n            h()\n        },\n        1 => return\n"
+             "        _ => {\n            for i in 0..x {\n                g()\n            }\n        }\n    }\n}\n"),
             ('struct Node{next *Node,items []int}\nenum Flag{On,Off}\ntest "empty"{}',
              'struct Node {\n    next *Node,\n    items []int\n}\nenum Flag {\n    On,\n    Off\n}\ntest "empty" {}\n'),
             ("if match true {true=>true,false=>false}{println(1)}",
@@ -801,6 +809,15 @@ for i in 1..100 by 101 { print(xs[i]) }''')
         self.assertEqual(self.invoke("ok", exe=exe).stdout, b"1343212")
         for arg in ("shrink", "offset", "low"):
             self.assertIn(b"index out of bounds", self.invoke(arg, status=1, exe=exe).stderr)
+
+    def test_flushed_output_leaves_a_running_program(self):
+        self.source.write_text('import "std/io"\nprintln("ready")\nassert(io_flush())\nfree(stdin())\n')
+        run = subprocess.Popen([PYLOS, self.source], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        with run:
+            ready = select.select([run.stdout], [], [], 30)[0]
+            line = run.stdout.readline() if ready else b""
+            run.stdin.close()
+        self.assertEqual((line, run.returncode), (b"ready\n", 0))
 
     def test_bytes_roundtrip_across_buffer_boundaries(self):
         payload = b"\xcf\x80\x00" + bytes(range(256)) * 256

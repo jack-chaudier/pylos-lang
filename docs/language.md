@@ -218,7 +218,7 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 
 Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. Checks cannot detect dangling or forged pointers. A view cannot outlive its storage. Never free a literal, an argument, a subslice or stack memory. Avoid copying large arrays onto the stack. Memory management is manual.
 
-Freeing an empty string literal does nothing. The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases and match arms. Mutable aliases, nested records, results from user functions, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
+The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases and match arms. Mutable aliases, nested records, results from user functions, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
 
 ## Scripts and standard library
 

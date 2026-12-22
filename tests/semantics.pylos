@@ -256,7 +256,8 @@ test "match runs one arm as a statement and leaves loops alone" {
     assert(log == 1239123991239 * 10 + 9)
     match "b" {
         "a" => log = 1
-        "b" => log = 2
+        "b" =>
+        log = 2
         _ => {}
     }
     match log == 2 {

@@ -62,14 +62,13 @@ fn native_test(mem *Arena, question str, path str) -> bool {
 // copy keeps the file's mode. Anything but a regular file is written directly.
 fn native_replace(mem *Arena, path str, contents str) -> bool {
     let dest = canonical(mem, path)
-    if dest == "" or not native_test(mem, "[ -f \"$0\" ]", dest) {
+    if dest == "" or access(cstr(mem, dest), 2) != 0 or not native_test(mem, "[ -f \"$0\" ]", dest) {
         return native_write(mem, path, contents)
     }
     let pattern = cstr(mem, join_path(mem, parent_dir(dest), ".pylos-XXXXXX"))
     let stage = mkdtemp(pattern)
     if stage == null {
-        perror(cstr(mem, cat(mem, "cannot write beside ", path)))
-        return false
+        return native_write(mem, path, contents)
     }
     let dir = from_c(stage)
     let copy = join_path(mem, dir, "source")
@@ -494,12 +493,12 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         if not native_mkdir(mem, parent) {
             return 1
         }
+        if access(cstr(mem, output), 0) == 0 and not native_test(mem, "[ -f \"$0\" ] || [ -d \"$0\" ]", output) {
+            stderr(cat3(mem, "refusing to replace '", output, "', which is not a regular file\n"))
+            return 1
+        }
         let dest = canonical(mem, output)
         if dest != "" {
-            if not native_test(mem, "[ -f \"$0\" ] || [ -d \"$0\" ]", dest) {
-                stderr(cat3(mem, "refusing to replace '", output, "', which is not a regular file\n"))
-                return 1
-            }
             // Write through a symbolic link instead of replacing it.
             target = dest
             parent = parent_dir(dest)

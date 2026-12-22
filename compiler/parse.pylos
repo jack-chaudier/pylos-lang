@@ -228,20 +228,18 @@ fn parse_item(p *Parser, kind K) -> *Node {
         return parse_expr(p)
     }
     let item = node(p.src, kind, p.tokens[p.i].start)
-    if kind == K.Arm {
+    if kind == K.Arm or kind == K.Case {
         if not eat(p, "_") {
             item.a = parse_expr(p)
         }
         expect(p, "=>")
-        item.b = parse_expr(p)
-    } else if kind == K.Case {
-        if not eat(p, "_") {
-            item.a = parse_expr(p)
-        }
-        expect(p, "=>")
-        item.b = match parse_word(p) {
-            "{" => parse_block(p),
-            _ => parse_statement(p)
+        parse_lines(p)
+        if kind == K.Arm {
+            item.b = parse_expr(p)
+        } else if parse_word(p) == "{" {
+            item.b = parse_block(p)
+        } else {
+            item.b = parse_statement(p)
         }
     } else {
         item.name = parse_name(p)
@@ -590,7 +588,7 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
             p.i += 1
             if (op == "+" or op == "-") and parse_word(p) == op and p.tokens[p.i].start == p.tokens[p.i - 1].start + 1 {
                 let after = p.tokens[p.i + 1]
-                if after.kind == TK.Newline or after.kind == TK.Eof or after.value == "}" {
+                if after.kind == TK.Newline or after.kind == TK.Eof or after.value == "}" or after.value == ";" or after.value == "," {
                     parse_error(p, cat4(p.src.mem, "there is no ", op, op, cat3(p.src.mem, ". Write ", op, "= 1")))
                 }
             }

@@ -64,12 +64,15 @@ fn str.to_date(s str) -> ?Date {
     return d
 }
 
-// Add a date as YYYY-MM-DD.
+// Add a date as YYYY-MM-DD. A year past 9999 takes more digits.
 fn Builder.add_date(b *Builder, d Date) {
-    let places = [1000, 100, 10, 1]
-    for place in places {
-        b.add_int(d.year / place % 10)
+    assert(d.year >= 0)
+    for place in [1000, 100, 10] {
+        if d.year < place {
+            b.add_byte('0')
+        }
     }
+    b.add_int(d.year)
     for part in [d.month, d.day] {
         b.add_byte('-')
         b.add_int(part / 10)

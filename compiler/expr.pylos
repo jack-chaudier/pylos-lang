@@ -1066,32 +1066,20 @@ fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
     if call.kind == K.Spawn {
         reject(b.src, n.at, "a thread can outlive an array literal. Pass memory from alloc, or a slice of a var that lives until join")
     }
-    let hint = array_type(b.p, b.src, n.at, array_count(n), ty.inner)
+    let count = match n.kind {
+        K.Array => expr_count(n.a) as uint,
+        _ => n.number
+    }
+    let array = array_type(b.p, b.src, n.at, count, ty.inner)
+    let items = value(b, n, array)
     let place = fresh(b)
-    put(&b.storage, cat4(b.mem, hint.c, " ", place, ";\n"))
-    let items = fill_array(b, n, hint, place)
-    if items.ty != hint {
-        mismatch(b.src, n.at, hint, items.ty)
-    }
-    return temp(b, ty, cat5(b.mem, "(", ty.c, "){", place, cat3(b.mem, ".data, ", number(b.mem, hint.count), "}")))
+    put(&b.storage, cat4(b.mem, array.c, " ", place, ";\n"))
+    // Elements can read the storage from the previous round of a loop.
+    line(b, cat4(b.mem, place, " = ", items.code, ";"))
+    return temp(b, ty, cat5(b.mem, "(", ty.c, "){", place, cat3(b.mem, ".data, ", decimal(b.mem, count), "}")))
 }
 
-fn array_count(n *Node) -> uint {
-    if n.kind == K.Array {
-        return expr_count(n.a) as uint
-    }
-    return n.number
-}
-
-fn store_element(b *Body, name str, i int, code str) {
-    line(b, cat5(b.mem, name, ".data[", number(b.mem, i), "] = ", cat(b.mem, code, ";")))
-}
-
-fn expr_array(b *Body, n *Node, hint *Type) -> Value => fill_array(b, n, hint, "")
-
-// Fill a new array, or the given place. An element can read the storage it is
-// about to replace, so evaluate all of them before storing any in a place.
-fn fill_array(b *Body, n *Node, hint *Type, place str) -> Value {
+fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     if n.a == null {
         if hint != null and hint.kind == T.Record and hint.generic != null and hint.generic.n.name == "List" {
@@ -1110,43 +1098,31 @@ fn fill_array(b *Body, n *Node, hint *Type, place str) -> Value {
             x = x.next
         }
     }
-    var first = value(b, n.a, want)
-    let ty = array_type(b.p, b.src, n.at, array_count(n), first.ty)
-    var name = place
-    if name == "" {
-        name = fresh(b)
-        line(b, cat4(m, ty.c, " ", name, ";"))
-    } else {
-        first = freeze(b, first)
+    let first = value(b, n.a, want)
+    var count = n.number
+    if n.kind == K.Array {
+        count = expr_count(n.a) as uint
     }
+    let ty = array_type(b.p, b.src, n.at, count, first.ty)
+    let name = fresh(b)
+    line(b, cat4(m, ty.c, " ", name, ";"))
     if n.kind == K.Repeat {
         let i = fresh(b)
-        let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
-        let step = cat5(m, decimal(m, n.number), "; ++", i, ") ", name)
-        line(b, cat5(m, head, step, ".data[", i, cat3(m, "] = ", first.code, ";")))
-        return temporary(ty, name)
-    }
-    let count = expr_count(n.a)
-    let codes = view(take(m, count * sizeof(str)) as *str, count)
-    var x = n.a
-    for i in 0..count {
-        if i == 0 {
-            codes[i] = first.code
-        } else {
+        var out = buffer(m)
+        put(&out, cat5(m, "for (int64_t ", i, " = 0; ", i, " < "))
+        put(&out, cat5(m, decimal(m, count), "; ++", i, ") ", name))
+        put(&out, cat5(m, ".data[", i, "] = ", first.code, ";"))
+        line(b, content(&out))
+    } else {
+        line(b, cat4(m, name, ".data[0] = ", first.code, ";"))
+        var x = n.a.next
+        var i = 1
+        while x != null {
             let v = value(b, x, first.ty)
-            codes[i] = v.code
-            if place != "" {
-                codes[i] = freeze(b, v).code
-            }
-        }
-        x = x.next
-        if place == "" {
-            store_element(b, name, i, codes[i])
-        }
-    }
-    if place != "" {
-        for i in 0..count {
-            store_element(b, name, i, codes[i])
+            let start = cat3(m, name, ".data[", number(m, i))
+            line(b, cat4(m, start, "] = ", v.code, ";"))
+            i += 1
+            x = x.next
         }
     }
     return temporary(ty, name)

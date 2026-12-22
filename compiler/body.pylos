@@ -177,7 +177,7 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
         }
         s = s.prev
     }
-    reject(b.src, at, cat4(b.mem, what, " requires a mutable place. ", advice, ""))
+    reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))
 }
 
 fn lookup(b *Body, name str) -> Value {

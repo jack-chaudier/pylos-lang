@@ -417,9 +417,15 @@ test "dates convert both ways and reject what is not a date" {
     assert(leap.days() == 19782)
     b.add_date(Date.from_days(leap.days() + 1))
     b.add_date(Date { year: 7, month: 1, day: 9 })
-    assert(b.view() == "2024-03-010007-01-09")
-    for bad in ["2023-02-29", "2024-13-01", "2024-00-10", "2024-1-01", "24-01-0001", "2024-01-1x", ""] {
+    b.add_date(Date { year: 12026, month: 1, day: 1 })
+    assert(b.view() == "2024-03-010007-01-0912026-01-01")
+    assert(Date { year: 2026, month: 13, day: 32 }.days() == Date { year: 2027, month: 2, day: 1 }.days())
+    b.clear()
+    b.add_int(5)
+    assert(b.view() == "5")
+    for bad in ["2023-02-29", "2024-13-01", "2024-00-10", "2024-1-01", "24-01-0001", "2024-01-1x", "2024/01/10", ""] {
         assert(bad.to_date() == none)
     }
-    assert(Date.today().year >= 2026 and unix_time() / 86400 - Date.today().days() <= 1)
+    let age = unix_time() / 86400 - Date.today().days()
+    assert(Date.today().year >= 2026 and age >= 0 and age <= 1)
 }
