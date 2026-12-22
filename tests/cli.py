@@ -3361,6 +3361,8 @@ test "reads nothing" { let s = stdin(); assert(s == "" and argc() == 0); free(s)
 test "panics" { panic("no luck") }
 """
         _, tests = self.report(code, "--timeout", "0.5")
+        # Filling 256 MB of stack can take longer than that on a busy machine.
+        tests |= self.report(code, "--filter", "overflows")[1]
         found = {name: (test["status"], test["line"], test["message"]) for name, test in tests.items()}
         self.assertEqual(found, {
             "thread fails": ("failed", 4, "index 3 is out of bounds for length 3"),
