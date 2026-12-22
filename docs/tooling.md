@@ -143,7 +143,7 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 ## Editing and running
 
-Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE` to update a file in place. The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
+Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE...` to update files in place. It reports a file that it cannot format, updates the others and exits with status 1. The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
 
 After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. Memory checks only see code that runs, so cover pointer code with tests.
 

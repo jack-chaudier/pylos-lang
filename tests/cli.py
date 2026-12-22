@@ -2740,6 +2740,17 @@ fn long(n int) {
         self.source.write_bytes(src)
         self.invoke("fmt", "--check", "main.pylos", status=1)
         self.invoke("fmt", "main.pylos", "--check", status=1)
+        # A file that cannot be formatted does not keep the others from it.
+        for name in ("a", "z"):
+            (self.root / f"{name}.pylos").write_bytes(src)
+        self.source.write_text("println(\n")
+        broken = ("a.pylos", "main.pylos", "missing.pylos", "z.pylos")
+        error = self.invoke("fmt", "--check", *broken, status=1).stderr.decode()
+        for part in ("would reformat a.pylos", "main.pylos:", "missing.pylos: No such file", "would reformat z.pylos"):
+            self.assertIn(part, error)
+        self.invoke("fmt", *broken, status=1)
+        self.assertEqual({(self.root / f"{name}.pylos").read_bytes() for name in ("a", "z")}, {expected})
+        self.source.write_bytes(src)
         self.assertEqual(self.source.read_bytes(), src)
         self.invoke("fmt", "main.pylos")
         self.invoke("fmt", "--check", "main.pylos")
