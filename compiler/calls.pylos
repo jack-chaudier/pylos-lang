@@ -515,7 +515,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         renew(b, n)
         return plain(b.p.void_ty, "")
     }
-    if name == "_expire" and library(b.src) {
+    if (name == "_expire" or name == "_revive") and library(b.src) {
         expire(b, n)
         return plain(b.p.void_ty, "")
     }
@@ -595,12 +595,13 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     var input = value(b, n.a, first)
     if name == "len" {
-        let found = elements(b, input.ty)
         let own = accessor(b, input.ty, "len")
+        if own.method != null and own.result == p.int_ty {
+            return call_accessor(b, n.a, own, input)
+        }
+        let found = elements(b, input.ty)
         if found.method != null {
             input = call_accessor(b, n.a, found, input)
-        } else if own.method != null and own.result == p.int_ty {
-            return call_accessor(b, n.a, own, input)
         }
     }
     let ty = input.ty

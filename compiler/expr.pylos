@@ -649,8 +649,14 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
             let v = value(b, given, null)
             let whole = elements(b, v.ty)
             let slices = v.ty.kind == T.Array or (whole.method != null and whole.result.kind == T.Slice)
-            if n.kind == K.Call and param != null and param.a.kind == K.SliceType and slices {
-                need_slice(b, given, v, cat(b.mem, "expected a slice, found ", v.ty.name))
+            if n.kind == K.Call and param != null and param.a.kind == K.SliceType {
+                let found = cat(b.mem, "expected a slice, found ", v.ty.name)
+                if slices {
+                    need_slice(b, given, v, found)
+                }
+                if v.ty.src != null and v.ty.src.id == "<std/map>" {
+                    reject(b.src, given.at, cat(b.mem, found, ". Pass m.entries(), a copy to free"))
+                }
             }
         }
         if param != null {
@@ -1162,6 +1168,9 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if ty.kind == T.Tagged {
         reject(b.src, at, cat5(b.mem, msg, ". Test the case with value == ", owner_name(ty), cat(b.mem, ".", ty.variants.name), ", or compare fields"))
     }
+    if b.src.id == "<std/sort>" {
+        reject(b.src, at, cat5(b.mem, msg, ". Use sort_by(xs, first) with a fn first(a ", ty.name, ", b ", cat(b.mem, ty.name, ") -> bool")))
+    }
     reject(b.src, at, msg)
 }
 
@@ -1469,14 +1478,23 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
     let items = elements(b, ty).method != null
     if name == "len" or name == "length" or name == "size" or name == "count" {
         if items or accessor(b, ty, "len").method != null or ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Array {
-            return cat3(m, ". Use len(", base, ")")
+            var drop = ""
+            if name == "count" and method(b, ty, "truncate") != null {
+                drop = cat3(m, ", or ", base, ".truncate(n) to keep the first n")
+            }
+            return cat4(m, ". Use len(", base, ")", drop)
         }
         if name != "count" and member(ty, "count") != null {
             return ". Use count"
         }
     }
-    if method(b, ty, name) != null {
-        return cat5(m, ". Call ", base, ".", name, "()")
+    let d = method(b, ty, name)
+    if d != null {
+        let rest = match d.n.a == null or d.n.a.next == null {
+            true => "()",
+            false => "(...)"
+        }
+        return cat5(m, ". Call ", base, ".", name, rest)
     }
     if items and (name == "items" or name == "bytes" or name == "data") {
         return cat3(m, ". Use ", base, "[..]")

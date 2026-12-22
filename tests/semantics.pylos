@@ -486,6 +486,24 @@ fn added(s *Shelf) -> int {
     return s.used - 1
 }
 
+// Its own len counts, not that of the view.
+struct Stack {
+    items [3]int
+    hidden int
+}
+
+fn Stack.view(s *Stack) -> []int => s.items[..]
+fn Stack.len(s Stack) -> int => len(s.items) - s.hidden
+
+test "len calls a len method before it looks at a view" {
+    var s = Stack { items: [1, 2, 3], hidden: 1 }
+    var sum = 0
+    for x in s {
+        sum += x
+    }
+    assert(len(s) == 2 and len(&s) == 2 and len(s.view()) == 3 and s[2] == 3 and sum == 6)
+}
+
 test "a view can be an iterator" {
     var rocket = Rocket { stages: 3 }
     let p = &rocket

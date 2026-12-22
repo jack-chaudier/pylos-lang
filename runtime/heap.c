@@ -444,6 +444,12 @@ void py_expire(const void *p, int64_t bytes) {
     }
 }
 
+void py_revive(const void *p, int64_t bytes) {
+    if (!py_whole(p)) return;
+    memset(&PY_MARK(p), PY_USED, PY_ROOM((size_t)bytes) >> 4);
+    PY_MARK(p) |= PY_FIRST;
+}
+
 /* What is still in use, by the line that allocated it. A thread that still runs may
  * free its memory, so say nothing then. */
 typedef struct {

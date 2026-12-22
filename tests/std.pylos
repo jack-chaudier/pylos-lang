@@ -673,6 +673,55 @@ test "a map agrees with a list of its keys in order" {
     }
 }
 
+// A struct can hand on the view of its map.
+struct Index {
+    by Map[int, int]
+}
+
+fn Index.view(x Index) -> MapView[int, int] => x.by.view()
+
+test "a queue in a map finds its next key at once" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    for i in 0..30000 {
+        m.set(i, i)
+    }
+    // The first key stays, so the removed ones are all behind it.
+    let index = Index { by: m }
+    for i in 1..30000 {
+        for e in index {
+            if e.key > 0 {
+                assert(e.key == i)
+                break
+            }
+        }
+        for e in m {
+            if e.key > 0 {
+                assert(m.remove(e.key) == i)
+                break
+            }
+        }
+    }
+    assert(len(m) == 1 and keys(m) == 0 and m.get(0) == 0)
+}
+
+test "a cleared map starts again" {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    m.clear()
+    for round in 0..3 {
+        for i in 1..=20 {
+            assert(*m.at(i) == 0)
+            m.set(i, i)
+        }
+        m.remove(1)
+        m.remove(7)
+        assert(len(m) == 18)
+        m.clear()
+        assert(len(m) == 0 and not m.has(2) and keys(m) == 0)
+    }
+}
+
 test "maps hold optional values" {
     var maybe Map[str, ?int] = Map.new()
     defer maybe.free()

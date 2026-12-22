@@ -335,6 +335,7 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
 
     def test_sort_by_takes_only_a_fitting_function(self):
         pre = """import "std/list"
+import "std/map"
 import "std/sort"
 struct Row { busy int }
 fn busier(a Row, b Row) -> bool => a.busy > b.busy
@@ -351,6 +352,9 @@ let keys = alloc(int, 2)
             ("sort_by(rows, less)", needs + "less(a Row, b Row) -> bool"), ("sort_by(rows, points)", needs + "points(a Row, b Row) -> bool"),
             ("sort_by(keys, busier)", needs + "busier(a int, b int) -> bool"), ("sort_by(rows, pair)", needs + "pair(a Row, b Row) -> bool"),
             ("sort_by(keys, rows)", no_name), ("sort_by(rows, busier(rows[0], rows[1]))", no_name),
+            ("var m Map[int, int] = Map.new()\nsort_by(m, busier)", "expected a slice, found Map[int, int]. Pass m.entries(), a copy to free"),
+            ("var m Map[int, int] = Map.new()\nsort_by(m.view(), busier)", "expected a slice, found MapView[int, int]. Pass m.entries(), a copy to free"),
+            ("sort(rows)", "operator '<=' is not defined for Row. Use sort_by(xs, first) with a fn first(a Row, b Row) -> bool, in sort[Row]"),
             ("sort_by(rows, busyer)", "unknown function 'busyer', did you mean 'busier'?"),
             ("var xs List[Row] = List.new()\nsort_by(xs, busier)", "expected a slice, found List[Row]. Slice it with xs[..]"),
             ("let f = busier", "unknown name 'busier', functions are not values. Call it with parentheses"),
@@ -380,6 +384,7 @@ struct Box[T] { _item T }
 enum Coin { None, Some(_worth int), Fake(name str) }
 fn Account.new(name str) -> Account => Account { name: name, _cents: 5 }
 fn Account.cents(a Account) -> int => a._cents
+fn Account.name_is(a Account, name str) -> bool => a.name == name
 fn Box.new[T](item T) -> Box[T] => Box { _item: item }
 fn Box.item[T](b Box[T]) -> T => b._item
 fn coin() -> Coin => Coin.Some(2)
@@ -401,15 +406,15 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
         for code, message in (
             ("println(a._cents)", "'_cents" + stays + ". Call a.cents()"), ("a._cents = 1", "'_cents" + stays + ". Call a.cents()"),
             ("println(Box.new(1)._item)", "'_item" + stays + ". Call value.item()"),
-            ("println(a.cent)", "Account has no field 'cent'"), ("println(a.cents)", "Account has no field 'cents'. Call a.cents()"),
+            ("println(a.name_is)", "Account has no field 'name_is'. Call a.name_is(...)"), ("println(a.cent)", "Account has no field 'cent'"), ("println(a.cents)", "Account has no field 'cents'. Call a.cents()"),
             ('a = Account { name: "", _cents: 1 }', "only bank.pylos can make this Account, because its field '_cents' starts with _. Use Account.new()"),
             ('a = Account { name: "" }', "only bank.pylos can make this Account, because its field '_cents' starts with _. Use Account.new()"),
             ("let c = Coin.Some(1)", "only bank.pylos can make this Coin.Some, because its field '_worth' starts with _"),
             ("let c = coin()\nmatch c { Coin.Some => println(c._worth), _ => {} }", "'_worth" + stays),
             ("fn peek[T](x T) -> int => x._cents\nprintln(peek(a))", "'_cents" + stays + ". Call x.cents(), in peek[Account] needed at main.pylos:10"),
             ("println(a == a)", "operator '==' is not defined for Account"), ("println(a)", "cannot print Account. Print its parts"),
-            ("println(xs._count)", "'_count' stays in std/list, because it starts with _. Use len(xs)"),
-            ("println(xs.count)", "List[int] has no field 'count'. Use len(xs)"), ("xs.items[0] = 1", "List[int] has no field 'items'. Use xs[..]"),
+            ("println(xs._count)", "'_count' stays in std/list, because it starts with _. Use len(xs), or xs.truncate(n) to keep the first n"),
+            ("println(xs.count)", "List[int] has no field 'count'. Use len(xs), or xs.truncate(n) to keep the first n"), ("xs.items[0] = 1", "List[int] has no field 'items'. Use xs[..]"),
             ("println(len(m.entries))", "Map[int, int] has no field 'entries'. Call m.entries()"),
             ("println(m.count)", "Map[int, int] has no field 'count'. Use len(m)"), ("println(m[1])", "a Map has no index. Read with m.get(key), write with m.set(key, value) or count with *m.at(key) += 1"),
             ("println(len(b._bytes))", "'_bytes' stays in std/text, because it starts with _. Use b[..]"),
@@ -1569,8 +1574,10 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("let v = xs.view(); xs.insert(0, 9); println(v[0])", "stale view", "by List.insert"),
             ("for x in xs { xs.push(x) }", "stale view", "by List.push"),
             ("for e in m { m.set(\"c\", 3) }", "stale view", "by Map.set"),
-            ("var it = m.view(); m.set(\"c\", 3); it.next()", "stale view, in _MapView.next (<std/map>:", "by Map.set"),
+            ("var it = m.view(); m.set(\"c\", 3); it.next()", "stale view, in MapView.next (<std/map>:", "by Map.set"),
             ("let p = m.at(\"a\"); m.remove(\"a\"); println(*p)", "use of a removed entry", "Its key was removed from the map"),
+            ("let p = m.at(\"a\"); m.clear(); println(*p)", "stale view", "by Map.clear"),
+            ("for e in m { m.clear() }", "stale view", "by Map.clear"),
             ("let p = m.at(\"b\"); m.remove(\"b\"); *p = 1", "use of a removed entry", ""),
             ("let p = &rows.at(\"a\").few[2]; rows.remove(\"a\"); println(*p)", "use of a removed entry", ""),
             ("let p = m.at(\"a\"); m.set(\"c\", 3); println(*p)", "stale view", "by Map.set"),
@@ -1691,6 +1698,8 @@ for e in m { // a loop may remove keys
 var small Map[byte, bool] = Map.new()
 for i in 0..200 { small.set(i as byte, true); small.remove((i / 2) as byte) }
 println(len(m), " ", len(small))
+m.clear()
+m.set("a", 1)
 m.free()
 small.free()
 let p = alloc(int, 4)

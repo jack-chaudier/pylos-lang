@@ -425,7 +425,9 @@ fn each_loop(b *Body, n *Node) {
     enter(b, true)
     let item = cat5(m, "(", seq.code, ").data[", i, "]")
     if gone != "" {
-        line(b, cat5(m, "if (", gone, ".f__gone[", i, "]) continue;"))
+        // Go to the last one of the removed entries in a row.
+        let other = cat5(m, "(", gone, ").f__gone.data[", i, "]")
+        line(b, cat5(m, "if (", other, ") {", cat5(m, "if (", other, " > ", i, cat5(m, ") ", i, " = ", other, " - 1;")), " continue; }"))
     }
     if ty.kind != T.Array {
         check_live(b, cat(m, "&", item), n.at)

@@ -155,10 +155,22 @@ fn reject(src *Source, at int, msg str) {
     resume(src.program as *Program)
 }
 
-fn report(src *Source, at int, msg str) {
+fn report(source *Source, position int, msg str) {
+    var src = source
+    var at = position
     let p = src.program as *Program
     if p == null {
         fail(src, at, msg)
+    }
+    var user = p.making
+    if user == null and not p.scripting {
+        user = p.current
+    }
+    let generic = user != null and user.args != null and user.site != null
+    // The program can only change its own call into the library.
+    if generic and standard(src) {
+        src = user.site
+        at = user.site_at
     }
     var seen = p.reported
     while seen != null and (seen.src != src or seen.at != at) {
@@ -172,14 +184,11 @@ fn report(src *Source, at int, msg str) {
         item.next = p.reported
         p.reported = item
         var full = msg
-        var user = p.making
-        if user == null and not p.scripting {
-            user = p.current
-        }
-        if user != null and user.args != null and user.site != null {
-            var place = cat3(p.mem, display_text(p.mem, user.site.path), ":", number(p.mem, location(user.site, user.site_at)))
-            full = cat5(p.mem, msg, ", in ", user.n.name, "[", type_list(p, user.args))
-            full = cat4(p.mem, full, "] needed at ", place, "")
+        if generic {
+            full = cat5(p.mem, msg, ", in ", user.n.name, "[", cat(p.mem, type_list(p, user.args), "]"))
+            if src == source {
+                full = cat5(p.mem, full, " needed at ", display_text(p.mem, user.site.path), ":", number(p.mem, location(user.site, user.site_at)))
+            }
         }
         let report = diagnostic(src, at, full)
         if src.json {

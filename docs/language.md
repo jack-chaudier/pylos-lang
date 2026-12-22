@@ -359,7 +359,7 @@ A record whose `next` method takes a pointer to it and returns an optional is an
 
 The `next` of a linked list returns another node, not the next value of the same iterator, so `for` rejects a `next` that returns a pointer to its own type. Write a `while` loop.
 
-A `view` can also return an iterator, as that of `Map` does. Then `for item in x` loops over it, and there is no index or slice. `len(x)` calls the `len` method of a record that has one and no slice or `str` to count.
+A `view` can also return an iterator, as that of `Map` does. Then `for item in x` loops over it, and there is no index or slice. If a record has a `len` method that takes only the record and returns `int`, `len(x)` calls it, whatever its `view` returns.
 
 ## Storage and ownership
 
@@ -436,7 +436,7 @@ The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [
 
 - Free the results of `io_read`, `io_read_line`, `Map.entries` and `Builder.take`. Call `free` on a `List`, `Map` or `Builder` when done with it.
 - Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys.
-- A `Map` keeps its keys in the order they were added. Setting a key again leaves it in its place, and removing it and adding it again moves it to the end. `for e in m` gives copies. Its body may remove any key, which the loop then no longer visits, and change a value with `m.set(e.key, v)` or `*m.at(e.key) = v`. It must not add a key, which can move the entries. `m.view()` is the same iterator, so `var it = m.view()` and `it.next()` give the oldest entry. To sort, use the copy from `Map.entries`.
+- A `Map` keeps its keys in the order they were added. Setting a key again leaves it in its place, and removing it and adding it again moves it to the end. `for e in m` gives copies. Its body may remove any key, which the loop then no longer visits, and change a value with `m.set(e.key, v)` or `*m.at(e.key) = v`. It must not add a key, which can move the entries, or clear the map. `m.view()` is the same iterator, a `MapView[K, V]`, so `var it = m.view()` and `it.next()` give the oldest entry. To sort, use the copy from `Map.entries`.
 - Removing a key takes the same time in a map of any size. Its entry keeps its memory until the map next grows, which leaves removed entries out.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.

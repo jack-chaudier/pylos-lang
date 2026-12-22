@@ -86,11 +86,11 @@ fn renew(b *Body, n *Node) {
 }
 
 // _expire(entry) in the library tells a checked run that a part of its storage has no
-// use any more.
+// use any more, and _revive(entries) that all of it has again.
 fn expire(b *Body, n *Node) {
     if b.p.checked {
         let part = freeze(b, value(b, n.a, null)).code
-        line(b, cat5(b.mem, "py_expire((", part, ").data, (int64_t)sizeof(*(", part, cat3(b.mem, ").data) * (", part, ").len);")))
+        line(b, cat5(b.mem, cat3(b.mem, "py", n.name, "(("), part, ").data, (int64_t)sizeof(*(", part, cat3(b.mem, ").data) * (", part, ").len);")))
     }
 }
 
