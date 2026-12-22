@@ -14,7 +14,7 @@ println(values[1], " ", copy[1], " ", middle[0])
 10 4 10
 ```
 
-`values` has the type `[4]int`, a fixed array of exactly four integers. It is copied on assignment, calls and returns. A slice is a pointer and an element count. The range `1..3` covers indexes 1 and 2. A `let` slice keeps the same view but still allows element writes. A writable view needs a `var` array.
+`values` has the type `[4]int`, a fixed array of exactly four integers. It is copied on assignment, calls and returns. A slice is a pointer and an element count. The range `1..3` covers indexes 1 and 2. A `let` slice keeps the same view but still allows element writes. Slicing a fixed array needs a `var`, even if the slice is only read.
 
 ## Allocate and release
 
@@ -72,7 +72,7 @@ println(count)
 | If you have | Who releases it? |
 | --- | --- |
 | A fixed array or a record | The language. Heap data that its fields refer to still needs an owner. |
-| The result of `alloc`, `concat`, `format_int`, `format_float`, `stdin`, `read_file` or `io_read` | The owner calls `free` once on the original result. |
+| The result of `alloc`, `concat`, `format_int`, `format_float`, `stdin`, `read_file`, `io_read` or `Map.entries` | The owner calls `free` once on the original result. |
 | A `List`, `Map` or `Builder` | The owner calls its `free` method, as in `defer xs.free()`. |
 | A literal, argument, subslice, `text` or `trim` result | Keep the original storage alive. Never free the view. |
 

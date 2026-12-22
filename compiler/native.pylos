@@ -416,7 +416,7 @@ fn native_cached(mem *Arena, entry str, key str) -> bool {
 // Forget entries unused for a week and the stages of interrupted builds. An
 // entry has a hexadecimal name and a key, which keeps a mistyped cache
 // directory safe. Looking takes longer than checking a program, so do it once
-// a day. An empty directory beside the entries carries the date.
+// a day. An empty directory beside theirs carries the date.
 fn native_prune(mem *Arena, root str) {
     let stamp = join_path(mem, parent_dir(root), cat(mem, "pylos-pruned-", number(mem, int.time(null) / 86400)))
     if access(cstr(mem, stamp), 0) == 0 {
@@ -454,9 +454,9 @@ fn native_publish(mem *Arena, root str, stage str, entry str, key str, broken bo
 
 // Apple's linker spends most of its time reading the list of symbols in the C
 // library. Name the library without the list, and let the loader find each
-// symbol. Older linkers insist on the one that is listed. A program with its
-// own foreign functions needs the whole list, because the linker reports the
-// ones that do not exist.
+// symbol. The stub still lists dyld_stub_binder, which older linkers insist on.
+// A program with its own foreign functions needs the whole list, because the
+// linker reports the ones that do not exist.
 fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
     var file = files
     while file != null {

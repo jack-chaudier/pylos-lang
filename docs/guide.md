@@ -16,7 +16,7 @@ ASAN_OPTIONS=detect_leaks=1 pylos run --sanitize FILE
 pylos build --debug FILE -o app && leaks --atExit -- ./app
 ```
 
-`check` reports up to 20 errors, one per function, so fix them all and check again. A syntax error is reported alone.
+`check` reports up to 20 errors, one per function, so fix them all and check again. A syntax, import, constant or signature error is reported alone.
 
 ## A complete program
 
@@ -110,7 +110,7 @@ if name[0] == 'p' and name[1..3] == "yl" and name < "z" {
 ```
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
-- Widths never mix. Convert with `x as float`, also from a `bool` or an enum, but not to an enum. Only a literal takes the width beside it. A named value does not, so write `const port i32 = 80`. An index must be `int`. A shift count has the type of the value it shifts. Write `1.0` for a float.
+- Widths never mix. Convert with `x as float`. A `bool` or an enum converts to an integer, and nothing converts to an enum. Only a literal takes the width beside it. A named value does not, so write `const port i32 = 80`. An index must be `int`. A shift count has the type of the value it shifts. Write `1.0` for a float.
 - `+ - *` wrap. Integer division by zero or overflow, a shift out of range and a bad index into an array, slice or `str` stop the program in every build.
 - `let c = 'a'` makes an `int`. Write `let c byte = 'a'`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Logic is written `and`, `or` and `not`. `and` and `or` short-circuit. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. Strings compare by bytes. `+` does not join strings.
@@ -156,7 +156,7 @@ println(port, " ", ("7".to_int() else 0) + 1, " ", "x".to_int() == none)
 - A borrowed value dies when its owner is freed, grown or reused. The usual mistake is a `Map` with string keys sliced from a file, line buffer or `Builder` that is freed or cleared first. `check` passes, and the program prints wrong results with status 0. `--sanitize` finds freed memory, not reused memory.
 - `push`, `set`, `at` and `add` can move the contents, so earlier results of `view` and `at` die too. Link items by index, not by pointer.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
-- Stack overflow is a crash with status 139 and no message.
+- Stack overflow is a crash with no message: status 139, or 138 in a thread on macOS.
 
 ## Generics
 
@@ -218,7 +218,7 @@ println(c.count, " ", c.count.is_even())
 | `std/list` | `List[T]`: `List.new(), xs.push(x), xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.free()`, `xs.view() -> []T` to read and write items, `xs.count`, which you can lower to drop items |
 | `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), m.count, m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
-| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_write(path, s) -> bool, io_env(name) -> ?str, io_flush() -> bool`. Output to a pipe is held until exit, so a server must flush. |
+| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_write(path, s) -> bool, io_env(name) -> ?str, io_flush() -> bool`. Output to a pipe is held until the buffer fills or the program ends, so a server must flush. |
 | `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970 to compare or subtract, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.sin() x.cos() x.exp() x.log() x.pow(y)`. |
 

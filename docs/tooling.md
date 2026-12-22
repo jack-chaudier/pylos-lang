@@ -56,11 +56,11 @@ Try `echo 'let x = name' | ./pylos check --json -`. The process exits with statu
 `pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. The driver compares the complete key and the program's size on each use.
 
 - Entries live in `$XDG_CACHE_HOME/pylos` or `~/.cache/pylos`. Set `PYLOS_CACHE` to another directory or to `off`. The driver keeps programs in a private `programs` subdirectory. A location you cannot write or do not own disables the cache.
-- The first build of each day removes entries unused for a week. Delete the directory whenever no script is starting.
+- Once a day, compiling a script or its tests into the cache also removes entries unused for a week. Delete the directory whenever no script is starting.
 - Upgrading the C compiler under the same command does not rebuild existing entries. Clear the cache when you want that.
 - `build`, `emit-c` and `--sanitize` never use the cache.
 
-Set `CC` to choose the C compiler. It can include a wrapper or options, as in `CC="ccache gcc"`. On macOS, leave it unset unless you need it. Unset, the driver asks `xcrun` for a compiler and SDK that match.
+Set `CC` to choose the C compiler. It can include a wrapper or options, as in `CC="ccache gcc"`. On macOS, leave it unset unless you need it. Unset, the driver uses the compiler and SDK of Apple's command line tools. It asks `xcrun` for them when those tools are not installed or `DEVELOPER_DIR` is set.
 
 A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. Stop the process group in that case.
 

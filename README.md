@@ -42,7 +42,7 @@ for line in ["3,4,8", "3,x,8"] {
 3,x,8 has a bad number
 ```
 
-- **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 140 ms.
+- **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 90 ms.
 - **Fast when built.** Nine small programs run between 0.86 and 1.43 times the time of their Rust versions. [See the measurements](bench/README.md).
 - **Failure is a value.** A function that can fail returns an optional such as `?int`, and the compiler makes you unwrap it.
 - **Errors that help.** `pylos check --json` reports every broken function in a few milliseconds and often suggests the fix.

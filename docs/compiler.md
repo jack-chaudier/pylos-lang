@@ -30,7 +30,7 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
 | Built-in function | `intrinsics` and `expr_call` in [calls](../compiler/calls.pylos), its result type in `probe_intrinsic` in [expr](../compiler/expr.pylos), any C in the [runtime](../runtime/pylos.h), the [guide](guide.md), the [reference](language.md) and the [editor grammar](../editors/vscode/syntaxes/pylos.tmLanguage.json) |
 | Syntax | [lex](../compiler/lex.pylos), [parse](../compiler/parse.pylos) and its `parse_keyword`, node kinds in [ast](../compiler/ast.pylos), probing and lowering in [expr](../compiler/expr.pylos) or [stmt](../compiler/stmt.pylos), [constants](../compiler/constants.pylos), [fmt](../compiler/fmt.pylos), the editor grammar, the guide and the reference |
 | Standard function | Its file in `std/` and that module's row in the guide |
-| Standard module | A file in `std/`, `standard_modules`, `standard_source` and the unknown-module message in [load](../compiler/load.pylos), a line in [embed](../bootstrap/embed.pylos) and a row in the guide |
+| Standard module | A file in `std/`, `standard_modules`, `standard_source` and the unknown-module message in [load](../compiler/load.pylos), a line in [embed](../bootstrap/embed.pylos), a row in the guide, the list in the [reference](language.md) and the [import snippet](../editors/vscode/snippets/pylos.json) |
 | Command or option | `driver_help`, `driver_usage` and `driver` in [main](../compiler/main.pylos), [native](../compiler/native.pylos), the [tooling page](tooling.md) and, for a command, the README |
 
 [The documentation check](../tests/docs.py) catches many of the places left out. The compiler's own sources cannot use a new feature until [the first compiler](../bootstrap/README.md) has it.

@@ -23,7 +23,7 @@ println(n)
 256
 ```
 
-A check reports one error for each broken function, up to 20, so fix them all and check again. An error in syntax, an import or a signature is reported alone.
+A check reports one error for each broken function, up to 20, so fix them all and check again. An error in syntax, an import, a constant or a signature is reported alone.
 
 Editors and agents can ask for JSON.
 
@@ -97,6 +97,6 @@ Remove the length test and the first call stops with `runtime error: index out o
 
 ## Memory errors
 
-A dangling pointer or a second `free` may crash, print wrong values or appear to work. Run it again with `--sanitize`, then check the owners, aliases and thread lifetimes from [chapter 5](05-memory.md). The sanitizer ignores leaks by default. On Linux, `ASAN_OPTIONS=detect_leaks=1` reports them.
+A dangling pointer or a second `free` may crash, print wrong values or appear to work. Run it again with `--sanitize`, then check the owners, aliases and thread lifetimes from [chapter 5](05-memory.md). The sanitizer ignores leaks by default. On Linux, `ASAN_OPTIONS=detect_leaks=1` reports them. On macOS, run `./pylos build --debug try.pylos -o app && leaks --atExit -- ./app`.
 
 [← Threads](07-threads.md) · [Book](README.md) · [Next · Exercises →](09-exercises.md)

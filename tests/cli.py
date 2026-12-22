@@ -292,6 +292,14 @@ println(gcd(answer(), 21))'''
         for command in ("run", "build"):
             self.assertIn(b"pylos_missing", self.invoke(command, "main.pylos", status=1).stderr)
 
+    @unittest.skipUnless(sys.platform == "darwin" and "CC" not in os.environ, "Apple's default compiler")
+    def test_a_selected_developer_directory_goes_through_xcrun(self):
+        self.source.write_text("println(1)")
+        selected = subprocess.run(["xcode-select", "-p"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(self.invoke("main.pylos", DEVELOPER_DIR=selected).stdout, b"1\n")
+        self.source.write_text("println(2)")
+        self.invoke("main.pylos", DEVELOPER_DIR=str(self.root), status=1)
+
     def test_concurrent_first_runs_share_one_entry(self):
         self.source.write_text("println(arg(0))")
         env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}

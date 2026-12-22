@@ -181,6 +181,6 @@ println(out.view())
 
 </details>
 
-To go further, read [the word counter in the guide](../guide.md#a-complete-program), which adds a `LIMIT` argument to the program from chapter 6.
+To go further, give the program from chapter 6 a second argument that limits how many words it prints.
 
 [← Debugging](08-debugging.md) · [Book](README.md) · [Language reference →](../language.md)

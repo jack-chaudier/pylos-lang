@@ -32,7 +32,7 @@ for i in 1..=limit {
 3 squared is 9
 ```
 
-Change `..=` to `..` and predict which line disappears. A call to `println` adds no spaces between values, only the final newline. A statement ends at the end of its line, so there are no semicolons.
+Change `..=` to `..` and predict which line disappears. A call to `println` adds no spaces between values, only the final newline. A statement ends at the end of its line, so you do not need semicolons.
 
 ## Choose an exit code
 
