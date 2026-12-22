@@ -493,7 +493,7 @@ struct Stack {
 }
 
 fn Stack.view(s *Stack) -> []int => s.items[..]
-fn Stack.len(s Stack) -> int => len(s.items) - s.hidden
+fn Stack.len(s *Stack) -> int => len(s) + len(*s) - 3 - s.hidden
 fn List.len[T](xs List[T]) -> int => len(xs)
 
 struct Tree {
@@ -503,8 +503,8 @@ struct Tree {
 fn Tree.view(t Tree) -> []Tree => t.kids
 fn Tree.len(t Tree) -> int {
     var total = len(t)
-    for kid in t {
-        total += len(kid)
+    for t in t {
+        total += len(t)
     }
     return total
 }
