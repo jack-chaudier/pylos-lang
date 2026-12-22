@@ -39,8 +39,8 @@ for line in ["3,4,8", "3,x,8"] {
 3,x,8 has a bad number
 ```
 
-- **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 90 ms.
-- **Fast when built.** Nine small programs run between 0.86 and 1.43 times the time of their Rust versions. [See the measurements](bench/README.md).
+- **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 100 ms.
+- **Fast when built.** Nine small programs run between 0.87 and 1.41 times the time of their Rust versions. [See the measurements](bench/README.md).
 - **Failure is a value.** A function that can fail returns an optional such as `?int`, or an enum with the reason. The compiler rejects a result that you ignore.
 - **Memory mistakes have a line.** Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines, and a test that leaks fails. Optimized builds carry no checks.
 - **Errors that help.** `pylos check --json` reports every broken function in a few milliseconds and often gives the code to write.

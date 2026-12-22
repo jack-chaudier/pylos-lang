@@ -191,7 +191,7 @@ if let reason = save_next("/none/port") {
 }
 ```
 
-To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring an optional, an enum or a `bool` of the library is an error, unless you write `let _ = f()`. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
+To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring an optional, an enum or a `bool` of the library is an error, unless you write `let _ = f()`. A plain `xs.pop()` or `m.remove(k)` is fine. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
 
 ## Memory
 

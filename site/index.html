@@ -67,7 +67,7 @@ thead th { color: var(--soft); font-size: .85rem; }
 3,x,8 has a bad number</pre>
 <dl>
 <div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary. <code>check --json</code> reports errors in milliseconds and often gives the code to write.</dd></div>
-<div><dt>Quick to run</dt><dd>An unchanged script starts in about 5 ms. The first run after an edit takes about 90 ms.</dd></div>
+<div><dt>Quick to run</dt><dd>An unchanged script starts in about 5 ms. The first run after an edit takes about 100 ms.</dd></div>
 <div><dt>Failure is a value</dt><dd>A function that can fail returns an optional, or an enum with the reason. The compiler rejects a result that you ignore.</dd></div>
 <div><dt>Memory mistakes have a line</dt><dd>Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines. Optimized builds carry no checks.</dd></div>
 <div><dt>Self-hosted</dt><dd>The compiler is written in Pylos and emits C11. There is no VM or garbage collector.</dd></div>
@@ -77,15 +77,15 @@ thead th { color: var(--soft); font-size: .85rem; }
 <table>
 <thead><tr><th>Milliseconds</th><th>Pylos</th><th>Rust</th><th>Ratio</th></tr></thead>
 <tbody>
-<tr><th>Integer mix</th><td>79.7</td><td>79.8</td><td>1.00×</td></tr>
-<tr><th>Sieve</th><td>20.3</td><td>23.2</td><td>0.88×</td></tr>
-<tr><th>Floating point</th><td>74.8</td><td>86.5</td><td>0.86×</td></tr>
-<tr><th>Sort 2M integers</th><td>54.9</td><td>56.0</td><td>0.98×</td></tr>
-<tr><th>Print 3M lines</th><td>130.6</td><td>137.7</td><td>0.95×</td></tr>
-<tr><th>Word frequency</th><td>42.5</td><td>46.4</td><td>0.92×</td></tr>
-<tr><th>Five-body gravity</th><td>47.0</td><td>33.0</td><td>1.43×</td></tr>
-<tr><th>Multiply matrices</th><td>25.6</td><td>25.6</td><td>1.00×</td></tr>
-<tr><th>Binary search tree</th><td>52.3</td><td>52.9</td><td>0.99×</td></tr>
+<tr><th>Integer mix</th><td>80.5</td><td>80.5</td><td>1.00×</td></tr>
+<tr><th>Sieve</th><td>20.8</td><td>23.6</td><td>0.88×</td></tr>
+<tr><th>Floating point</th><td>77.6</td><td>89.4</td><td>0.87×</td></tr>
+<tr><th>Sort 2M integers</th><td>55.2</td><td>56.7</td><td>0.97×</td></tr>
+<tr><th>Print 3M lines</th><td>132.4</td><td>137.3</td><td>0.96×</td></tr>
+<tr><th>Word frequency</th><td>44.7</td><td>49.6</td><td>0.90×</td></tr>
+<tr><th>Five-body gravity</th><td>49.0</td><td>34.7</td><td>1.41×</td></tr>
+<tr><th>Multiply matrices</th><td>27.1</td><td>26.6</td><td>1.02×</td></tr>
+<tr><th>Binary search tree</th><td>59.7</td><td>60.5</td><td>0.99×</td></tr>
 </tbody>
 </table>
 <p class="note">Nine small programs on one Apple M1 Pro. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/bench/README.md">Method and limits</a></p>
