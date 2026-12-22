@@ -234,6 +234,15 @@ fn parse_item(p *Parser, kind K) -> *Node {
         }
         expect(p, "=>")
         item.b = parse_expr(p)
+    } else if kind == K.Case {
+        if not eat(p, "_") {
+            item.a = parse_expr(p)
+        }
+        expect(p, "=>")
+        item.b = match parse_word(p) {
+            "{" => parse_block(p),
+            _ => parse_statement(p)
+        }
     } else {
         item.name = parse_name(p)
         if kind == K.Param {
@@ -408,7 +417,7 @@ fn parse_statement(p *Parser) -> *Node {
         n.b = parse_expr(p)
     } else if eat(p, "return") {
         n.kind = K.Return
-        if not statement_end(p) {
+        if not statement_end(p) and parse_word(p) != "," {
             n.a = parse_expr(p)
         }
     } else if eat(p, "defer") {
@@ -440,6 +449,12 @@ fn parse_statement(p *Parser) -> *Node {
         } else {
             p.i = checkpoint
         }
+    } else if eat(p, "match") {
+        n.kind = K.Switch
+        n.a = parse_header(p)
+        parse_lines(p)
+        expect(p, "{")
+        n.b = parse_list(p, "}", K.Case)
     } else if eat(p, "for") {
         n.name = parse_name(p)
         expect(p, "in")

@@ -1,4 +1,13 @@
-# Pylos
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/logo-dark.svg">
+    <img src="site/logo.svg" alt="Pylos" height="72">
+  </picture>
+</h1>
+
+[![Release](https://img.shields.io/github/v/release/jack-chaudier/pylos-lang?label=release&color=a4431f)](https://github.com/jack-chaudier/pylos-lang/releases/latest)
+[![CI](https://github.com/jack-chaudier/pylos-lang/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jack-chaudier/pylos-lang/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-a4431f)](LICENSE)
 
 Pylos is a small, statically typed language that runs like a script and compiles to native code. It is easy for a coding agent to learn: `pylos guide` prints the whole language on one page.
 
@@ -54,6 +63,8 @@ pylos guide
 
 Running and building programs also needs a C11 compiler, such as Xcode's command line tools or GCC.
 
+For the newest changes, replace `latest/download` with `download/nightly`. The nightly build comes from `main` each day that it changes and passes the same tests. `pylos --version` names its commit.
+
 To build from source you need only Make and that C compiler. Run `make` in a checkout and use `./pylos`.
 
 ## Use
@@ -67,6 +78,13 @@ To build from source you need only Make and that C compiler. Run `make` in a che
 | `pylos fmt [--check] FILE...` | Format source |
 | `pylos emit-c FILE [-o PATH]` | Write self-contained C11 |
 | `pylos guide` | Print the language on one page |
+
+## Examples
+
+- [hello.pylos](examples/hello.pylos) is a first script.
+- [words.pylos](examples/words.pylos) counts words from a file or a pipe.
+- [robot.pylos](examples/robot.pylos) moves a robot with an enum and `match`.
+- [parallel.pylos](examples/parallel.pylos) splits work between threads.
 
 ## Learn
 

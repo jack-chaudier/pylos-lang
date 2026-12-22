@@ -98,14 +98,16 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     put(&out, "(")
     var param = d.params
     var arg_node = n.a
+    var declared = d.n.a
     while param != null {
-        let v = freeze(b, value(b, arg_node, param.ty))
+        let v = argument(b, n, arg_node, declared.a, param.ty)
         if param != d.params {
             put(&out, ", ")
         }
         put(&out, v.code)
         param = param.next
         arg_node = arg_node.next
+        declared = declared.next
     }
     put(&out, ")")
     if n.kind == K.Spawn {

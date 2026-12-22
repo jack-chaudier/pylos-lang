@@ -57,6 +57,8 @@ struct Body {
     ret *Type
     scope *Scope
     out Buf
+    // Declarations to place before the current statement.
+    storage Buf
     emit bool
     constant bool
     script bool
@@ -81,6 +83,7 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     b.src = src
     b.ret = ret
     b.out = buffer(mem)
+    b.storage = buffer(mem)
     b.emit = not p.checking
     enter(b, false)
     return b
@@ -364,7 +367,12 @@ fn c_quote(mem *Arena, s str) -> str {
     return content(&out)
 }
 
+// An empty string has no storage, so freeing one is harmless even when the
+// checker cannot tell that it came from a literal.
 fn literal(mem *Arena, s str) -> str {
+    if len(s) == 0 {
+        return "((py_str){NULL, 0})"
+    }
     return cat5(mem, "((py_str){(const uint8_t *)", c_quote(mem, s), ", ", number(mem, len(s)), "})")
 }
 

@@ -54,6 +54,9 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
         if hint == b.p.str_ty and n.kind == K.Int and b.src.text[n.at] == '\'' {
             reject(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
         }
+        if hint.kind == T.Slice and array_literal(n) {
+            reject(b.src, n.at, cat4(b.mem, "expected ", hint.name, ", found an array. One converts by itself only for a parameter written []T.", " Slice a var with [..], or use alloc if the slice is kept"))
+        }
         mismatch(b.src, n.at, hint, v.ty)
     }
     return v
@@ -351,7 +354,11 @@ fn infer(b *Body, n *Node, d *Decl, hint *Type) -> Inference {
             }
             let found = probe(b, given)
             if field != null and (found.firm or pass == 1) {
-                args = unify(b, d, args, field.a, found.ty)
+                if n.kind != K.Record and field.a.kind == K.SliceType and array_literal(given) and found.ty != null {
+                    args = unify(b, d, args, field.a.a, found.ty.inner)
+                } else {
+                    args = unify(b, d, args, field.a, found.ty)
+                }
             }
             param = param.next
             item = item.next
@@ -1047,7 +1054,44 @@ fn expr_sequence(b *Body, n *Node) -> Value {
     return result
 }
 
-fn expr_array(b *Body, n *Node, hint *Type) -> Value {
+fn array_literal(n *Node) -> bool => n.kind == K.Array or n.kind == K.Repeat
+
+// An array literal passed as a slice needs storage. It lasts as long as a
+// variable declared just before the statement. Only a parameter written as a
+// slice takes one, so xs.push([1]) cannot quietly keep a view of it.
+fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
+    if declared.kind != K.SliceType or not array_literal(n) or n.a == null {
+        return freeze(b, value(b, n, ty))
+    }
+    if call.kind == K.Spawn {
+        reject(b.src, n.at, "a thread can outlive an array literal. Pass memory from alloc, or a slice of a var that lives until join")
+    }
+    let hint = array_type(b.p, b.src, n.at, array_count(n), ty.inner)
+    let place = fresh(b)
+    put(&b.storage, cat4(b.mem, hint.c, " ", place, ";\n"))
+    let items = fill_array(b, n, hint, place)
+    if items.ty != hint {
+        mismatch(b.src, n.at, hint, items.ty)
+    }
+    return temp(b, ty, cat5(b.mem, "(", ty.c, "){", place, cat3(b.mem, ".data, ", number(b.mem, hint.count), "}")))
+}
+
+fn array_count(n *Node) -> uint {
+    if n.kind == K.Array {
+        return expr_count(n.a) as uint
+    }
+    return n.number
+}
+
+fn store_element(b *Body, name str, i int, code str) {
+    line(b, cat5(b.mem, name, ".data[", number(b.mem, i), "] = ", cat(b.mem, code, ";")))
+}
+
+fn expr_array(b *Body, n *Node, hint *Type) -> Value => fill_array(b, n, hint, "")
+
+// Fill a new array, or the given place. An element can read the storage it is
+// about to replace, so evaluate all of them before storing any in a place.
+fn fill_array(b *Body, n *Node, hint *Type, place str) -> Value {
     let m = b.mem
     if n.a == null {
         if hint != null and hint.kind == T.Record and hint.generic != null and hint.generic.n.name == "List" {
@@ -1066,31 +1110,43 @@ fn expr_array(b *Body, n *Node, hint *Type) -> Value {
             x = x.next
         }
     }
-    let first = value(b, n.a, want)
-    var count = n.number
-    if n.kind == K.Array {
-        count = expr_count(n.a) as uint
+    var first = value(b, n.a, want)
+    let ty = array_type(b.p, b.src, n.at, array_count(n), first.ty)
+    var name = place
+    if name == "" {
+        name = fresh(b)
+        line(b, cat4(m, ty.c, " ", name, ";"))
+    } else {
+        first = freeze(b, first)
     }
-    let ty = array_type(b.p, b.src, n.at, count, first.ty)
-    let name = fresh(b)
-    line(b, cat4(m, ty.c, " ", name, ";"))
     if n.kind == K.Repeat {
         let i = fresh(b)
-        var out = buffer(m)
-        put(&out, cat5(m, "for (int64_t ", i, " = 0; ", i, " < "))
-        put(&out, cat5(m, decimal(m, count), "; ++", i, ") ", name))
-        put(&out, cat5(m, ".data[", i, "] = ", first.code, ";"))
-        line(b, content(&out))
-    } else {
-        line(b, cat4(m, name, ".data[0] = ", first.code, ";"))
-        var x = n.a.next
-        var i = 1
-        while x != null {
+        let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
+        let step = cat5(m, decimal(m, n.number), "; ++", i, ") ", name)
+        line(b, cat5(m, head, step, ".data[", i, cat3(m, "] = ", first.code, ";")))
+        return temporary(ty, name)
+    }
+    let count = expr_count(n.a)
+    let codes = view(take(m, count * sizeof(str)) as *str, count)
+    var x = n.a
+    for i in 0..count {
+        if i == 0 {
+            codes[i] = first.code
+        } else {
             let v = value(b, x, first.ty)
-            let start = cat3(m, name, ".data[", number(m, i))
-            line(b, cat4(m, start, "] = ", v.code, ";"))
-            i += 1
-            x = x.next
+            codes[i] = v.code
+            if place != "" {
+                codes[i] = freeze(b, v).code
+            }
+        }
+        x = x.next
+        if place == "" {
+            store_element(b, name, i, codes[i])
+        }
+    }
+    if place != "" {
+        for i in 0..count {
+            store_element(b, name, i, codes[i])
         }
     }
     return temporary(ty, name)
@@ -1148,13 +1204,59 @@ fn expr_pattern(seen []str, code str) -> bool {
     return true
 }
 
+// What the arms of a match have covered so far.
+struct Cases {
+    seen []str
+    covered int
+    wildcard bool
+}
+
+fn match_cases(b *Body, n *Node) -> Cases {
+    let capacity = 2 * expr_count(n.b) + 1
+    let seen = view(take(b.mem, sizeof(str) * capacity) as *str, capacity)
+    return Cases { seen: seen, covered: 0, wildcard: false }
+}
+
+// Open the C block of an arm.
+fn match_arm(b *Body, subject Value, arm *Node, cases *Cases) {
+    if cases.wildcard {
+        reject(b.src, arm.at, "unreachable arm after '_'")
+    }
+    if arm.a == null {
+        cases.wildcard = true
+        line(b, "{")
+        return
+    }
+    let pat = value(b, arm.a, subject.ty)
+    if pat.storage == Storage.Expression or pat.storage == Storage.Discriminant {
+        if not expr_pattern(cases.seen, pat.code) {
+            reject(b.src, arm.a.at, "duplicate match pattern")
+        }
+        if pat.storage == Storage.Discriminant {
+            cases.covered += 1
+        }
+    }
+    let cond = binary(b, arm.a.at, "==", subject, pat)
+    line(b, cat3(b.mem, "if (", cond.code, ") {"))
+}
+
+fn match_end(b *Body, n *Node, subject *Type, cases Cases) {
+    if n.b == null {
+        reject(b.src, n.at, "empty match")
+    }
+    if cases.wildcard {
+        return
+    }
+    if not ((subject.kind == T.Bool and cases.covered == 2) or (subject.kind == T.Enum and cases.covered == subject.count)) {
+        reject(b.src, n.at, "non-exhaustive match, add a '_ => ...' arm")
+    }
+    line(b, cat3(b.mem, "py_fail(", loc(b, n.at), ", \"invalid match value\");"))
+}
+
 fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     let subject = freeze(b, value(b, n.a, null))
-    let capacity = 2 * expr_count(n.b) + 1
-    let seen = view(take(m, sizeof(str) * capacity) as *str, capacity)
-    var covered = 0
-    var wildcard = false
+    var cases = match_cases(b, n)
     let name = fresh(b)
     var ty = hint
     if ty == null {
@@ -1168,25 +1270,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     var arm = n.b
     var origin = Origin.View
     while arm != null {
-        if wildcard {
-            reject(b.src, arm.b.at, "unreachable arm after '_'")
-        }
-        if arm.a == null {
-            wildcard = true
-            line(b, "{")
-        } else {
-            let pat = value(b, arm.a, subject.ty)
-            if pat.storage == Storage.Expression or pat.storage == Storage.Discriminant {
-                if not expr_pattern(seen, pat.code) {
-                    reject(b.src, arm.a.at, "duplicate match pattern")
-                }
-                if pat.storage == Storage.Discriminant {
-                    covered += 1
-                }
-            }
-            let cond = binary(b, arm.a.at, "==", subject, pat)
-            line(b, cat3(m, "if (", cond.code, ") {"))
-        }
+        match_arm(b, subject, arm, &cases)
         let v = value(b, arm.b, ty)
         if v.origin == Origin.Local {
             origin = Origin.Local
@@ -1200,18 +1284,8 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
         line(b, "}")
         arm = arm.next
     }
-    let exhaustive = (subject.ty.kind == T.Bool and covered == 2) or
-    (subject.ty.kind == T.Enum and covered == subject.ty.count)
-    if not wildcard {
-        if not exhaustive {
-            reject(b.src, n.at, "non-exhaustive match, add a '_ => ...' arm")
-        }
-        line(b, cat3(m, "py_fail(", loc(b, n.at), ", \"invalid match value\");"))
-    }
+    match_end(b, n, subject.ty, cases)
     line(b, "} while (0);")
-    if ty == null {
-        reject(b.src, n.at, "empty match")
-    }
     let body = content(&b.out)
     b.out = saved
     line(b, cat4(m, ty.c, " ", name, ";"))

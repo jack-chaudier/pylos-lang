@@ -12,6 +12,6 @@ Prefer ordinary Pylos functions to language features. When behavior changes, upd
 ## Releasing
 
 1. Change the version in `compiler/main.pylos`. `make check` names the other places that must match.
-2. Merge that change, then tag the commit on `main` with the version, as in `git tag v0.3.0 && git push origin v0.3.0`.
+2. Merge that change, then tag the commit on `main` with the version, as in `git tag v0.4.0 && git push origin v0.4.0`.
 
-The release workflow tests the tag on each platform and publishes the binaries with checksums. While the version starts with 0, a new middle number can break existing programs and a new last number does not.
+The release workflow tests the tag on each platform and publishes the binaries with checksums. It also publishes `main` as the `nightly` prerelease once a day, if it changed. While the version starts with 0, a new middle number can break existing programs and a new last number does not.

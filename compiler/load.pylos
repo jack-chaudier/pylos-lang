@@ -192,7 +192,7 @@ fn load_path(src *Source, item *Node) -> str {
     return found
 }
 
-const standard_modules = ["std/io", "std/list", "std/map", "std/math", "std/sort", "std/text"]
+const standard_modules = ["std/io", "std/list", "std/map", "std/math", "std/sort", "std/text", "std/time"]
 
 fn standard_source(name str) -> str {
     return match name {
@@ -202,6 +202,7 @@ fn standard_source(name str) -> str {
         "std/math" => std_math,
         "std/sort" => std_sort,
         "std/text" => std_text,
+        "std/time" => std_time,
         _ => ""
     }
 }
@@ -224,7 +225,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
     if builtin {
         code = standard_source(name)
         if code == "" {
-            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/list, std/map, std/math, std/sort and std/text"))
+            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/list, std/map, std/math, std/sort, std/text and std/time"))
         }
         path = cat3(mem, "<", name, ">")
         id = path

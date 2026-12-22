@@ -5,6 +5,7 @@ import "std/map"
 import "std/math"
 import "std/sort"
 import "std/text"
+import "std/time"
 
 struct Node[T] {
     value T
@@ -398,4 +399,27 @@ test "floats format with fixed decimal places" {
     let whole = format_float(2.5, 0)
     defer free(whole)
     assert(whole == "2")
+}
+
+test "dates convert both ways and reject what is not a date" {
+    var b = Builder.new()
+    defer b.free()
+    var last = Date.from_days(-800000)
+    for n in -799999..800000 by 37 {
+        let d = Date.from_days(n)
+        assert(d.days() == n and d.month >= 1 and d.month <= 12 and d.day >= 1 and d.day <= 31)
+        assert(d.days() - last.days() == 37 or n == -799999)
+        last = d
+    }
+    let leap = "2024-02-29".to_date() else {
+        panic("a real date")
+    }
+    assert(leap.days() == 19782)
+    b.add_date(Date.from_days(leap.days() + 1))
+    b.add_date(Date { year: 7, month: 1, day: 9 })
+    assert(b.view() == "2024-03-010007-01-09")
+    for bad in ["2023-02-29", "2024-13-01", "2024-00-10", "2024-1-01", "24-01-0001", "2024-01-1x", ""] {
+        assert(bad.to_date() == none)
+    }
+    assert(Date.today().year >= 2026 and unix_time() / 86400 - Date.today().days() <= 1)
 }

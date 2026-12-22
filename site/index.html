@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pylos, a small native language</title>
 <meta name="description" content="A small, statically typed language that runs like a script, compiles to native code and fits on one page.">
+<link rel="icon" href="mark.svg" type="image/svg+xml">
 <style>
 :root { --bg: #fbfaf7; --ink: #1f2421; --soft: #626a64; --line: #dedcd3; --panel: #f2f0e9; --accent: #a4431f; --str: #4c6b2f; --type: #2c5f7c; }
 @media (prefers-color-scheme: dark) { :root { --bg: #161917; --ink: #e8e6df; --soft: #9aa29c; --line: #303531; --panel: #1e221f; --accent: #e58a62; --str: #a5c486; --type: #86b9d6; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.6 system-ui, sans-serif; }
 main { max-width: 46rem; margin: 0 auto; padding: 4.5rem 1.25rem 4rem; }
-h1 { font-size: 2.75rem; line-height: 1.1; letter-spacing: -.03em; margin: 0 0 .75rem; }
+h1 { margin: 0 0 1.25rem; line-height: 0; }
 h2 { font-size: 1.2rem; margin: 3rem 0 .75rem; }
 .lead { font-size: 1.25rem; line-height: 1.5; color: var(--soft); margin: 0 0 1.5rem; }
 a { color: var(--accent); text-underline-offset: .2em; }
@@ -32,7 +33,7 @@ thead th { color: var(--soft); font-size: .85rem; }
 </head>
 <body>
 <main>
-<h1>Pylos</h1>
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="logo-dark.svg"><img src="logo.svg" alt="Pylos" width="229" height="72"></picture></h1>
 <p class="lead">A small, statically typed language that runs like a script, compiles to native code and fits on one page.</p>
 <nav>
 <a href="https://github.com/jack-chaudier/pylos-lang">GitHub</a>

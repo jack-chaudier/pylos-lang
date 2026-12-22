@@ -1,15 +1,43 @@
 name: Release
 
 # Push a tag such as v0.3.0 that matches the version in compiler/main.pylos.
+# Once a day, and on request, main becomes the nightly prerelease instead.
 on:
   push:
     tags: ["v*"]
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+
 jobs:
+  # Skip a nightly build when main has not moved since the last one.
+  plan:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            last=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/nightly" --jq .sha || true)
+          fi
+          if [ "$last" = "$GITHUB_SHA" ]; then build=false; else build=true; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     strategy:
       matrix:
         include:
@@ -25,13 +53,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: make check
-      - name: Package
+          fetch-depth: 0
+      - name: Require a commit on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - run: make -j4 check
+      - run: make sanitize
+      - name: Check the tag against the version
+        if: github.event_name == 'push'
         env:
           TAG: ${{ github.ref_name }}
+        run: test "$(./pylos --version)" = "pylos ${TAG#v}"
+      - name: Name the commit in a nightly version
+        if: github.event_name != 'push'
+        run: |
+          perl -pi -e 's/"pylos [\d.]+/$&-nightly+$ENV{GITHUB_SHA}/ and s/(\+\w{7})\w+/$1/' compiler/main.pylos
+          make
+          ./pylos --version | grep -F -- "-nightly+$(echo "$GITHUB_SHA" | cut -c1-7)"
+          ./pylos test tests/semantics.pylos
+      - name: Package
+        env:
           NAME: pylos-${{ matrix.name }}
         run: |
-          test "$(./target/bootstrap/stage2 --version)" = "pylos ${TAG#v}"
           mkdir "$NAME"
           cp target/bootstrap/stage2 "$NAME/pylos"
           cp LICENSE "$NAME/"
@@ -54,7 +96,14 @@ jobs:
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           sha256sum *.tar.gz > SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Pylos ${TAG#v}" --generate-notes *.tar.gz SHA256SUMS
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            gh release create "$TAG" --title "Pylos ${TAG#v}" --generate-notes *.tar.gz SHA256SUMS
+          else
+            gh release delete nightly --cleanup-tag --yes || true
+            gh release create nightly --prerelease --target "$GITHUB_SHA" --title "Pylos nightly" \
+              --notes "Built from $GITHUB_SHA on main. It passed every test, but the language can change before a release." *.tar.gz SHA256SUMS
+          fi

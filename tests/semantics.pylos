@@ -174,3 +174,109 @@ test "7,488 stepped ranges agree with scalar iteration" {
         }
     }
 }
+
+fn sum_of(xs []int) -> int {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+fn tail_of[T](xs []T) -> []T => xs[1..]
+
+fn store_count[T](n *int, xs []T) {
+    *n = len(xs)
+}
+
+test "array literals pass as slices and last until their block ends" {
+    assert(sum_of([1, 2, 3]) + sum_of([5; 4]) == 26)
+    assert(sum_of([1, sum_of([2, 3])]) == 6)
+    for i in 0..2 {
+        let tail = match i {
+            0 => tail_of([1, 7, 8]),
+            _ => tail_of([2, i])
+        }
+        assert(sum_of(tail) == 15 - 14 * i)
+    }
+    var pair = tail_of([0, 1, 2])
+    pair = tail_of([0, pair[1], pair[0] + 10])
+    assert(pair[0] == 2 and pair[1] == 11)
+    while sum_of([pair[0], 1]) < 6 {
+        pair[0] += 1
+    }
+    assert(pair[0] == 5)
+    var seen = 0
+    store_count(&seen, ["x", "y", "z"])
+    assert(seen == 3)
+    let words = tail_of(["a", "b"])
+    assert(words[0] == "b")
+}
+
+enum Op {
+    Push,
+    Skip,
+    Stop
+}
+
+fn trace(log *int, n int) {
+    *log = *log * 10 + n
+}
+
+fn code_of(op Op) -> int {
+    match op {
+        Op.Push => return 1
+        Op.Skip => {
+            let two = 2
+            return two
+        }
+        Op.Stop => panic("stopped")
+    }
+}
+
+test "match runs one arm as a statement and leaves loops alone" {
+    var log = 0
+    for i in 0..5 {
+        defer trace(&log, 9)
+        let op = match i {
+            2 => Op.Skip,
+            4 => Op.Stop,
+            _ => Op.Push
+        }
+        match op {
+            Op.Push => {
+                defer trace(&log, 2)
+                trace(&log, code_of(op))
+            }
+            Op.Skip => continue
+            Op.Stop => break
+        }
+        trace(&log, 3)
+    }
+    assert(log == 1239123991239 * 10 + 9)
+    match "b" {
+        "a" => log = 1
+        "b" => log = 2
+        _ => {}
+    }
+    match log == 2 {
+        true => match 3 {
+            3 => log = sum_of([3, 4])
+            _ => {}
+        }
+        false => {}
+    }
+    assert(log == 7)
+}
+
+struct Named {
+    name str
+}
+
+test "freeing an empty literal through a field is harmless" {
+    let item = Named { name: "" }
+    free(item.name)
+    let copy = concat("", item.name)
+    assert(item.name == "" and len(copy) == 0)
+    free(copy)
+}

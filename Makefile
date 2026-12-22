@@ -11,6 +11,8 @@ MAIN := compiler/main.pylos
 SOURCES := $(wildcard compiler/*.pylos)
 ASSETS := runtime/pylos.h $(wildcard std/*.pylos) docs/guide.md
 SEED := $(B)/stage0
+# Keep test programs out of the user's run cache.
+export PYLOS_CACHE ?= $(abspath $(B))/cache
 
 # Build the first compiler from C. Apple's tools need a matching SDK.
 SEED_CC := "$(CC)"

@@ -245,6 +245,31 @@ fn each_loop(b *Body, n *Node) {
     leave(b)
 }
 
+// True means every arm leaves the enclosing block. Each arm ends with a jump, so
+// break and continue still belong to the loop around the match.
+fn match_statement(b *Body, n *Node) -> bool {
+    let subject = freeze(b, value(b, n.a, null))
+    var cases = match_cases(b, n)
+    let done = fresh(b)
+    var exits = true
+    var arm = n.b
+    while arm != null {
+        match_arm(b, subject, arm, &cases)
+        enter(b, false)
+        if not statements(b, arm.b) {
+            exits = false
+            line(b, cat3(b.mem, "goto ", done, ";"))
+        }
+        leave(b)
+        arm = arm.next
+    }
+    match_end(b, n, subject.ty, cases)
+    if not exits {
+        line(b, cat(b.mem, done, ":;"))
+    }
+    return exits
+}
+
 // True means every path leaves this block.
 fn statements(b *Body, first *Node) -> bool {
     var n = first
@@ -256,15 +281,15 @@ fn statements(b *Body, first *Node) -> bool {
             reject(b.src, n.at, "unreachable statement")
         }
         let k = n.kind
+        let start = b.out.size
+        let outer = b.storage
+        b.storage = buffer(b.mem)
         if k == K.Let or k == K.Var {
             binding(b, n)
         } else if k == K.Assign {
             assign(b, n)
         } else if k == K.Expr {
             if n.a.kind != K.Call and n.a.kind != K.Method and n.a.kind != K.Spawn {
-                if n.a.kind == K.Match {
-                    reject(b.src, n.a.at, "expected a call or assignment. A match produces a value, so bind or print it, or use if for effects")
-                }
                 if n.next == null and b.ret != b.p.void_ty {
                     reject(b.src, n.a.at, "expected a call or assignment. Write return before a result")
                 }
@@ -311,6 +336,8 @@ fn statements(b *Body, first *Node) -> bool {
             statements(b, n.b)
             endless = endless or (n.name == "" and n.a.kind == K.Bool and n.a.flag and not b.scope.broken)
             leave(b)
+        } else if k == K.Switch {
+            exits = match_statement(b, n)
         } else if k == K.Range {
             range_loop(b, n)
         } else if k == K.Each {
@@ -332,6 +359,10 @@ fn statements(b *Body, first *Node) -> bool {
             }
             exits = true
         }
+        if b.emit and b.storage.size > 0 {
+            insert(&b.out, start, content(&b.storage))
+        }
+        b.storage = outer
         n = n.next
     }
     if not exits {
