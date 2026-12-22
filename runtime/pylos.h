@@ -143,6 +143,7 @@ static char **py_argv;
 /* How much stack each thread may use. It takes memory only once a program needs
  * it. On macOS native.pylos also tells the linker, for the main thread. */
 #define PY_STACK_SIZE ((size_t)1 << 28)
+static size_t py_thread_stack = PY_STACK_SIZE;
 
 /* Using up the stack raises SIGSEGV or SIGBUS with no room to handle it, so
  * each thread has a spare stack for signals. The record in front of it says
@@ -372,7 +373,7 @@ static inline void py_catch_overflow(void *top) {
     py_use_spare(&spare, top, pthread_get_stacksize_np(pthread_self()));
 #else
     // Linux reads the limit whenever the stack grows, so raising it helps this
-    // process too. The space below the stack stays free for at least 128 MB.
+    // process too, as far as the space below the stack happens to be free.
     struct rlimit limit;
     if (getrlimit(RLIMIT_STACK, &limit)) return;
     if (limit.rlim_cur < PY_STACK_SIZE && limit.rlim_cur < limit.rlim_max) {
@@ -398,7 +399,7 @@ static inline py_spare *py_enter(void *top) {
     py_spare *spare = NULL;
 #ifndef PY_SANITIZED
     spare = malloc(sizeof(*spare));
-    if (spare) py_use_spare(spare, top, PY_STACK_SIZE);
+    if (spare) py_use_spare(spare, top, __atomic_load_n(&py_thread_stack, __ATOMIC_RELAXED));
 #endif
     return spare;
 }
@@ -921,12 +922,16 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg) {
     pthread_attr_t attributes;
     int error = pthread_attr_init(&attributes);
     if (!error) {
-        pthread_attr_setstacksize(&attributes, PY_STACK_SIZE);
+        pthread_attr_setstacksize(&attributes, __atomic_load_n(&py_thread_stack, __ATOMIC_RELAXED));
         error = pthread_create(&t, &attributes, fn, arg);
+        if (error) {
+            // A limit on address space can leave room for smaller stacks only.
+            __atomic_store_n(&py_thread_stack, (size_t)1 << 23, __ATOMIC_RELAXED);
+            pthread_attr_setstacksize(&attributes, (size_t)1 << 23);
+            error = pthread_create(&t, &attributes, fn, arg);
+        }
         pthread_attr_destroy(&attributes);
     }
-    // A limit on address space can leave room for the usual size only.
-    if (error) error = pthread_create(&t, NULL, fn, arg);
     if (error) py_fail("spawn", 0, strerror(error));
     return t;
 }
