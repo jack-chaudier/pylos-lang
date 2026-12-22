@@ -99,7 +99,7 @@ fn lex_next(l *Lexer) -> Token {
             t.value = decoded
         } else {
             if len(decoded) != 1 {
-                fail(l.src, start, "a byte literal must contain exactly one byte")
+                fail(l.src, start, "a byte literal must contain exactly one byte. Use double quotes for a string")
             }
             t.kind = TK.Int
             t.number = decoded[0] as uint
@@ -336,5 +336,8 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
         push_byte(&msg, c)
     }
     push_byte(&msg, '\'')
+    if c == '#' {
+        put(&msg, ". A comment starts with //")
+    }
     fail(l.src, start, content(&msg))
 }

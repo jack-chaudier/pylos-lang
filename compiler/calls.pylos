@@ -65,6 +65,11 @@ fn advice(name str) -> str => match name {
     "format_float" => "Write concat(fixed(x, places)), which returns an owned str",
     "read_file" => "Write let s = io_read(path) else { ... } with import \"std/io\"",
     "write_file" => "Write if not io_write(path, s) { ... } with import \"std/io\"",
+    "printf" => "Write print(\"n = \", n), which takes the values in order and no placeholders",
+    "format", "sprintf" => "Write concat(\"n = \", n), which returns an owned str",
+    "str" => "print and concat take numbers as they are. For an owned str, write concat(x)",
+    "int", "float" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str, with import \"std/text\"",
+    "range" => "Write for i in 0..n",
     "parse_int" => "Write let n = s.to_int() else { ... } with import \"std/text\"",
     _ => ""
 }
@@ -704,7 +709,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
             code = cat5(m, cat3(m, "(", ret.c, "){"), a, ", ", c, "}")
         }
     } else {
-        reject(b.src, n.at, cat4(m, "cannot apply '", name, "' to ", ty.name))
+        reject(b.src, n.at, cat5(m, "cannot apply '", name, "' to ", ty.name, one_by_one(b, ty)))
     }
     var result = call_invoke(b, ret, code)
     result.origin = origin

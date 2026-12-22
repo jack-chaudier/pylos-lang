@@ -2163,11 +2163,51 @@ println(stale(&xs))
             ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, int]"),
             ("fn f(n int) { n += 1 }", "'n' is a parameter"),
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
-            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
             ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue or panic"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
             ("fn f(p *int) { free(view(p, 1)) }", "write free(p)"),
+            ("for i in range(3) {}", "Write for i in 0..n"),
+            ("for i, x in [1] {}", "for has one name"),
+            ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
+            ("for (int i = 0; i < 3; i++) {}", "write for i in 0..n"),
+            ("for true {}", "or while for a loop with a condition"),
+            ("for {}", "or while for a loop"),
+            ("do { } while true", "with a break at the end"),
+            ("if 3 in [3] {}", "in belongs to for"),
+            ("var x = 1\nif x = 2 {}", "write == to compare"),
+            ("struct P { x int }\nlet p = P { 1 }", "name every field"),
+            ("struct P { x int }\nlet x = 1\nlet p = P { x }", "name every field"),
+            ("fn f() -> (int, int) { return 1 }", "no tuples"),
+            ("let a, b = 1", "a value has one name"),
+            ("fn id[T](x T) -> T => x\nprintln(id[int](3))", "a call names no types"),
+            ("fn f() { fn g() {} }", "not inside another"),
+            ("defer { }", "defer takes one call"),
+            ("int x = 3", "the type follows the name"),
+            ("type P struct { x int }", "write struct Name"),
+            ("# note", "A comment starts with //"),
+            ("println('hello')", "Use double quotes"),
+            ("let x = str(3)", "write concat(x)"),
+            ('printf("%d", 3)', "no placeholders"),
+            ("fn f(s string) {}", "Write str"),
+            ("fn f(n usize) {}", "Write int"),
+            ('import "std/text"\nprintln(len("a".split(\',\')))', "one item after the other"),
+            ('import "std/text"\nlet s = "a".split(\',\')[0]', "one item after the other"),
+            ('import "std/text"\nfor s in "a".split(",") {}', "A byte has single quotes"),
+            ('import "std/text"\nlet s = "a".upper()', "A byte has to_upper"),
+            ('import "std/text"\nvar b = Builder.new()\nb.append("a")', "Use add"),
+            ("var xs = [1]\nxs.push(2)", "An array keeps its size"),
+            ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nxs.sort()', "as sort(xs[..])"),
+            ("fn join(xs []str) {}", "is a built-in name. Choose another"),
+            ("let x = 3\nif x {}", "Write x != 0"),
+            ('let s = "a"\nif s {}', 'Write s != ""'),
+            ("fn f(p *int) { if p {} }", "Write p != null"),
+            ("let x ?int = 3\nif x {}", "Write x != none"),
+            ('let s = "a"\nif not s {}', 'Write s == "", or not (s == other)'),
+            ("let x = 5\nif x & 1 == 1 {}", "== binds tighter than &. Write (x & 1) == 1"),
+            ('import "std/list"\nimport "std/map"\nvar m Map[str, List[int]] = Map.new()\nif let xs = m.get("a") { xs.push(1) }',
+             "'xs' is a copy of the value in the map. Write m.at(\"a\")"),
             ("fn f(x int) int { return x }", "result type after ->"),
             ("fn f(x int): int { return x }", "result type after ->"),
             ("enum Shape { Circle(float) }", "expected a name and then a type"),
@@ -2465,8 +2505,8 @@ println(stale(&xs))
         for alias, name in (("i64", "int"), ("f64", "float"), ("u64", "uint"), ("u8", "byte")):
             for spelled in (alias, name):
                 with self.subTest(spelled=spelled):
-                    found = self.check(f'fn f(x {spelled}) {{}}\nf("a")', "expected")
-                    self.assertEqual(found["message"], f"expected {name}, found str")
+                    found = self.check(f"fn f(x {spelled}) {{}}\nf(true)", "expected")
+                    self.assertEqual(found["message"], f"expected {name}, found bool")
 
     def test_words_from_other_languages_stay_usable_names(self):
         self.check("""

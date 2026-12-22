@@ -98,10 +98,16 @@ fn foreign(word str) -> str => match word {
     "pub" => "remove pub. Importers see every name that does not start with _",
     "async" => "there is no async. Use spawn and join",
     "loop" => "write while true { }",
+    "do" => "write while true { }, with a break at the end",
     "use" => "write import with the path in quotes, as in import \"std/text\"",
     "from" => "write import and the quoted path alone, as in import \"std/text\". It adds every name in the module",
     "nil" => "write none, or null for a pointer",
     "None" => "write none",
+    "True" => "write true",
+    "False" => "write false",
+    "int", "float", "bool" => "the type follows the name, as in var count int = 0",
+    "type" => "write struct Name { ... } or enum Name { ... }",
+    "interface" => "there are no interfaces. Use an enum with a case for each kind",
     "Some" => "there is no Some. A ?T takes a plain value, so write x instead of Some(x)",
     "open" => "there is no open. Use io_read(path) or io_write(path, data) from std/io",
     "malloc" => "there is no malloc. Use alloc(T, count), which returns []T",
@@ -208,6 +214,10 @@ fn parse_error(p *Parser, msg str) {
         text = "? only marks an optional type, as in ?int. Write (value else other) for a default, let x = value else return none to pass none on, or match cond { true => a, false => b } for a choice"
     } else if parse_word(p) == "elif" {
         text = foreign("elif")
+    } else if parse_word(p) == "in" {
+        text = "in belongs to for. To search, use m.has(key) on a Map, s.contains(part) on a str or a loop"
+    } else if parse_word(p) == "=" and msg == "expected '{'" {
+        text = "write == to compare"
     } else if len(msg) > 8 and msg[..8] == "expected" {
         parse_unclosed(p)
     }
@@ -326,6 +336,9 @@ fn parse_type(p *Parser) -> *Node {
         n.kind = K.OptionType
         n.a = parse_type(p)
     } else {
+        if parse_word(p) == "(" {
+            parse_error(p, "there are no tuples. Use a struct")
+        }
         if p.tokens[p.i].kind != TK.Ident {
             parse_error(p, "expected a type")
         }
@@ -412,6 +425,9 @@ fn parse_item(p *Parser, kind K) -> *Node {
         if kind == K.Param and unnamed(p) {
             parse_error(p, "expected a name and then a type, as in count int")
         }
+        if kind == K.Init and p.tokens[p.i + 1].value != ":" {
+            parse_error(p, "name every field, as in Point { x: 1, y: 2 }")
+        }
         item.name = parse_name(p)
         if kind == K.Param {
             eat(p, ":")
@@ -485,6 +501,9 @@ fn parse_binding(p *Parser, n *Node) {
         parse_error(p, "write var instead of let mut")
     }
     n.name = parse_name(p)
+    if parse_word(p) == "," {
+        parse_error(p, "a value has one name. To return several, use a struct, and ?T for one that can be missing")
+    }
     var typed = 0
     if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" or parse_word(p) == "?" {
         typed = p.i
@@ -674,6 +693,9 @@ fn parse_statement(p *Parser) -> *Node {
         }
     } else if eat(p, "defer") {
         n.kind = K.Defer
+        if parse_word(p) == "{" {
+            parse_error(p, "defer takes one call. Put the block in a function and defer that")
+        }
         n.a = parse_expr(p)
     } else if eat(p, "break") {
         n.kind = K.Break
@@ -694,6 +716,14 @@ fn parse_statement(p *Parser) -> *Node {
         expect(p, "{")
         n.b = parse_list(p, "}", K.Case)
     } else if eat(p, "for") {
+        // Other languages put more than one name here.
+        let next = p.tokens[p.i + (p.tokens[p.i].kind != TK.Eof) as int].value
+        if next == "," {
+            parse_error(p, "for has one name. To count, write for i in 0..len(xs) and read xs[i]. A Map gives entries, with e.key and e.value")
+        }
+        if next != "in" {
+            parse_error(p, "write for i in 0..n, for item in items, or while for a loop with a condition")
+        }
         n.name = parse_name(p)
         expect(p, "in")
         n.a = parse_header(p)
@@ -712,6 +742,10 @@ fn parse_statement(p *Parser) -> *Node {
         }
     } else {
         parse_habit(p)
+        if parse_word(p) == "fn" {
+            parse_unclosed(p)
+            parse_error(p, "a function is declared at the top level of a file, not inside another")
+        }
         n.a = parse_expr(p)
         let op = parse_word(p)
         if op == "{" and n.a.kind == K.Call and n.a.name == "switch" {
@@ -815,6 +849,8 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                     parse_error(p, cat5(p.src.mem, "a case has no braces. Write ", lhs.name, ".", n.name, cat3(p.src.mem, "(", p.tokens[first].value, ") to make one, and only the name in a pattern")))
                 }
             }
+        } else if lhs.kind == K.Index and parse_word(p) == "(" {
+            parse_error(p, "a call names no types, and a function cannot be an item. For a type, write the variable's, as in var xs List[int] = List.new()")
         } else if eat(p, "[") {
             n = parse_index(p, at)
         } else if minimum <= 11 and eat(p, "as") {
