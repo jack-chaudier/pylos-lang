@@ -111,6 +111,8 @@ fn lex_next(l *Lexer) -> Token {
             l.i += 1
         }
         t.kind = TK.Ident
+    } else if start == 0 and len(s) > 2 and s[..3] == "\xef\xbb\xbf" {
+        fail(l.src, start, "the file starts with a byte order mark. Save it as UTF-8 without one")
     } else if c >= 128 {
         fail(l.src, start, "identifiers currently use ASCII letters, digits, and '_'")
     } else {

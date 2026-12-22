@@ -399,6 +399,9 @@ fn parse_item(p *Parser, kind K) -> *Node {
         expect(p, "=>")
         parse_lines(p)
         if kind == K.Arm {
+            if parse_word(p) == "{" {
+                parse_error(p, "this match gives a value, so write the value alone, without { }")
+            }
             item.b = parse_expr(p)
         } else if parse_word(p) == "{" {
             item.b = parse_block(p)
@@ -988,6 +991,8 @@ fn parse_index(p *Parser, at int) -> *Node {
         }
     } else if parse_word(p) == "..=" {
         parse_error(p, "slices use an exclusive '..' upper bound")
+    } else if parse_word(p) == ":" {
+        parse_error(p, "write a slice with .., as in xs[0..2]")
     }
     expect(p, "]")
     return n
