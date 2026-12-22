@@ -10,6 +10,7 @@
 #if defined(__SANITIZE_ADDRESS__) || defined(PY_ASAN)
 const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0"; }
+#define PY_SANITIZED 1
 #endif
 
 /* Reading Apple's headers takes longer than compiling a small program. This
@@ -29,8 +30,13 @@ typedef __SIZE_TYPE__ size_t;
 typedef long time_t;
 typedef struct __sFILE FILE;
 typedef struct _opaque_pthread_t *pthread_t;
-struct _opaque_pthread_attr_t;
+typedef struct _opaque_pthread_attr_t pthread_attr_t;
+struct _opaque_pthread_attr_t { long __sig; char __opaque[56]; };
 struct timespec { time_t tv_sec; long tv_nsec; };
+struct rlimit { uint64_t rlim_cur; uint64_t rlim_max; };
+typedef struct { void *ss_sp; size_t ss_size; int ss_flags; } stack_t;
+typedef struct { int si_signo; int si_errno; int si_code; int si_from[3]; void *si_addr; long si_rest[9]; } siginfo_t;
+struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); uint32_t sa_mask; int sa_flags; };
 #define bool _Bool
 #define true 1
 #define false 0
@@ -47,6 +53,14 @@ struct timespec { time_t tv_sec; long tv_nsec; };
 #define EINTR 4
 #define _IOFBF 0
 #define CLOCK_MONOTONIC 6
+#define RLIMIT_STACK 3
+#define SIGBUS 10
+#define SIGSEGV 11
+#define SIG_DFL ((void (*)(int))0)
+#define SA_ONSTACK 1
+#define SA_SIGINFO 64
+#define SS_ONSTACK 1
+#define SS_DISABLE 4
 #define errno (*__error())
 #define stdin __stdinp
 #define stdout __stdoutp
@@ -54,9 +68,11 @@ struct timespec { time_t tv_sec; long tv_nsec; };
 extern FILE *__stdinp, *__stdoutp, *__stderrp;
 int *__error(void);
 void *calloc(size_t, size_t);
+void *malloc(size_t);
 void *realloc(void *, size_t);
 void free(void *);
 _Noreturn void exit(int);
+_Noreturn void _exit(int);
 char *getenv(const char *);
 double strtod(const char *, char **);
 float strtof(const char *, char **);
@@ -79,24 +95,36 @@ int puts(const char *);
 int fprintf(FILE *, const char *, ...);
 int snprintf(char *, size_t, const char *, ...);
 void flockfile(FILE *);
+int ftrylockfile(FILE *);
 void funlockfile(FILE *);
 int isatty(int);
 int clock_gettime(unsigned, struct timespec *);
 int nanosleep(const struct timespec *, struct timespec *);
-int pthread_create(pthread_t *, const struct _opaque_pthread_attr_t *, void *(*)(void *), void *);
+long write(int, const void *, size_t);
+int getrlimit(int, struct rlimit *);
+int raise(int);
+int sigaction(int, const struct sigaction *, struct sigaction *);
+int sigaltstack(const stack_t *, stack_t *);
+void (*signal(int, void (*)(int)))(int);
+int pthread_attr_init(pthread_attr_t *);
+int pthread_attr_getstacksize(const pthread_attr_t *, size_t *);
+int pthread_attr_destroy(pthread_attr_t *);
+int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 int pthread_join(pthread_t, void **);
 #else
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
 #endif
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -106,8 +134,106 @@ typedef pthread_t py_thread;
 static int py_argc;
 static char **py_argv;
 
+/* Using up the stack raises SIGSEGV or SIGBUS with no room to handle it, so
+ * each thread has a spare stack for signals. The record in front of it says
+ * where the thread's own stack is, because looking that up inside a handler is
+ * not safe. Sanitizers bring their own handler and report. */
+typedef struct { uintptr_t top; uint64_t size; _Alignas(16) char stack[1 << 15]; } py_spare;
+
+/* A handler may only make a few calls. Writing the message and leaving are
+ * among them. Flushing is not, because the thread can stop halfway through
+ * changing the stream. py_room makes that unlikely for the program's own
+ * output. Another thread can hold the lock and never let go, so do not wait
+ * long for it. Text it still holds is lost. */
+static void py_fault(int number, siginfo_t *info, void *context) {
+    static const char message[] =
+        "runtime error: stack overflow. Look for a function that keeps calling itself or holds a large array\n";
+    uintptr_t at = (uintptr_t)info->si_addr;
+    // Another process or raise can send these signals too. macOS reports that
+    // as a fault at address zero.
+#if defined(__APPLE__)
+    bool sent = at == 0;
+#else
+    bool sent = info->si_code <= 0;
+#endif
+    stack_t used;
+    (void)context;
+    if (!sent && sigaltstack(NULL, &used) == 0 && (used.ss_flags & SS_ONSTACK)) {
+        py_spare *spare = (py_spare *)((char *)used.ss_sp - __builtin_offsetof(py_spare, stack));
+        // Nothing else faults in the stack or just below it. A function with
+        // large arrays can skip over the guard page.
+        if (at < spare->top && spare->top - at < spare->size * 2) {
+            struct timespec pause = {0, 1000000};
+            for (int i = 0; i < 100; ++i) {
+                if (ftrylockfile(stdout) == 0) {
+                    fflush(stdout);
+                    break;
+                }
+                nanosleep(&pause, NULL);
+            }
+            (void)!write(2, message, sizeof(message) - 1);
+            _exit(1);
+        }
+    }
+    // Any other fault happens again without the handler and keeps its meaning.
+    signal(number, SIG_DFL);
+    if (sent) raise(number);
+}
+static inline void py_use_spare(py_spare *spare, void *top, uint64_t size) {
+    stack_t stack;
+    stack.ss_sp = spare->stack;
+    stack.ss_size = sizeof(spare->stack);
+    stack.ss_flags = 0;
+    spare->top = (uintptr_t)top;
+    // An unlimited stack has no end to recognize.
+    spare->size = size >> 40 ? 0 : size;
+    sigaltstack(&stack, NULL);
+}
+static inline void py_catch_overflow(void *top) {
+#ifndef PY_SANITIZED
+    static py_spare spare;
+    struct rlimit limit;
+    struct sigaction action = {0};
+    if (getrlimit(RLIMIT_STACK, &limit)) return;
+    py_use_spare(&spare, top, limit.rlim_cur);
+    action.sa_sigaction = py_fault;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGSEGV, &action, NULL);
+    sigaction(SIGBUS, &action, NULL);
+#endif
+}
+/* A thread runs between these two. */
+static inline py_spare *py_enter(void *top) {
+    py_spare *spare = NULL;
+#ifndef PY_SANITIZED
+    pthread_attr_t attributes;
+    size_t size = 0;
+    if (pthread_attr_init(&attributes)) return NULL;
+    pthread_attr_getstacksize(&attributes, &size);
+    pthread_attr_destroy(&attributes);
+    spare = malloc(sizeof(*spare));
+    if (spare) py_use_spare(spare, top, size);
+#endif
+    return spare;
+}
+static inline void py_leave(py_spare *spare) {
+    stack_t none = {0};
+    if (!spare) return;
+    none.ss_size = sizeof(spare->stack);
+    none.ss_flags = SS_DISABLE;
+    sigaltstack(&none, NULL);
+    free(spare);
+}
+/* Reach further down than the C library does while it writes, so that a stack
+ * overflow happens here and not halfway through changing the stream. */
+static __attribute__((noinline)) void py_room(void) {
+    volatile char room[4096];
+    room[0] = 0;
+}
+
 static void py_start(int argc, char **argv) {
     static char buffer[1 << 16];
+    py_catch_overflow(&argc);
     py_argc = argc;
     py_argv = argv;
     // A terminal keeps its line buffering, and stdbuf has made its own choice.
@@ -194,6 +320,7 @@ typedef struct {
 } py_out;
 static inline void py_out_room(py_out *out, size_t need) {
     if (sizeof(out->text) - out->len < need) {
+        py_room();
         if (!out->locked) flockfile(out->file);
         out->locked = true;
         fwrite(out->text, 1, out->len, out->file);
@@ -216,6 +343,7 @@ static inline void py_out_byte(py_out *out, char c) {
     out->text[out->len++] = c;
 }
 static inline void py_out_end(py_out *out) {
+    py_room();
     if (out->len) fwrite(out->text, 1, out->len, out->file);
     if (out->locked) funlockfile(out->file);
 }

@@ -75,7 +75,7 @@ From tightest to loosest, field access and indexing bind first, followed by pref
 9. `and`, `&&`
 10. `or`, `||`
 
-An assignment works out its target before its value, and `a += f()` reads `a` before calling `f`. Do not let the value move the target's storage: after `xs.items[0] = grow(&xs)` reallocates a list, the write goes to the freed array.
+An assignment evaluates its value first and its target second, once. So `xs.items[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
 
 ## Branches and iteration
 
@@ -144,7 +144,7 @@ assert(n == 0 and quarter(6) == none)
 
 `?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
 
-- `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark.
+- `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
 - `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
@@ -222,7 +222,7 @@ defer free(buf)
 buf[0] = p.x
 ```
 
-Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals, not constants. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, lasts as long as a variable declared just before that statement. Only a parameter written as `[]T` accepts one. A list of slices or a spawned call could keep it for longer, so both reject it. The compiler does not follow a slice through a call, so `return id([1, 2])` returns storage that is already gone.
+Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals, not constants. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, lasts as long as a variable declared just before that statement. Only a parameter written as `[]T` accepts one. A list of slices or a spawned call could keep it for longer, so both reject it. Returning such a literal through a call, as in `return id([1, 2])`, is rejected when the compiler can see that every result of `id` is a view of that parameter. It does not see through a `var`, a record or a method call inside `id`, and it accepts a function that only sometimes returns such a view. The caller can then get storage that is already gone.
 
 | Form | Meaning |
 | --- | --- |
@@ -239,7 +239,7 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 
 Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. Checks cannot detect dangling or forged pointers. A view cannot outlive its storage. Never free a literal, a program argument from `arg`, a subslice or stack memory. A function may free a slice it was passed when it owns the allocation. Avoid copying large arrays onto the stack. Memory management is manual.
 
-The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases and match arms. Mutable aliases, nested records, results from user functions, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
+The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions whose every result it can trace to one parameter or to storage nobody may free. Mutable aliases, nested records, other results, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
 
 ## Scripts and standard library
 
@@ -257,7 +257,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
 | `assert(condition)`, `panic(message)` | Stop on a failed assertion or an explicit panic. |
 
-A failure prints the file, line and a message on stderr and exits with status 1. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
+A failure prints the file, line and a message on stderr and exits with status 1. A stack overflow does the same without a file and line. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
 
 ## Imports and the standard library
 
@@ -266,7 +266,8 @@ A failure prints the file, line and a message on stderr and exits with status 1.
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
 - Free the results of `io_read` and `Map.entries`. Call `free` on a `List`, `Map` or `Builder` when done with it.
-- Never free the result of `io_env`, which belongs to the process. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` and `Map.at` borrow the collection until its next addition. A map also borrows its string keys.
+- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` and `Map.at` borrow the collection until its next addition. A map also borrows its string keys.
+- Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
 - `List.insert` and `List.remove` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. The error names the line in the module, not the caller's.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order.
 - Importing a module takes all its names, including its helpers and the C functions it declares, such as `strlen` with `std/io` and `memcpy` with `std/text`.
@@ -298,7 +299,7 @@ Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `f
 
 ## Limits
 
-- Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each `else if` in a chain.
+- Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each default in `a else b else c`. A chain of `else if` can be any length.
 - An expression tree is at most 64 high, so a chain of 65 terms joined by `+` or `or` is too long. Split it.
-- Imports nest at most 128 files deep. Types nest at most 128 levels by value, and type arguments 32.
-- Running out of stack ends the program with a signal. It prints no message and loses output still held in the buffer.
+- Imports nest at most 128 files deep. Types nest at most 128 levels by value, and type arguments 32. A generic declaration has at most 10,000 instances.
+- A stack overflow is reported once the program's output is written. If it happens inside a C function that is printing, or while another thread is stuck printing, some output can be lost. Files opened through C are not flushed. A thread started by a C library has no such report and ends the program with a signal. With an unlimited stack size, as after `ulimit -s unlimited`, an overflow is not recognized.

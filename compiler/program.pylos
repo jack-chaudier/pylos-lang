@@ -3,11 +3,16 @@
 import "constants"
 import "../target/bootstrap/embedded"
 
-fn emit_body(out *Buf, header str, b *Body) {
+fn emit_body(out *Buf, header str, b *Body, at int) {
     if b.emit {
+        var code = content(&b.out)
+        if b.p.lines {
+            put(out, line_directive(b, at))
+            code = joined(b.mem, code)
+        }
         put(out, header)
         put(out, " {\n")
-        put(out, content(&b.out))
+        put(out, code)
         put(out, "}\n\n")
     }
 }
@@ -42,7 +47,7 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     if not exits and d.ty != p.void_ty {
         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
     }
-    emit_body(bodies, d.signature, b)
+    emit_body(bodies, d.signature, b, n.at)
 }
 
 // Lower the declarations from d on. Bodies add generic instances to the end
@@ -75,7 +80,7 @@ fn lower_from(p *Program, first *Decl) {
         b.emit = b.emit and not p.tests
         statements(b, p.script)
         p.scripting = false
-        emit_body(p.bodies, "static void py_script(void)", b)
+        emit_body(p.bodies, "static void py_script(void)", b, p.script.at)
         drop_arena(&mem)
         d = p.first
         if last != null {
@@ -188,7 +193,7 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     }
 }
 
-fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
+fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool) -> str {
     var size = 0
     var src = files
     while src != null {
@@ -202,6 +207,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
     var bodies = buffer(mem)
     var entry = buffer(mem)
     p.files = files
+    p.lines = lines
     p.reports = buffer(mem)
     src = files
     while src != null {
@@ -219,8 +225,16 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
     }
     let headers = len(runtime_header) + 1
     reserve(&out, headers + bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
+    // Reports can also name the runtime and the code around the program's own.
+    let generated = "#line 1 \"<generated>\"\n"
+    if lines {
+        put(&out, "#line 1 \"pylos.h\"\n")
+    }
     put(&out, runtime_header)
     push_byte(&out, '\n')
+    if lines {
+        put(&out, generated)
+    }
     definitions(p, &out)
     put(&out, content(&globals))
     put(&out, content(&prototypes))
@@ -232,6 +246,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool) -> str {
         d = d.next
     }
     put(&out, content(&bodies))
+    if lines {
+        put(&out, generated)
+    }
     put(&out, "int main(int argc, char **argv) {\npy_start(argc, argv);\n")
     put(&out, content(&init))
     put(&out, content(&entry))

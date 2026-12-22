@@ -166,6 +166,9 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
         }
     }
     var advice = "Declare it with var"
+    if root.kind != K.Name {
+        advice = "Store it in a var first"
+    }
     var s = b.scope
     while root.kind == K.Name and s != null {
         let item = local(s, root.name)
@@ -376,12 +379,50 @@ fn literal(mem *Arena, s str) -> str {
     return cat5(mem, "((py_str){(const uint8_t *)", c_quote(mem, s), ", ", number(mem, len(s)), "})")
 }
 
+fn source_name(b *Body) -> str {
+    if b.path == "" {
+        b.path = c_quote(b.mem, display_text(b.mem, b.src.path))
+    }
+    return b.path
+}
+
 fn loc(b *Body, at int) -> str {
     if not b.emit {
         return ""
     }
-    if b.path == "" {
-        b.path = c_quote(b.mem, display_text(b.mem, b.src.path))
+    return cat3(b.mem, source_name(b), ", ", number(b.mem, location(b.src, at)))
+}
+
+fn line_directive(b *Body, at int) -> str {
+    var name = source_name(b)
+    let path = b.src.path
+    if len(path) > 6 and path[..5] == "<std/" and path[len(path) - 1] == '>' {
+        // Tools take what follows the last slash for the name of the file.
+        name = c_quote(b.mem, cat(b.mem, path[1..len(path) - 1], ".pylos"))
     }
-    return cat3(b.mem, b.path, ", ", number(b.mem, location(b.src, at)))
+    return cat5(b.mem, "#line ", number(b.mem, location(b.src, at)), " ", name, "\n")
+}
+
+// Say which source line the code after this comes from.
+fn mark(b *Body, at int) {
+    if b.emit and b.p.lines {
+        put(&b.out, line_directive(b, at))
+    }
+}
+
+// C counts every line after a directive. Join the ones between directives, so
+// that all the code of a statement belongs to its line.
+fn joined(mem *Arena, code str) -> str {
+    let out = view(take(mem, len(code)), len(code))
+    var directive = false
+    for i in 0..len(code) {
+        out[i] = code[i]
+        if i == 0 or code[i - 1] == '\n' {
+            directive = code[i] == '#'
+        }
+        if code[i] == '\n' and not directive and i + 1 < len(code) and code[i + 1] != '#' {
+            out[i] = ' '
+        }
+    }
+    return text(out)
 }

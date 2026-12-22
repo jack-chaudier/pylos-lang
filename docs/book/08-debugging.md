@@ -93,6 +93,7 @@ Remove the length test and the first call stops with `runtime error: index out o
 | `runtime error: assertion failed: 2 == 3` | An `assert` was false. A comparison shows both sides. |
 | `panic: ...` | Your own `panic`. |
 | `runtime error: invalid or out-of-range decimal integer` | `parse_int` got bad text. Use `to_int` to handle it. |
+| `runtime error: stack overflow` | A function kept calling itself, or holds a large array. This message has no line. |
 | `runtime error: cannot open 'name': ...` | `read_file` failed. Use `io_read` to handle it. |
 
 ## Memory errors

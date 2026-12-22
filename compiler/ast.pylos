@@ -79,9 +79,10 @@ enum K {
 // One arena node per construct. Linked siblings keep lists in source order.
 // a..d are children in grammatical order. Fn has parameters/result/body,
 // Range has lo/hi/step/body. A generic declaration keeps its type parameters
-// in d. A named type keeps its arguments in a. Let and var use c for an else
-// block, marked by flag. If and while with a name unwrap
-// an optional into it. Missing children and empty lists are null.
+// in d. A named type keeps its arguments in a. Let, var and assignments use c
+// for an else block, marked by flag. An else if is an If alone in c. If and
+// while with a name unwrap an optional into it. Missing children and empty
+// lists are null.
 struct Node {
     kind K
     at int

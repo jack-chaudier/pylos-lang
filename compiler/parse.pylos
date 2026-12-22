@@ -394,6 +394,30 @@ fn parse_unwrap(p *Parser, n *Node) {
     }
 }
 
+// An else if continues the chain in a loop, so a long one does not nest.
+fn parse_branches(p *Parser, first *Node) {
+    var n = first
+    while true {
+        parse_unwrap(p, n)
+        n.a = parse_header(p)
+        n.b = parse_block(p)
+        let checkpoint = p.i
+        parse_lines(p)
+        if not eat(p, "else") {
+            p.i = checkpoint
+            return
+        }
+        parse_lines(p)
+        let at = p.tokens[p.i].start
+        if not eat(p, "if") {
+            n.c = parse_block(p)
+            return
+        }
+        n.c = node(p.src, K.If, at)
+        n = n.c
+    }
+}
+
 fn parse_statement(p *Parser) -> *Node {
     parse_enter(p)
     let t = p.tokens[p.i]
@@ -432,21 +456,7 @@ fn parse_statement(p *Parser) -> *Node {
         n.b = parse_block(p)
     } else if eat(p, "if") {
         n.kind = K.If
-        parse_unwrap(p, n)
-        n.a = parse_header(p)
-        n.b = parse_block(p)
-        let checkpoint = p.i
-        parse_lines(p)
-        if eat(p, "else") {
-            parse_lines(p)
-            if parse_word(p) == "if" {
-                n.c = parse_statement(p)
-            } else {
-                n.c = parse_block(p)
-            }
-        } else {
-            p.i = checkpoint
-        }
+        parse_branches(p, n)
     } else if eat(p, "match") {
         n.kind = K.Switch
         n.a = parse_header(p)
@@ -478,8 +488,9 @@ fn parse_statement(p *Parser) -> *Node {
             n.name = op
             p.i += 1
             n.b = parse_expr(p)
-            if parse_word(p) == "else" {
-                parse_error(p, "only let and var take an else block. Bind the value with let first, then assign it")
+            if eat(p, "else") {
+                n.flag = true
+                n.c = parse_block(p)
             }
         }
     }
@@ -499,7 +510,9 @@ fn parse_expr(p *Parser) -> *Node {
     p.i += 1
     let n = node(p.src, K.Default, first.at)
     n.a = first
+    parse_enter(p)
     n.b = parse_expr(p)
+    p.depth -= 1
     return n
 }
 

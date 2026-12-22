@@ -91,6 +91,6 @@ END
 ./pylos run --sanitize try.pylos
 ```
 
-`check` passes, and the ordinary run may print a number and succeed. The sanitized run stops with `heap-use-after-free` and shows where the buffer was allocated and freed. Its line numbers refer to the generated C. It only checks the code that runs, so run it on your tests as well, with `./pylos test --sanitize try.pylos`.
+`check` passes, and the ordinary run may print a number and succeed. The sanitized run stops with `heap-use-after-free` and shows where the buffer was allocated and freed. It only checks the code that runs, so run it on your tests as well, with `./pylos test --sanitize try.pylos`.
 
 [← Organization](04-organization.md) · [Book](README.md) · [Next · Lists, maps and generics →](06-collections.md)

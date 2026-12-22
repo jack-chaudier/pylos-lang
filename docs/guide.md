@@ -146,7 +146,7 @@ if let age = next_age(ann) {
     println(age)
 }
 var port = "x".to_int() else 0 // a default value has no braces
-port = "y".to_int() else 8080 // assignment takes a default, never a block
+port = "y".to_int() else 8080 // assignment takes a default or a leaving block too
 println(port, " ", ("7".to_int() else 0) + 1, " ", "x".to_int() == none)
 ```
 
@@ -156,7 +156,8 @@ println(port, " ", ("7".to_int() else 0) + 1, " ", "x".to_int() == none)
 - A borrowed value dies when its owner is freed, grown or reused. The usual mistake is a `Map` with string keys sliced from a file, line buffer or `Builder` that is freed or cleared first. `check` passes, and the program prints wrong results with status 0. `--sanitize` finds freed memory, not reused memory.
 - `push`, `set`, `at` and `add` can move the contents, so earlier results of `view` and `at` die too. Link items by index, not by pointer.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
-- Stack overflow is a crash with no message: status 139, or 138 in a thread on macOS.
+- An assignment evaluates its value, then its target, so `xs.items[0] = grow(&xs)` is safe and `n += f(&n)` keeps the change `f` made.
+- A stack overflow stops with status 1 and a message without a line. Look for endless recursion.
 
 ## Generics
 
@@ -216,9 +217,9 @@ println(c.count, " ", c.count.is_even())
 | --- | --- |
 | `std/text` | On `str`: `s.trim()` of spaces, tabs and line ends, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` return an iterator. Keep it in a `var` and call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new(), b.add(s), b.add_byte(c), b.add_int(n), b.add_float(x, places), b.view(), b.clear(), b.free()`. |
 | `std/list` | `List[T]`: `List.new(), xs.push(x), xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.free()`, `xs.view() -> []T` to read and write items, `xs.count`, which you can lower to drop items |
-| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), m.count, m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), m.count, m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.view() -> []Entry[K, V]` with `key` and `value`, where changing a key or the order breaks the map unchecked, `m.entries()` for an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
-| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_write(path, s) -> bool, io_env(name) -> ?str, io_flush() -> bool`. Output to a pipe is held until the buffer fills or the program ends, so a server must flush. |
+| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. Output to a pipe is held until the buffer fills or the program ends, so a server must flush. |
 | `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970 to compare or subtract, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.sin() x.cos() x.exp() x.log() x.pow(y)`. |
 

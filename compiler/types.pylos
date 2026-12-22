@@ -81,6 +81,12 @@ struct Decl {
     declared *Decl
     // The next instance in the same bucket.
     sibling *Decl
+    // How many instances a generic declaration has.
+    copies int
+    // One bit for each parameter that has been traced, and one for each that
+    // every result is a view of. See returns_parameter.
+    traced uint
+    returned uint
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl
@@ -92,6 +98,8 @@ struct Program {
     mem *Arena
     checking bool
     tests bool
+    // Whether the C code names the source line of each statement.
+    lines bool
     int_ty *Type
     uint_ty *Type
     byte_ty *Type
@@ -405,6 +413,12 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
         }
         put(&label, a.ty.name)
         a = a.next
+    }
+    // A body that makes two larger types doubles them at every level, so it
+    // would take ages to reach the limit on depth.
+    d.copies += 1
+    if d.copies > 10000 {
+        reject(d.src, d.n.at, cat3(p.mem, "'", d.n.name, "' is needed for more than 10000 sets of types. It probably calls itself with larger types each time"))
     }
     item = take(p.mem, sizeof(Decl)) as *Decl
     item.src = d.src

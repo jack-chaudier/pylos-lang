@@ -127,7 +127,8 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
     return value
 }
 
-// Borrow the entries in insertion order. Do not reorder them or change a key.
+// Borrow the entries in insertion order. A value may change. Changing a key or
+// the order breaks the map, and nothing checks it.
 fn Map.view[K, V](m *Map[K, V]) -> []Entry[K, V] => m.entries[..m.count]
 
 // A copy of the entries, which can be sorted. Free it.
