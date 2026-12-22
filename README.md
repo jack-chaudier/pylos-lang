@@ -18,9 +18,7 @@ fn average(line str) -> ?float {
     var total = 0
     var count = 0
     for cell in line.split(',') {
-        let n = cell.to_int() else {
-            return none
-        }
+        let n = cell.to_int() else return none
         total += n
         count += 1
     }

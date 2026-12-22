@@ -110,6 +110,39 @@ test "assignment takes an else block" {
     assert(sum_until_none([none]) == 0)
 }
 
+fn first_even(items []?int, spare ?int) -> int {
+    var sum = 0
+    for item in items {
+        let n = item else continue
+        if n % 2 == 0 {
+            return n
+        }
+        sum += spare else break
+    }
+    let _ = sum
+    let _ = spare else return sum
+    var last = 0
+    match len(items) {
+        1 => last = items[0] else return spare else -2,
+        _ => last += spare else return -1
+    }
+    return last
+}
+
+fn named(items []int, id ?int) -> Task {
+    let factor = id else return Task { items: items, factor: 1 }
+    return Task { items: items, factor: factor }
+}
+
+test "one statement can follow else" {
+    assert(first_even([none, 3, 4], 1) == 4)
+    assert(first_even([3, 4], none) == 0)
+    assert(first_even([3], 7) == 3)
+    assert(first_even([none], 7) == 7)
+    assert(first_even([none, 5], 7) == 7)
+    assert(named([1], none).factor == 1 and named([1], 5).factor == 5)
+}
+
 struct Task {
     items []int
     factor int

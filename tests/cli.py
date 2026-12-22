@@ -541,6 +541,85 @@ fn d() -> int => missing""")
                 self.check(pre + code, reason)
         self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32\nlet none = 4\nprintln(none + 1)")
 
+    def test_one_statement_can_follow_else(self):
+        source = """import "std/text"
+fn f(o ?int, xs []?int) -> int {
+    let own = concat("a", "b")
+    defer free(own)
+    let x = o else return len(own)
+    var t = 0
+    for i in 0..9 {
+        t += xs[i] else break
+        t = o else continue
+    }
+    match x {
+        1 => t = o else return -x,
+        _ => t += "4".to_int() else return t else 5
+    }
+    return t
+}
+println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
+"""
+        source = source.replace("[]),", "[1]),").replace("return t else 5", "return o else 5")
+        blocks, count = re.subn(r"else ((?:return|break|continue)\b[^,\n]*)", r"else { \1 }", source)
+        self.assertEqual(count, 5)
+        self.script(source, b"267\n")
+        # The short form is the block, down to the generated C.
+        code = []
+        for text in (source, blocks):
+            self.source.write_text(text)
+            code.append(self.invoke("emit-c", "main.pylos").stdout)
+        self.assertEqual(*code)
+
+        place = "ends a let, var or assignment and stays on its line"
+        get = "fn get(n int) -> ?int => n\nfn id(n int) -> int => n\n"
+        for body, reason in [
+            ("return id(get(1) else return 2)", "else return " + place),
+            ("let x = (get(1) else return 2) + 1\nreturn x", "else return " + place),
+            ("if (get(1) else return 2) > 1 { }\nreturn 1", "else return " + place),
+            ("let x = get(1)\nelse return 2\nreturn x", "else return " + place),
+            ("let x = get(1) else return get(2) else return 3\nreturn x", "else return " + place),
+            ("return get(1) else return 2", "else return " + place),
+            ("while true { get(1) else break }", "else break " + place),
+            ("let x = get(1) else\nreturn 2\nreturn x", "expected '{'"),
+            ("if let x = get(1) { return x } else return 2", "expected '{'"),
+            ("let x = get(1) else return id(2), id(3)\nreturn x", "expected a newline"),
+            ("let x = get(1) else break\nreturn x", "loop control outside a loop"),
+            ("let x = get(1) else return\nreturn x", "expected a return value"),
+            ("let x = get(1) else return true\nreturn x", "expected i64, found bool"),
+            ("let x = 1 else return 2\nreturn x", "expected an optional value"),
+        ]:
+            with self.subTest(body=body):
+                self.check(get + "fn f() -> int {\n" + body + "\n}", reason)
+        self.check('fn f(o ?str) -> str => o else "{"\nfn g(o ?str) -> str => o else "return"')
+
+    def test_a_reported_failure_is_not_ignored(self):
+        pre = 'import "std/io"\nimport "std/map"\nimport "std/text"\nvar m Map[str, int] = Map.new()\n'
+        for code, name in [('io_write("a", "b")', "io_write"), ("io_flush()", "io_flush"), ('m.has("a")', "m.has"),
+                           ('"a".starts_with("b")', "value.starts_with"), ("match 1 { 1 => io_flush(), _ => {} }", "io_flush")]:
+            with self.subTest(code=code):
+                self.check(pre + code, f"nothing uses the bool that {name} returns. Write if not {name}(...) {{ ... }}, or let _ = {name}(...) to ignore it")
+        self.check(pre + "fn f() { defer io_flush() }", "nothing uses the bool that io_flush returns. Defer a function of your own that tests it, or has let _ = io_flush(...) to ignore it")
+        self.check(pre + """let _ = io_write("/none/a", "b")
+let _ = io_flush()
+if not io_flush() { }
+let done = io_flush() and io_flush()
+fn last() -> bool => io_flush()
+last()
+m.remove("a")
+println(done)""")
+        self.check("fn io_write(n int) -> bool => n > 0\nio_write(1)")
+        self.check(pre + "fn drain() { let _ = io_flush() }\nfn f() { defer drain() }")
+        # A bool that a generic function hands back is an item, not a report.
+        self.check('import "std/list"\nfn drop_first[T](xs *List[T]) { xs.remove(0) }\nvar xs List[bool] = List.new()\nxs.push(true)\ndrop_first(&xs)')
+        for code in ("let _ = 1\nprintln(_)", "fn f(_ int) -> int => _", "_ = 1", "for _ in 0..3 { println(_) }"):
+            self.check(code, "_ drops a value, so it cannot be read. Give the value a name, or drop it with let _ = value")
+
+    def test_try_is_reserved(self):
+        for code in ("let try = 1", "fn try() {}", "fn f(try int) {}", "struct S { try int }", "try f()", "for try in 0..3 {}"):
+            with self.subTest(code=code):
+                self.check(code, "try is a reserved word without a meaning")
+
     def test_assertions_show_both_sides(self):
         pre = """import "std/text"
 struct Card { suit str, good bool }
@@ -1444,6 +1523,10 @@ for i in 0..9 by s { print(i, " ") }
             ("match v{V.A,V.B=>{f()}\nV.C , V.D=>g(1,2),V.E,\nV.F=>return\nV.G,V.H=>x=1;V.I,V.J=>{}}",
              "match v {\n    V.A, V.B => {\n        f()\n    }\n    V.C, V.D => g(1, 2),\n    V.E,\n    V.F => return\n"
              "    V.G, V.H => x = 1;\n    V.I, V.J => {}\n}\n"),
+            ("fn f(){let a=g()else return P{x:-1}\nvar b=g()else   break\nb+=g()else continue// c\nlet c=g()else{return}}",
+             "fn f() {\n    let a = g() else return P { x: -1 }\n    var b = g() else break\n    b += g() else continue // c\n    let c = g() else {\n        return\n    }\n}\n"),
+            ("match v{1=>x=g()else return,2=>x=g()else return -1\n3=>x=g()else break\n_=>{}}",
+             "match v {\n    1 => x = g() else return,\n    2 => x = g() else return -1\n    3 => x = g() else break\n    _ => {}\n}\n"),
             ("if match true {true=>true,false=>false}{println(1)}",
              "if match true {\n    true => true,\n    false => false\n} {\n    println(1)\n}\n"),
         ]
@@ -1704,8 +1787,9 @@ print(payload)''')
             if words:
                 self.assertEqual(outputs[-1], b"b                2\na                1\nc                1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
-                self.assertEqual(self.invoke("test", "main.pylos").stdout, b"1 passed\n")
-        self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"3 9\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])
+            if 'test "' in code:
+                self.invoke("test", "main.pylos")
+        self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n"])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)

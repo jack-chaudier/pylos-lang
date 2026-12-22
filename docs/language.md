@@ -48,7 +48,7 @@ count *= fixed
 let ratio = (count as float) / 4.0
 ```
 
-- `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. Parameters and loop variables are immutable. Each block has a scope.
+- `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. `let _ = value` evaluates the value and drops it. `try` is reserved and cannot be a name. Parameters and loop variables are immutable. Each block has a scope.
 - `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records, enum cases and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
 - Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. An integer literal is never a float, so write `1.0`. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
@@ -194,9 +194,7 @@ fn half(n int) -> ?int {
 }
 
 fn quarter(n int) -> ?int {
-    let h = half(n) else {
-        return none
-    }
+    let h = half(n) else return none
     return half(h)
 }
 
@@ -210,9 +208,57 @@ assert(n == 0 and quarter(6) == none)
 `?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
 
 - `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
+- `else return`, `else return result`, `else break` and `else continue` stand for a block with that one statement. They end a `let`, `var` or assignment and stay on its line, so they cannot be used inside brackets, in a header or after an expression that is a statement or a `return` value. The result can have a default of its own: `let x = a else return b else 0` returns `b else 0`. `fmt` keeps the form that was written.
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
 - `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
+
+### Failures with a reason
+
+`none` and `false` do not say what went wrong. A function whose caller needs to know returns an enum, or an owned `?str` when it has no value to return.
+
+```pylos
+import "std/io"
+import "std/text"
+
+enum Result[T] {
+    Ok(value T),
+    Error(message str) // always owned
+}
+
+fn parse_port(s str) -> Result[int] {
+    let port = s.trim().to_int() else return Result.Error(concat("not a port: ", s))
+    return Result.Ok(port)
+}
+
+fn load_port(path str) -> Result[int] {
+    let s = io_read(path) else return Result.Error(concat("cannot read ", path))
+    defer free(s)
+    let port = parse_port(s)
+    if port == Result.Error {
+        defer free(port.message)
+        return Result.Error(concat(path, ": ", port.message))
+    }
+    return port
+}
+
+test "a bad port" {
+    let port = parse_port("x")
+    assert(port == Result.Error and port.message == "not a port: x")
+    free(port.message)
+}
+
+let port = load_port("/none/port.txt")
+if port == Result.Error {
+    println(port.message)
+    free(port.message)
+}
+let _ = io_write("/none/log.txt", "done")
+```
+
+- Make every message with `concat`, even a fixed one, so that whoever handles the failure can free it. Nothing checks this.
+- `return port` hands on both the value and the message, but only from a function with the same result type. Otherwise write `return Result.Error(port.message)`, and do not free the message.
+- A call whose `bool` comes from the standard library cannot be a statement or follow `defer`. This makes a failed `io_write` or `io_flush` hard to overlook. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. Other ignored results are not reported.
 
 ## Generic declarations
 
@@ -344,7 +390,7 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 | `*T` | Raw pointer. `&x` needs a mutable place. `*p` dereferences. `p.field` dereferences a pointer to a record. `null` needs a pointer context. |
 | `alloc(T, n)` | Zero-initialized heap allocation returning a slice. Fails for a negative count or when memory runs out. |
 | `free(x)` | Release the allocation behind a slice, `str` or pointer. Free each one exactly once. |
-| `data(slice)`, `data(str)` | Raw pointer to the first element. Never write through a string's pointer. Pointer indexing has no bounds check. |
+| `data(slice)`, `data(str)` | Raw pointer to the first element. `data("")` is null. Never write through a string's pointer. Pointer indexing has no bounds check. |
 | `view(p, n)` | Borrow n elements at p. Fails for a negative n, or a null p with a nonzero n. You must supply a valid size, alignment and lifetime. |
 | `text(bytes)` | Borrow a byte slice as a string without copying. |
 | `sizeof(T)` | Host storage size in bytes including padding. |

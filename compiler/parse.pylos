@@ -72,11 +72,19 @@ s == "var" or s == "return" or s == "defer" or s == "if" or
 s == "else" or s == "while" or s == "for" or s == "in" or
 s == "break" or s == "continue" or s == "match" or s == "spawn" or
 s == "as" or s == "alloc" or s == "sizeof" or s == "true" or
-s == "false" or s == "null" or s == "and" or s == "or" or s == "not"
+s == "false" or s == "null" or s == "and" or s == "or" or s == "not" or s == "try"
 
 fn parse_error(p *Parser, msg str) {
-    fail(p.src, p.tokens[p.i].start, msg)
+    let at = p.tokens[p.i].start
+    if parse_word(p) == "else" and leaving(p.tokens[p.i + 1]) {
+        let word = p.tokens[p.i + 1].value
+        fail(p.src, at, cat4(p.src.mem, "else ", word, " ends a let, var or assignment and stays on its line, as in let x = value else ", word))
+    }
+    fail(p.src, at, msg)
 }
+
+// Whether a statement that leaves the block starts here.
+fn leaving(t Token) -> bool => t.kind == TK.Ident and (t.value == "return" or t.value == "break" or t.value == "continue")
 
 fn parse_enter(p *Parser) {
     if p.depth >= 64 {
@@ -137,6 +145,9 @@ fn parse_name(p *Parser) -> str {
     let t = p.tokens[p.i]
     if t.kind != TK.Ident {
         parse_error(p, "expected an identifier")
+    }
+    if t.value == "try" {
+        parse_error(p, "try is a reserved word without a meaning. Choose another name, or handle a failure with let x = value else return")
     }
     if parse_keyword(t.value) {
         parse_error(p, cat3(p.src.mem, "expected an identifier, found keyword '", t.value, "'"))
@@ -230,7 +241,7 @@ fn parse_item(p *Parser, kind K) -> *Node {
     let item = node(p.src, kind, p.tokens[p.i].start)
     if kind == K.Arm or kind == K.Case {
         if parse_word(p) == "else" {
-            parse_error(p, "write _ for the remaining cases")
+            fail(p.src, p.tokens[p.i].start, "write _ for the remaining cases")
         }
         if not eat(p, "_") {
             var patterns = NodeList { first: null, last: null }
@@ -432,6 +443,15 @@ fn parse_block(p *Parser) -> *Node {
     return xs.first
 }
 
+// What follows the else of a binding or an assignment: a block, or one
+// statement that leaves.
+fn parse_leave(p *Parser) -> *Node {
+    if leaving(p.tokens[p.i]) {
+        return parse_statement(p)
+    }
+    return parse_block(p)
+}
+
 fn parse_assignment(op str) -> bool =>
 op == "=" or op == "+=" or op == "-=" or op == "*=" or op == "/=" or op == "%=" or
 op == "&=" or op == "|=" or op == "^=" or op == "<<=" or op == ">>="
@@ -482,7 +502,7 @@ fn parse_statement(p *Parser) -> *Node {
         parse_binding(p, n)
         if eat(p, "else") {
             n.flag = true
-            n.c = parse_block(p)
+            n.c = parse_leave(p)
         }
     } else if t.kind == TK.Ident and p.tokens[p.i + 1].kind == TK.Symbol and p.tokens[p.i + 1].value == ":=" {
         n.kind = K.Var
@@ -542,7 +562,7 @@ fn parse_statement(p *Parser) -> *Node {
             n.b = parse_expr(p)
             if eat(p, "else") {
                 n.flag = true
-                n.c = parse_block(p)
+                n.c = parse_leave(p)
             }
         }
     }
@@ -556,7 +576,8 @@ fn parse_expr(p *Parser) -> *Node {
             true => 0,
             false => 1
         }]
-    if parse_word(p) != "else" or following.value == "{" or following.kind == TK.Newline {
+    let block = following.kind == TK.Symbol and following.value == "{"
+    if parse_word(p) != "else" or block or following.kind == TK.Newline or leaving(following) {
         return first
     }
     p.i += 1
