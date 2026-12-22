@@ -29,7 +29,8 @@ class Commands(unittest.TestCase):
     def invoke(self, *args, data=b"", status=0, exe=PYLOS, **env):
         result = subprocess.run([exe, *args], input=data, cwd=self.root, capture_output=True,
                                 env={**os.environ, "PYLOS_CACHE": str(self.cache.parent), **env}, timeout=45)
-        self.assertEqual(result.returncode, status, (args, result.stdout, result.stderr))
+        allowed = status if isinstance(status, dict) else [status]
+        self.assertIn(result.returncode, allowed, (args, result.stdout, result.stderr))
         return result
 
     def script(self, code, expected, *args):
@@ -460,16 +461,17 @@ test "a span that keeps choosing bad pivots" {
 
     def test_pruning_only_touches_old_entries_it_named(self):
         self.cache.mkdir(parents=True)
-        old = [self.cache / name for name in ("run-0123456789abcdef", ".pylos-abcdef")]
+        old = [self.cache / name for name in ("run-0123456789abcdef", ".pylos-abcdef", "heap-0123456789abcdef")]
         keep = [self.cache / name for name in ("run-fedcba9876543210", "photos", "run-2024-01-01-batch", "run-0000000000000000")]
         for path in old + keep:
             path.mkdir()
         (old[0] / "key").touch()
+        (old[2] / "key").touch()
         for path in old + keep[1:]:
             os.utime(path, (0, 0))
         self.source.write_text("println(1)")
         self.invoke("main.pylos")
-        self.assertEqual([p.exists() for p in old + keep], [False, False, True, True, True, True])
+        self.assertEqual([p.exists() for p in old + keep], [False] * 3 + [True] * 4)
         # Looking again waits until the next day. Other names are not ours.
         other = self.cache.parent / "pruned-photos"
         other.mkdir()
@@ -519,15 +521,50 @@ test "a span that keeps choosing bad pivots" {
         def finish():
             for i, run in enumerate(runs):
                 self.assertEqual((*run.communicate(timeout=45), run.returncode), (f"{i}\n".encode(), b"", 0))
-            self.assertEqual(len(list(self.cache.iterdir())), 1)
+            self.assertEqual(len(list(self.cache.glob("run-*"))), 1)
+            self.assertEqual(len(list(self.cache.iterdir())), 2)
         finish()
         # Repairing a damaged entry must not disturb a run that just started it.
         for name in ("key", "program", "key"):
-            entry, = self.cache.iterdir()
+            entry, = self.cache.glob("run-*")
             (entry / name).unlink()
             runs = [subprocess.Popen([PYLOS, "main.pylos", str(i)], cwd=self.root, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(12)]
             finish()
+
+    def test_programs_share_one_heap_that_repairs_itself(self):
+        env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}
+        edits = iter(range(100, 200))
+        def run():
+            """Start new programs at once, which all need the heap."""
+            edit = next(edits)
+            for i in range(8):
+                (self.root / f"{i}.pylos").write_text(f"let a = alloc(int, 1)\na[0] = {i}\nprintln(a[0], {edit})\nfree(a)\n")
+            runs = [subprocess.Popen([PYLOS, f"{i}.pylos"], cwd=self.root, env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE) for i in range(8)]
+            for i, one in enumerate(runs):
+                self.assertEqual((*one.communicate(timeout=45), one.returncode), (f"{i}{edit}\n".encode(), b"", 0))
+            self.assertFalse(list(self.cache.glob(".pylos-*")))
+            entry, = self.cache.glob("heap-*")
+            return entry
+        entry = run()
+        whole = (entry / "heap.o").read_bytes()
+        built = (entry / "heap.o").stat().st_ino
+        self.assertEqual((run() / "heap.o").stat().st_ino, built)
+        for damage in (None, b"", whole[:-100]):
+            (entry / "heap.o").unlink()
+            if damage is not None:
+                (entry / "heap.o").write_bytes(damage)
+            self.assertEqual((run() / "heap.o").read_bytes(), whole)
+        (entry / "key").write_bytes(b"another heap")
+        self.assertEqual((run() / "heap.o").read_bytes(), whole)
+        # Threads need a heap of their own. Optimized programs need none.
+        self.source.write_text("fn f() {}\njoin(spawn f())")
+        self.invoke("run", "--release", "main.pylos")
+        self.assertEqual(len(list(self.cache.glob("heap-*"))), 1)
+        self.invoke("main.pylos")
+        self.assertEqual(len(list(self.cache.glob("heap-*"))), 2)
+        self.assertRegex(self.invoke("0.pylos", PYLOS_CACHE="off").stdout, b"^01..\n$")
 
     def test_stopping_a_script_stops_its_program(self):
         self.source.write_text('import "std/io"\nlet _ = io_write("ready", "")\nsleep(3.0)\nlet _ = io_write("survived", "")')
@@ -1409,6 +1446,346 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
                             # A C library without frames can hide the line.
                             line = "(main.pylos:3: )?" if kind == "raise" else "main.pylos:4: "
                             self.assertRegex(result.stderr.decode(), "^" + line + said[kind])
+
+    def test_checked_runs_stop_at_memory_errors(self):
+        # Given a pointer that is not theirs, some C libraries abort and others crash.
+        FOREIGN = {-signal.SIGABRT: "stopped by the C library", -signal.SIGSEGV: "invalid memory access at "}
+        # The line that stops, the message, and what the report says of the memory.
+        cases = [
+            ("free(a); println(a[0])", "use of freed memory", "32 bytes allocated at main.pylos:25, freed at main.pylos:LINE"),
+            ("free(a); a[1] = 2", "use of freed memory", "freed at main.pylos:LINE"),
+            ("let p = &a[1]; free(a); *p += 1", "use of freed memory", "freed at main.pylos:LINE"),
+            ("free(a); for x in a { println(x) }", "use of freed memory", ""),
+            ("free(a); println(total(a))", "use of freed memory", "", 12),
+            ("free(s); println(s)", "use of freed memory", ""),
+            ("free(s); println(s == \"x\")", "use of freed memory", ""),
+            ("free(s); println(s.find(\"x\") == none)", "use of freed memory", ""),
+            ("free(s); println(puts(data(s)))", "use of freed memory", ""),
+            ("free(a); join(spawn work(a))", "use of freed memory", "", 15),
+            ("free(a); free(a)", "second free of the same memory", "freed at main.pylos:LINE"),
+            ("drop(xs); drop(xs)", "second free of the same memory, in List.free (<std/list>:", "by List.free", 17),
+            ("drop_part(a)", "free of a part of an allocation", "The pointer is 8 bytes into it", 21),
+            ("var n = 1; var p = &n; p = &n; free(p)", FOREIGN, "for freeing or resizing memory that is not its own"),
+            ("let p = data(a); println(p[4])", "access outside allocated memory", "The pointer is out of bounds, or its memory was freed long ago"),
+            ("let p = data(a); println(p[10000000])", "access outside allocated memory", ""),
+            ("let p = alloc(int, 100000); let q = data(p); println(q[100000])", "access outside allocated memory", ""),
+            ("free(s); for i in 0..90 { free(alloc(byte, 1000000)); free(alloc(byte, 900000)) }; println(s)", "use of freed memory", ""),
+            ("free(s); for i in 0..90000 { free(alloc(byte, 1000)) }; println(io_write(\"out\", s))", "access outside allocated memory, in io_write (<std/io>:", ""),
+            ("var size uint = 4; var p = data(alloc(byte, 4)); getline(&p, &size, fopen(data(\"main.pylos\\0\"), data(\"r\\0\")))", FOREIGN, "for freeing or resizing memory that is not its own"),
+            ("println(b.view(), extend(&b))", "stale view", "changed at main.pylos:9 by Builder.add"),
+            ("puts(4096 as *byte)", FOREIGN, " in C code, often for a wrong pointer"),
+            ("let v = xs.view(); xs.push(9); println(v[0])", "stale view", "changed at main.pylos:LINE by List.push"),
+            ("let v = xs[1..]; xs.push(9); println(v[0])", "stale view", "by List.push"),
+            ("let p = &xs[0]; xs.push(9); println(*p)", "stale view", "by List.push"),
+            ("let v = xs.items; xs.push(9); println(v[0])", "stale view", "by List.push"),
+            ("let p = &xs[0]; xs.remove(1); println(*p)", "stale view", "by List.remove"),
+            ("let v = xs.view(); xs.insert(0, 9); println(v[0])", "stale view", "by List.insert"),
+            ("for x in xs { xs.push(x) }", "stale view", "by List.push"),
+            ("for e in m { m.remove(e.key) }", "stale view", "by Map.remove"),
+            ("let p = m.at(\"a\"); m.set(\"c\", 3); println(*p)", "stale view", "by Map.set"),
+            ("let p = &rows.at(\"a\").n; rows.at(\"b\").n = 7; *p = 9", "stale view", "by Map.at"),
+            ("let v = rows.at(\"a\").few[..]; rows.at(\"b\").n = 7; v[0] = 9", "stale view", "by Map.at"),
+            ("let p = &rows.at(\"a\").few[1]; rows.at(\"b\").n = 7; *p = 9", "stale view", "by Map.at"),
+            ("let p = &(*rows.at(\"a\")); rows.at(\"b\").n = 7; p.n = 9", "stale view", "by Map.at"),
+            ("let v = many[0].few[..]; many.push(many[0]); v[0] = 9", "stale view", "by List.push"),
+            ("let v = b.view(); b.add(\"d\"); println(v)", "stale view", "by Builder.add"),
+            ("let v = b.view(); b.add_byte('d'); println(v)", "stale view", "by Builder.add_byte"),
+            ("m.set(s, 3); free(s); m.set(\"abc\", 4)", "use of freed memory, in Map._slot (<std/map>:", "This is a key of the map"),
+        ]
+        head = """import "std/io"
+import "std/list"
+import "std/map"
+import "std/text"
+struct Row { n int, few [4]int }
+extern fn puts(s *byte) -> i32
+extern fn fopen(path *byte, mode *byte) -> *byte
+extern fn getline(to **byte, size *uint, file *byte) -> int
+fn extend(b *Builder) -> int { b.add("d"); return 1 }
+fn total(a []int) -> int {
+    // The report names the line that reads.
+    return a[0]
+}
+// Threads report their own line too.
+fn work(a []int) { a[0] = 1 }
+fn drop(xs List[int]) {
+    var mine = xs; mine.free()
+}
+fn drop_part(a []int) {
+    var part = a[1..]
+    free(part)
+}
+
+let op = arg(0)
+let a = alloc(int, 4)
+let s = concat("abc", "")
+var xs List[int] = List.new(); xs.push(1); xs.push(2)
+var m Map[str, int] = Map.new(); m.set("a", 1); m.set("b", 2)
+var b = Builder.new(); b.add("abc")
+var rows Map[str, Row] = Map.new(); rows.at("a").n = 1
+var many List[Row] = List.new(); many.push(*rows.at("a"))
+println("before")
+"""
+        first = head.count("\n") + 1
+        self.source.write_text(head + "\n".join(f'if op == "{i}" {{ {case[0]} }}' for i, case in enumerate(cases)))
+        for i, (code, message, detail, *other) in enumerate(cases):
+            with self.subTest(code=code):
+                result = self.invoke("main.pylos", str(i), status=message if message is FOREIGN else 1)
+                self.assertEqual(result.stdout.splitlines()[0], b"before")
+                line = other[0] if other else first + i
+                # A C library without frames can hide the line.
+                place = f"main.pylos:{line}: "
+                if message is FOREIGN:
+                    place, message = "", FOREIGN[result.returncode]
+                self.assertIn(f"{place}runtime error: {message}", result.stderr.decode())
+                self.assertIn(detail.replace("LINE", str(first + i)), result.stderr.decode())
+        # Nothing of this reaches the C of other builds.
+        code = self.invoke("emit-c", "main.pylos").stdout
+        for name in (b"py_live", b"py_lend", b"py_renew", b"py_here", b"mprotect"):
+            self.assertNotIn(name, code)
+
+    def test_checked_runs_accept_correct_programs(self):
+        self.source.write_text("""import "std/io"
+import "std/list"
+import "std/map"
+import "std/text"
+extern fn strdup(s *byte) -> *byte
+extern fn realloc(p *byte, n uint) -> *byte
+extern fn memcpy(to *byte, from *byte, n uint) -> *byte
+extern fn byte.free(p *byte)
+fn grow(xs *List[int]) -> int {
+    xs.push(5)
+    return xs.count
+}
+var xs List[int] = List.new()
+xs.push(1)
+xs[0] = grow(&xs) // the target is evaluated after the value
+xs.push(xs[0])
+let kept = xs.view()
+xs[1] = 7 // a change of an element moves nothing
+xs.pop()
+println(kept[0], " ", kept[1])
+for x in xs { // a loop that ends with its change is fine
+    if x == 7 {
+        xs.push(x)
+        break
+    }
+}
+for i in 0..len(xs) {
+    xs.push(xs[i])
+}
+println(len(xs))
+var fixed List[int] = List.new() // reserved storage stays where it is
+fixed.reserve(8)
+fixed.push(1)
+let first = &fixed[0]
+fixed.push(2)
+println(*first)
+var b = Builder.new()
+b.add("ab")
+b.add(b.view(), b.view()[1..])
+b.add_byte(b.view()[0])
+println(b.view())
+var m Map[str, int] = Map.new()
+*m.at("a") += 1
+*m.at("b") += *m.at("a")
+println(*m.at("b"))
+let p = alloc(int, 4)
+let end = &data(p)[4] // the address past the end, only to compare
+var q = data(p)
+var n = 0
+while q != end {
+    n += 1
+    q = &q[1]
+}
+println(n)
+let bytes = alloc(byte, 4)
+memcpy(data(bytes[4..]), data(bytes), 0 as uint) // nothing to copy
+let c = strdup(data("hello\\0")) // memory from C goes back to C
+println(text(view(c, 5)))
+free(c)
+let larger = realloc(data(bytes), 100 as uint) // and Pylos memory never does
+join(spawn byte.free(larger))
+let big = alloc(byte, 1000000)
+big[999999] = 'x'
+println(big[999999], " ", io_env("HOME") == none)
+""")
+        result = self.invoke("main.pylos")
+        self.assertEqual(result.stdout, b"2 7\n6\n1\nababba\n1\n4\nhello\n120 false\n")
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(self.invoke("run", "--release", "main.pylos").stdout, result.stdout)
+
+    def test_checked_runs_reuse_memory_beside_blocks_that_stay(self):
+        self.source.write_text("""extern fn memset(p *byte, c i32, n uint) -> *byte
+let n = 8000
+let kept = alloc([]int, n)
+for i in 0..n {
+    let size = 60000 - i % 7 * 9000
+    let passing = alloc(byte, size)
+    for x in [passing[0], passing[size / 2], passing[size - 1]] { assert(x == 0) }
+    memset(data(passing), 1, size as uint)
+    kept[i] = alloc(int, i % 7 + 1)
+    kept[i][i % 7] = i
+    free(passing)
+}
+for i in 0..n { assert(kept[i][i % 7] == i) }
+""")
+        self.invoke("main.pylos")
+        pid = os.posix_spawn(PYLOS, [PYLOS, str(self.source)], {**os.environ, "PYLOS_CACHE": str(self.cache.parent)})
+        _, status, usage = os.wait4(pid, 0)
+        self.assertEqual(status, 0)
+        self.assertLess(usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024), 160 << 20)
+
+    def test_a_limit_on_memory_leaves_large_blocks_checked(self):
+        self.source.write_text("""for i in 0..4000 { free(alloc(byte, 200000)) }
+let late = alloc(byte, 200000)
+free(late)
+println(late[0])""")
+        # Linux counts what a program may write, also after it is given back.
+        limited = self.invoke("-c", 'ulimit -d 1000000; exec "$0" main.pylos', PYLOS, exe="/bin/sh", status=1)
+        self.assertIn(b"main.pylos:4: runtime error: use of freed memory", limited.stderr)
+
+    def test_checked_memory_is_shared_by_threads(self):
+        self.source.write_text("""struct Job {
+    slots [][]int,
+    out []int,
+    at int
+}
+fn churn(job *Job) {
+    for i in 0..60000 {
+        let old = job.slots[i % 16]
+        free(old)
+        let fresh = alloc(int, 1 + i % 300)
+        fresh[i % 300] = i
+        job.slots[i % 16] = fresh
+    }
+    job.out[job.at] = job.slots[0][59984 % 300]
+}
+fn forever() {
+    while true { sleep(1.0) }
+}
+fn drop(a []int, go []int) {
+    while go[0] == 0 {}
+    free(a)
+}
+fn show(s str, long str, go []int) {
+    while go[0] == 0 {}
+    println(long, s)
+}
+let op = arg(0)
+let slots = alloc([]int, 16 * 4)
+let out = alloc(int, 4)
+let jobs = alloc(Job, 4)
+let threads = alloc(thread, 4)
+if op == "churn" {
+    for i in 0..4 {
+        jobs[i] = Job { slots: slots[i * 16..][..16], out: out, at: i }
+        threads[i] = spawn churn(&jobs[i])
+    }
+    for t in threads {
+        join(t)
+    }
+    for s in slots {
+        free(s)
+    }
+}
+if op == "race" {
+    let shared = alloc(int, 1)
+    threads[0] = spawn drop(shared, out)
+    threads[1] = spawn drop(shared, out)
+    sleep(0.001); out[0] = 1
+    join(threads[0]); join(threads[1])
+}
+if op == "print" { // the report must not wait for a thread that prints
+    let s = concat("a", "b")
+    let long = text(alloc(byte, 400))
+    free(s)
+    threads[0] = spawn show(s, long, out)
+    threads[1] = spawn show(s, long, out)
+    sleep(0.001); out[0] = 1
+    join(threads[0]); join(threads[1])
+}
+if op == "loose" {
+    let lost = alloc(int, 1)
+    let t = spawn forever()
+}
+free(threads); free(jobs)
+println(out[0], out[3])
+free(slots); free(out)
+""")
+        # Memory freed by another thread is no leak, and neither is anything while one still runs.
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", "churn").stdout, b"5998459984\n")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", "loose").stdout, b"00\n")
+        for op, line, problem in (("race", 21, "second free of the same memory"), ("print", 25, "use of freed memory")) * 10:
+            err = self.invoke("main.pylos", op, status=1).stderr.decode()
+            self.assertEqual(err.count("runtime error"), 1)
+            self.assertIn(f"main.pylos:{line}: runtime error: {problem}", err)
+
+    def test_leaks_fail_tests_and_runs_that_ask(self):
+        self.source.write_text("""import "std/list"
+fn make() -> []int => alloc(int, 5)
+fn main() -> int {
+    let kept = make()
+    if argc() > 0 {
+        free(kept)
+    }
+    return argc() / 2
+}
+test "clean" {
+    free(make())
+}
+test "leaky" {
+    var xs List[int] = List.new()
+    xs.push(1)
+    make()
+    make()
+}
+test "after" {
+    free(make())
+}
+""")
+        result = self.invoke("test", "main.pylos", status=1)
+        self.assertEqual(result.stdout, b"""leaked: leaky
+  main.pylos:15: leak: 64 bytes in 1 block allocated by List.push, never freed
+  main.pylos:2: leak: 80 bytes in 2 blocks, never freed
+2 passed, 1 leaked
+""")
+        self.assertEqual(self.invoke("test", "--release", "main.pylos").stdout.splitlines()[-1], b"3 passed")
+        # A script may leave its memory to the exit.
+        self.assertEqual(self.invoke("main.pylos").stderr, b"")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr,
+                         b"main.pylos:2: leak: 40 bytes in 1 block, never freed\n")
+        self.invoke("run", "--leaks", "main.pylos", "x")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", "x", "y", status=1).stderr, b"")
+        for mode in ("--release", "--sanitize"):
+            self.assertIn(b"--leaks needs an ordinary run", self.invoke("run", "--leaks", mode, "main.pylos", status=1).stderr)
+
+    def test_the_sanitizer_finds_expired_locals(self):
+        self.source.write_text("""struct Kept {
+    s str
+}
+fn name() -> Kept {
+    var room = ['x' as byte; 40]
+    var kept = Kept { s: "" }
+    kept.s = text(room[..])
+    return kept
+}
+let kept = name()
+println(kept.s)
+""")
+        err = self.invoke("run", "--sanitize", "main.pylos", status=134 if sys.platform == "darwin" else 1).stderr
+        self.assertIn(b"stack-use-after-return", err)
+        self.source.write_text("""fn late() -> int {
+    var p = data(alloc(int, 1))
+    if true {
+        var x = 5
+        p = &x
+    }
+    return *p
+}
+println(late())
+""")
+        err = self.invoke("run", "--sanitize", "main.pylos", status=134 if sys.platform == "darwin" else 1).stderr
+        self.assertIn(b"stack-use-after-scope", err)
 
     def test_sanitizer_reports_and_symbols_name_source_lines(self):
         (self.root / "helper.pylos").write_text("fn poke(p *int, n int) {\n    // Nothing\n\n    p[n] = n\n}\n")
@@ -2313,6 +2690,8 @@ fn main() {
             ("library", 1, f"main.pylos:3: runtime error: assertion failed: at < xs.count (9 < 1), in List.remove (<std/list>:{inside})\n"
                            "  called from main.pylos:17 in main\n"),
             ("index", 1, "main.pylos:10: runtime error: index 9 is out of bounds for length 1\n  called from main.pylos:26 in main\n"),
+            ("twice", 1, "main.pylos:24: runtime error: second free of the same memory\n"
+                         "  64 bytes allocated at main.pylos:15 by List.push, freed at main.pylos:23\n"),
             ("thread", -signal.SIGSEGV, "main.pylos:7: runtime error: invalid memory access at 0x1000. Run it with --sanitize to find the cause\n"),
         ]
         for name, status, expected in cases:
@@ -2320,9 +2699,6 @@ fn main() {
                 self.assertEqual(self.invoke("main.pylos", name, status=status).stderr.decode(), expected)
         err = self.invoke("-c", 'ulimit -s 8192 && exec "$0" "$@"', PYLOS, "main.pylos", "round", exe="/bin/sh", status=1).stderr.decode()
         self.assertRegex(err, r"^main.pylos:[56]: runtime error: stack overflow\. .*\n  called from main.pylos:[56] in \w+(, main.pylos:[56] in \w+)?, main.pylos:19 in main\n$")
-        # What the C library says first is its own.
-        err = self.invoke("main.pylos", "twice", status=-signal.SIGABRT).stderr.decode()
-        self.assertRegex(err, "(?m)^(main.pylos:24: )?runtime error: stopped by the C library")
         # An optimized program has no table of lines.
         err = self.invoke("run", "--release", "main.pylos", "library", status=1).stderr.decode()
         self.assertEqual(err, f"<std/list>:{inside}: runtime error: assertion failed: at < xs.count (9 < 1)\n")
@@ -2550,7 +2926,7 @@ test "panics" { panic("no luck") }
             "thread hangs": ("timed out", 9, "still running after 0.5 seconds"),
             "exits well": ("failed", None, "the test ended the program with status 0"),
             "exits": ("failed", None, "the test ended the program with status 3"),
-            "aborts": ("crashed", tests["aborts"]["line"], "stopped by the C library, often for freeing something twice. Run it with --sanitize to find the cause"),
+            "aborts": ("crashed", tests["aborts"]["line"], "stopped by the C library, often for freeing or resizing memory that is not its own, such as memory from alloc"),
             "overflows": ("crashed", 6, "stack overflow. Look for a function that keeps calling itself or holds a large array"),
             "panics": ("failed", 16, "panic: no luck"),
         })
@@ -2729,6 +3105,41 @@ test "fine" {}
         self.assertRegex(tests["shifts"]["output"], r"main\.pylos:14:\d+: runtime error: load of misaligned address")
         self.assertIn("(s = freed memory)", tests["shows freed text safely"]["message"])
         self.assertEqual(result["passed"], 1)
+
+    def test_memory_errors_and_leaks_fail_like_any_other(self):
+        code = """import "std/list"
+extern fn fork() -> i32
+fn last(xs *List[int]) -> int {
+    let v = xs[..]
+    xs.push(2)
+    return v[0]
+}
+fn keeps(s str) -> bool { free(s); return false }
+test "view" { println("said"); var xs List[int] = List.new(); xs.push(1); println(last(&xs)) }
+test "twice" { var xs List[int] = List.new(); xs.push(1); var ys = xs; xs.free(); ys.free() }
+test "freed text" { assert(keeps(concat("a", "b"))) }
+test "leaks" { println("said"); let a = alloc(int, 2) }
+test "leaks in a process it started" { if fork() == 0 { let a = alloc(int, 1); return }; sleep(0.1) }
+test "leaves a thread that can still free" { let a = alloc(int, 1); spawn wait() }
+test "leaks after one that left a thread" { let a = alloc(int, 3) }
+test "fine" { let a = alloc(int, 1); free(a) }
+fn wait() { sleep(9.0) }
+"""
+        # What the runner keeps for a long list of failures is no leak of a later test.
+        code += "".join(f'test "long {i}" {{ println("{"x" * 900}"); assert(false) }}\ntest "clean {i}" {{}}\n' for i in range(3))
+        result, tests = self.report(code)
+        self.assertEqual((result["passed"], len(tests)), (6, 8))
+        def seen(name):
+            test = tests[name]
+            return test["status"], test["line"], test["message"], [place["line"] for place in test["callers"]], test["output"]
+        self.assertEqual(seen("view"), ("failed", 6, "stale view\n  the collection changed at main.pylos:5 by List.push, which can move its contents\n"
+                                        "  Take a view or pointer again after a change, or use an index", [9], "said\n"))
+        status, line, message, *_ = seen("twice")
+        self.assertRegex(message, r"^second free of the same memory, in List.free \(<std/list>:\d+\)\n  64 bytes allocated at main.pylos:10 by List.push")
+        self.assertEqual((status, line), ("failed", 10))
+        self.assertIn('(concat("a", "b") = freed memory)', tests["freed text"]["message"])
+        self.assertEqual(seen("leaks"), ("leaked", 12, "leak: 16 bytes in 1 block, never freed", [], "said\n"))
+        self.assertEqual(seen("leaks after one that left a thread")[:2], ("leaked", 15))
 
     @unittest.skipUnless(sys.platform == "linux", "Apple's sanitizer cannot look for leaks")
     def test_leaks_fail_the_test_that_made_them(self):

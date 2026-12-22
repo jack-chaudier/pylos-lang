@@ -244,11 +244,13 @@ fn Builder.add(b *Builder, s str) {
     if data(old) != data(b.bytes) {
         free(old)
     }
+    _renew(&b.bytes)
 }
 
 // Append one byte, such as a character.
 fn Builder.add_byte(b *Builder, c byte) {
     if b.count < len(b.bytes) {
+        _renew(&b.bytes)
         b.bytes[b.count] = c
         b.count += 1
         return
@@ -280,3 +282,7 @@ fn Builder.free(b *Builder) {
     free(b.bytes)
     *b = Builder.new()
 }
+
+// Internal. A checked run moves storage that the program has a view of here, so that a
+// later use of the view is caught. Other builds leave the call out.
+fn _renew[T](items *[]T) {}

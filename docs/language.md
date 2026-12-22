@@ -398,9 +398,9 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 | `text(bytes)` | Borrow a byte slice as a string without copying. |
 | `sizeof(T)` | Host storage size in bytes including padding. |
 
-Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. Checks cannot detect dangling or forged pointers. A view cannot outlive its storage. Never free a literal, a program argument from `arg`, a subslice or stack memory. A function may free a slice it was passed when it owns the allocation. Avoid copying large arrays onto the stack. Memory management is manual.
+Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. A view cannot outlive its storage. Never free a literal, a program argument from `arg`, a subslice or stack memory. A function may free a slice it was passed when it owns the allocation. Avoid copying large arrays onto the stack. Memory management is manual.
 
-The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions whose every result it can trace to one parameter or to storage nobody may free. Mutable aliases, nested records, other results, double frees and races can still escape these checks. Passing `check` does not establish memory safety.
+The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions whose every result it can trace to one parameter or to storage nobody may free. A script or `pylos test` finds most other mistakes when the code runs. An optimized build does not look. [Memory checks](tooling.md#memory-checks) lists what they cover.
 
 ## Scripts and standard library
 
@@ -433,7 +433,7 @@ A name stands for what the file itself declares, or else for what a file it impo
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
 - Free the results of `io_read`, `io_read_line`, `Map.entries` and `Builder.take`. Call `free` on a `List`, `Map` or `Builder` when done with it.
-- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition. `Map.view` and `Map.at` also end when a key is removed, which can leave a zeroed entry at the end of an old view. A map also borrows its string keys.
+- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` and `Map.at` borrow the collection until its next addition or removal. A map also borrows its string keys.
 - Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.

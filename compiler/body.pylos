@@ -86,6 +86,14 @@ struct Body {
     path str
     // Where the next call lists its arguments, for a failed assertion.
     witness *Witness
+    // Where the latest memory check is in out, the slice that the latest place
+    // is in, whether nothing keeps the next result, and a call whose result
+    // is kept. See checked.pylos.
+    check_start int
+    check_end int
+    borrowed str
+    brief bool
+    kept *Node
 }
 
 fn enter(b *Body, loop bool) {

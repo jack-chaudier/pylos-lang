@@ -104,7 +104,7 @@ timed out: waits for the reply
 | `passed`, `left_out` | How many tests passed, and how many `--filter` left out |
 | `failures` | One entry for each test that did not pass, with the fields below |
 | `test_line` | Where the test starts, in the file that declares it |
-| `status` | `failed`, `crashed` or `timed out` |
+| `status` | `failed`, `crashed`, `timed out` or `leaked` |
 | `file`, `line` | Where a test failed, in your source and not in the library. If that is unknown, `line` is null. |
 | `message` | What went wrong, without the place. It can have several lines, and ends with `... (cut)` beyond 4,000 bytes. |
 | `callers` | The calls that led there, the nearest first, each place once and at most eight. `function` is null in the test itself. |
@@ -127,6 +127,16 @@ Set `CC` to choose the C compiler. It can include a wrapper or options, as in `C
 
 A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. Stop the process group in that case.
 
+## Memory checks
+
+`pylos FILE` and `pylos test FILE` check how the program uses memory, and stop at the first mistake they find. `build`, `emit-c`, `--release` and `--sanitize` leave these checks out.
+
+- **Found:** use of freed memory, a second or partial `free`, and a view of a `List`, `Map` or `Builder` that changed since.
+- **Not found:** a local array used after its function returned (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, some changes to very large lists, races, and what C does.
+- After 64 MB of later frees, an old pointer can reach new data without a report.
+- A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns and no thread runs.
+- A checked run takes about 1.5 times the instructions and keeps 64 MB of freed memory. C cannot free or resize memory from `alloc`, as `getline` does, and stops the run.
+
 ## Debuggers and sanitizer reports
 
 `pylos build --debug` and `--sanitize` record the source line of each statement, so a debugger stops at `main.pylos:9` and a sanitizer report names it. A statement that spans several lines counts as its first, except for the arms of a match. Functions keep their generated names, such as `pyf_total`. Code marked `pylos.h` is the runtime. On macOS a build puts the symbols in `PATH.dSYM` beside the program and replaces an older one there. Keep the two together.
@@ -135,7 +145,7 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE` to update a file in place. The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
 
-After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. After changing ownership or pointer code, run a relevant test with `--sanitize`. It ignores leaks. On Linux, set `ASAN_OPTIONS=detect_leaks=1` to report them, which also makes a leaking program exit with status 1. Keep an ordinary optimized build in the loop too.
+After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. Memory checks only see code that runs, so cover pointer code with tests.
 
 Running a script or its tests can read files, overwrite data and call foreign code with the process's privileges. Inspect unfamiliar source and use an isolated environment when appropriate. The language has no execution sandbox.
 

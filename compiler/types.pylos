@@ -123,6 +123,9 @@ struct Program {
     traced bool
     functions Buf
     function_count int
+    // Whether the program checks its use of memory, and reports leaks at the end.
+    checked bool
+    leaks bool
     int_ty *Type
     uint_ty *Type
     byte_ty *Type

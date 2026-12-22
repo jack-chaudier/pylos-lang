@@ -185,7 +185,12 @@ static _Noreturn void py_child_main(py_shared *shared, int output, void (*body)(
     py_limit(seconds);
     body(input);
     // A process that the test started can get here too.
-    if (getpid() == self) shared->done = 1;
+    if (getpid() == self) {
+#ifdef PY_CHECKED
+        py_check_leaks(0);
+#endif
+        shared->done = 1;
+    }
     // Ending normally lets a sanitizer look for leaks.
     exit(py_finish(0));
 }
@@ -385,7 +390,7 @@ static void py_test_json(py_out *out, const py_test *test, py_child *c) {
     py_json_text(out, output);
     snprintf(rest, sizeof(rest), ",\"output_dropped\":%llu,\"ms\":%.1f}", (unsigned long long)dropped, c->seconds * 1000);
     py_out_str(out, py_text_of(rest));
-    free(message.spill);
+    py_free(message.spill, "pylos test", 0);
 }
 /* A failure in the words of an ordinary run, then the end of the output. */
 static void py_test_plain(py_out *out, const py_test *test, py_child *c, bool with_output) {
@@ -471,7 +476,7 @@ static int py_run_tests(const py_test *tests, int count, void (*constants)(void)
         py_test_plain(&report, &tests[i], &child, others < 10);
         py_str text = py_out_text(&report);
         fwrite(text.data, 1, (size_t)text.len, stdout);
-        free(report.spill);
+        py_free(report.spill, "pylos test", 0);
     }
     bool ok = ran && passed == ran;
     if (!ran) {

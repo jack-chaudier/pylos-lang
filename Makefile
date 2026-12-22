@@ -9,7 +9,7 @@ endif
 B := target/bootstrap
 MAIN := compiler/main.pylos
 SOURCES := $(wildcard compiler/*.pylos)
-ASSETS := $(wildcard runtime/*.h) $(wildcard std/*.pylos) docs/guide.md
+ASSETS := $(wildcard runtime/*) $(wildcard std/*.pylos) docs/guide.md
 SEED := $(B)/stage0
 # Keep test programs out of the user's run cache.
 export PYLOS_CACHE ?= $(abspath $(B))/cache
@@ -78,10 +78,13 @@ check-examples: $(B)/stage2
 	$< test examples/words.pylos
 
 check-std: $(B)/stage2
+	$< test tests/std.pylos
 	$< test --sanitize tests/std.pylos
 	$< test --release tests/std.pylos
 
 check-compiler: $(B)/stage2
+	$< test $(MAIN)
+	$< run --leaks $(MAIN) check $(MAIN)
 	$< test --release $(MAIN)
 
 check-semantics: $(B)/stage2

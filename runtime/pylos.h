@@ -9,8 +9,9 @@
 #endif
 #if defined(__SANITIZE_ADDRESS__) || defined(PY_ASAN)
 const char *__asan_default_options(void);
-const char *__asan_default_options(void) { return "detect_leaks=0"; }
+const char *__asan_default_options(void) { return "detect_leaks=0:detect_stack_use_after_return=1"; }
 void *__asan_region_is_poisoned(void *, __SIZE_TYPE__);
+#define PY_FREED(p, size) __asan_region_is_poisoned((void *)(p), (size_t)(size))
 #define PY_SANITIZED 1
 #endif
 
@@ -209,16 +210,21 @@ PY_COLD void py_note_place(py_note *note, py_place at) {
     py_note_number(note, (uint64_t)at.line, 10);
 }
 PY_COLD void py_note_message(py_note *note, const py_failure *f) {
+    py_str rest = f->message;
     py_note_say(note, f->kind);
-    py_note_add(note, (const char *)f->message.data, (size_t)f->message.len);
 #ifdef PY_TRACED
-    if (!f->library.file) return;
-    py_note_say(note, ", in ");
-    py_note_say(note, f->library.function);
-    py_note_say(note, " (");
-    py_note_place(note, f->library);
-    py_note_say(note, ")");
+    if (f->library.file) {
+        // The first line says what is wrong.
+        while (rest.len > 0 && *rest.data != '\n') ++rest.data, --rest.len;
+        py_note_add(note, (const char *)f->message.data, (size_t)(f->message.len - rest.len));
+        py_note_say(note, ", in ");
+        py_note_say(note, f->library.function);
+        py_note_say(note, " (");
+        py_note_place(note, f->library);
+        py_note_say(note, ")");
+    }
 #endif
+    py_note_add(note, (const char *)rest.data, (size_t)rest.len);
 }
 PY_COLD void py_note_failure(py_note *note, const py_failure *f) {
     if (f->at.file) {
@@ -256,7 +262,7 @@ static inline bool py_in_library(const char *file) {
 /* Add the places that led to a failure, starting from the code at pc and the
  * frame it runs in. Nothing from high on is read. */
 static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintptr_t high);
-static void py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high);
+static bool py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high);
 #endif
 
 /* A handler may only make a few calls. Writing the message and leaving are
@@ -288,13 +294,16 @@ static void py_fault(int number, siginfo_t *info, void *context) {
     stack_t used;
     py_failure f = {.kind = "runtime error: ", .status = "crashed"};
     bool memory = !sent && (number == SIGSEGV || number == SIGBUS), overflow = false;
+#ifdef PY_TRACED
+    bool own = true;
+#endif
     if (sigaltstack(NULL, &used) == 0 && (used.ss_flags & SS_ONSTACK)) {
         py_spare *spare = (py_spare *)((char *)used.ss_sp - __builtin_offsetof(py_spare, stack));
         // Nothing else faults in the stack or just below it. A function with
         // large arrays can skip over the guard page.
         overflow = memory && at < spare->top && spare->top - at < spare->size * 2;
 #ifdef PY_TRACED
-        py_trace_signal(&f, context, memory ? at : 0, spare->top);
+        own = py_trace_signal(&f, context, memory ? at : 0, spare->top);
 #endif
     }
     (void)context;
@@ -305,9 +314,18 @@ static void py_fault(int number, siginfo_t *info, void *context) {
     } else if (memory) {
         py_note_say(&text, "invalid memory access at 0x");
         py_note_number(&text, at, 16);
+#ifdef PY_CHECKED
+        // Given a pointer that is not theirs, some C libraries abort and others crash.
+        if (!own) py_note_say(&text, " in C code, often for a wrong pointer or for freeing or resizing memory that is not its own");
+        else
+#endif
         py_note_say(&text, ". Run it with --sanitize to find the cause");
     } else if (number == SIGABRT || number == SIGTRAP) {
+#ifdef PY_CHECKED
+        py_note_say(&text, "stopped by the C library, often for freeing or resizing memory that is not its own, such as memory from alloc");
+#else
         py_note_say(&text, "stopped by the C library, often for freeing something twice. Run it with --sanitize to find the cause");
+#endif
     } else {
         py_note_say(&text, "stopped by signal ");
         py_note_number(&text, (uint64_t)number, 10);
@@ -427,6 +445,16 @@ PY_COLD _Noreturn void py_bad_slice(int64_t start, int64_t end, int64_t len, con
     else snprintf(text + size, sizeof(text) - (size_t)size, "is out of bounds for length %lld", (long long)len);
     py_fail(file, line, text);
 }
+/* A checked run has its own of these, in heap.c. */
+#ifdef PY_CHECKED
+bool py_usable(const void *p);
+#define PY_FREED(p, size) !py_usable(p)
+void *py_alloc(size_t size, int64_t count, const char *file, int line);
+void *py_resize(void *old, size_t size, const char *file, int line);
+void py_free(void *p, const char *file, int line);
+#else
+#define py_free(p, file, line) free(p)
+#define py_resize(old, size, file, line) realloc(old, size)
 static inline void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_fail(file, line, "invalid allocation size");
@@ -434,6 +462,7 @@ static inline void *py_alloc(size_t size, int64_t count, const char *file, int l
     if (!p) py_fail(file, line, "out of memory");
     return p;
 }
+#endif
 static inline uint64_t py_load64(const uint8_t *p) {
     uint64_t x;
     memcpy(&x, p, 8);
@@ -521,7 +550,7 @@ __attribute__((noinline)) static void py_out_send(py_out *out, const void *text,
     }
     if (out->room - out->spilled < size) {
         out->room = 2 * (out->spilled + size);
-        uint8_t *grown = realloc(out->spill, out->room);
+        uint8_t *grown = py_resize(out->spill, out->room, out->path, out->line);
         if (!grown) py_fail(out->path, out->line, "out of memory");
         out->spill = grown;
     }
@@ -582,7 +611,7 @@ static inline void py_out_pad(py_out *out, py_out *value, int64_t width, uint8_t
     }
     py_out_str(out, s);
     for (; missing > 0; --missing) py_out_byte(out, (char)fill);
-    free(value->spill);
+    py_free(value->spill, value->path, value->line);
 }
 /* Write n backwards from end, two digits at a time, and return the first character. */
 static inline char *py_digits(char *end, uint64_t n, bool neg) {
@@ -733,9 +762,9 @@ PY_COLD void py_show_part(py_out *out, py_str s, int64_t start, int64_t end) {
 enum { PY_SHOWN = 120 };
 PY_COLD void py_show_str(py_out *out, py_str s) {
     int64_t end = s.len < PY_SHOWN ? s.len : PY_SHOWN;
-#ifdef PY_SANITIZED
+#ifdef PY_FREED
     // The call that failed may have freed its argument.
-    if (s.len > 0 && __asan_region_is_poisoned((void *)s.data, (size_t)end)) {
+    if (s.len > 0 && PY_FREED(s.data, end)) {
         py_out_str(out, py_text_of("freed memory"));
         return;
     }
@@ -838,7 +867,7 @@ static inline py_str py_concat_int(int64_t n, const char *file, int line) {
 static inline py_str py_out_take(py_out *out) {
     py_str s = py_out_text(out);
     if (out->spill) {
-        uint8_t *fit = realloc(out->spill, (size_t)s.len);
+        uint8_t *fit = py_resize(out->spill, (size_t)s.len, out->path, out->line);
         return (py_str){fit ? fit : s.data, s.len};
     }
     return py_copy(out->text, out->text + s.len, out->path, out->line);
@@ -853,9 +882,9 @@ static py_str py_read(FILE *in, const char *file, int line) {
         if (n == cap) {
             if (cap > INT64_MAX / 2) py_fail(file, line, "input too large");
             size_t next = cap * 2;
-            uint8_t *grown = realloc(buf, next);
+            uint8_t *grown = py_resize(buf, next, file, line);
             if (!grown) {
-                free(buf);
+                py_free(buf, file, line);
                 py_fail(file, line, "out of memory");
             }
             buf = grown;

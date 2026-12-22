@@ -1,6 +1,7 @@
 // Collect all names before resolving signatures, including those in imports.
 import "ast"
 import "calls"
+import "checked"
 import "core"
 import "enums"
 import "parse"
@@ -327,7 +328,11 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     }
     put(prototypes, d.signature)
     if n.flag {
-        put(prototypes, cat3(p.mem, " __asm__(PY_SYMBOL \"", n.name[method_dot(n.name) + 1..], "\")"))
+        var head = " __asm__(PY_SYMBOL \""
+        if replaced(p, d) {
+            head = " __asm__(PY_SYMBOL \"py_c_"
+        }
+        put(prototypes, cat3(p.mem, head, n.name[method_dot(n.name) + 1..], "\")"))
     }
     put(prototypes, ";\n")
 }
@@ -390,7 +395,13 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
     parameter_list(out, d.params, true)
     put(out, cat3(m, "; } ", packet, ";\n"))
     outermost(p, out, cat(m, "pyentry_", name), "static void *", "(void *raw)")
-    put(out, cat5(m, packet, " v = *(", packet, " *)raw;\nfree(raw);\npy_spare *spare = py_enter(&v);\npyf_", name))
+    put(out, cat4(m, packet, " v = *(", packet, " *)raw;\n"))
+    if p.checked {
+        put(out, "py_free(raw, \"spawn\", 0);\n")
+    } else {
+        put(out, "free(raw);\n")
+    }
+    put(out, cat(m, "py_spare *spare = py_enter(&v);\npyf_", name))
     put(out, "(")
     var f = d.params
     while f != null {
@@ -400,7 +411,11 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
         put(out, cat(m, "v.a", number(m, f.index)))
         f = f.next
     }
-    put(out, cat3(m, ");\npy_leave(spare);\nreturn NULL;\n}\nstatic py_thread pyspawn_", name, "("))
+    put(out, ");\n")
+    if p.checked {
+        put(out, "py_threads(-1);\n")
+    }
+    put(out, cat3(m, "py_leave(spare);\nreturn NULL;\n}\nstatic py_thread pyspawn_", name, "("))
     parameter_list(out, d.params, false)
     put(out, cat3(m, ") {\n", packet, " *v = py_alloc(sizeof(*v), 1, \"spawn\", 0);\n"))
     f = d.params
@@ -408,6 +423,9 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
         let i = number(m, f.index)
         put(out, cat5(m, "v->a", i, " = a", i, ";\n"))
         f = f.next
+    }
+    if p.checked {
+        put(out, "py_threads(1);\n")
     }
     put(out, cat3(m, "return py_spawn(pyentry_", name, ", v);\n}\n"))
 }

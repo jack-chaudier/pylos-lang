@@ -2,6 +2,7 @@
 // captures every argument before acquiring the stream lock.
 import "ast"
 import "body"
+import "checked"
 import "core"
 import "enums"
 import "explain"
@@ -131,6 +132,8 @@ fn all_inert(b *Body, first *Node) -> bool {
 fn moved(b *Body, call *Node, n *Node) -> bool => n.kind == K.Unary and n.name == "&" and not all_inert(b, call.a.next)
 
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
+    let brief = b.brief
+    b.brief = false
     var d = global(b.p, n)
     if d == null or d.n.kind != K.Fn {
         unknown_function(b, n)
@@ -166,10 +169,19 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     b.witness = null
     while param != null {
         var v = plain(null, "")
+        // The library does not keep the address of a receiver.
+        let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and library(d.src)
         if moved(b, n, arg_node) {
-            v = lower_late(b, settle(b, arg_node), param.ty, &late)
+            let place = settle(b, arg_node)
+            b.brief = receiver
+            v = lower_late(b, place, param.ty, &late)
         } else {
+            b.brief = receiver
             v = argument(b, n, arg_node, declared.a, param.ty)
+        }
+        b.brief = false
+        if b.p.checked and d.n.flag and not replaced(b.p, d) and param.ty.kind == T.Ptr {
+            put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", loc(b, arg_node.at), ");\n"))
         }
         if refers and v.origin == Origin.Local and returns_parameter(b.p, d, param.index) {
             origin = Origin.Local
@@ -189,6 +201,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     }
     put(&out, ")")
     put(&b.out, content(&late))
+    enter_library(b, n, d)
     if n.kind == K.Spawn {
         if d.ty.kind != T.Void {
             reject(b.src, n.at, "spawn expects a function returning void")
@@ -197,6 +210,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         return temp(b, b.p.thread_ty, content(&out))
     }
     var value = call_invoke(b, d.ty, content(&out))
+    if not brief {
+        lend_result(b, d, value)
+    }
     value.origin = origin
     return value
 }
@@ -294,6 +310,9 @@ fn pieces(b *Body, first *Node, builds bool) -> []Piece {
             item.v = freeze(b, value(b, n.a, want))
             item.places = freeze(b, value(b, n.a.next, b.p.int_ty)).code
         } else {
+            if all_inert(b, x.next) {
+                use_once(b, n)
+            }
             item.v = freeze(b, value(b, n, null))
         }
         let ty = item.v.ty
@@ -320,6 +339,10 @@ fn pieces(b *Body, first *Node, builds bool) -> []Piece {
             }
         }
         x = x.next
+    }
+    // Check before the print call locks its stream, which a report needs.
+    for item in items {
+        check_text(b, item.v, first.at)
     }
     return items
 }
@@ -424,16 +447,22 @@ fn call_add(b *Body, n *Node, d *Decl) -> Value {
     line(b, "{")
     let out = collect_text(b, items, n.at)
     put(&b.out, content(&late))
-    write_line(b, cat5(b.mem, cat5(b.mem, "pyf_", d.symbol, "(", builder, ", py_out_text(&"), out, "));\nfree(", out, ".spill);"))
-    line(b, "}")
+    enter_library(b, n, d)
+    write_line(b, cat5(b.mem, "pyf_", d.symbol, "(", builder, cat3(b.mem, ", py_out_text(&", out, "));")))
+    line(b, cat(b.mem, freeing(b, cat(b.mem, out, ".spill"), n.at), ";\n}"))
     return plain(b.p.void_ty, "")
 }
 
 fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     let name = n.name
+    if name == "_renew" and library(b.src) {
+        renew(b, n)
+        return plain(b.p.void_ty, "")
+    }
     if not intrinsic(name) {
         return call_named(b, n, hint)
     }
+    b.brief = false
     if n.kind == K.Spawn {
         reject(b.src, n.at, "spawn expects a named function")
     }
@@ -501,6 +530,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     } else {
         call_arity(b, n, 2)
     }
+    if name == "len" {
+        use_once(b, n.a)
+    }
     var input = value(b, n.a, first)
     if name == "len" {
         let found = elements(b, input.ty)
@@ -515,7 +547,15 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     let a = freeze(b, input).code
     var c = ""
     if second != null {
-        c = freeze(b, value(b, n.a.next, second)).code
+        let other = freeze(b, value(b, n.a.next, second))
+        c = other.code
+        check_text(b, other, n.at)
+    }
+    if name == "hash_of" or name == "panic" {
+        check_text(b, plain(ty, a), n.at)
+    }
+    if (name == "data" or name == "text") and ty.kind == T.Slice {
+        lend(b, a)
     }
     if name == "free" and input.origin != Origin.Unknown {
         var repair = "free the original allocation"
@@ -546,9 +586,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
             reject(b.src, n.a.at, cat(m, "hash_of expects a string, integer, bool or enum, found ", ty.name))
         }
     } else if name == "free" and ty.kind == T.Ptr {
-        code = cat3(m, "free(", a, ")")
+        code = freeing(b, a, n.at)
     } else if name == "free" and (ty.kind == T.Str or ty.kind == T.Slice) {
-        code = cat3(m, "free((void *)(", a, ").data)")
+        code = freeing(b, cat3(m, "(void *)(", a, ").data"), n.at)
     } else if name == "data" {
         origin = input.origin
         code = cat3(m, "(", a, ").data")

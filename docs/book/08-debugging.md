@@ -4,10 +4,9 @@ Work from the cheapest check to the most thorough.
 
 ```sh
 ./pylos check try.pylos           # types and imports, no C compiler
-./pylos test try.pylos            # run the test blocks
+./pylos test try.pylos            # run the test blocks and look for leaks
 ./pylos try.pylos                 # run it
-./pylos test --sanitize try.pylos # find invalid memory use in the tests
-./pylos build try.pylos           # optimized executable
+./pylos build try.pylos           # optimized executable, without memory checks
 ```
 
 ## Read a diagnostic
@@ -145,6 +144,11 @@ Remove the length test and the first call stops with `runtime error: index 0 is 
 
 ## Memory errors
 
-A dangling pointer or a second `free` may crash, print wrong values or appear to work. Run it again with `--sanitize`, then check the owners, aliases and thread lifetimes from [chapter 5](05-memory.md). The sanitizer ignores leaks by default. On Linux, `ASAN_OPTIONS=detect_leaks=1` reports them. On macOS, run `./pylos build --debug try.pylos -o app && leaks --atExit -- ./app`.
+A run or a test stops at the first one it finds and names the lines. An optimized build may crash or print wrong values instead. [Chapter 5](05-memory.md#what-the-compiler-cannot-see) lists what gets through.
+
+- `use of freed memory`: free later, or keep a copy from `concat(s, "")`.
+- `stale view`: take the view again after the change, or keep an index.
+- `second free of the same memory`: choose one owner. Copies of a `List` share its items.
+- `leak`: add `defer free(...)` after the line it names.
 
 [← Threads](07-threads.md) · [Book](README.md) · [Next · Exercises →](09-exercises.md)

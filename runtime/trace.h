@@ -16,15 +16,21 @@ extern const char py_code_start[] __asm__("section$start$__TEXT$__pycode"), py_c
 extern const int32_t py_lines_start[] __asm__("section$start$__TEXT$__pylines"), py_lines_end[] __asm__("section$end$__TEXT$__pylines");
 #else
 #define PY_CODE __attribute__((section("pycode")))
-#define PY_LINES ".pushsection pylines,\"a\",%progbits\n"
+#define PY_LINES ".pushsection pylines,\"a\"\n"
 #define PY_ORIGIN "."
 extern const char py_code_start[] __asm__("__start_pycode"), py_code_end[] __asm__("__stop_pycode");
 extern const int32_t py_lines_start[] __asm__("__start_pylines"), py_lines_end[] __asm__("__stop_pylines");
 #endif
 /* An entry is the distance to the code and a line, or a function's number as
  * zero or less. Number 0 is code around the program, where a list ends. */
-#define PY_LINE(n) __asm__("1:\n" PY_LINES ".long 1b - " PY_ORIGIN ", " #n "\n.popsection")
-#define PY_FUNCTION(symbol, n) __asm__(PY_LINES ".long " PY_SYMBOL symbol " - " PY_ORIGIN ", -" #n "\n.popsection")
+#ifdef PY_SANITIZED
+// Clang does not check the stack of a function with an ordinary __asm__ in it.
+#define PY_NOTE(text) do { __label__ next; __asm__ goto(text :::: next); next:; } while (0)
+#else
+#define PY_NOTE(text) __asm__(text)
+#endif
+#define PY_LINE(n) PY_NOTE("1:\n" PY_LINES ".long 1b - " PY_ORIGIN ", " #n "\n.popsection")
+#define PY_FUNCTION(symbol, n) PY_NOTE(PY_LINES ".long " PY_SYMBOL symbol " - " PY_ORIGIN ", -" #n "\n.popsection")
 typedef struct { const char *name, *file; int line; } py_function;
 extern const py_function py_functions[];
 
@@ -131,8 +137,9 @@ PY_RAW static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintpt
 }
 /* Where a signal interrupted a thread. The layout belongs to each system's
  * binary interface. The command-line suite compares it with the headers. The
- * fault is the address that could not be used, or 0. */
-PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high) {
+ * fault is the address that could not be used, or 0. Return whether the thread
+ * was in the program's own code. */
+PY_RAW static bool py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high) {
     const uintptr_t *words = context;
 #if defined(__APPLE__) && defined(__aarch64__)
     enum { PY_MACHINE = 6, PY_FRAME = 31, PY_STACK = 33, PY_PC = 34 };
@@ -143,7 +150,7 @@ PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t
 #elif defined(__linux__) && defined(__x86_64__)
     enum { PY_FRAME = 15, PY_STACK = 20, PY_PC = 21 };
 #else
-    return;
+    return true;
 #endif
 #if defined(__APPLE__)
     words = (const uintptr_t *)words[PY_MACHINE];
@@ -154,7 +161,8 @@ PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t
     bool overflow = fault < high && (fault >= stack || stack - fault <= 4096);
     // Code of the C library can use the frame register for something else.
     if (frame < stack || (overflow && frame <= fault)) frame = high;
-    if (!py_inside(pc)) {
+    bool own = py_inside(pc);
+    if (!own) {
         // C code that keeps no frame has its return address here, but other C
         // code can leave an old one. It has to be in the function that the
         // innermost frame belongs to. Only a test is called through a pointer.
@@ -171,6 +179,7 @@ PY_RAW static void py_trace_signal(py_failure *f, const void *context, uintptr_t
         if (found > 0 && (entered ? found == py_where(entered, &other) : !place.function && py_where(next - 1, &other) <= 0)) pc = back - 1;
     }
     py_trace(f, pc, frame, high);
+    return own;
 }
 
 /* Debug builds stop where signed arithmetic does not fit. */
