@@ -15,7 +15,7 @@ fn defer_call(b *Body, n *Node) {
     b.out = buffer(b.mem)
     line(b, "{")
     mark(b, n.at)
-    expr(b, n.a, null)
+    run_call(b, n.a)
     line(b, "}")
     let item = take(b.mem, sizeof(Cleanup)) as *Cleanup
     item.code = content(&b.out)
@@ -37,6 +37,22 @@ fn cleanup(b *Body, stop *Scope) {
 }
 
 fn call_like(n *Node) -> bool => n.kind == K.Call or n.kind == K.Method or n.kind == K.Spawn
+
+// A call as a statement. A standard function that returns bool reports a
+// failure or answers a question, so a program may not overlook it.
+fn run_call(b *Body, n *Node) {
+    if expr(b, n, null).ty != b.p.bool_ty {
+        return
+    }
+    var name = n.name
+    if n.kind == K.Method {
+        name = method_call(b, n).name
+    }
+    let from = global(b.p, name).src.id
+    if from != "" and from[0] == '<' {
+        reject(b.src, n.at, cat5(b.mem, "nothing uses the bool that ", n.name, " returns. Write if not ", n.name, cat3(b.mem, "(...) { ... }, or let _ = ", n.name, "(...) to ignore it")))
+    }
+}
 
 // let x = value else { leave }
 fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
@@ -72,8 +88,9 @@ fn bind_unwrapped(b *Body, n *Node, v Value) {
     bind(b, n.name, item)
 }
 
+// The name _ drops the value, so a block can use it again.
 fn binding(b *Body, n *Node) {
-    if local(b.scope, n.name) != null {
+    if n.name != "_" and local(b.scope, n.name) != null {
         reject(b.src, n.at, cat3(b.mem, "duplicate local '", n.name, "'"))
     }
     var hint *Type = null
@@ -98,7 +115,9 @@ fn binding(b *Body, n *Node) {
         place.storage = Storage.Immutable
         place.origin = v.origin
     }
-    bind(b, n.name, place)
+    if n.name != "_" {
+        bind(b, n.name, place)
+    }
 }
 
 // Whether evaluating a place runs none of the program's own code.
@@ -453,7 +472,7 @@ fn statements(b *Body, first *Node) -> bool {
                 }
                 reject(b.src, n.a.at, "expected a call or assignment")
             }
-            expr(b, n.a, null)
+            run_call(b, n.a)
             exits = n.a.kind == K.Call and n.a.name == "panic"
         } else if k == K.Defer {
             defer_call(b, n)

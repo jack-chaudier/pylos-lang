@@ -1,6 +1,6 @@
 # Pylos in one page
 
-Pylos is a statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, closures, exceptions, garbage collector, string interpolation, truthiness, ternary, `++` or implicit conversions.
+Pylos is a statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, closures, exceptions, garbage collector, interpolation, truthiness, ternary, `++` or implicit conversions.
 
 ## Loop
 
@@ -11,12 +11,12 @@ pylos test FILE           # run the test blocks, also those in imports
 pylos run --sanitize FILE # find invalid memory use, not races. Also for test and build
 pylos fmt FILE            # format in place
 pylos build FILE -o PATH  # optimized executable
-# leaks on Linux, then on macOS, where an optimized build can hide them
+# leaks, on Linux and then on macOS
 ASAN_OPTIONS=detect_leaks=1 pylos run --sanitize FILE
 pylos build --debug FILE -o app && leaks --atExit -- ./app
 ```
 
-`check` reports up to 20 errors, one per function, so fix them all and check again. A syntax, import, constant or signature error is reported alone.
+`check` reports up to 20 errors, one per function. A syntax, import, constant or signature error is reported alone.
 
 `test` runs each test in its own process, so a crash or an endless loop stops only that one. It prints the failures, then a count. It fails if there are no tests. `--filter TEXT` picks tests by name, `--timeout SECONDS` replaces the limit of 10 for each, and `--json` gives the status, line, message, callers and output of each test that did not pass.
 
@@ -56,20 +56,13 @@ fn main() -> int {
     let order = alloc(int, len(entries))
     defer free(order)
     for i in 0..len(entries) {
-        order[i] = -entries[i].value // negated, for descending order
+        order[i] = -entries[i].value // for descending order
     }
     sort_by(order, entries)
     for entry in entries {
         println(pad(entry.key, -12), pad(entry.value, 6))
     }
     return 0
-}
-
-test "counts across lines" {
-    var counts Map[str, int] = Map.new()
-    defer counts.free()
-    count_words("b a\r\nb", &counts)
-    assert(counts.get("b") == 2 and len(counts) == 2)
 }
 ```
 
@@ -90,9 +83,6 @@ if fixed > 5 and not (count == 0) {
 } else {
     println("no")
 }
-for i in 0..4 {
-    print(grid[i], " ")
-}
 for i in 6..=0 by -2 {
     print(i, " ")
 }
@@ -102,16 +92,10 @@ while count < 10 { // also while let x = f() { }, which stops at none
 for item in grid { // also a slice, List, Map or iterator, or a str byte by byte
     print(item, " ")
 }
-let size = match fixed {
-    0 => "none",
-    7 => "seven",
-    _ => "many"
-}
-println(size)
 let name = "pylos"
-if name[0] == 'p' and name[1..3] == "yl" and name < "z" {
-    println(len(name))
-}
+println(name[1..3] == "yl" and name[0] < 'z', " ", len(name))
+let size = match len(name) { 0 => "none", 1, 2 => "short", _ => "long" }
+println(size)
 ```
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
@@ -124,7 +108,7 @@ if name[0] == 'p' and name[1..3] == "yl" and name < "z" {
 - `enum Color { Red, Green }` defines `Color.Red`. Such enums and bytes print as numbers, and `4.0` prints as `4`.
 - A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`, which lasts until the enclosing block ends. An array variable needs `xs[..]` and must be a `var`, even if it is only read.
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer. `&v` needs a `var`.
-- A statement ends at the line break, except inside `(` or `[` and after an operator. `test` is a keyword.
+- A statement ends at the line break, except inside `(` or `[` and after an operator. `test` and `try` are keywords.
 - `defer call(...)` runs at the end of the block, the last one first. It evaluates its arguments then, after the return value.
 
 ## Enums with fields
@@ -147,10 +131,9 @@ s.width += 1.0
 if s == Shape.Box { // compares only the case
     println(s.height, " ", area(&s))
 }
-s = Shape.Empty
 ```
 
-A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`. In an arm, a field that its cases lack fails `check`. Anywhere else, reading a field of another case stops the program. Store a call result with `let` before reading its fields. Cases can share a field, as in `Login(name str), Logout(name str)`, and then `Event.Login, Event.Logout => println(e.name)`. A case holds its own enum through `*T`, `List[T]` or `[]T`. `enum Result[T] { Ok(value T), Error(message str) }` is generic. Whole values cannot be compared, printed or hashed. A pointer to a field dies when the case changes.
+A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`. In an arm, a field that its cases lack fails `check`. Anywhere else, reading a field of another case stops the program. Store a call result with `let` before reading its fields. Cases can share a field, and `Event.Login, Event.Logout => println(e.name)` reads it. A case holds its own enum through `*T`, `List[T]` or `[]T`. Whole values cannot be compared, printed or hashed. A pointer to a field dies when the case changes.
 
 ## Optionals
 
@@ -159,52 +142,76 @@ A pattern is the name of a case and binds nothing. Read the fields on the value,
 ```pylos
 import "std/text"
 
-struct User {
-    name str,
-    age ?int
+fn half(s str) -> ?int {
+    let n = s.to_int() else return none // also break, continue or a block that leaves
+    return n / 2
 }
 
-fn next_age(u User) -> ?int {
-    let age = u.age else { // a block must leave: return, break, continue or panic
-        return none
-    }
-    return age + 1
-}
-
-let ann = User { name: "Ann", age: "41".to_int() }
-if let age = next_age(ann) {
-    println(age)
+if let n = half("8") {
+    println(n)
 }
 var port = "x".to_int() else 0 // a default value has no braces
-port = "y".to_int() else 8080 // assignment takes a default or a leaving block too
-println(port, " ", ("7".to_int() else 0) + 1, " ", "x".to_int() == none)
+port = "y".to_int() else 8080 // assignment takes all these forms too
+println((half("9") else port) + 1)
+
+test "half" {
+    assert(half("8") == 4 and half("x") == none)
+}
 ```
+
+## Failures with a reason
+
+`none` and `false` give no reason. When the caller needs one, return an enum, or an **owned** `?str` if there is no value to return.
+
+```pylos
+import "std/io"
+import "std/text"
+
+enum Result[T] {
+    Ok(value T),
+    Error(message str) // owned, so whoever handles it frees it
+}
+
+fn load_port(path str) -> Result[int] {
+    let s = io_read(path) else return Result.Error(concat("cannot read ", path))
+    defer free(s)
+    let port = s.trim().to_int() else return Result.Error(concat("not a port: ", s))
+    return Result.Ok(port)
+}
+
+fn save_next(path str) -> ?str {
+    let port = load_port(path)
+    if port == Result.Error {
+        defer free(port.message)
+        return concat("no port: ", port.message)
+    }
+    let s = concat(port.value + 1)
+    defer free(s)
+    if not io_write(path, s) {
+        return concat("cannot write ", path)
+    }
+    return none
+}
+
+if let reason = save_next("/none/port") {
+    println(reason)
+    free(reason)
+}
+```
+
+To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring `io_write` or `io_flush` fails `check`. `let _ = io_flush()` ignores it on purpose. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
 
 ## Memory
 
 - Free each result marked **owned** below once. Call `free()` on each `List`, `Map` and `Builder`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
-- A borrowed value, such as `xs[a..b]` or `&xs[i]`, dies when its owner is freed, grown or reused. The usual mistake is a `Map` with string keys sliced from a file, line buffer or `Builder` that is freed or cleared first. `check` passes, and the program prints wrong results with status 0. `--sanitize` finds freed memory, not reused memory.
+- A borrowed value, such as `xs[a..b]` or `&xs[i]`, dies when its owner is freed, grown or reused. The usual mistake is a `Map` with string keys sliced from a file, line buffer or `Builder` that is freed or cleared first. `check` passes, and the results are wrong with status 0. `--sanitize` finds freed memory, not reused memory.
 - `push`, `set`, `at` and `add` can move the contents, so earlier views and pointers into them die too. Never add to a list inside a `for` over it. Link items by index, not by pointer.
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. `push` needs a `*List[T]`. `xs[i]` works on both.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
-- An assignment evaluates its value, then its target, so `xs[0] = grow(&xs)` is safe and `n += f(&n)` keeps the change `f` made.
-- A stack overflow stops with status 1. Look for endless recursion.
 
 ## Generics
 
-```pylos
-struct Pair[A, B] {
-    left A,
-    right B
-}
-
-fn swap[A, B](p Pair[A, B]) -> Pair[B, A] => Pair { left: p.right, right: p.left }
-
-let p = swap(Pair { left: 1, right: "one" })
-println(p.left, " ", p.right)
-```
-
-Type arguments appear only in types. Calls infer them from their arguments or the expected type, as in `var xs List[int] = List.new()`.
+Structs, enums and functions take types, as in `struct Pair[A, B] { left A, right B }` and `fn left[A, B](p Pair[A, B]) -> A => p.left`. Type arguments appear only in types. Calls infer them from their arguments or the expected type, as in `var xs List[int] = List.new()`.
 
 ## Built-in functions
 
@@ -215,8 +222,7 @@ Type arguments appear only in types. Calls infer them from their arguments or th
 | `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
 | `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. `pad(7, 2, '0')` writes `07`. |
 | `len(x)`, `argc()`, `arg(i)` | Length, argument count and argument, without the program name |
-| `stdin()`, `format_int(n)`, `format_float(x, places)` | An **owned** `str` |
-| `read_file(path)`, `write_file(path, s)`, `parse_int(s)` | Stop the program on failure. `read_file` is **owned**. Prefer `io_read`, `io_write` and `to_int`. |
+| `stdin()`, `format_int(n)`, `format_float(x, places)`, `read_file(path)` | An **owned** `str`. `read_file`, `write_file(path, s)` and `parse_int(s)` stop the program on failure. |
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
@@ -235,14 +241,13 @@ fn Counter.new() -> Counter => Counter { count: 0 }
 fn Counter.add(c *Counter, n int) {
     c.count += n
 }
-fn int.is_even(n int) -> bool => n % 2 == 0
 
 var c = Counter.new()
 c.add(4)
-println(c.count, " ", c.count.is_even())
+println(c.count)
 ```
 
-`value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. Generic methods look like `fn List.push[T](xs *List[T], item T)`.
+`value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. `fn int.even(n int) -> bool` adds a method to `int`, and `fn List.push[T](xs *List[T], item T)` is generic.
 
 A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`, `len(x)` and `for`. A type whose `next` method returns an optional works with `for`.
 
@@ -254,8 +259,8 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 | `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. |
 | `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `for e in m` with `e.key` and `e.value`. There is no `m[k]`. `m.view()` is a `[]Entry[K, V]`, where changing a key or the order breaks the map unchecked, and `m.entries()` is an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
-| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of standard input, each one **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. Output to a pipe is held until the buffer fills or the program ends, so a server must flush. |
-| `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970 to compare or subtract, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
+| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of input, **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. A server must flush, because output to a pipe is held back. |
+| `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.sin() x.cos() x.exp() x.log() x.pow(y)`. |
 
 `to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. Both accept `+5` and `007`, not `0xff` or `1_000`. `to_float` also accepts `.5` and `1e3`, not `inf`.
@@ -264,4 +269,4 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 
 ## C functions
 
-`extern fn exit(code i32)` declares a C function. This one ends the program from any depth, writes held output and skips `defer`. libc, libm and pthreads are linked. C `int` is `i32` and `char *` is `*byte`. A missing pointer is `null`, not `none`. `p as *int` casts it. A `struct` has the layout of the same C struct, so pass `&record`. Callbacks and variadic functions such as `printf`, `open` and `fcntl` are not supported. A `str` has no terminating zero. Pass `data(s)` and `len(s)` separately, or `data("literal\0")` as a C string. `data("")` is null.
+`extern fn exit(code i32)` declares a C function. It ends the program at once, writes held output and skips `defer`. libc, libm and pthreads are linked. C `int` is `i32` and `char *` is `*byte`. A missing pointer is `null`, not `none`. `p as *int` casts it. A `struct` has the layout of the same C struct, so pass `&record`. Callbacks and variadic functions such as `printf`, `open` and `fcntl` are not supported. A `str` has no terminating zero. Pass `data(s)` and `len(s)` separately, or `data("literal\0")` as a C string.
