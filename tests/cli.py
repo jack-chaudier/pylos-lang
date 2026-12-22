@@ -310,8 +310,11 @@ println(gcd(answer(), 21))'''
         self.source.write_text("println(1)")
         env = {name: value for name, value in os.environ.items() if name not in ("CC", "SDKROOT", "DEVELOPER_DIR")}
         env.update(PATH=str(self.root / "empty"), PYLOS_CACHE=str(self.cache.parent))
-        result = subprocess.run([PYLOS, "main.pylos"], cwd=self.root, capture_output=True, env=env, timeout=45)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"1\n", b""))
+        # Apple's python3 and make name the SDK of these tools for what they start.
+        for more in ({}, {"SDKROOT": "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"}):
+            with self.subTest(more=more):
+                result = subprocess.run([PYLOS, "main.pylos"], cwd=self.root, capture_output=True, env={**env, **more}, timeout=45)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"1\n", b""))
 
     def test_concurrent_first_runs_share_one_entry(self):
         self.source.write_text("println(arg(0))")
@@ -2101,7 +2104,7 @@ print(payload)''')
         self.assertEqual(self.invoke("main.pylos", data=payload).stdout, payload)
         self.assertEqual((self.root / "payload.bin").read_bytes(), payload)
 
-    def test_examples_in_the_book_and_reference(self):
+    def test_examples_in_the_book_and_guide(self):
         count = 0
         for chapter in sorted((ROOT / "docs/book").glob("[0-9]*.md")):
             text = chapter.read_text()
@@ -2133,9 +2136,6 @@ print(payload)''')
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):
                 self.invoke("check", file)
-        for doc in ("README.md", "docs/language.md"):
-            for code in re.findall(r"```pylos\n(.*?)```", (ROOT / doc).read_text(), re.S):
-                self.check(code)
 
 
 class Runner(Commands):

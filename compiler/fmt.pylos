@@ -233,7 +233,7 @@ fn format_source(src *Source) -> str {
         let field = group == Group.Params or group == Group.ExternParams or group == Group.Struct
         let typed = name and (left == "let" or left == "var" or left == "const" or
             (field and (left == "(" or left == "{" or left == "," or left == ";" or fresh)))
-        let prefix = s == "!" or s == "~" or s == "@" or s == "?" or
+        let prefix = s == "!" or s == "~" or s == "?" or
         ((s == "-" or s == "+" or s == "&" or s == "*") and (fresh or not prev.operand or prev.ty))
         let type_end = s == "]" and group == Group.ArrayType
         let operand = (name and operand_word(s)) or tok.kind == TK.Int or tok.kind == TK.Float or

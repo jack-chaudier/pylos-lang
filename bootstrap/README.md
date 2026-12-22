@@ -7,9 +7,8 @@ The compiler is written in Pylos, so building it takes a Pylos compiler. [pylos.
 | `stage0` | The C compiler | `bootstrap/pylos.c` |
 | `stage1` | `stage0` | The current sources |
 | `stage2` | `stage1` | The current sources. This is the compiler you use. |
-| `stage3` | `stage2` | The current sources, as a check |
 
-`make selfhost` compares the C that the last three produce, byte for byte. A stable result can still contain a bug that every stage shares, so `make check` and `make sanitize` test behavior.
+`make selfhost` compares the C that the last two produce, byte for byte. Equal C means that another round would change nothing. A stable result can still contain a bug that every stage shares, so `make check` and `make sanitize` test behavior.
 
 [embed.pylos](embed.pylos) turns the runtime, standard modules and guide into string constants, so the finished compiler is a single file.
 

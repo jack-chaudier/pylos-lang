@@ -54,22 +54,18 @@ $(B)/stage1: $(SOURCES) $(B)/embedded.pylos $(SEED)
 $(B)/stage2: $(B)/stage1
 	$< build $(MAIN) -o $@
 
-$(B)/stage3: $(B)/stage2
-	$< build $(MAIN) -o $@
-
-# Compare emitted C because platform linkers can vary binary metadata.
-selfhost: $(B)/stage3
+# Stage 2 was built from the first of these files. When the second is equal,
+# building again would give the same compiler.
+selfhost: $(B)/stage2
 	$(B)/stage1 emit-c $(MAIN) -o $(B)/stage1.c
 	$(B)/stage2 emit-c $(MAIN) -o $(B)/stage2.c
-	$(B)/stage3 emit-c $(MAIN) -o $(B)/stage3.c
 	cmp $(B)/stage1.c $(B)/stage2.c
-	cmp $(B)/stage2.c $(B)/stage3.c
-	$(B)/stage3 bootstrap/embed.pylos > $(B)/roundtrip.pylos
+	$(B)/stage2 bootstrap/embed.pylos > $(B)/roundtrip.pylos
 	cmp $(B)/embedded.pylos $(B)/roundtrip.pylos
 
 # Replace the seed once compiler/ needs something the current one lacks.
 seed: selfhost
-	cp $(B)/stage3.c bootstrap/pylos.c
+	cp $(B)/stage2.c bootstrap/pylos.c
 
 # These share only stage2, so make -j runs them at the same time.
 check: selfhost check-format check-examples check-std check-compiler check-semantics check-cli check-docs

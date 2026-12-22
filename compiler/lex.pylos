@@ -309,7 +309,7 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
             return
         }
     }
-    for b in "(){}[],;.~?@" {
+    for b in "(){}[],;.~?" {
         if b == c {
             return
         }
@@ -319,12 +319,8 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     if c == 0 {
         put(&msg, "\\0")
     } else if c < 32 or c == 127 {
-        let hex = "0123456789abcdef"
         put(&msg, "\\u{")
-        if c >= 16 {
-            push_byte(&msg, hex[(c as int) / 16])
-        }
-        push_byte(&msg, hex[(c as int) % 16])
+        put_hex(&msg, c as uint, 1 + (c >= 16) as int)
         push_byte(&msg, '}')
     } else {
         if c == '\\' {

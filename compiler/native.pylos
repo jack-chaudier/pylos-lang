@@ -50,12 +50,15 @@ fn native_write(mem *Arena, path str, contents str) -> bool {
 // Answer a question about a file with the shell's test command. The layout of
 // struct stat differs between platforms.
 fn native_test(mem *Arena, question str, path str) -> bool {
-    var job = native_job(mem, 4)
-    native_arg(&job, "/bin/sh")
-    native_arg(&job, "-c")
-    native_arg(&job, question)
-    native_arg(&job, path)
-    return native_launch(&job, "cannot run /bin/sh") == 0
+    return native_shell(mem, question, path, "") == 0
+}
+
+fn native_shell(mem *Arena, script str, first str, second str) -> int {
+    var job = native_job(mem, 5)
+    for word in ["/bin/sh", "-c", script, first, second] {
+        native_arg(&job, word)
+    }
+    return native_launch(&job, "cannot run /bin/sh")
 }
 
 // Replace a source file in one step, so a full disk cannot truncate it. The
@@ -162,12 +165,20 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
     }
     var job = native_job(mem, 24 + len(compiler))
     var sdk = ""
-    if cc == null and getenv(cstr(mem, "SDKROOT")) == null and native_darwin(mem) {
+    let sdkroot = from_c(getenv(cstr(mem, "SDKROOT")))
+    let free_choice = getenv(cstr(mem, "DEVELOPER_DIR")) == null
+    let tools = "/Library/Developer/CommandLineTools"
+    // Apple's python3 and make set SDKROOT to the SDK of these tools for what they
+    // start, even when cc is an older Xcode that cannot link with it.
+    let theirs = free_choice and len(sdkroot) > len(tools) and sdkroot[..len(tools)] == tools and access(cstr(mem, sdkroot), 0) == 0
+    if cc == null and (sdkroot == "" or theirs) and native_darwin(mem) {
         // Name Apple's tools and their SDK. Asking xcrun costs time on every edit.
-        let tools = "/Library/Developer/CommandLineTools"
         let clang = cat(mem, tools, "/usr/bin/clang")
-        sdk = cat(mem, tools, "/SDKs/MacOSX.sdk")
-        if getenv(cstr(mem, "DEVELOPER_DIR")) == null and access(cstr(mem, clang), 1) == 0 and access(cstr(mem, sdk), 0) == 0 {
+        sdk = sdkroot
+        if sdk == "" {
+            sdk = cat(mem, tools, "/SDKs/MacOSX.sdk")
+        }
+        if free_choice and access(cstr(mem, clang), 1) == 0 and access(cstr(mem, sdk), 0) == 0 {
             compiler = clang
         } else {
             sdk = ""
@@ -248,12 +259,7 @@ fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
 // Debug builds on macOS leave a nested .dSYM bundle. Remove only absolute
 // directories the driver named itself, never a caller-supplied path.
 fn native_remove(mem *Arena, dir str) {
-    var job = native_job(mem, 4)
-    native_arg(&job, "/bin/sh")
-    native_arg(&job, "-c")
-    native_arg(&job, "rm -rf \"$0\" 2>/dev/null")
-    native_arg(&job, dir)
-    native_launch(&job, "cannot clean temporary directory")
+    native_shell(mem, "rm -rf \"$0\" 2>/dev/null", dir, "")
 }
 
 fn native_cleanup(mem *Arena, dir str, c str, exe str) {
@@ -363,19 +369,6 @@ fn native_key(mem *Arena, compiler *Job, code str) -> str {
     return content(&key)
 }
 
-fn native_hash(mem *Arena, key str) -> str {
-    var hash uint = 14695981039346656037
-    for c in key {
-        hash = (hash ^ (c as uint)) * 1099511628211
-    }
-    let hex = "0123456789abcdef"
-    var out = buffer(mem)
-    for shift in 60..=0 by -4 {
-        push_byte(&out, hex[((hash >> (shift as uint)) & 15) as int])
-    }
-    return content(&out)
-}
-
 // Put the program's size beside its key, so a truncated program is a miss.
 fn native_record(mem *Arena, dir str, key str) -> str {
     let path = cstr(mem, join_path(mem, dir, "program"))
@@ -424,13 +417,7 @@ fn native_prune(mem *Arena, root str) {
     if access(cstr(mem, stamp), 0) == 0 {
         return
     }
-    var job = native_job(mem, 5)
-    native_arg(&job, "/bin/sh")
-    native_arg(&job, "-c")
-    native_arg(&job, "{ rmdir \"${1%-*}\"-*; mkdir \"$1\"; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name 'run-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null")
-    native_arg(&job, root)
-    native_arg(&job, stamp)
-    native_launch(&job, "cannot prune the cache")
+    native_shell(mem, "{ rmdir \"${1%-*}\"-*; mkdir \"$1\"; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name 'run-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null", root, stamp)
 }
 
 // Move a finished build into place. Hold a lock on the cache directory so
@@ -492,7 +479,10 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str) 
     // time on every edit.
     var compiler = native_compiler(mem, release, false, false)
     let key = native_key(mem, &compiler, code)
-    let entry = join_path(mem, root, cat(mem, "run-", native_hash(mem, key)))
+    var name = buffer(mem)
+    put(&name, "run-")
+    put_hex(&name, hash_of(key), 16)
+    let entry = join_path(mem, root, content(&name))
     var job = native_program(mem, join_path(mem, entry, "program"), args)
     let found = native_cached(mem, entry, key)
     if found {

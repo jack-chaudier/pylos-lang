@@ -166,11 +166,7 @@ fn cat5(mem *Arena, a str, b str, c str, d str, e str) -> str {
 fn cat4(mem *Arena, a str, b str, c str, d str) -> str => cat5(mem, a, b, c, d, "")
 
 fn bucket(name str, slots int) -> int {
-    var hash uint = 14695981039346656037
-    for c in name {
-        hash = (hash ^ (c as uint)) * 1099511628211
-    }
-    return (hash & ((slots - 1) as uint)) as int
+    return (hash_of(name) & ((slots - 1) as uint)) as int
 }
 
 fn global(p *Program, name str) -> *Decl {

@@ -732,10 +732,9 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
                 }
                 reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
             }
-            for module in standard_modules {
-                if declares(standard_source(module), cat(m, "struct ", n.name)) and not imported(p, module) {
-                    reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
-                }
+            let module = module_with(p, cat(m, "struct ", n.name))
+            if module != "" {
+                reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
             }
             unknown_name(b, n)
         }
@@ -863,11 +862,7 @@ fn expr_float(b *Body, n *Node, hint *Type) -> Value {
     } else {
         put(&out, ")0x1.")
     }
-    let hex = "0123456789abcdef"
-    for i in 0..13 {
-        let index = (bits >> ((48 - i * 4) as uint)) & 15
-        push_byte(&out, hex[index as int])
-    }
+    put_hex(&out, bits, 13)
     put(&out, "p")
     put(&out, number(b.mem, power))
     put(&out, ")")
@@ -1676,11 +1671,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
 // Only literal constants and enum variants have a stable expression spelling.
 // Store these in an open-addressed set with at least one free slot.
 fn pattern_slot(seen []str, code str) -> int {
-    var hash uint = 0
-    for c in code {
-        hash = hash * 31 + (c as uint)
-    }
-    var slot = (hash % (len(seen) as uint)) as int
+    var slot = (hash_of(code) % (len(seen) as uint)) as int
     while len(seen[slot]) > 0 and seen[slot] != code {
         slot = (slot + 1) % len(seen)
     }

@@ -91,9 +91,9 @@ fn find_method(b *Body, n *Node) -> *Node {
 }
 
 // Find the standard module that declares something, unless it is imported.
-fn module_with(b *Body, declaration str) -> str {
+fn module_with(p *Program, declaration str) -> str {
     for module in standard_modules {
-        if declares(standard_source(module), declaration) and not imported(b.p, module) {
+        if declares(standard_source(module), declaration) and not imported(p, module) {
             return module
         }
     }
@@ -126,10 +126,9 @@ fn declares(code str, declaration str) -> bool {
 
 fn unknown_type(p *Program, src *Source, n *Node, at int) {
     let msg = cat3(p.mem, "unknown type '", n.name, "'")
-    for module in standard_modules {
-        if declares(standard_source(module), cat(p.mem, "struct ", n.name)) and not imported(p, module) {
-            reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
-        }
+    let module = module_with(p, cat(p.mem, "struct ", n.name))
+    if module != "" {
+        reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
     }
     reject(src, at, msg)
 }
@@ -155,7 +154,7 @@ fn unknown_method(b *Body, n *Node) {
         }
     }
     let msg = cat4(m, label, " has no method '", n.name, "'")
-    let module = module_with(b, cat4(m, "fn ", owner, ".", n.name))
+    let module = module_with(b.p, cat4(m, "fn ", owner, ".", n.name))
     if module != "" {
         reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
     }

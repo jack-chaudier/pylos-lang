@@ -744,37 +744,27 @@ fn parse_expr(p *Parser) -> *Node {
 fn parse_header(p *Parser) -> *Node => pratt(p, 0, false)
 
 fn parse_precedence(op str) -> int {
-    if op == "||" {
-        return 1
+    return match op {
+        "||" => 1,
+        "&&" => 2,
+        "|" => 3,
+        "^" => 4,
+        "&" => 5,
+        "==" => 6,
+        "!=" => 6,
+        "<" => 7,
+        "<=" => 7,
+        ">" => 7,
+        ">=" => 7,
+        "<<" => 8,
+        ">>" => 8,
+        "+" => 9,
+        "-" => 9,
+        "*" => 10,
+        "/" => 10,
+        "%" => 10,
+        _ => -1
     }
-    if op == "&&" {
-        return 2
-    }
-    if op == "|" {
-        return 3
-    }
-    if op == "^" {
-        return 4
-    }
-    if op == "&" {
-        return 5
-    }
-    if op == "==" or op == "!=" {
-        return 6
-    }
-    if op == "<" or op == "<=" or op == ">" or op == ">=" {
-        return 7
-    }
-    if op == "<<" or op == ">>" {
-        return 8
-    }
-    if op == "+" or op == "-" {
-        return 9
-    }
-    if op == "*" or op == "/" or op == "%" {
-        return 10
-    }
-    return -1
 }
 
 fn parse_grow(p *Parser) {
