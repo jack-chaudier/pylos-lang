@@ -1,6 +1,7 @@
 // POSIX driver for Darwin and Linux. Paths and arguments stay byte strings
 // all the way to execvp.
 import "ast"
+import "checked"
 import "core"
 import "load"
 import "types"
@@ -12,6 +13,7 @@ extern fn mkdtemp(pattern *byte) -> *byte
 extern fn unlink(path *byte) -> i32
 extern fn rmdir(path *byte) -> i32
 extern fn rename(old *byte, dest *byte) -> i32
+extern fn link(old *byte, other *byte) -> i32
 extern fn fwrite(bytes *byte, size uint, count uint, file *byte) -> uint
 extern fn perror(prefix *byte)
 extern fn fork() -> i32
@@ -372,11 +374,18 @@ fn native_key(mem *Arena, compiler *Job, code str) -> str {
     return content(&key)
 }
 
+fn native_hash(mem *Arena, prefix str, s str) -> str {
+    var out = buffer(mem)
+    put(&out, prefix)
+    put_hex(&out, hash_of(s), 16)
+    return content(&out)
+}
+
 // Put the program's size beside its key, so a truncated program is a miss.
 fn native_record(mem *Arena, dir str, key str) -> str {
-    let path = cstr(mem, join_path(mem, dir, "program"))
+    var path = cstr(mem, join_path(mem, dir, "program"))
     if access(path, 1) != 0 {
-        return ""
+        path = cstr(mem, join_path(mem, dir, "heap.o"))
     }
     let file = fopen(path, cstr(mem, "rb"))
     if file == null {
@@ -420,7 +429,7 @@ fn native_prune(mem *Arena, root str) {
     if access(cstr(mem, stamp), 0) == 0 {
         return
     }
-    native_shell(mem, "{ rmdir \"${1%-*}\"-*; mkdir \"$1\"; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name 'run-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null", root, stamp)
+    native_shell(mem, "{ rmdir \"${1%-*}\"-*; mkdir \"$1\"; find \"$0\" -mindepth 1 -maxdepth 1 -type d \\( -name 'run-*' -o -name 'heap-*' \\) -name '*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null", root, stamp)
 }
 
 // Move a finished build into place. Hold a lock on the cache directory so
@@ -469,6 +478,53 @@ fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
     }
 }
 
+// The heap of checked runs is the same for every program, so compile it once
+// and keep the object in the cache. Optimize it, because a checked run spends
+// much of its time there. The result is a file in dir for the linker. It is a
+// link to the entry, which stays whole if another run replaces that one. An
+// empty root means that there is no cache.
+fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> bool {
+    let object = join_path(mem, dir, "heap.o")
+    var job = native_job(mem, compiler.count + 8)
+    for i in 0..compiler.count {
+        native_arg(&job, from_c(compiler.argv[i]))
+    }
+    native_arg(&job, "-O2")
+    // A report follows the frames through the heap to the program's callers.
+    native_arg(&job, "-fno-omit-frame-pointer")
+    native_arg(&job, "-c")
+    var key = ""
+    var entry = ""
+    if root != "" {
+        key = native_key(mem, &job, code)
+        entry = join_path(mem, root, native_hash(mem, "heap-", key))
+        if native_cached(mem, entry, key) and link(cstr(mem, join_path(mem, entry, "heap.o")), cstr(mem, object)) == 0 {
+            utimes(cstr(mem, entry), null)
+            return true
+        }
+    }
+    let c = join_path(mem, dir, "heap.c")
+    if not native_write(mem, c, code) or not native_compile(mem, job, c, object) {
+        return false
+    }
+    unlink(cstr(mem, c))
+    if root == "" {
+        return true
+    }
+    let stage = mkdtemp(cstr(mem, join_path(mem, root, ".pylos-XXXXXX")))
+    if stage == null {
+        return true
+    }
+    let made = from_c(stage)
+    if link(cstr(mem, object), cstr(mem, join_path(mem, made, "heap.o"))) == 0 and native_write(mem, join_path(mem, made, "key"), native_record(mem, made, key)) {
+        native_publish(mem, root, made, entry, key, false)
+    }
+    if access(stage, 0) == 0 {
+        native_remove(mem, made)
+    }
+    return true
+}
+
 // Replace the driver with the program. Signals, exit status and terminal
 // control then reach the script directly, and nothing is left to clean up.
 // execv never falls back to a shell. Return only when the script has to run
@@ -481,11 +537,9 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str) 
     // Nobody can point a debugger at a cached program, and symbols cost
     // time on every edit.
     var compiler = native_compiler(mem, release, false, false)
-    let key = native_key(mem, &compiler, code)
-    var name = buffer(mem)
-    put(&name, "run-")
-    put_hex(&name, hash_of(key), 16)
-    let entry = join_path(mem, root, content(&name))
+    let heap = heap_code(mem, code)
+    let key = native_key(mem, &compiler, cat(mem, code, heap))
+    let entry = join_path(mem, root, native_hash(mem, "run-", key))
     var job = native_program(mem, join_path(mem, entry, "program"), args)
     let found = native_cached(mem, entry, key)
     if found {
@@ -503,6 +557,13 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str) 
         native_cleanup(mem, dir, c, exe)
         return -1
     }
+    if heap != "" {
+        if not native_heap(mem, root, dir, compiler, heap) {
+            native_cleanup(mem, dir, c, exe)
+            return 1
+        }
+        native_arg(&compiler, join_path(mem, dir, "heap.o"))
+    }
     if getenv(cstr(mem, "CC")) == null and native_darwin(mem) {
         native_quick_link(mem, &compiler, files, dir)
     }
@@ -512,6 +573,7 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str) 
     }
     unlink(cstr(mem, c))
     unlink(cstr(mem, join_path(mem, dir, "system.tbd")))
+    unlink(cstr(mem, join_path(mem, dir, "heap.o")))
     if native_write(mem, join_path(mem, dir, "key"), native_record(mem, dir, key)) {
         native_publish(mem, root, dir, entry, key, found)
     }
@@ -599,8 +661,18 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
     if not native_write(mem, c, code) {
         return 1
     }
-    if not emit_c and not native_compile(mem, native_compiler(mem, release, sanitize, true), c, exe) {
-        return 1
+    if not emit_c {
+        var compiler = native_compiler(mem, release, sanitize, true)
+        let heap = heap_code(mem, code)
+        if heap != "" {
+            if not native_heap(mem, "", dir, compiler, heap) {
+                return 1
+            }
+            native_arg(&compiler, join_path(mem, dir, "heap.o"))
+        }
+        if not native_compile(mem, compiler, c, exe) {
+            return 1
+        }
     }
     if publish {
         var result = exe

@@ -7,14 +7,11 @@ Pylos is a statically typed language that compiles to native code through C. Mem
 ```sh
 pylos doc NAME            # exact behavior and ownership. Ask before writing a probe. Also doc FILE
 pylos check --json FILE   # types only
-pylos FILE ARGS...        # run without optimizing, cached when unchanged
-pylos test FILE           # run the test blocks, also those in imports
-pylos run --sanitize FILE # find invalid memory use, not races. Also for test and build
+pylos FILE ARGS...        # run with memory checks, cached when unchanged
+pylos run --leaks FILE    # also fail on memory never freed
+pylos test FILE           # run the test blocks, also those in imports. A leak fails
 pylos fmt FILE            # format in place
-pylos build FILE -o PATH  # optimized executable
-# leaks, on Linux and then on macOS
-ASAN_OPTIONS=detect_leaks=1 pylos run --sanitize FILE
-pylos build --debug FILE -o app && leaks --atExit -- ./app
+pylos build FILE -o PATH  # optimized executable, without memory checks
 ```
 
 `check` reports up to 20 errors, one per function. A syntax, import, constant or signature error is reported alone.
@@ -205,8 +202,8 @@ To pass a failure on as another `Result`, write `return Result.Error(port.messag
 ## Memory
 
 - Free each result marked **owned** below once. Call `free()` on each `List`, `Map` and `Builder`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
-- A borrowed value, such as `xs[a..b]` or `&xs[i]`, dies when its owner is freed, grown or reused. The usual mistake is a `Map` with string keys sliced from a file, line buffer or `Builder` that is freed or cleared first. `check` passes, and the results are wrong with status 0. `--sanitize` finds freed memory, not reused memory.
-- `push`, `set`, `at` and `add` can move the contents, so earlier views and pointers into them die too. Never add to a list inside a `for` over it. Link items by index, not by pointer.
+- A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
+- A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. `push` needs a `*List[T]`. `xs[i]` works on both.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
 

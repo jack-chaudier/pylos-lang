@@ -2,6 +2,7 @@
 // paths as building, including tests, constant dependencies and type layouts.
 import "ast"
 import "body"
+import "checked"
 import "constants"
 import "core"
 import "decl"
@@ -236,14 +237,35 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
         if main_fn.ty == p.void_ty {
             put(entry, "pyf_main();\n")
         } else {
-            put(entry, "return py_finish((int)pyf_main());\n")
+            put(entry, cat3(p.mem, "return py_finish(", finishing(p, "(int)pyf_main()"), ");\n"))
         }
     } else if p.script != null {
         put(entry, "py_script();\n")
     }
 }
 
-fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool, traced bool) -> str {
+fn finishing(p *Program, status str) -> str {
+    if p.leaks {
+        return cat3(p.mem, "py_check_leaks(", status, ")")
+    }
+    return status
+}
+
+// What to add to a program besides its own code.
+struct Extras {
+    // Name the source line of each statement, for a debugger.
+    lines bool
+    // Carry a table of the lines, for errors.
+    traced bool
+    // Check its use of memory.
+    checked bool
+    // Look for leaks at the end of a checked run.
+    leaks bool
+}
+
+fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) -> str {
+    let lines = extras.lines
+    let traced = extras.traced
     var size = 0
     var src = files
     while src != null {
@@ -260,6 +282,8 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool, trace
     p.lines = lines
     p.traced = traced
     p.functions = buffer(mem)
+    p.checked = extras.checked
+    p.leaks = extras.leaks
     p.reports = buffer(mem)
     src = files
     while src != null {
@@ -275,10 +299,20 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool, trace
         definitions(p, &out)
         return ""
     }
-    let headers = len(runtime_header) + len(trace_header) + len(test_header)
+    var d = p.first
+    while d != null and not d.spawned {
+        d = d.next
+    }
+    let headers = len(runtime_header) + len(trace_header) + len(test_header) + len(checked_header)
     reserve(&out, headers + bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
     // Reports can also name the runtime and the code around the program's own.
     let generated = "#line 1 \"<generated>\"\n"
+    if p.checked {
+        put(&out, checked_program)
+        if d != null {
+            put(&out, checked_threads)
+        }
+    }
     if lines {
         put(&out, "#line 1 \"pylos.h\"\n")
     }
@@ -289,6 +323,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool, trace
         put(&out, "#define PY_TESTS 1\n")
     }
     put(&out, runtime_header)
+    if p.checked {
+        put(&out, checked_header)
+    }
     push_byte(&out, '\n')
     if traced {
         put(&out, trace_header)
@@ -299,7 +336,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool, trace
     definitions(p, &out)
     put(&out, content(&globals))
     put(&out, content(&prototypes))
-    var d = p.first
+    d = p.first
     while d != null {
         if d.spawned {
             wrapper(p, d, &out)
@@ -327,6 +364,6 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, lines bool, trace
     put(&out, "py_start(argc, argv);\n")
     put(&out, content(&init))
     put(&out, content(&entry))
-    put(&out, "return py_finish(0);\n}\n")
+    put(&out, cat3(mem, "return py_finish(", finishing(p, "0"), ");\n}\n"))
     return content(&out)
 }

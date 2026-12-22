@@ -29,12 +29,13 @@ fn List.reserve[T](xs *List[T], capacity int) {
 }
 
 // Add an item at the end.
-// Growing moves the items, so earlier views and pointers into them die. The list copies
-// the item, so a str or slice in it still borrows its bytes.
+// Earlier views and pointers into the list die. The list copies the item, so a str or
+// slice in it still borrows its bytes.
 fn List.push[T](xs *List[T], item T) {
     if xs.count == len(xs.items) {
         xs.reserve(2 * xs.count + 8)
     }
+    _renew(&xs.items)
     xs.items[xs.count] = item
     xs.count += 1
 }
@@ -50,7 +51,7 @@ fn List.pop[T](xs *List[T]) -> ?T {
 }
 
 // Put an item before position at, or at the end when at equals len.
-// Any other position stops the program. Growing moves the items.
+// Any other position stops the program. Earlier views and pointers into the list die.
 fn List.insert[T](xs *List[T], at int, item T) {
     assert(at >= 0 and at <= xs.count)
     xs.push(item)
@@ -62,7 +63,7 @@ fn List.insert[T](xs *List[T], at int, item T) {
 
 // Take out and return the item at a position, shifting later items down.
 // A position outside 0..len stops the program. Nothing is freed, so what the item owns is
-// now yours.
+// now yours. Earlier views and pointers into the list die.
 fn List.remove[T](xs *List[T], at int) -> T {
     assert(at >= 0 and at < xs.count)
     let item = xs.items[at]
@@ -70,6 +71,7 @@ fn List.remove[T](xs *List[T], at int) -> T {
         xs.items[i] = xs.items[i + 1]
     }
     xs.count -= 1
+    _renew(&xs.items)
     return item
 }
 
@@ -80,8 +82,8 @@ fn List.clear[T](xs *List[T]) {
 }
 
 // The items as a slice that borrows the list.
-// Adding can move them. xs[i], xs[a..b], len(xs) and for x in xs use it, so an index
-// outside 0..len stops the program.
+// It lasts until an item is added or removed. xs[i], xs[a..b], len(xs) and for x in xs
+// use it, so an index outside 0..len stops the program.
 fn List.view[T](xs List[T]) -> []T => xs.items[..xs.count]
 
 // Release the storage and leave an empty list that can be used again.
@@ -90,3 +92,7 @@ fn List.free[T](xs *List[T]) {
     free(xs.items)
     *xs = List.new()
 }
+
+// Internal. A checked run moves storage that the program has a view of here, so that a
+// later use of the view is caught. Other builds leave the call out.
+fn _renew[T](items *[]T) {}

@@ -3,6 +3,7 @@
 import "ast"
 import "body"
 import "calls"
+import "checked"
 import "core"
 import "enums"
 import "lex"
@@ -884,6 +885,8 @@ fn expr_float(b *Body, n *Node, hint *Type) -> Value {
 fn expr_deref(b *Body, at int, v Value) -> Value {
     let ptr = freeze(b, v)
     line(b, cat5(b.mem, "py_nonnull(", ptr.code, ", ", loc(b, at), ");"))
+    check_live(b, ptr.code, at)
+    b.borrowed = ""
     var result = plain(v.ty.inner, cat3(b.mem, "(*", ptr.code, ")"))
     result.storage = Storage.Indirect
     if v.origin == Origin.Local {
@@ -908,9 +911,22 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
             want = hint
         }
     }
+    let brief = b.brief
+    b.brief = false
+    if op == "*" {
+        use_once(b, n.a)
+    } else if op == "&" and not brief {
+        keep(b, n.a)
+    }
+    b.borrowed = ""
+    b.check_end = -1
     let v = value(b, n.a, want)
     let ty = v.ty
     if op == "&" {
+        uncheck_live(b)
+        if b.borrowed != "" and not brief {
+            lend(b, b.borrowed)
+        }
         if not writable(v) {
             need_mutable(b, n.at, n.a, "taking an address")
         }
@@ -1221,6 +1237,10 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     let a = left.code
     let c = right.code
     let eq = op == "==" or op == "!="
+    if expr_compare(op) {
+        check_text(b, left, at)
+        check_text(b, right, at)
+    }
     if eq and ty.kind == T.Str {
         var head = "py_str_eq("
         if op == "!=" {
@@ -1395,6 +1415,7 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
         if found.args != null {
             item = instantiate_at(b, n.at, d, found.args)
         }
+        enter_library(b, n, d)
         call = cat5(m, "pyf_", item.symbol, "(", code, ")")
     }
     var result = temp(b, found.result, call)
@@ -1453,6 +1474,7 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
             return discriminant(d.ty, number(m, variant.index))
         }
     }
+    use_once(b, n.a)
     var base = value(b, n.a, null)
     if base.ty.kind == T.Ptr {
         if b.constant {
@@ -1574,7 +1596,14 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
     if not (inert(b, n.b) and inert(b, n.c)) {
         n = settle(b, n)
     }
+    if n.kind == K.Index {
+        use_once(b, n.a)
+    } else {
+        keep(b, n.a)
+    }
+    b.borrowed = ""
     var seq = value(b, n.a, null)
+    let borrowed = b.borrowed
     let found = elements(b, seq.ty)
     var low = plain(null, "")
     var high = low
@@ -1597,6 +1626,8 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         let idx = freeze(b, low)
         line(b, cat5(m, "py_nonnull(", ptr.code, ", ", loc(b, n.at), ");"))
         var result = plain(ty.inner, cat5(m, "(", ptr.code, ")[", idx.code, "]"))
+        check_live(b, cat(m, "&", result.code), n.at)
+        b.borrowed = ""
         result.storage = Storage.Indirect
         if ptr.origin == Origin.Local {
             result.storage = Storage.Local
@@ -1630,6 +1661,12 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
     if n.kind == K.Index {
         let checked = temp(b, int_ty, expr_index_check(b, n.at, low.code, length))
         let code = cat5(m, "(", seq.code, ").data[", checked.code, "]")
+        b.borrowed = borrowed
+        if ty.kind != T.Array {
+            check_live(b, cat(m, "&", code), n.at)
+            b.check_end = -1
+            b.borrowed = seq.code
+        }
         // String storage can alias writable bytes through text().
         if ty.kind == T.Str {
             return temp(b, element, code)
@@ -1655,6 +1692,11 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
     if ty.kind != T.Str {
         result_ty = slice_type(b.p, element)
     }
+    if ty.kind == T.Slice or found.method != null {
+        lend(b, seq.code)
+    } else if borrowed != "" {
+        lend(b, borrowed)
+    }
     let base = cat3(m, "(", seq.code, ").data")
     var code = buffer(m)
     put(&code, cat5(m, "(", result_ty.c, "){", start, " ? "))
@@ -1675,7 +1717,9 @@ fn array_literal(n *Node) -> bool => n.kind == K.Array or n.kind == K.Repeat
 // slice takes one, so xs.push([1]) cannot quietly keep a view of it.
 fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
     if declared.kind != K.SliceType or not array_literal(n) or n.a == null or constructed(global(b.p, call).n) != null {
-        return freeze(b, value(b, n, ty))
+        let v = freeze(b, value(b, n, ty))
+        lend_field(b, n, v)
+        return v
     }
     if call.kind == K.Spawn {
         reject(b.src, n.at, "a thread can outlive an array literal. Pass memory from alloc, or a slice of a var that lives until join")
@@ -1764,6 +1808,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
         }
         seen[field.index] = 1
         let v = value(b, item.a, field.ty)
+        lend_field(b, item.a, v)
         let place = cat3(m, result.code, ".f_", item.name)
         line(b, cat4(m, place, " = ", v.code, ";"))
         item = item.next

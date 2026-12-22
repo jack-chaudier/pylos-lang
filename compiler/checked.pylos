@@ -1,0 +1,131 @@
+// What a checked run adds to the generated code. runtime/heap.c does the
+// work. Every function here emits nothing for other builds.
+import "ast"
+import "body"
+import "core"
+import "expr"
+import "types"
+import "../target/bootstrap/embedded"
+
+const checked_program = "#define PY_CHECKED\n"
+const checked_threads = "#define PY_THREADS\n"
+
+// The C source of the heap that a program needs. It is empty for a program
+// that is not checked.
+fn heap_code(mem *Arena, code str) -> str {
+    let start = len(checked_program)
+    if len(code) < start or code[..start] != checked_program {
+        return ""
+    }
+    var threads = ""
+    if code[start..start + len(checked_threads)] == checked_threads {
+        threads = checked_threads
+    }
+    return cat4(mem, "#define PY_HEAP\n", threads, checked_header, heap_source)
+}
+
+fn library(src *Source) -> bool => len(src.id) > 5 and src.id[..5] == "<std/"
+
+// Stop unless the memory at an address is in use.
+fn check_live(b *Body, code str, at int) {
+    if b.p.checked and b.emit {
+        b.check_start = b.out.size
+        line(b, cat5(b.mem, "py_live(", code, ", ", loc(b, at), ");"))
+        b.check_end = b.out.size
+    }
+}
+
+// Taking the address of what a pointer names does not access it, and may be how
+// a program reaches the end of a block. Drop the check that came last.
+fn uncheck_live(b *Body) {
+    if b.check_end == b.out.size and b.check_start < b.check_end {
+        b.out.size = b.check_start
+    }
+    b.check_end = -1
+}
+
+// A call that gives a pointer or view which nothing keeps, as in *m.at(k) += 1.
+fn use_once(b *Body, n *Node) {
+    b.brief = (n.kind == K.Call or n.kind == K.Method) and n != b.kept
+}
+
+// A pointer or view of this place reaches into what the call at its start gave,
+// as in &m.at(k).count.
+fn keep(b *Body, place *Node) {
+    b.kept = place
+    while b.kept.kind == K.Field or b.kept.kind == K.Index or (b.kept.kind == K.Unary and b.kept.name == "*") {
+        b.kept = b.kept.a
+    }
+}
+
+// Check text before the runtime reads it. A literal needs no check.
+fn check_text(b *Body, v Value, at int) {
+    if b.p.checked and v.ty.kind == T.Str and not (len(v.code) > 10 and v.code[..10] == "((py_str){") {
+        line(b, cat5(b.mem, "py_live_text(", v.code, ", ", loc(b, at), ");"))
+    }
+}
+
+// Note that the program took a view of this slice or string. Collections renew
+// lent storage when they change. The library lends through its results.
+fn lend(b *Body, code str) {
+    if b.p.checked and not library(b.src) {
+        line(b, cat3(b.mem, "py_lend((", code, ").data);"))
+    }
+}
+
+// The program keeps a slice that a field holds, as in let items = xs.items.
+fn lend_field(b *Body, n *Node, v Value) {
+    if n.kind == K.Field and v.ty.kind == T.Slice {
+        lend(b, v.code)
+    }
+}
+
+// _renew(&xs.items) in the library tells a checked run that a collection changes
+// in a way that ends earlier views.
+fn renew(b *Body, n *Node) {
+    if not b.p.checked {
+        return
+    }
+    let m = b.mem
+    let place = freeze(b, value(b, n.a, null))
+    let size = cat5(m, "(int64_t)sizeof(*(", place.code, ")->data) * (", place.code, ")->len")
+    line(b, cat5(m, "py_renew(&(", place.code, ")->data, ", size, cat3(m, ", ", loc(b, n.at), ");")))
+}
+
+// Reports from the library name the program's own call.
+fn enter_library(b *Body, n *Node, d *Decl) {
+    var by = c_quote(b.mem, d.n.name)
+    if replaced(b.p, d) {
+        by = "NULL"
+    } else if not b.p.checked or not library(d.src) or library(b.src) or d.n.flag {
+        return
+    }
+    line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", loc(b, n.at), "}; py_here = &site; }"))
+}
+
+// A pointer or view from the library reaches into what it was called on.
+fn lend_result(b *Body, d *Decl, v Value) {
+    if not b.p.checked or library(b.src) or not library(d.src) or d.params == null {
+        return
+    }
+    let from = d.params.ty.kind
+    if v.ty.kind == T.Ptr {
+        line(b, cat3(b.mem, "py_lend_inside(", v.code, ");"))
+    } else if v.ty.kind == T.Slice or (v.ty.kind == T.Str and (from == T.Record or from == T.Ptr)) {
+        lend(b, v.code)
+    }
+}
+
+fn freeing(b *Body, code str, at int) -> str {
+    if b.p.checked {
+        return cat5(b.mem, "py_free(", code, ", ", loc(b, at), ")")
+    }
+    return cat3(b.mem, "free(", code, ")")
+}
+
+// C's own free and realloc cannot handle memory from a checked alloc, so a
+// declaration of either one gets py_c_free or py_c_realloc.
+fn replaced(p *Program, d *Decl) -> bool {
+    let name = d.n.name[method_dot(d.n.name) + 1..]
+    return p.checked and d.n.flag and (name == "free" or name == "realloc")
+}

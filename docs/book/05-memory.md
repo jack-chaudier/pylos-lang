@@ -88,9 +88,17 @@ println(buffer[0])
 END
 ./pylos check try.pylos
 ./pylos try.pylos
-./pylos run --sanitize try.pylos
 ```
 
-`check` passes, and the ordinary run may print a number and succeed. The sanitized run stops with `heap-use-after-free` and shows where the buffer was allocated and freed. It only checks the code that runs, so run it on your tests as well, with `./pylos test --sanitize try.pylos`.
+`check` passes. The run stops and names all three lines.
+
+```text
+try.pylos:3: runtime error: use of freed memory
+  16 bytes allocated at try.pylos:1, freed at try.pylos:2
+```
+
+It also catches a second `free` and a view of a list, map or builder that has changed since. A test that leaves memory behind fails. For a script, use `./pylos run --leaks try.pylos`.
+
+Only code that runs is checked, and never in an optimized build. Some mistakes get through, such as a buffer that your own code fills again. The [tooling guide](../tooling.md#memory-checks) lists them.
 
 [← Organization](04-organization.md) · [Book](README.md) · [Next · Lists, maps and generics →](06-collections.md)

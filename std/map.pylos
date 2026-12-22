@@ -73,6 +73,7 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
             m._grow()
             slot = m._slot(key)
         }
+        _renew(&m.entries)
         m.entries[m.count].key = key
         m.count += 1
         m.slots[slot] = m.count
@@ -138,6 +139,7 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
     // A new key expects a zeroed value here.
     memset(&m.entries[last] as *byte, 0, sizeof(MapEntry[K, V]) as uint)
     m.count = last
+    _renew(&m.entries)
     return value
 }
 
@@ -163,3 +165,7 @@ fn Map.free[K, V](m *Map[K, V]) {
     free(m.slots)
     *m = Map.new()
 }
+
+// Internal. A checked run moves storage that the program has a view of here, so that a
+// later use of the view is caught. Other builds leave the call out.
+fn _renew[T](items *[]T) {}

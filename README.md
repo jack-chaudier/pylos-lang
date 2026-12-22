@@ -88,14 +88,14 @@ sudo make install   # optional, copies it to /usr/local/bin
 | `pylos guide` | Print the language on one page |
 | `pylos doc [NAME]` | Say what a function, type or built-in does |
 
-Add `--sanitize` to a run, `test` or `build` to find invalid memory use. `pylos help COMMAND` lists a command's options, and `pylos help run` covers running scripts.
+A run or a test looks for uses of freed memory, and a test that leaks fails. Optimized builds do not check. `pylos help COMMAND` lists a command's options, and `pylos help run` covers running scripts.
 
 A coding agent can learn Pylos from the binary alone. Add this to your project's agent instructions:
 
 ```text
 Run `pylos guide` before writing Pylos, and `pylos doc NAME` when unsure what
-something does. After each edit run `pylos check --json FILE`,
-then `pylos test FILE`. After changing pointer code, run the tests with `--sanitize`.
+something does. After each edit run `pylos check --json FILE`, then
+`pylos test FILE`, which also finds memory errors and leaks. Cover pointer code with tests.
 ```
 
 ## Examples

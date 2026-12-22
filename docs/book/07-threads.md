@@ -72,7 +72,7 @@ The length here divides evenly. For any length, make the last worker's slice end
 
 ## What could go wrong?
 
-In the first listing, if the right slice starts at `mid - 1`, both workers write the same element. That is a data race even if both write the same value. Bounds checks cannot see the overlap, and `--sanitize` finds invalid memory use, not races. The standard library has no locks or channels, so design the parts not to overlap.
+In the first listing, if the right slice starts at `mid - 1`, both workers write the same element. That is a data race even if both write the same value. Bounds and memory checks cannot see the overlap. The standard library has no locks or channels, so design the parts not to overlap.
 
 The compiler also cannot prove that every path joins every worker. Keep `spawn` and `join` close together and review early returns.
 

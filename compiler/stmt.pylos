@@ -1,6 +1,7 @@
 import "ast"
 import "body"
 import "calls"
+import "checked"
 import "core"
 import "enums"
 import "expr"
@@ -123,6 +124,7 @@ fn binding(b *Body, n *Node) {
         v = unwrap_or_leave(b, n, hint)
     } else {
         v = value(b, n.b, hint)
+        lend_field(b, n.b, v)
     }
     var place = v
     if v.storage != Storage.Temporary {
@@ -216,6 +218,7 @@ fn assign(b *Body, n *Node) {
             reject(b.src, n.b.at, cat5(b.mem, "expected ", place.ty.name, ", found ", from.ty.name, ". Keep the target a float, or assign the converted result with ="))
         }
         rhs = value(b, n.b, place.ty)
+        lend_field(b, n.b, rhs)
     }
     if not inert(b, n.a) {
         rhs = freeze(b, rhs)
@@ -244,6 +247,7 @@ fn return_value(b *Body, n *Node) {
         if v.origin == Origin.Local {
             reject(b.src, n.a.at, "cannot return a reference to local storage")
         }
+        lend_field(b, n.a, v)
         code = cat3(b.mem, "return ", freeze(b, v).code, ";")
     }
     cleanup(b, null)
@@ -409,11 +413,18 @@ fn each_loop(b *Body, n *Node) {
     } else if ty.kind != T.Slice {
         reject(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
     }
+    if ty.kind == T.Slice or found.method != null {
+        lend(b, seq.code)
+    }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
     line(b, cat5(m, head, size, "; ++", i, ") {"))
     enter(b, true)
-    var v = temp(b, elem, cat5(m, "(", seq.code, ").data[", i, "]"))
+    let item = cat5(m, "(", seq.code, ").data[", i, "]")
+    if ty.kind != T.Array {
+        check_live(b, cat(m, "&", item), n.at)
+    }
+    var v = temp(b, elem, item)
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]")
     statements(b, n.b)
