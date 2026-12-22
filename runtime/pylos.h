@@ -16,6 +16,18 @@
 #include <time.h>
 #include <unistd.h>
 
+/* A sanitized run looks for invalid memory use on every platform. Leaks would
+ * replace the program's own exit status, so finding them is a separate choice. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define PY_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(PY_ASAN)
+const char *__asan_default_options(void);
+const char *__asan_default_options(void) { return "detect_leaks=0"; }
+#endif
+
 typedef struct { const uint8_t *data; int64_t len; } py_str;
 typedef pthread_t py_thread;
 static int py_argc;

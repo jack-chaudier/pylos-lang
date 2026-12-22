@@ -27,6 +27,8 @@ struct Value {
 struct Binding {
     name str
     v Value
+    // What to do instead of changing a name that var cannot make mutable.
+    advice str
     next *Binding
 }
 
@@ -107,6 +109,10 @@ fn link_binding(table []*Binding, item *Binding) {
 }
 
 fn bind(b *Body, name str, v Value) {
+    bind_fixed(b, name, v, "")
+}
+
+fn bind_fixed(b *Body, name str, v Value, advice str) {
     let s = b.scope
     if s.count == len(s.bindings) {
         var size = s.count * 2
@@ -127,6 +133,7 @@ fn bind(b *Body, name str, v Value) {
     let item = take(b.mem, sizeof(Binding)) as *Binding
     item.name = name
     item.v = v
+    item.advice = advice
     link_binding(s.bindings, item)
     s.count += 1
 }
@@ -140,6 +147,28 @@ fn local(s *Scope, name str) -> *Binding {
         item = item.next
     }
     return item
+}
+
+// Explain how to change the place an expression names. The advice follows the
+// variable at its root, because a parameter or a loop item cannot be a var.
+fn need_mutable(b *Body, at int, n *Node, what str) {
+    var root = n
+    while root.kind == K.Field or root.kind == K.Index or root.kind == K.Slice {
+        root = root.a
+    }
+    var advice = "Declare it with var"
+    var s = b.scope
+    while root.kind == K.Name and s != null {
+        let item = local(s, root.name)
+        if item != null {
+            if item.advice != "" {
+                advice = cat4(b.mem, "'", root.name, "' is ", item.advice)
+            }
+            break
+        }
+        s = s.prev
+    }
+    reject(b.src, at, cat4(b.mem, what, " requires a mutable place. ", advice, ""))
 }
 
 fn lookup(b *Body, name str) -> Value {

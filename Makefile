@@ -1,4 +1,10 @@
+# Apple's sanitizer cannot look for leaks.
+ifeq ($(shell uname),Linux)
+check-std sanitize: export ASAN_OPTIONS := detect_leaks=1
+endif
+
 .PHONY: all selfhost seed check bench sanitize
+.PHONY: check-format check-examples check-std check-compiler check-semantics check-cli check-docs
 .DELETE_ON_ERROR:
 B := target/bootstrap
 MAIN := compiler/main.pylos
@@ -53,16 +59,31 @@ selfhost: $(B)/stage3
 seed: selfhost
 	cp $(B)/stage3.c bootstrap/pylos.c
 
-check: selfhost
-	$(B)/stage2 fmt --check examples/*.pylos std/*.pylos bench/*.pylos bootstrap/*.pylos tests/*.pylos $(SOURCES)
-	$(B)/stage2 test examples/hello.pylos
-	$(B)/stage2 test examples/words.pylos
-	$(B)/stage2 test --sanitize tests/std.pylos
-	$(B)/stage2 test --release tests/std.pylos
-	$(B)/stage2 test --release $(MAIN)
-	$(B)/stage2 test --debug tests/semantics.pylos
-	$(B)/stage2 test --release tests/semantics.pylos
-	python3 tests/cli.py $(B)/stage2
+# These share only stage2, so make -j runs them at the same time.
+check: selfhost check-format check-examples check-std check-compiler check-semantics check-cli check-docs
+
+check-format: $(B)/stage2
+	$< fmt --check examples/*.pylos std/*.pylos bench/*.pylos bootstrap/*.pylos tests/*.pylos $(SOURCES)
+
+check-examples: $(B)/stage2
+	$< test examples/hello.pylos
+	$< test examples/words.pylos
+
+check-std: $(B)/stage2
+	$< test --sanitize tests/std.pylos
+	$< test --release tests/std.pylos
+
+check-compiler: $(B)/stage2
+	$< test --release $(MAIN)
+
+check-semantics: $(B)/stage2
+	$< test --debug tests/semantics.pylos
+	$< test --release tests/semantics.pylos
+
+check-cli: $(B)/stage2
+	python3 tests/cli.py $<
+
+check-docs: all
 	python3 tests/docs.py
 
 bench: all

@@ -6,7 +6,7 @@ Pylos is a small, statically typed language that compiles to native code through
 
 ```sh
 pylos check --json FILE   # types only, a few ms, errors as JSON on stdout
-pylos FILE ARGS...        # compile and run, cached when unchanged
+pylos FILE ARGS...        # compile without optimizing and run, cached when unchanged
 pylos test FILE           # run test blocks in the file and its imports
 pylos run --sanitize FILE # find invalid memory use, not races or leaks
 pylos fmt FILE            # format in place, one field or statement per line
@@ -111,7 +111,7 @@ if name[0] == 'p' and name[1..3] == "yl" and name < "z" { println(len(name)) }
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
 - Widths never mix. Convert with `as`. A literal takes the width beside it, but `1` is never a float. Write `1.0`. `+ - *` wrap. Integer division by zero, division overflow and shifts out of range stop the program.
-- `'a'` is a byte. `"a"` is a string. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
+- `'a'` is a byte value, but `let c = 'a'` makes an `int`. Write `let c byte = 'a'`. `"a"` is a string. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Operators: `+ - * / %`, `& | ^ ~ << >>`, `== != < <= > >=`, `and or not`. Strings compare by bytes. `break`, `continue` and `else if` work as usual.
 - `match` is an expression and must cover every case or end with `_`. Each arm has one pattern and one expression. `if` is a statement. A function needs `return`.
 - `fn f(x int) -> int => x * 2` is a one-expression function. Parameters are immutable. Functions are not values.
@@ -170,7 +170,7 @@ Type arguments appear only in types. Calls and record literals infer them from t
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum |
 | `assert(cond)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed comparison shows both sides. |
 | `spawn f(...)`, `join(t)` | Run a void function or method on a thread, then wait for it. Keep several in `alloc(thread, n)`. |
-| `time()`, `sleep(s)` | Seconds as `float` |
+| `time()`, `sleep(s)` | Seconds as `float`. `time()` only measures elapsed time. It is not the date. |
 
 ## Methods
 
@@ -199,6 +199,6 @@ A function named `Type.name` belongs to a type. `value.name(args)` passes the va
 | `std/io` | `io_read(path) -> ?str` (free it), `io_write(path, s) -> bool`, `io_env(name) -> ?str` |
 | `std/math` | `min(a, b)`, `max(a, b)`, `clamp(x, low, high)`, `gcd(a, b)`. On `float`: `x.sqrt()`, `x.abs()`, `x.floor()`, `x.ceil()`, `x.sin()`, `x.cos()`, `x.exp()`, `x.log()`, `x.pow(y)`. |
 
-`to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. A result of `view` or `at` is invalid after the next addition. `import "helpers"` loads `helpers.pylos` beside the importer. All imports share one namespace.
+`to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. A result of `view` or `at` is invalid after the next addition. `import "helpers"` loads `helpers.pylos` beside the importer, and `"../lib/helpers"` also works. All imports share one namespace.
 
 Declare C functions with `extern fn puts(s *byte) -> i32`. libc, libm and pthreads are linked. A `str` is a pointer and a length without a terminating zero. Pass `data(s)` and `len(s)` separately, or `data("literal\0")` where C expects a terminated string.

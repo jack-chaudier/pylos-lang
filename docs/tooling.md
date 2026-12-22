@@ -49,7 +49,7 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE` to update a file in place. The [VS Code extension](../editors/vscode/extension.js) demonstrates both structured diagnostics and buffer formatting.
 
-After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. After changing ownership or pointer code, run a relevant test with `--sanitize`. Keep an ordinary optimized build in the loop too.
+After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. After changing ownership or pointer code, run a relevant test with `--sanitize`. It ignores leaks. On Linux, set `ASAN_OPTIONS=detect_leaks=1` to report them, which also makes a leaking program exit with status 1. Keep an ordinary optimized build in the loop too.
 
 Running a script or its tests can read files, overwrite data and call foreign code with the process's privileges. Inspect unfamiliar source and use an isolated environment when appropriate. The language has no execution sandbox.
 

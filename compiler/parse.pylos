@@ -255,6 +255,9 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
             parse_error(p, cat3(p.src.mem, "expected '", end, "'"))
         }
         append_node(&xs, parse_item(p, kind))
+        if kind == K.Variant and end == "}" and (parse_word(p) == "(" or parse_word(p) == "{" or parse_word(p) == ":") {
+            parse_error(p, "enum variants hold no values. Use a struct with an enum field for the kind")
+        }
         if eat(p, ",") {
             parse_lines(p)
         } else if parse_word(p) != end and (end != "}" or not parse_separators(p)) {
@@ -339,6 +342,10 @@ fn parse_function(p *Parser) -> *Node {
             parse_error(p, "extern functions cannot have bodies")
         }
         return n
+    }
+    let next = p.tokens[p.i]
+    if n.b == null and (parse_word(p) == ":" or parse_word(p) == "[" or parse_word(p) == "?" or parse_word(p) == "*" or (next.kind == TK.Ident and not parse_keyword(next.value))) {
+        parse_error(p, "write the result type after ->, as in fn f(x int) -> int")
     }
     parse_lines(p)
     if eat(p, "=>") {
@@ -455,6 +462,9 @@ fn parse_statement(p *Parser) -> *Node {
             n.name = op
             p.i += 1
             n.b = parse_expr(p)
+            if parse_word(p) == "else" {
+                parse_error(p, "only let and var take an else block. Bind the value with let first, then assign it")
+            }
         }
     }
     p.depth -= 1
@@ -560,6 +570,12 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                 break
             }
             p.i += 1
+            if (op == "+" or op == "-") and parse_word(p) == op and p.tokens[p.i].start == p.tokens[p.i - 1].start + 1 {
+                let after = p.tokens[p.i + 1]
+                if after.kind == TK.Newline or after.kind == TK.Eof or after.value == "}" {
+                    parse_error(p, cat4(p.src.mem, "there is no ", op, op, cat3(p.src.mem, ". Write ", op, "= 1")))
+                }
+            }
             n = node(p.src, K.Binary, at)
             n.name = op
             n.b = pratt(p, precedence + 1, records)
@@ -579,6 +595,9 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
     let t = p.tokens[p.i]
     if eat(p, "(") {
         let inner = parse_expr(p)
+        if parse_word(p) == "," {
+            parse_error(p, "there are no tuples. Use a struct")
+        }
         expect(p, ")")
         return inner
     }

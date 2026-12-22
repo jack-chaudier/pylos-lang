@@ -485,12 +485,39 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             ("let a i32 = 1\nlet b int = a", "as i64"),
             ("fn f() -> ?int => 1\nlet x int = f()", "Unwrap it"),
             ("struct P { x int }\nfn f() -> ?P => none\nprintln(f().x)", "may be none"),
+            ('import "std/map"\nfn f(m Map[str, int]) -> int => len(m.view())', "Take a *Map[str, i64]"),
+            ("fn f(n int) { n += 1 }", "'n' is a parameter"),
+            ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
+            ("for i in 0..3 { i = 4 }", "a loop variable"),
+            ("fn f(o ?int) {\n    var x = 0\n    x = o else { return }\n}", "only let and var take an else block"),
+            ("fn f(x int) int { return x }", "result type after ->"),
+            ("fn f(x int): int { return x }", "result type after ->"),
+            ("enum Shape { Circle(float) }", "enum variants hold no values"),
+            ("let t = (1, 2)", "no tuples"),
+            ("var x = 1\nx++", "Write += 1"),
+            ("var x = 1\nif true { x-- }", "Write -= 1"),
+            ('println("a".length)', "Use len(value)"),
+            ('import "std/list"\nvar xs List[int] = []', "List.new()"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs[0])', "value.view()"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nfor x in xs { println(x) }', "value.view()"),
+            ("fn a() {}\nfn a() {}", "first declared at main.pylos:1"),
         ]
         for code, hint in cases:
             with self.subTest(code=code):
                 self.check(code, hint)
         for code in ("println(zebra)", "let a = b\nlet b = 1", "println(" + "x" * 500 + ")"):
             self.assertNotIn("did you mean", self.check(code, "unknown name")["message"])
+
+    def test_a_name_from_a_standard_module_is_reported_in_the_program(self):
+        found = self.check('import "std/map"\nstruct Entry { x int }', "std/map already defines it")
+        self.assertEqual((found["file"], found["line"]), ("main.pylos", 2))
+        # Repeated signs with a space between them are still two operators.
+        self.check("let x = 1\nlet y = 3 - -\n    x\nprintln(y, 1 - -1)")
+
+    def test_sanitized_programs_keep_their_status(self):
+        self.source.write_text('fn main() -> int {\n    println(concat("a", "b"))\n    return 3\n}')
+        env = {"ASAN_OPTIONS": ""}
+        self.assertEqual(self.invoke("run", "--sanitize", "main.pylos", status=3, **env).stdout, b"ab\n")
 
     def test_output_failures_are_command_failures(self):
         # An unwritable descriptor is portable. Linux /dev/full also accepts

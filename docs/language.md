@@ -218,7 +218,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `concat(a, b)` | New owned string containing both inputs. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum. It may change between versions. |
 | `len(value)` | Number of elements in a slice or array, or bytes in a string. |
-| `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. |
+| `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary, so it cannot give the date. |
 | `assert(condition)`, `panic(message)` | Exit on a failed assertion or an explicit panic. |
 
 `import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.

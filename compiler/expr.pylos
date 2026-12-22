@@ -659,7 +659,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
     let ty = v.ty
     if op == "&" {
         if not writable(v) {
-            reject(b.src, n.at, "taking an address requires a mutable place. Declare it with var")
+            need_mutable(b, n.at, n.a, "taking an address")
         }
         var result = plain(pointer(b.p, ty), cat3(b.mem, "(&(", v.code, "))"))
         if v.storage == Storage.Local {
@@ -880,6 +880,18 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     return temp(b, ty, cat5(m, "(", ty.c, ")(", code, ")"))
 }
 
+// Collections are ordinary records. Their elements are reached through view.
+fn use_view(b *Body, ty *Type) -> str {
+    var d = b.p.first
+    while ty.kind == T.Record and ty.generic != null and d != null {
+        if d.n.kind == K.Fn and d.n.name == cat(b.mem, ty.generic.n.name, ".view") {
+            return ". Use value.view()"
+        }
+        d = d.next
+    }
+    return ""
+}
+
 fn expr_field(b *Body, n *Node) -> Value {
     let m = b.mem
     if n.a.kind == K.Name and lookup(b, n.a.name).ty == null {
@@ -910,7 +922,15 @@ fn expr_field(b *Body, n *Node) -> Value {
             consider(&g, f.name)
             f = f.next
         }
-        reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", did_you_mean(m, &g)))
+        var repair = did_you_mean(m, &g)
+        if n.name == "len" or n.name == "length" or n.name == "size" {
+            if base.ty.kind == T.Str or base.ty.kind == T.Slice or base.ty.kind == T.Array {
+                repair = ". Use len(value)"
+            } else if member(base.ty, "count") != null {
+                repair = ". Use count"
+            }
+        }
+        reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", repair))
     }
     var result = plain(field.ty, cat4(m, "(", base.code, ").f_", n.name))
     result.storage = base.storage
@@ -973,7 +993,7 @@ fn expr_sequence(b *Body, n *Node) -> Value {
             element = b.p.byte_ty
         }
     } else {
-        reject(b.src, n.at, cat(m, "cannot index ", ty.name))
+        reject(b.src, n.at, cat3(m, "cannot index ", ty.name, use_view(b, ty)))
     }
     if n.kind == K.Index {
         let idx = value(b, n.b, int_ty)
@@ -1017,6 +1037,9 @@ fn expr_sequence(b *Body, n *Node) -> Value {
 fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     if n.a == null {
+        if hint != null and hint.kind == T.Record and hint.generic != null and hint.generic.n.name == "List" {
+            reject(b.src, n.at, "[] is not a list. Use List.new()")
+        }
         reject(b.src, n.at, "fixed arrays cannot be empty")
     }
     var want *Type = null
