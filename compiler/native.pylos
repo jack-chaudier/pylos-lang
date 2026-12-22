@@ -47,6 +47,48 @@ fn native_write(mem *Arena, path str, contents str) -> bool {
     return ok
 }
 
+// Answer a question about a file with the shell's test command. The layout of
+// struct stat differs between platforms.
+fn native_test(mem *Arena, question str, path str) -> bool {
+    var job = native_job(mem, 4)
+    native_arg(&job, "/bin/sh")
+    native_arg(&job, "-c")
+    native_arg(&job, question)
+    native_arg(&job, path)
+    return native_launch(&job, "cannot run /bin/sh") == 0
+}
+
+// Replace a source file in one step, so a full disk cannot truncate it. The
+// copy keeps the file's mode. Anything but a regular file is written directly.
+fn native_replace(mem *Arena, path str, contents str) -> bool {
+    let dest = canonical(mem, path)
+    if dest == "" or not native_test(mem, "[ -f \"$0\" ]", dest) {
+        return native_write(mem, path, contents)
+    }
+    let pattern = cstr(mem, join_path(mem, parent_dir(dest), ".pylos-XXXXXX"))
+    let stage = mkdtemp(pattern)
+    if stage == null {
+        perror(cstr(mem, cat(mem, "cannot write beside ", path)))
+        return false
+    }
+    let dir = from_c(stage)
+    let copy = join_path(mem, dir, "source")
+    defer native_cleanup(mem, dir, copy, copy)
+    var job = native_job(mem, 4)
+    native_arg(&job, "cp")
+    native_arg(&job, "-p")
+    native_arg(&job, dest)
+    native_arg(&job, copy)
+    if native_launch(&job, "cannot run cp") != 0 or not native_write(mem, copy, contents) {
+        return false
+    }
+    if rename(cstr(mem, copy), cstr(mem, dest)) != 0 {
+        perror(cstr(mem, path))
+        return false
+    }
+    return true
+}
+
 fn native_mkdir(mem *Arena, path str) -> bool {
     for i in 1..=len(path) {
         if i < len(path) and path[i] != '/' {
@@ -111,10 +153,10 @@ fn native_launch(job *Job, failure str) -> int {
 fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job {
     let cc = getenv(cstr(mem, "CC"))
     var compiler = "cc"
-    if cc != null {
+    if cc != null and from_c(cc) != "" {
         compiler = from_c(cc)
     }
-    var job = native_job(mem, 20)
+    var job = native_job(mem, 20 + len(compiler))
     // The first utsname field is sysname on both supported platforms.
     let info = take(mem, 4096)
     if cc == null and getenv(cstr(mem, "SDKROOT")) == null and uname(info) == 0 and from_c(info) == "Darwin" {
@@ -124,8 +166,27 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
         native_arg(&job, "--sdk")
         native_arg(&job, "macosx")
     }
-    native_arg(&job, compiler)
+    // CC may hold options or a wrapper, as in "ccache gcc". A path wins.
+    var rest = compiler
+    while access(cstr(mem, compiler), 1) != 0 and rest != "" {
+        var end = 0
+        while end < len(rest) and rest[end] != ' ' {
+            end += 1
+        }
+        if end > 0 {
+            native_arg(&job, rest[..end])
+        }
+        rest = match end == len(rest) {
+            true => "",
+            false => rest[end + 1..]
+        }
+    }
+    if rest != "" {
+        native_arg(&job, compiler)
+    }
     native_arg(&job, "-std=c11")
+    // Warnings would describe generated code the user cannot change.
+    native_arg(&job, "-w")
     native_arg(&job, "-pthread")
     native_arg(&job, "-fno-strict-aliasing")
     native_arg(&job, "-ffp-contract=off")
@@ -425,6 +486,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         }
     }
     var parent = "/tmp"
+    var target = output
     if publish {
         // Creating a missing parent can make paths such as new/../src
         // resolve to an existing source. Check identity after mkdir.
@@ -433,6 +495,15 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
             return 1
         }
         let dest = canonical(mem, output)
+        if dest != "" {
+            if not native_test(mem, "[ -f \"$0\" ] || [ -d \"$0\" ]", dest) {
+                stderr(cat3(mem, "refusing to replace '", output, "', which is not a regular file\n"))
+                return 1
+            }
+            // Write through a symbolic link instead of replacing it.
+            target = dest
+            parent = parent_dir(dest)
+        }
         var file = files
         while file != null {
             if dest != "" and dest == file.id {
@@ -476,7 +547,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
             result = c
         }
         let msg = cstr(mem, cat3(mem, "cannot write '", output, "'"))
-        if rename(cstr(mem, result), cstr(mem, output)) != 0 {
+        if rename(cstr(mem, result), cstr(mem, target)) != 0 {
             perror(msg)
             return 1
         }

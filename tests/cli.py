@@ -504,6 +504,10 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             ("extern fn strlen(s ?*byte) -> uint", "C has no optionals"),
             ("extern fn snprintf(b *byte, n uint, f *byte, v float) -> i32", "variable arguments"),
             ("let p *int = none", "Use null"),
+            ('var s = "a"\ns[0] = \'b\'', "a str is read-only"),
+            ('import "std/list"\nvar xs = List[int].new()', "var x List[int] = List.new()"),
+            ("struct P { x int }\nlet p = P", "P { ... }"),
+            ("let mut x = 3", "write var"),
             ("fn a() {}\nfn a() {}", "first declared at main.pylos:1"),
         ]
         for code, hint in cases:
@@ -517,6 +521,60 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
         self.assertEqual((found["file"], found["line"]), ("main.pylos", 2))
         # Repeated signs with a space between them are still two operators.
         self.check("let x = 1\nlet y = 3 - -\n    x\nprintln(y, 1 - -1)")
+
+    def test_output_never_replaces_a_special_file(self):
+        self.source.write_text("println(1)")
+        pipe = self.root / "pipe"
+        os.mkfifo(pipe)
+        for command in ("build", "emit-c"):
+            result = self.invoke(command, "main.pylos", "-o", "pipe", status=1)
+            self.assertIn(b"not a regular file", result.stderr)
+            self.assertTrue(pipe.is_fifo())
+        (self.root / "real").mkdir()
+        (self.root / "real/out").write_text("old")
+        (self.root / "link").symlink_to("real/out")
+        self.invoke("build", "main.pylos", "-o", "link")
+        self.assertTrue((self.root / "link").is_symlink())
+        self.assertEqual(self.invoke(exe=self.root / "real/out").stdout, b"1\n")
+        self.assertEqual(sorted(p.name for p in (self.root / "real").iterdir()), ["out"])
+
+    def test_a_failed_format_keeps_the_source(self):
+        text = "fn   f(){}\n" + "// filler\n" * 2000
+        self.source.write_text(text)
+        os.chmod(self.source, 0o750)
+        command = 'trap "" XFSZ; ulimit -f 4; exec "$0" fmt main.pylos'
+        result = subprocess.run(["bash", "-c", command, PYLOS], cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.source.read_text(), text)
+        (self.root / "link.pylos").symlink_to("main.pylos")
+        self.invoke("fmt", "link.pylos")
+        self.assertTrue((self.root / "link.pylos").is_symlink())
+        self.assertTrue(self.source.read_text().startswith("fn f() {"))
+        self.assertEqual(self.source.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["link.pylos", "main.pylos"])
+
+    def test_the_c_compiler_setting_and_its_warnings(self):
+        self.source.write_text("""fn hide(flags byte, mask u16) -> int {
+    return ((flags & ~4) as int) + ((mask & ~1) as int)
+}
+let p = alloc(int, 1)
+println(hide(7, 3), " ", data(p) as i32 == 0, " ", arg(0) > "")
+free(p)
+let x f32 = 1.000000059604644775390625000000001
+println(x)
+let s i32 = 4
+for i in 0..9 by s { print(i, " ") }
+""")
+        for mode in ("--debug", "--release"):
+            for cc in ("", "cc", "cc -O1", "env  cc"):
+                result = self.invoke("run", mode, "main.pylos", "a", CC=cc)
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(result.stdout, b"5 false true\n1.0000001\n0 4 8 ")
+        # The generated C is also clean for someone who compiles it separately.
+        code = self.invoke("emit-c", "main.pylos").stdout
+        self.source.with_suffix(".c").write_bytes(code)
+        flags = ["-std=c11", "-pthread", "-Werror=overflow", "-Werror=pointer-to-int-cast", "-c", "-o", os.devnull]
+        subprocess.run(["cc", *flags, "main.c"], cwd=self.root, check=True)
 
     def test_sanitized_programs_keep_their_status(self):
         self.source.write_text('fn main() -> int {\n    println(concat("a", "b"))\n    return 3\n}')

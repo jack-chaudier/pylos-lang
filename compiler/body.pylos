@@ -156,6 +156,12 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     while root.kind == K.Field or root.kind == K.Index or root.kind == K.Slice {
         root = root.a
     }
+    if n.kind == K.Index {
+        let owner = known_type(b, n.a)
+        if owner != null and owner.kind == T.Str {
+            reject(b.src, at, "a str is read-only. Copy it into bytes from alloc, or build a new one with Builder from std/text")
+        }
+    }
     var advice = "Declare it with var"
     var s = b.scope
     while root.kind == K.Name and s != null {
@@ -269,6 +275,12 @@ fn unknown_name(b *Body, n *Node) {
         item = item.next
     }
     let d = global(b.p, n.name)
+    if d != null and d.n.kind == K.Struct and d.n.d == null {
+        reject(b.src, n.at, cat4(m, prefix, ", it is a type. Create a value with ", n.name, " { ... }"))
+    }
+    if d != null and d.n.kind == K.Struct {
+        reject(b.src, n.at, cat5(m, prefix, ", it is a type. Type arguments go on the variable, as in var x ", n.name, "[int] = ", cat(m, n.name, ".new()")))
+    }
     if d != null and d.n.kind == K.Fn {
         reject(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
     }

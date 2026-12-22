@@ -173,7 +173,10 @@ fn range_loop(b *Body, n *Node) {
     let m = b.mem
     var hint *Type = null
     if known_type(b, n.a) == null {
-        let t = known_type(b, n.b)
+        var t = known_type(b, n.b)
+        if t == null and n.c != null {
+            t = known_type(b, n.c)
+        }
         if integer(t) {
             hint = t
         }

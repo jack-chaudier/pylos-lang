@@ -268,6 +268,9 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
 }
 
 fn parse_binding(p *Parser, n *Node) {
+    if parse_word(p) == "mut" and p.tokens[p.i + 1].kind == TK.Ident {
+        parse_error(p, "write var instead of let mut")
+    }
     n.name = parse_name(p)
     if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" or parse_word(p) == "?" {
         n.a = parse_type(p)

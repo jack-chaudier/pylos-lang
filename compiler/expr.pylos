@@ -3,6 +3,7 @@
 import "body"
 
 extern fn strtod(s *byte, end **byte) -> float
+extern fn strtof(s *byte, end **byte) -> f32
 
 fn expr_count(first *Node) -> int {
     var x = first
@@ -608,10 +609,14 @@ fn expr_float(b *Body, n *Node, hint *Type) -> Value {
         ty = b.p.float_ty
     }
     var x = strtod(cstr(b.mem, n.name), null)
+    if ty.bits == 32 {
+        // Rounding to a float first could round a second time here.
+        x = strtof(cstr(b.mem, n.name), null) as float
+    }
     var bits uint = 0
     memcpy(&bits as *byte, &x as *byte, 8)
     let exponent = (bits >> 52) as int
-    if exponent >= 2047 or (ty.bits == 32 and x >= 3.4028235677973366e38) {
+    if exponent >= 2047 {
         reject(b.src, n.at, cat(b.mem, "literal out of range for ", ty.name))
     }
     var out = buffer(b.mem)
@@ -677,7 +682,8 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
         return binary(b, n.at, "-", plain(ty, "0"), v)
     }
     if ((op == "+" or op == "-") and numeric(ty)) or op == "!" or (op == "~" and integer(ty)) {
-        return temp(b, ty, cat4(b.mem, op, "(", v.code, ")"))
+        // C computes in int, so narrow the result here.
+        return temp(b, ty, cat5(b.mem, "((", ty.c, cat3(b.mem, ")", op, "("), v.code, "))"))
     }
     reject(b.src, n.at, cat4(b.mem, "cannot apply '", op, "' to ", ty.name))
     return v
@@ -715,7 +721,11 @@ fn expr_cast(b *Body, n *Node) -> Value {
         let c = cat5(m, a, v.code, " < 0x1p", number(m, power), ")) py_fail(")
         line(b, cat3(m, c, loc(b, n.at), ", \"float outside integer range\");"))
     }
-    var result = temp(b, t, cat5(m, "((", t.c, ")(", v.code, "))"))
+    var through = ")("
+    if (s.kind == T.Ptr) != (t.kind == T.Ptr) {
+        through = ")(uintptr_t)("
+    }
+    var result = temp(b, t, cat5(m, "((", t.c, through, v.code, "))"))
     if t.kind == T.Ptr {
         result.origin = v.origin
     }

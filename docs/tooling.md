@@ -43,6 +43,8 @@ Try `echo 'let x = name' | ./pylos check --json -`. The process exits with statu
 - Upgrading the C compiler under the same command does not rebuild existing entries. Clear the cache when you want that.
 - `build`, `emit-c` and `--sanitize` never use the cache.
 
+Set `CC` to choose the C compiler. It can include a wrapper or options, as in `CC="ccache gcc"`.
+
 A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. Stop the process group in that case.
 
 ## Editing and running
