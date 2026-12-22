@@ -3,6 +3,7 @@
 
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 extern fn strtod(s *byte, end **byte) -> float
+extern fn memmem(p *byte, size uint, needle *byte, count uint) -> *byte
 extern fn memchr(p *byte, value i32, size uint) -> *byte
 
 // Whether c is 0 to 9.
@@ -18,6 +19,14 @@ fn byte.is_space(c byte) -> bool => c == ' ' or (c >= '\t' and c <= '\r')
 fn byte.to_lower(c byte) -> byte {
     if c >= 'A' and c <= 'Z' {
         return c + 32
+    }
+    return c
+}
+
+// c in upper case when it is a to z, and c itself otherwise.
+fn byte.to_upper(c byte) -> byte {
+    if c >= 'a' and c <= 'z' {
+        return c - 32
     }
     return c
 }
@@ -38,11 +47,19 @@ fn str.find(s str, needle str) -> ?int {
     if len(needle) == 0 {
         return 0
     }
-    let first = needle[0]
-    for i in 0..len(s) - len(needle) + 1 {
-        if s[i] == first and s[i..i + len(needle)] == needle {
-            return i
+    let bytes = data(s)
+    let starts = len(s) - len(needle) + 1
+    var at = 0
+    while at < starts {
+        let found = memchr(&bytes[at], needle[0] as i32, (starts - at) as uint)
+        if found == null {
+            return none
         }
+        at = (found as int) - (bytes as int)
+        if len(needle) == 1 or s[at..at + len(needle)] == needle {
+            return at
+        }
+        at += 1
     }
     return none
 }
@@ -130,17 +147,22 @@ fn str.to_float(s str) -> ?float {
     return value
 }
 
-// The pieces of a str between separator bytes, made by s.split.
+// The pieces of a str between separators, made by s.split.
 struct _Split {
     _rest str
-    _separator byte
+    _separator str
     _done bool
 }
 
-// The pieces of s between separator bytes, for a for loop or next.
+// The pieces of s between separators, for a for loop or next.
 // Empty pieces are kept, so ",a," gives "", "a" and "", and an empty s gives one empty
-// piece. The pieces borrow s.
-fn str.split(s str, separator byte) -> _Split => _Split { _rest: s, _separator: separator, _done: false }
+// piece. An empty separator stops the program. The pieces borrow s.
+fn str.split(s str, separator str) -> _Split {
+    if separator == "" {
+        panic("split needs a separator that is not empty")
+    }
+    return _Split { _rest: s, _separator: separator, _done: false }
+}
 
 // The next piece, or none after the last.
 // The piece borrows the text being split.
@@ -150,10 +172,17 @@ fn _Split.next(it *_Split) -> ?str {
     }
     let s = it._rest
     if len(s) > 0 {
-        let found = memchr(data(s), it._separator as i32, len(s) as uint)
+        // C searches both ways, which keeps this small enough to become part of a loop.
+        let size = len(it._separator)
+        var found *byte = null
+        if size == 1 {
+            found = memchr(data(s), it._separator[0] as i32, len(s) as uint)
+        } else {
+            found = memmem(data(s), len(s) as uint, data(it._separator), size as uint)
+        }
         if found != null {
             let i = (found as int) - (data(s) as int)
-            it._rest = s[i + 1..]
+            it._rest = s[i + size..]
             return s[..i]
         }
     }
@@ -195,7 +224,7 @@ struct _Lines {
 // A final newline starts no extra line and an empty s has no lines, but "a\n\n" has an
 // empty second line. A \r with no \n after it stays. The lines borrow s.
 fn str.lines(s str) -> _Lines {
-    return _Lines { _pieces: _Split { _rest: s, _separator: '\n', _done: len(s) == 0 } }
+    return _Lines { _pieces: _Split { _rest: s, _separator: "\n", _done: len(s) == 0 } }
 }
 
 // The next line, or none after the last.
@@ -210,6 +239,23 @@ fn _Lines.next(it *_Lines) -> ?str {
         return line[..len(line) - 1]
     }
     return line
+}
+
+// A copy of s with each from replaced by to, from left to right.
+// The result is owned, so free it. An empty from stops the program.
+fn str.replace(s str, from str, to str) -> str {
+    if from == "" {
+        panic("replace needs a text to look for that is not empty")
+    }
+    var b = Builder.new()
+    var rest = s
+    while let i = rest.find(from) {
+        b.add(rest[..i])
+        b.add(to)
+        rest = rest[i + len(from)..]
+    }
+    b.add(rest)
+    return b.take()
 }
 
 // A growable string that owns its storage, so release it with free.

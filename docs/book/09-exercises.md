@@ -81,7 +81,7 @@ import "std/text"
 
 fn sum_line(line str) -> ?int {
     var total = 0
-    for field in line.split(',') {
+    for field in line.split(",") {
         let n = field.trim().to_int() else return none
         total += n
     }

@@ -8,6 +8,7 @@ import "core"
 import "decl"
 import "enums"
 import "expr"
+import "methods"
 import "stmt"
 import "types"
 import "../target/bootstrap/embedded"
@@ -46,9 +47,9 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
         if p.traced {
             code = without_repeats(m, code)
         }
-        if b.p.lines {
+        if p.lines {
             put(out, line_directive(b, at))
-            code = joined(b.mem, code)
+            code = joined(m, code)
         }
         if p.traced {
             put(out, "PY_CODE ")
@@ -330,6 +331,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     }
     if tests {
         put(&out, "#define PY_TESTS 1\n")
+    }
+    if imported(p, "std/io") {
+        put(&out, "#define PY_FOLDERS 1\n")
     }
     put(&out, runtime_header)
     if p.checked {

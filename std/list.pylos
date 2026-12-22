@@ -1,5 +1,7 @@
 // Growable arrays.
 
+extern fn memmove(dst *byte, src *byte, n uint) -> *byte
+
 // A growable array that owns its storage, so release it with free.
 // xs[i], xs[a..b], len(xs) and for x in xs work on it. A copy of the value shares its items.
 struct List[T] {
@@ -55,9 +57,7 @@ fn List.pop[T](xs *List[T]) -> ?T {
 fn List.insert[T](xs *List[T], at int, item T) {
     assert(at >= 0 and at <= len(xs))
     xs.push(item)
-    for i in xs._count - 1..at by -1 {
-        xs._items[i] = xs._items[i - 1]
-    }
+    _shift(xs, at, at + 1, xs._count - 1 - at)
     xs._items[at] = item
 }
 
@@ -67,12 +67,17 @@ fn List.insert[T](xs *List[T], at int, item T) {
 fn List.remove[T](xs *List[T], at int) -> T {
     assert(at >= 0 and at < len(xs))
     let item = xs._items[at]
-    for i in at..xs._count - 1 {
-        xs._items[i] = xs._items[i + 1]
-    }
+    _shift(xs, at + 1, at, xs._count - 1 - at)
     xs._count -= 1
     _renew(&xs._items)
     return item
+}
+
+// Move count items from one position to another.
+// A loop would take many times as long in a program that is not optimized.
+fn _shift[T](xs *List[T], from int, to int, count int) {
+    let items = data(xs._items)
+    memmove(&items[to] as *byte, &items[from] as *byte, (count * sizeof(T)) as uint)
 }
 
 // Drop the items after the first count and keep the storage for the next ones.

@@ -1,0 +1,17 @@
+name: macOS
+
+# The same checks as CI. They are apart because GitHub does not always have a Mac,
+# and this run then fails after 15 minutes without testing anything.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    uses: ./.github/workflows/ci.yml
+    with:
+      os: macos-15

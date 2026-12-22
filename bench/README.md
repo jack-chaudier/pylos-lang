@@ -1,6 +1,6 @@
 # Performance
 
-Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93. Lower is faster. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc, measures again and rewrites the samples. `python3 tests/docs.py --write` updates these tables from them.
+Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93. Lower is faster. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc. It measures again and updates the samples, these tables and the front pages.
 
 ## Pylos and Rust
 
@@ -9,15 +9,15 @@ Both sides use safe indexing and the standard library of the language. Rust uses
 <!-- table:rust -->
 | Program | Pylos | Rust | Pylos / Rust | Pylos build | Rust build |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Integer mix](mix.pylos) | 79.7 | 79.8 | 1.00× | 70 | 139 |
-| [Sieve](sieve.pylos) | 20.3 | 23.2 | 0.88× | 89 | 159 |
-| [Floating point](orbit.pylos) | 74.8 | 86.5 | 0.86× | 80 | 148 |
-| [Sort 2M integers](sort.pylos) | 54.9 | 56.0 | 0.98× | 143 | 224 |
-| [Print 3M lines](print.pylos) | 130.6 | 137.7 | 0.95× | 80 | 180 |
-| [Word frequency](wordfreq.pylos) | 42.5 | 46.4 | 0.92× | 247 | 341 |
-| [Five-body gravity](nbody.pylos) | 47.0 | 33.0 | 1.43× | 99 | 196 |
-| [Multiply matrices](matrix.pylos) | 25.6 | 25.6 | 1.00× | 88 | 175 |
-| [Binary search tree](tree.pylos) | 52.3 | 52.9 | 0.99× | 77 | 149 |
+| [Integer mix](mix.pylos) | 80.5 | 80.5 | 1.00× | 95 | 149 |
+| [Sieve](sieve.pylos) | 20.8 | 23.6 | 0.88× | 103 | 160 |
+| [Floating point](orbit.pylos) | 77.6 | 89.4 | 0.87× | 97 | 152 |
+| [Sort 2M integers](sort.pylos) | 55.2 | 56.7 | 0.97× | 147 | 241 |
+| [Print 3M lines](print.pylos) | 132.4 | 137.3 | 0.96× | 101 | 178 |
+| [Word frequency](wordfreq.pylos) | 44.7 | 49.6 | 0.90× | 190 | 346 |
+| [Five-body gravity](nbody.pylos) | 49.0 | 34.7 | 1.41× | 126 | 222 |
+| [Multiply matrices](matrix.pylos) | 27.1 | 26.6 | 1.02× | 117 | 192 |
+| [Binary search tree](tree.pylos) | 59.7 | 60.5 | 0.99× | 102 | 160 |
 <!-- end -->
 
 Rust is well ahead on five-body gravity, and the same loop in C is as slow as Pylos. The difference is a limit in Clang, which stops just short of unrolling the loop over five bodies completely. Raising it with `-mllvm -unroll-threshold=320` brings Pylos within a few percent. Rust stays fast without its aliasing guarantees, so overlapping pointers are not the cause. The last three programs were added after tuning on the first six, to check that the gains carry over.
@@ -31,12 +31,12 @@ Both sides use the same host compiler with `-O3`. The Pylos build includes check
 <!-- table:c -->
 | Program | Pylos | C | Pylos / C | Pylos build | C build |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Integer mix](mix.pylos) | 79.0 | 79.0 | 1.00× | 79 | 65 |
-| [Sieve](sieve.pylos) | 20.3 | 17.6 | 1.15× | 83 | 70 |
-| [Sieve, stepped range](stride.pylos) | 17.6 | 17.7 | 0.99× | 92 | 73 |
-| [Sieve, raw pointer](pointer.pylos) | 19.7 | 17.2 | 1.15× | 82 | 69 |
-| [Floating point](orbit.pylos) | 74.5 | 74.8 | 1.00× | 74 | 61 |
-| [Count words](../examples/words.pylos) | 6.5 | 6.4 | 1.01× | 79 | 66 |
+| [Integer mix](mix.pylos) | 80.0 | 80.0 | 1.00× | 95 | 64 |
+| [Sieve](sieve.pylos) | 20.8 | 18.1 | 1.15× | 104 | 73 |
+| [Sieve, stepped range](stride.pylos) | 18.1 | 17.9 | 1.02× | 108 | 73 |
+| [Sieve, raw pointer](pointer.pylos) | 21.0 | 17.9 | 1.17× | 101 | 72 |
+| [Floating point](orbit.pylos) | 77.1 | 77.2 | 1.00× | 100 | 66 |
+| [Count words](../examples/words.pylos) | 6.9 | 6.9 | 0.99× | 127 | 71 |
 <!-- end -->
 
 The stepped range and the raw pointer are variants of the same sieve. A stepped range keeps its bounds checks and still matches C, because one check covers the whole interval. The plain loop checks every index.

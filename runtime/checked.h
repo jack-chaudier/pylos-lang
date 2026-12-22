@@ -45,12 +45,12 @@ _Noreturn void py_misused(const char *file, int line, const char *message);
 #ifndef PY_HEAP
 bool py_library(const char *file) { return py_in_library(file); }
 _Noreturn void py_misused(const char *file, int line, const char *message) { py_fail(file, line, message); }
-/* A run or test that would succeed fails when it leaves memory behind. */
+/* A run or test that leaves memory behind fails, whatever its own status. */
 static inline int py_check_leaks(int status) {
     py_failure f = {.kind = "", .status = "leaked"};
     py_place at;
     const char *text;
-    if (!status && py_leaked(&at, &text)) {
+    if (py_leaked(&at, &text)) {
         f.message = py_text_of(text);
         py_stop(&f, at.file, at.line);
     }

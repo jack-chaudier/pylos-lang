@@ -29,7 +29,7 @@ blue true
 import "std/text"
 
 var total = 0
-for field in "12, 30, x, 8".split(',') {
+for field in "12, 30, x, 8".split(",") {
     let n = field.trim().to_int() else {
         println("not a number: ", field.trim())
         continue

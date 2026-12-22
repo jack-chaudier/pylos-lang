@@ -7,6 +7,7 @@ import "core"
 import "enums"
 import "explain"
 import "expr"
+import "lex"
 import "methods"
 import "parse"
 import "program"
@@ -15,6 +16,11 @@ import "trace"
 import "types"
 
 const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
+
+// Whether a call means a built-in function. A program may have its own join.
+fn built_in(b *Body, name str) -> bool {
+    return intrinsic(name) and (name != "join" or find(b.p, b.src, name, null, -1) == null)
+}
 
 fn intrinsic(name str) -> bool {
     for item in intrinsics {
@@ -37,8 +43,11 @@ fn call_arity(b *Body, n *Node, want int) {
     let got = expr_count(n.a)
     if got != want {
         let m = b.mem
-        let prefix = cat3(m, "'", n.name, "' expects ")
-        reject(b.src, n.at, cat4(m, prefix, number(m, want), " arguments, got ", number(m, got)))
+        let unit = match want {
+            1 => " argument, got ",
+            _ => " arguments, got "
+        }
+        reject(b.src, n.at, cat5(m, cat3(m, "'", n.name, "' expects "), number(m, want), unit, number(m, got), ""))
     }
 }
 
@@ -62,6 +71,13 @@ fn advice(name str) -> str => match name {
     "format_float" => "Write concat(fixed(x, places)), which returns an owned str",
     "read_file" => "Write let s = io_read(path) else { ... } with import \"std/io\"",
     "write_file" => "Write if not io_write(path, s) { ... } with import \"std/io\"",
+    "printf" => "Write print(\"n = \", n), which takes the values in order and no placeholders",
+    "format", "sprintf" => "Write concat(\"n = \", n), which returns an owned str",
+    "str" => "print and concat take numbers as they are. For an owned str, write concat(x)",
+    "int", "float" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str, with import \"std/text\"",
+    "range" => "Write for i in 0..n",
+    "rename", "remove", "exists" => "std/io has io_rename, io_remove and io_exists",
+    "mkdir", "makedirs", "listdir", "read_dir" => "std/io has io_make_dir and io_list",
     "parse_int" => "Write let n = s.to_int() else { ... } with import \"std/text\"",
     _ => ""
 }
@@ -226,7 +242,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     while param != null {
         var v = plain(null, "")
         // The library does not keep the address of a receiver.
-        let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and library(d.src)
+        let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and standard(d.src)
         if moved(b, n, arg_node) {
             let place = settle(b, arg_node)
             b.brief = receiver
@@ -358,7 +374,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
     let count = expr_count(first)
     let items = view(take(b.mem, count * sizeof(Piece)) as *Piece, count)
     if count > 1 and first.kind == K.Str and (first.name != "{}" or probe(b, first.next).ty != b.p.str_ty) and placeholders(first.name) == count - 1 {
-        reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write the braces themselves, split the text, as in \"{\", \"}\"")
+        reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write a {} or % itself, split the text, as in \"{\", \"}\"")
     }
     var x = first
     for i in 0..count {
@@ -418,8 +434,8 @@ fn pieces(b *Body, first *Node) -> []Piece {
     return items
 }
 
-// Count placeholders such as {} or {:.2}, which nothing fills in. Text with a
-// quote can be JSON, and braces after a parenthesis are code.
+// Count placeholders such as {}, {:.2}, %d or %5.1f, which nothing fills in. Text with
+// a quote can be JSON, and braces after a parenthesis are code.
 fn placeholders(s str) -> int {
     var found = 0
     var last byte = 0
@@ -437,8 +453,23 @@ fn placeholders(s str) -> int {
         if s[i] == '{' and end < len(s) and s[end] == '}' {
             found += 1
         }
+        while s[i] == '%' and end < len(s) and ((s[end] >= '-' and s[end] <= '9') or s[end] == 'l') {
+            end += 1
+        }
+        // 50% and %% are percent signs, %2f is a byte in a URL, and "%used" is a label.
+        let sign = i > 0 and (s[i - 1] == '%' or lex_decimal(s[i - 1]))
+        let hex = end == i + 2 and lex_decimal(s[i + 1])
+        let word = end + 1 < len(s) and (lex_alpha(s[end + 1]) or lex_decimal(s[end + 1]))
+        if s[i] == '%' and end < len(s) and not sign and not hex and not word and conversion(s[end]) {
+            found += 1
+        }
     }
     return found
+}
+
+fn conversion(c byte) -> bool => match c {
+    'd', 's', 'f', 'v' => true,
+    _ => false
 }
 
 fn plain_string(b *Body, item Piece) -> bool => item.v.ty == b.p.str_ty and item.width == ""
@@ -526,15 +557,15 @@ fn call_add(b *Body, n *Node, d *Decl) -> Value {
 
 fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     let name = n.name
-    if name == "_renew" and library(b.src) {
+    if name == "_renew" and standard(b.src) {
         renew(b, n)
         return plain(b.p.void_ty, "")
     }
-    if (name == "_expire" or name == "_revive") and library(b.src) {
+    if (name == "_expire" or name == "_revive") and standard(b.src) {
         expire(b, n)
         return plain(b.p.void_ty, "")
     }
-    if not intrinsic(name) {
+    if not built_in(b, name) {
         return call_named(b, n, hint)
     }
     b.brief = false
@@ -701,7 +732,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
             code = cat5(m, cat3(m, "(", ret.c, "){"), a, ", ", c, "}")
         }
     } else {
-        reject(b.src, n.at, cat4(m, "cannot apply '", name, "' to ", ty.name))
+        reject(b.src, n.at, cat5(m, "cannot apply '", name, "' to ", ty.name, one_by_one(b, ty)))
     }
     var result = call_invoke(b, ret, code)
     result.origin = origin

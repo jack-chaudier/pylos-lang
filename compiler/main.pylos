@@ -52,39 +52,55 @@ fn driver_error(msg str, usage str) -> int {
     return 1
 }
 
+fn driver_format_file(file str, check bool) -> int {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let input = read_source(&mem, file, false)
+    let formatted = format_source(source(&mem, file, input, false))
+    if file == "-" and not check {
+        stdout(formatted)
+    } else if input != formatted and check {
+        stderr(cat3(&mem, "would reformat ", file, "\n"))
+        return 1
+    } else if input != formatted and not native_replace(&mem, file, formatted) {
+        return 1
+    }
+    return 0
+}
+
 fn driver_format(mem *Arena, start int, usage str) -> int {
-    var i = start
-    let check = i < argc() and arg(i) == "--check"
-    if check {
-        i += 1
-    }
-    if i == argc() {
-        return driver_error(usage, "")
-    }
     // Validate every option before modifying even the first file.
-    for j in i..argc() {
-        if driver_option(arg(j)) {
-            return driver_error(cat3(mem, "unknown option '", arg(j), "'"), usage)
+    var check = false
+    var files = 0
+    for i in start..argc() {
+        if arg(i) == "--check" {
+            check = true
+        } else if driver_option(arg(i)) {
+            return driver_error(cat3(mem, "unknown option '", arg(i), "'"), usage)
+        } else {
+            files += 1
         }
+    }
+    if files == 0 {
+        return driver_error("expected a source file", usage)
     }
     var status = 0
-    for j in i..argc() {
-        var scratch = arena()
-        let file = arg(j)
-        let input = read_source(&scratch, file, false)
-        let formatted = format_source(source(&scratch, file, input, false))
-        if check {
-            if input != formatted {
-                stderr(cat3(&scratch, "would reformat ", file, "\n"))
-                status = 1
-            }
-        } else if file == "-" {
-            stdout(formatted)
-        } else if input != formatted and not native_replace(&scratch, file, formatted) {
-            drop_arena(&scratch)
-            return 1
+    for i in start..argc() {
+        if arg(i) == "--check" {
+            continue
         }
-        drop_arena(&scratch)
+        // A mistake ends the process, so give each file one of its own.
+        var child i32 = 0
+        if files > 1 {
+            child = fork()
+        }
+        if child == 0 {
+            return driver_format_file(arg(i), check)
+        }
+        var ended i32 = 0
+        if child < 0 or waitpid(child, &ended, 0) < 0 or ended != 0 {
+            status = 1
+        }
     }
     return status
 }
@@ -153,7 +169,7 @@ fn driver(mem *Arena) -> int {
         return 0
     }
     if first == "version" or first == "--version" or first == "-V" {
-        stdout("pylos 0.4.0\n")
+        stdout("pylos 1.0.0\n")
         return 0
     }
     var cmd = first

@@ -133,7 +133,7 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
 fn bind_unwrapped(b *Body, n *Node, v Value) {
     var item = unwrapped(b, v)
     item.storage = Storage.Immutable
-    bind(b, n.name, item)
+    bind_fixed(b, n.name, item, found_advice(b, n.a))
 }
 
 // The name _ drops the value, so a block can use it again.
@@ -170,6 +170,8 @@ fn binding(b *Body, n *Node) {
     let from = n.b.kind
     if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
         bind_fixed(b, n.name, place, copy_advice(b, n, place.ty.kind))
+    } else if n.kind == K.Let {
+        bind_fixed(b, n.name, place, found_advice(b, n.b))
     } else {
         bind(b, n.name, place)
     }
@@ -187,6 +189,24 @@ fn copy_advice(b *Body, n *Node, kind T) -> str {
     }
     let own = cat5(m, "a copy of ", place, ". Write var ", n.name, cat(m, " = ", place))
     return cat5(m, own, " to change only the copy, or let ", n.name, cat3(m, " = ", shared, " to change "), place)
+}
+
+// A value from m.get(key) is a copy too. Pushing to a var of it would lose the change.
+fn found_advice(b *Body, n *Node) -> str {
+    if n.kind != K.Method or n.name != "get" or n.a.next == null {
+        return ""
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null or owner_name(pointee(ty)) != "Map" {
+        return ""
+    }
+    let d = method(b, pointee(ty), "at")
+    if d == null or not standard(d.src) {
+        return ""
+    }
+    let m = b.mem
+    let at = cat5(m, source_of(b, n.a), ".at(", source_of(b, n.a.next), ")", "")
+    return cat3(m, "a copy of the value in the map. Write ", at, " for a pointer to the value itself, or copy it into a var to change only the copy")
 }
 
 // Whether evaluating a place runs none of the program's own code.
@@ -441,7 +461,7 @@ fn each_loop(b *Body, n *Node) {
     if found.method != null and seq.ty.kind == T.Record and standard(found.method.src) {
         // The view of a Map. Its next would take a call for each entry.
         gone = seq.code
-        fixed = cat3(m, "a copy of the entry. Change its value with set(", n.name, ".key, value)")
+        fixed = cat5(m, "a copy of the entry. Change its value with set(", n.name, ".key, value) or through the pointer at(", n.name, ".key)")
         seq = plain(seq.ty.fields.ty, cat(m, gone, ".f__entries"))
     }
     let next = accessor(b, seq.ty, "next")

@@ -26,6 +26,7 @@ dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
 dt { font-weight: 650; } dd { margin: 0; color: var(--soft); }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { padding: .4rem 0; border-bottom: 1px solid var(--line); text-align: right; font-weight: 400; }
+td { padding-left: .6rem; }
 th:first-child { text-align: left; }
 thead th { color: var(--soft); font-size: .85rem; }
 .note { color: var(--soft); font-size: .9rem; }
@@ -35,6 +36,7 @@ thead th { color: var(--soft); font-size: .85rem; }
 <main>
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="logo-dark.svg"><img src="logo.svg" alt="Pylos" width="229" height="72"></picture></h1>
 <p class="lead">A small, statically typed language that runs like a script, compiles to native code and fits on one page.</p>
+<p>Version 1.0 is out. A program written for it keeps working in every 1.x release. <a href="https://github.com/jack-chaudier/pylos-lang/releases/tag/v1.0.0">What is new</a></p>
 <nav>
 <a href="https://github.com/jack-chaudier/pylos-lang">GitHub</a>
 <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/docs/guide.md">One-page guide</a>
@@ -46,7 +48,7 @@ thead th { color: var(--soft); font-size: .85rem; }
 <span class="k">fn</span> average(line <span class="t">str</span>) -&gt; ?<span class="t">float</span> {
     <span class="k">var</span> total = <span class="n">0</span>
     <span class="k">var</span> count = <span class="n">0</span>
-    <span class="k">for</span> cell <span class="k">in</span> line.split(<span class="s">','</span>) {
+    <span class="k">for</span> cell <span class="k">in</span> line.split(<span class="s">","</span>) {
         <span class="k">let</span> n = cell.to_int() <span class="k">else</span> <span class="k">return</span> <span class="t">none</span>
         total += n
         count += <span class="n">1</span>
@@ -64,24 +66,26 @@ thead th { color: var(--soft); font-size: .85rem; }
 <pre class="output">3,4,8 averages 5
 3,x,8 has a bad number</pre>
 <dl>
-<div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary. <code>check --json</code> reports errors in milliseconds.</dd></div>
-<div><dt>Quick to run</dt><dd>An unchanged script starts in about 5 ms. The first run after an edit takes about 90 ms.</dd></div>
-<div><dt>Failure is a value</dt><dd>A function that can fail returns an optional, and the compiler makes you unwrap it.</dd></div>
+<div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary. <code>check --json</code> reports errors in milliseconds and often gives the code to write.</dd></div>
+<div><dt>Quick to run</dt><dd>An unchanged script starts in about 5 ms. The first run after an edit takes about 100 ms.</dd></div>
+<div><dt>Failure is a value</dt><dd>A function that can fail returns an optional, or an enum with the reason. The compiler rejects a result that you ignore.</dd></div>
+<div><dt>Memory mistakes have a line</dt><dd>Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines. Optimized builds carry no checks.</dd></div>
 <div><dt>Self-hosted</dt><dd>The compiler is written in Pylos and emits C11. There is no VM or garbage collector.</dd></div>
+<div><dt>Stable from 1.0</dt><dd>The language, the library and the commands only gain things. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#what-10-promises">What 1.0 promises</a></dd></div>
 </dl>
 <h2>Next to Rust</h2>
 <table>
 <thead><tr><th>Milliseconds</th><th>Pylos</th><th>Rust</th><th>Ratio</th></tr></thead>
 <tbody>
-<tr><th>Integer mix</th><td>79.7</td><td>79.8</td><td>1.00×</td></tr>
-<tr><th>Sieve</th><td>20.3</td><td>23.2</td><td>0.88×</td></tr>
-<tr><th>Floating point</th><td>74.8</td><td>86.5</td><td>0.86×</td></tr>
-<tr><th>Sort 2M integers</th><td>54.9</td><td>56.0</td><td>0.98×</td></tr>
-<tr><th>Print 3M lines</th><td>130.6</td><td>137.7</td><td>0.95×</td></tr>
-<tr><th>Word frequency</th><td>42.5</td><td>46.4</td><td>0.92×</td></tr>
-<tr><th>Five-body gravity</th><td>47.0</td><td>33.0</td><td>1.43×</td></tr>
-<tr><th>Multiply matrices</th><td>25.6</td><td>25.6</td><td>1.00×</td></tr>
-<tr><th>Binary search tree</th><td>52.3</td><td>52.9</td><td>0.99×</td></tr>
+<tr><th>Integer mix</th><td>80.5</td><td>80.5</td><td>1.00×</td></tr>
+<tr><th>Sieve</th><td>20.8</td><td>23.6</td><td>0.88×</td></tr>
+<tr><th>Floating point</th><td>77.6</td><td>89.4</td><td>0.87×</td></tr>
+<tr><th>Sort 2M integers</th><td>55.2</td><td>56.7</td><td>0.97×</td></tr>
+<tr><th>Print 3M lines</th><td>132.4</td><td>137.3</td><td>0.96×</td></tr>
+<tr><th>Word frequency</th><td>44.7</td><td>49.6</td><td>0.90×</td></tr>
+<tr><th>Five-body gravity</th><td>49.0</td><td>34.7</td><td>1.41×</td></tr>
+<tr><th>Multiply matrices</th><td>27.1</td><td>26.6</td><td>1.02×</td></tr>
+<tr><th>Binary search tree</th><td>59.7</td><td>60.5</td><td>0.99×</td></tr>
 </tbody>
 </table>
 <p class="note">Nine small programs on one Apple M1 Pro. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/bench/README.md">Method and limits</a></p>
@@ -92,8 +96,8 @@ name=pylos-$os-$arch
 url=https://github.com/jack-chaudier/pylos-lang/releases
 curl -fL $url/latest/download/$name.tar.gz | tar xz
 ./$name/pylos guide</pre>
-<p class="note">For <code>macos-arm64</code>, <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. A release can be behind these pages, and <code>pylos guide</code> describes the one you have. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#install">Install and build from source</a></p>
-<p class="note">Pylos is experimental. Memory is managed by hand and the compiler cannot prove it safe.</p>
+<p class="note">For <code>macos-arm64</code>, <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. <code>pylos guide</code> describes the version you have. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#install">Install and build from source</a></p>
+<p class="note">The checks find most memory mistakes in the code that runs, not all of them. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/docs/tooling.md#memory-checks">What they miss</a></p>
 </main>
 </body>
 </html>

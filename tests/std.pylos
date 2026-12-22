@@ -330,7 +330,7 @@ test "loops over lines, words and split" {
         }
         out.add("/")
     }
-    for cell in "1,,2".split(',') {
+    for cell in "1,,2".split(",") {
         out.add("[", cell, "]")
     }
     var rows = "title\nx\ny".lines()
@@ -774,7 +774,7 @@ test "numbers parse exactly or not at all" {
 test "text splits, iterates and builds" {
     var joined = Builder.new()
     defer joined.free()
-    var cells = "a,,b,".split(',')
+    var cells = "a,,b,".split(",")
     while let cell = cells.next() {
         joined.add_byte('[')
         joined.add(cell)
@@ -833,6 +833,15 @@ test "failed file access is a value" {
     assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
 }
 
+test "file calls that cannot work give false" {
+    for path in ["", "a\0b", "/no/such/file"] {
+        assert(not io_append(path, "x") and not io_remove(path) and not io_exists(path))
+        assert(not io_make_dir(path) and io_list(path) == none)
+        assert(not io_rename(path, "/tmp") and not io_rename("/no/such/file", path))
+    }
+    assert(io_exists("/") and io_make_dir("/") and not io_append("/", "x"))
+}
+
 test "floats format with fixed decimal places" {
     var b = Builder.new()
     defer b.free()
@@ -888,7 +897,7 @@ test "edge cases that pylos doc states" {
     for line in "".lines() {
         count += 1
     }
-    for piece in "".split(',') {
+    for piece in "".split(",") {
         count += 1
     }
     assert(count == 3)
@@ -1056,4 +1065,71 @@ test "JSON floats read back as the same value" {
         assert(doc.root.at(i).to_float() == values[i])
     }
     assert(w.view().ends_with(",0.1]"))
+}
+
+test "find tries again after a first byte that leads nowhere" {
+    let s = "aab\0aac"
+    assert("aaab".find("aab") == 1 and s.find("aac") == 4 and s.find("\0a") == 3)
+    assert(s.find("c") == 6 and s.find("ca") == none and s[..6].find("aac") == none)
+    assert("ab".find("abc") == none and "".find("a") == none and "\xff\xfe".find("\xfe") == 1)
+}
+
+test "insert and remove move records at both ends" {
+    var xs List[MapEntry[str, int]] = List.new()
+    defer xs.free()
+    for i in 0..20 {
+        xs.insert(0, MapEntry { key: "k", value: i })
+    }
+    xs.insert(20, MapEntry { key: "end", value: 20 })
+    assert(xs[0].value == 19 and xs[19].value == 0 and xs[20].key == "end")
+    assert(xs.remove(20).value == 20 and xs.remove(0).value == 19 and xs.remove(9).value == 9)
+    assert(len(xs) == 18 and xs[8].value == 10 and xs[9].value == 8 and xs[17].value == 0)
+}
+
+test "split takes a separator of any length" {
+    var out = Builder.new()
+    defer out.free()
+    for s in ["a, b,, c", ", ", "", "a,b", ",, ,", "a, "] {
+        for piece in s.split(", ") {
+            out.add("[", piece, "]")
+        }
+        out.add(" ")
+    }
+    assert(out.view() == "[a][b,][c] [][] [] [a,b] [,][,] [a][] ")
+}
+
+test "round, abs, to_upper and replace" {
+    assert((2.5).round() == 3.0 and (-2.5).round() == -3.0 and (0.4).round() == 0.0)
+    assert((-7).abs() == 7 and (7).abs() == 7 and (-9223372036854775807).abs() == 9223372036854775807)
+    assert('a'.to_upper() == 'A' and 'z'.to_upper() == 'Z' and '{'.to_upper() == '{' and 'A'.to_upper() == 'A')
+    let longer = "a-b--c".replace("-", ", ")
+    defer free(longer)
+    assert(longer == "a, b, , c")
+    let gone = "aaa".replace("aa", "")
+    defer free(gone)
+    let same = "abc".replace("x", "y")
+    defer free(same)
+    let empty = "ab".replace("ab", "")
+    defer free(empty)
+    assert(gone == "a" and same == "abc" and empty == "" and same.contains("abc"))
+}
+
+struct Page {
+    lines List[str]
+    seen Map[str, int]
+    out Builder
+}
+
+test "a zeroed collection is an empty one" {
+    let pages = alloc(Page, 1)
+    let p = &pages[0]
+    assert(len(p.lines) == 0 and len(p.seen) == 0 and not p.seen.has("a") and p.out.view() == "")
+    p.lines.push("a")
+    p.seen.set("a", 1)
+    p.out.add("a")
+    assert(len(p.lines) == 1 and p.seen.has("a") and p.out.view() == "a")
+    p.lines.free()
+    p.seen.free()
+    p.out.free()
+    free(pages)
 }

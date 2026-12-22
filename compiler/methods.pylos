@@ -110,6 +110,14 @@ fn module_with(p *Program, kind str, name str) -> str {
     return ""
 }
 
+fn module_with_type(p *Program, name str) -> str {
+    let module = module_with(p, "\nstruct ", name)
+    return match module {
+        "" => module_with(p, "\nenum ", name),
+        _ => module
+    }
+}
+
 fn imported(p *Program, module str) -> bool {
     var src = p.files
     while src != null {
@@ -134,13 +142,49 @@ fn declares(code str, declaration str) -> bool {
     return false
 }
 
+// The type that programs in other languages, or before 1.0, call by this name, or "".
+fn type_habit(name str) -> str => match name {
+    "string", "String" => "str",
+    "char" => "byte",
+    "double", "float64" => "float",
+    "long", "int64", "usize" => "int",
+    "boolean" => "bool",
+    "Entry" => "MapEntry",
+    _ => ""
+}
+
 fn unknown_type(p *Program, src *Source, n *Node, at int) {
     let msg = cat3(p.mem, "unknown type '", n.name, "'")
-    let module = module_with(p, "\nstruct ", n.name)
+    let known = type_habit(n.name)
+    if known != "" {
+        reject(src, at, cat3(p.mem, msg, ". Write ", known))
+    }
+    let module = module_with_type(p, n.name)
     if module != "" {
         reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
     }
     reject(src, at, msg)
+}
+
+// What to write for a method that other languages have on a type, or "".
+fn method_habit(owner str, name str) -> str => match owner {
+    "Builder" => match name {
+        "push", "append", "write" => "Use add, or add_byte for a character",
+        "to_str", "to_string", "build" => "Use view, or take for an owned str",
+        _ => ""
+    },
+    "List" => match name {
+        "append", "add" => "Use push",
+        "get" => "Write xs[i]",
+        _ => ""
+    },
+    "str" => match name {
+        "index_of" => "Use find",
+        "substring", "slice" => "Write s[start..end]",
+        "upper", "lower", "to_upper", "to_lower" => "A byte has to_upper and to_lower. Write each to a Builder",
+        _ => ""
+    },
+    _ => ""
 }
 
 fn unknown_method(b *Body, n *Node) {
@@ -169,15 +213,19 @@ fn unknown_method(b *Body, n *Node) {
     if module != "" and (home == null or standard(home.src)) {
         reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
     }
+    let other = method_habit(owner, n.name)
+    if other != "" {
+        reject(b.src, n.at, cat3(m, msg, ". ", other))
+    }
     let instead = advice(n.name)
     if owner == "Builder" and instead != "" {
         reject(b.src, n.at, cat3(m, msg, ". ", instead))
     }
-    if n.name == "append" and method(b, ty, "push") != null {
-        reject(b.src, n.at, cat(m, msg, ". Use push"))
+    if (n.name == "append" or n.name == "push") and ty.kind == T.Array {
+        reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List, with import \"std/list\""))
     }
     let free_fn = find(b.p, b.src, n.name, null, -1)
-    if n.name == "join" and owner != "thread" {
+    if n.name == "join" and owner != "thread" and free_fn == null {
         reject(b.src, n.at, cat(m, msg, ". std has no join. Add the pieces to a Builder from std/text"))
     }
     // These built-ins take nothing that could be the receiver.
@@ -187,7 +235,15 @@ fn unknown_method(b *Body, n *Node) {
         if n.a.next != null {
             rest = ", ...)"
         }
-        reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, written(b, n.a), rest)))
+        var given = written(b, n.a)
+        let known = probe(b, n.a).ty
+        let plain_receiver = known != null and known.kind != T.Ptr
+        if owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
+            given = cat(m, given, "[..]")
+        } else if plain_receiver and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.Ptr {
+            given = cat(m, "&", given)
+        }
+        reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, given, rest)))
     }
     var g = guess(n.name)
     var d = b.p.first

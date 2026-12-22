@@ -61,7 +61,15 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
     }
     if hint != null and hint != v.ty {
         if hint == b.p.str_ty and quoted(b, n) {
-            reject(b.src, n.at, "expected str, found a byte literal. Use double quotes for a string")
+            let given = source_of(b, n)
+            let inner = match given {
+                "'\"'" => "\\\"",
+                _ => given[1..len(given) - 1]
+            }
+            reject(b.src, n.at, cat3(b.mem, "expected str, found a byte literal. Use double quotes, as in \"", inner, "\""))
+        }
+        if hint == b.p.byte_ty and n.kind == K.Str {
+            reject(b.src, n.at, "expected byte, found str. A byte has single quotes, as in ','")
         }
         if hint.kind == T.Slice and array_literal(n) {
             reject(b.src, n.at, cat4(b.mem, "expected ", hint.name, ", found an array. One converts by itself only for a parameter written []T.", " Slice a var with [..], or use alloc if the slice is kept"))
@@ -91,6 +99,12 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
     if got.kind == T.Array and want.kind == T.Slice and got.inner == want.inner {
         need_slice(b, n, v, cat4(m, "expected ", want.name, ", found ", got.name))
     }
+    if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
+        let other = nothing(got)
+        if other != "" {
+            reject(b.src, n.at, cat5(m, cat4(m, "expected bool, found ", got.name, ". Write ", operand(b, n)), " != ", other, "", ""))
+        }
+    }
     // A number that does not fit an optional does not fit the type inside it.
     var target = want
     if want.kind == T.Option and numeric(want.inner) and numeric(got) {
@@ -101,6 +115,27 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         reject(b.src, n.at, cat5(m, "expected ", target.name, ", found ", got.name, ". Write a whole number, or make what receives it a float"))
     }
     mismatch(b.src, n.at, target, got, n, cat(m, operand(b, n), " "))
+}
+
+// What to compare a value with to see whether it is empty or zero, or "".
+fn nothing(ty *Type) -> str {
+    if integer(ty) {
+        return "0"
+    }
+    return match ty.kind {
+        T.Str => "\"\"",
+        T.Option => "none",
+        T.Ptr => "null",
+        _ => ""
+    }
+}
+
+// Added to an error about an iterator, such as the pieces of s.split.
+fn one_by_one(b *Body, ty *Type) -> str {
+    if accessor(b, ty, "next").method == null {
+        return ""
+    }
+    return ", which gives one item after the other. Use a for loop, or push the items to a List first"
 }
 
 fn need_slice(b *Body, n *Node, v Value, msg str) {
@@ -376,7 +411,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
     if k == K.Method {
         return probe(b, method_call(b, n))
     }
-    if k == K.Call and intrinsic(op) {
+    if k == K.Call and built_in(b, op) {
         return probe_intrinsic(b, n)
     }
     if k == K.Call or k == K.Record {
@@ -768,7 +803,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         }
         let v = lookup(b, n)
         if v.ty == null {
-            let module = module_with(p, "\nstruct ", n.name)
+            let module = module_with_type(p, n.name)
             if module != "" {
                 reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
             }
@@ -922,6 +957,7 @@ fn expr_deref(b *Body, at int, v Value) -> Value {
 }
 
 fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
+    let m = b.mem
     let op = n.name
     if op == "-" and n.a.kind == K.Int {
         return expr_int(b, n.at, n.a.number, true, hint)
@@ -929,6 +965,15 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
     var want *Type = null
     if op == "!" {
         want = b.p.bool_ty
+        let found = probe(b, n.a).ty
+        if found != null and nothing(found) != "" {
+            let one = operand(b, n.a)
+            if found.kind == T.Option and found.inner == b.p.bool_ty {
+                reject(b.src, n.a.at, cat5(m, "expected bool, found ?bool. Write not (", one, " else false)", "", ""))
+            }
+            let empty = cat3(m, one, " == ", nothing(found))
+            reject(b.src, n.a.at, cat5(m, "expected bool, found ", found.name, ". not applies to ", one, cat5(m, " alone. Write ", empty, ", or not (", one, " == other)")))
+        }
     }
     if op == "-" or op == "~" or op == "+" {
         // -a as int negates before it converts, so let the mismatch be about -a.
@@ -1057,6 +1102,13 @@ fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
     if expr_compare(op) {
         return comparison(b, n, false).holds
     }
+    if (op == "&" or op == "|" or op == "^") and n.b.kind == K.Binary and expr_compare(n.b.name) {
+        // x & 1 == 1 compares first.
+        if integer(probe(b, n.a).ty) {
+            let left = cat5(m, "(", source_of(b, n.a), cat3(m, " ", op, " "), source_of(b, n.b.a), ")")
+            reject(b.src, n.at, cat5(m, cat3(m, n.b.name, " binds tighter than ", op), ". Write ", left, cat3(m, " ", n.b.name, " "), source_of(b, n.b.b)))
+        }
+    }
     var want = hint
     if not shifts(op) {
         check_numbers(b, n, want)
@@ -1094,9 +1146,6 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
         var given = n.a
         if given.kind == K.None {
             given = n.b
-        }
-        if given.kind == K.None {
-            reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
         }
         var v = value(b, given, null)
         if v.ty.kind != T.Option {
@@ -1155,7 +1204,9 @@ fn operand_type(b *Body, n *Node) -> Probe {
 // Lower both sides in order. A literal takes the width of the other side.
 fn operands(b *Body, n *Node, hint *Type) -> Operands {
     var want = hint
-    if want == null {
+    if want == null or want == b.p.bool_ty {
+        // n & 4 as a condition fails as a whole, not at n.
+        want = null
         let found = operand_type(b, n)
         if found.firm or probe(b, n.a).ty == b.p.byte_ty {
             want = found.ty
@@ -1335,23 +1386,28 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     } else if op == "/" or op == "%" {
         let divisor = temp(b, ty, c).code
         let where = loc(b, at)
-        line(b, cat5(m, "if (", divisor, " == 0) py_fail(", where, ", \"division by zero\");"))
-        if ty.kind == T.Signed {
+        // A constant settles these tests here. An unoptimized program would repeat them.
+        let known = right.exact else 0
+        if known == 0 {
+            line(b, cat5(m, "if (", divisor, " == 0) py_fail(", where, ", \"division by zero\");"))
+        }
+        if ty.kind == T.Signed and (known == 0 or known == -1) {
             let head = cat5(m, "if ((", a, ") == INT", number(m, ty.bits), "_MIN && ")
             line(b, cat5(m, head, divisor, " == -1) py_fail(", where, ", \"integer division overflow\");"))
         }
         code = cat5(m, "(", a, ") ", op, cat(m, " ", divisor))
-    } else if shifts(op) {
+    } else {
         let shift = temp(b, right.ty, c).code
-        let head = cat5(m, "if ((uint64_t)", shift, " >= ", number(m, ty.bits), ") py_fail(")
-        line(b, cat3(m, head, loc(b, at), ", \"shift count out of range\");"))
+        let known = right.exact else -1
+        if known < 0 or known >= ty.bits {
+            let head = cat5(m, "if ((uint64_t)", shift, " >= ", number(m, ty.bits), ") py_fail(")
+            line(b, cat3(m, head, loc(b, at), ", \"shift count out of range\");"))
+        }
         var from = "((uint64_t)("
         if op == ">>" and ty.kind == T.Signed {
             from = "((int64_t)("
         }
         code = cat5(m, from, a, cat3(m, ") ", op, " "), shift, ")")
-    } else {
-        expr_unsupported(b, at, op, ty)
     }
     var result = temp(b, ty, cat5(m, "(", ty.c, ")(", code, ")"))
     result.exact = exact
@@ -1757,7 +1813,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
             element = b.p.byte_ty
         }
     } else {
-        reject(b.src, n.at, cat(m, "cannot index ", ty.name))
+        reject(b.src, n.at, cat3(m, "cannot index ", ty.name, one_by_one(b, ty)))
     }
     if n.b != null and low.ty == null {
         low = value(b, n.b, int_ty)
@@ -1844,10 +1900,13 @@ fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
 fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     if n.a == null {
+        if hint != null and hint.kind == T.Slice {
+            return plain(hint, cat3(m, "((", hint.c, "){0})"))
+        }
         if hint != null and hint.kind == T.Record and hint.generic != null and hint.generic.n.name == "List" {
             reject(b.src, n.at, "[] is not a list. Use List.new()")
         }
-        reject(b.src, n.at, "fixed arrays cannot be empty")
+        reject(b.src, n.at, "[] needs a known slice type, as in let xs []int = [], and a fixed array cannot be empty")
     }
     var want *Type = null
     if hint != null and hint.kind == T.Array {

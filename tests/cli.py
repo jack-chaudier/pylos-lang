@@ -744,12 +744,15 @@ println("{} of {}", 1)
 println("100% ", 5, " 50%discount")
 println("http://x/?q%3d", 7)
 println("a%2f 50%d", 7)
+println("%used ", 7)
+println("caf%c3%a9?id=", 7)
+println("%i = load ", 7)
 println("fn main() {}\\n", 7)
 println("{:id ", 7)
 println("a", "{}", 1)
 fn pad(n int, width int) -> str => "mine"
 println(pad(1, 2))
-''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\nhttp://x/?q%3d7\na%2f 50%d7\nfn main() {}\n7\n{:id 7\na{}1\nmine\n')
+''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\nhttp://x/?q%3d7\na%2f 50%d7\n%used 7\ncaf%c3%a9?id=7\n%i = load 7\nfn main() {}\n7\n{:id 7\na{}1\nmine\n')
 
     def test_reading_a_file_starts_where_the_stream_is(self):
         self.source.write_text('''import "std/io"
@@ -837,6 +840,8 @@ fn d() -> int => missing""")
             ("struct P[A, B] { a A, b B }\nfn f[T](x T) { f(P { a: x, b: x }) }\nf(1)", "larger generic types"),
             ("fn all[T](xs []T) {}\nvar xs = [1, 2]\nall(xs)", "Slice it"),
             ("fn all[T](xs []T) {}\nall([])", "cannot be empty"),
+            ("let xs = []", "as in let xs []int = []"),
+            ("let xs [2]int = []", "a fixed array cannot be empty"),
             ("fn all[T](xs []T) {}\nvar items = [1]\nall(itmes[..])", "did you mean 'items'"),
             ("fn low[T](a T, b T) -> bool => a < b\nprintln(low(true, false))", "in low[bool] needed at main.pylos:5"),
             ("if let x = 3 { println(x) }", "expected an optional value"),
@@ -907,6 +912,7 @@ println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
             ("let x = get(1) else return get(2) else return 3\nreturn x", "else return " + place),
             ("return get(1) else return 2", "else return " + place),
             ("while true { get(1) else break }", "else break " + place),
+            ('return id(get(1) else panic("no"))', "else panic(...) " + place),
             ("let x = get(1) else\nreturn 2\nreturn x", "expected '{'"),
             ("if let x = get(1) { return x } else return 2", "expected '{'"),
             ("let x = get(1) else return id(2), id(3)\nreturn x", "expected a newline"),
@@ -1286,7 +1292,7 @@ fn change(k *Kind) -> int {
             ("fn f(v ?Value) { match v { Value.Text => {}, _ => {} } }", "?Value may be none. Unwrap it first, as in if let x = value { ... }"),
             ("let v = Value.Text", "'Value.Text' has fields. To make one, write Value.Text(...)"),
             ("let v = Value.Null()", "'Value.Null' has no fields. Write it without parentheses"),
-            ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 arguments, got 2"),
+            ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 argument, got 2"),
             ("let v = Value.Text(1)", "expected str, found int"),
             ('let v = Value.Text(text: "a")', "arguments have no names. Pass them in order"),
             ('let v = Text("a")', "unknown function 'Text'. It is a case of Value, written Value.Text(...)"),
@@ -1612,7 +1618,7 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("let p = data(a); println(p[10000000])", "access outside allocated memory", ""),
             ("let p = alloc(int, 100000); let q = data(p); println(q[100000])", "access outside allocated memory", ""),
             ("free(s); for i in 0..90 { free(alloc(byte, 1000000)); free(alloc(byte, 900000)) }; println(s)", "use of freed memory", ""),
-            ("free(s); for i in 0..90000 { free(alloc(byte, 1000)) }; println(io_write(\"out\", s))", "access outside allocated memory, in io_write (<std/io>:", ""),
+            ("free(s); for i in 0..90000 { free(alloc(byte, 1000)) }; println(io_write(\"out\", s))", "access outside allocated memory, in _io_save (<std/io>:", ""),
             ("var size uint = 4; var p = data(alloc(byte, 4)); getline(&p, &size, fopen(data(\"main.pylos\\0\"), data(\"r\\0\")))", FOREIGN, "for freeing or resizing memory that is not its own"),
             ("println(b.view(), extend(&b))", "stale view", "changed at main.pylos:9 by Builder.add"),
             ("puts(4096 as *byte)", FOREIGN, " in C code, often for a wrong pointer"),
@@ -1920,6 +1926,11 @@ test "after" {
         self.assertEqual(self.invoke("run", "--leaks", "main.pylos", "x", "y", status=1).stderr, b"")
         for mode in ("--release", "--sanitize"):
             self.assertIn(b"--leaks needs an ordinary run", self.invoke("run", "--leaks", mode, "main.pylos", status=1).stderr)
+        # A status of its own does not hide a leak.
+        self.source.write_text("fn main() -> int {\n    let kept = alloc(int, 5)\n    return 2\n}\n")
+        self.invoke("main.pylos", status=2)
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr,
+                         b"main.pylos:2: leak: 40 bytes in 1 block, never freed\n")
 
     def test_the_sanitizer_finds_expired_locals(self):
         self.source.write_text("""struct Kept {
@@ -2148,6 +2159,8 @@ println(stale(&xs))
             ("println((2.0).sqrt())", 'Add import "std/math"'),
             ("var xs List[int] = List.new()", 'Add import "std/list"'),
             ("let b = Builder.new()", 'Add import "std/text"'),
+            ("fn f(d *JsonDoc) {}", 'Add import "std/json"'),
+            ("let v = Json.Null", 'Add import "std/json"'),
             ("import \"std/list\"\nvar x List[int] = new()", "Call it as List.new(...)"),
             ("struct P { x int }\nprintln(P { x: 1 })", "Print its parts"),
             ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\np.shfit()", "did you mean 'shift'"),
@@ -2161,12 +2174,62 @@ println(stale(&xs))
             ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, int]"),
             ("fn f(n int) { n += 1 }", "'n' is a parameter"),
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
-            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
             ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue or panic"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
             ("fn f(p *int) { free(view(p, 1)) }", "write free(p)"),
+            ("for i in range(3) {}", "Write for i in 0..n"),
+            ("for i, x in [1] {}", "for has one name"),
+            ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
+            ("for (int i = 0; i < 3; i++) {}", "write for i in 0..n"),
+            ("for true {}", "or while for a loop with a condition"),
+            ("for {}", "or while for a loop"),
+            ("do { } while true", "with a break at the end"),
+            ("if 3 in [3] {}", "in belongs to for"),
+            ("var x = 1\nif x = 2 {}", "write == to compare"),
+            ("struct P { x int }\nlet p = P { 1 }", "name every field"),
+            ("struct P { x int }\nlet x = 1\nlet p = P { x }", "name every field"),
+            ("fn f() -> (int, int) { return 1 }", "no tuples"),
+            ("let a, b = 1", "a value has one name"),
+            ("fn id[T](x T) -> T => x\nprintln(id[int](3))", "a call names no types"),
+            ("fn f() { fn g() {} }", "not inside another"),
+            ("defer { }", "defer takes one call"),
+            ("int x = 3", "the type follows the name"),
+            ("type P struct { x int }", "write struct Name"),
+            ("# note", "A comment starts with //"),
+            ("println('hello')", "Use double quotes"),
+            ("let x = str(3)", "write concat(x)"),
+            ('mkdir("a")', "std/io has io_make_dir and io_list"),
+            ('printf("%d", 3)', "no placeholders"),
+            ("fn f(s string) {}", "Write str"),
+            ("fn f(n usize) {}", "Write int"),
+            ("fn f(e Entry[str, int]) {}", "Write MapEntry"),
+            ('import "std/text"\nprintln(len("a".split(",")))', "one item after the other"),
+            ('import "std/text"\nlet s = "a".split(",")[0]', "one item after the other"),
+            ('import "std/text"\nfor s in "a".split(\',\') {}', 'Use double quotes, as in ","'),
+            ('let c = "a"[0]\nif c == "a" {}', "A byte has single quotes"),
+            ('import "std/text"\nlet s = "a".upper()', "A byte has to_upper"),
+            ('import "std/text"\nvar b = Builder.new()\nb.append("a")', "Use add"),
+            ("var xs = [1]\nxs.push(2)", "An array keeps its size"),
+            ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nxs.sort()', "as sort(xs[..])"),
+            ("fn text(xs []str) {}", "is a built-in name. Choose another"),
+            ("let x = 3\nif x {}", "Write x != 0"),
+            ("let x = 3\nif x & 4 {}", "Write (x & 4) != 0"),
+            ("let x ?bool = true\nif not x {}", "Write not (x else false)"),
+            ("let s str = '\"'", 'as in "\\""'),
+            ('import "std/list"\nfn total(xs List[int]) -> int => len(xs)\nvar xs List[int] = List.new()\nprintln(xs.total())', "as total(xs)"),
+            ('import "std/list"\nfn fill(xs *List[int]) {}\nvar xs List[int] = List.new()\nxs.fill()', "as fill(&xs)"),
+            ('let s = "a"\nif s {}', 'Write s != ""'),
+            ("fn f(p *int) { if p {} }", "Write p != null"),
+            ("let x ?int = 3\nif x {}", "Write x != none"),
+            ('let s = "a"\nif not s {}', 'Write s == "", or not (s == other)'),
+            ("let x = 5\nif x & 1 == 1 {}", "== binds tighter than &. Write (x & 1) == 1"),
+            ('import "std/list"\nimport "std/map"\nvar m Map[str, List[int]] = Map.new()\nif let xs = m.get("a") { xs.push(1) }',
+             "'xs' is a copy of the value in the map. Write m.at(\"a\")"),
             ("fn f(x int) int { return x }", "result type after ->"),
+            ("fn f() -> ?[]int => none\nfor x in f() else [] {}", "a default in a header needs parentheses"),
+            ('let s = "one\ntwo"', "A string ends on its line. Write \\n"),
             ("fn f(x int): int { return x }", "result type after ->"),
             ("enum Shape { Circle(float) }", "expected a name and then a type"),
             ("let t = (1, 2)", "no tuples"),
@@ -2198,6 +2261,9 @@ println(stale(&xs))
             ('import "std/text"\nprintln("1".to_int())', "may be none"),
             ('import "std/text"\nprintln(Builder.new())', "Print value.view()"),
             ('println("n = {}", 1)', "no placeholders"),
+            ('println("n = %d", 1)', "no placeholders"),
+            ('let s = concat("%s: %05.2f%%", "a", 2.0)', "no placeholders"),
+            ('eprint("%ld of {}", 1, 2)', "no placeholders"),
             ('eprintln("{} of {:.2}!", 1, 2.0)', "no placeholders"),
             ('let s = concat("hi {}", 1)', "split the text"),
             ('import "std/text"\nvar b = Builder.new()\nb.add("{:5.1f}", 1.0)', "no placeholders"),
@@ -2463,8 +2529,8 @@ println(stale(&xs))
         for alias, name in (("i64", "int"), ("f64", "float"), ("u64", "uint"), ("u8", "byte")):
             for spelled in (alias, name):
                 with self.subTest(spelled=spelled):
-                    found = self.check(f'fn f(x {spelled}) {{}}\nf("a")', "expected")
-                    self.assertEqual(found["message"], f"expected {name}, found str")
+                    found = self.check(f"fn f(x {spelled}) {{}}\nf(true)", "expected")
+                    self.assertEqual(found["message"], f"expected {name}, found bool")
 
     def test_words_from_other_languages_stay_usable_names(self):
         self.check("""
@@ -2605,6 +2671,9 @@ fn long(n int) {
             ('fn f() {', 1, 8, "this '{' is never closed"),
             ('import 1', 1, 8, 'expected a quoted import path'),
             ('x[1..=2]', 1, 4, "slices use an exclusive '..' upper bound"),
+            ('x[0:2]', 1, 4, "write a slice with .., as in xs[0..2]"),
+            ('let y = match 3 { 1 => { 5 }, _ => 2 }', 1, 24, "this match gives a value, so write the value alone, without { }"),
+            ('\ufefflet x = 1', 1, 1, 'the file starts with a byte order mark. Save it as UTF-8 without one'),
             ('spawn task', 1, 11, "expected '('"),
             ('/* outer /* nested */', 1, 1, 'unterminated block comment'),
             ('0x_ff', 1, 3, 'numeric separators must be between digits'),
@@ -2690,6 +2759,18 @@ fn long(n int) {
         self.assertEqual(self.invoke("fmt", "-", data=src).stdout, expected)
         self.source.write_bytes(src)
         self.invoke("fmt", "--check", "main.pylos", status=1)
+        self.invoke("fmt", "main.pylos", "--check", status=1)
+        # A file that cannot be formatted does not keep the others from it.
+        for name in ("a", "z"):
+            (self.root / f"{name}.pylos").write_bytes(src)
+        self.source.write_text("println(\n")
+        broken = ("a.pylos", "main.pylos", "missing.pylos", "z.pylos")
+        error = self.invoke("fmt", "--check", *broken, status=1).stderr.decode()
+        for part in ("would reformat a.pylos", "main.pylos:", "missing.pylos: No such file", "would reformat z.pylos"):
+            self.assertIn(part, error)
+        self.invoke("fmt", *broken, status=1)
+        self.assertEqual({(self.root / f"{name}.pylos").read_bytes() for name in ("a", "z")}, {expected})
+        self.source.write_bytes(src)
         self.assertEqual(self.source.read_bytes(), src)
         self.invoke("fmt", "main.pylos")
         self.invoke("fmt", "--check", "main.pylos")
@@ -2961,6 +3042,132 @@ print(payload)''')
         self.assertEqual(self.invoke("main.pylos", data=payload).stdout, payload)
         self.assertEqual((self.root / "payload.bin").read_bytes(), payload)
 
+    def test_files_and_folders(self):
+        self.source.write_text("""import "std/io"
+
+// The program's own names, and its own use of the same C functions, do not clash.
+extern fn rename(from *byte, to *byte) -> int
+fn exists(path str) -> str => path
+
+fn show(path str) {
+    let names = io_list(path) else {
+        println(path, ": none")
+        return
+    }
+    defer free(names)
+    print(path, ":")
+    for name in names {
+        print(" ", name)
+    }
+    println()
+}
+
+fn main() {
+    println(io_make_dir("d"), io_make_dir("d"), io_make_dir("d/"), io_make_dir("main.pylos"), io_make_dir("x/y"))
+    show("d")
+    for name in ["b", "a", "é", "Z", ".hidden", "two\\nlines"] {
+        let path = concat("d/", name)
+        defer free(path)
+        assert(io_append(path, "1") and io_append(path, name) and io_exists(path))
+        let s = io_read(path) else panic("missing")
+        defer free(s)
+        assert(s[..1] == "1" and s[1..] == name)
+    }
+    show("d")
+    // A full folder is neither removed nor replaced, and a file cannot replace a folder.
+    println(io_remove("d"), io_rename("d/a", "d"), io_make_dir("e"), io_rename("e", "d"), io_rename("d/a", "e"))
+    println(io_rename("d/a", "d/b"), io_exists("d/a"), io_rename("d/a", "d/c"), io_remove("d/a"))
+    let b = io_read("d/b") else panic("missing")
+    defer free(b)
+    println(b, " ", io_remove("d/b"), io_remove("e"), io_exists("e"))
+    println(io_exists("lost"), io_remove("lost"), io_exists("lost"))
+    show("main.pylos")
+    println(exists("mine"))
+    let rest = io_list("d") else panic("missing")
+    defer free(rest)
+    for name in rest {
+        let path = concat("d/", name)
+        defer free(path)
+        assert(io_remove(path))
+    }
+    println(len(rest), io_remove("d"))
+}
+""")
+        expected = """truetruetruefalsefalse
+d:
+d: .hidden Z a b two
+lines é
+falsefalsetruefalsefalse
+truefalsefalsefalse
+1a truetruefalse
+falsetruefalse
+main.pylos: none
+mine
+4true
+"""
+        for mode in (["run", "--leaks"], ["run", "--release"]):
+            with self.subTest(mode=mode):
+                (self.root / "lost").symlink_to("nowhere")
+                self.assertEqual(self.invoke(*mode, "main.pylos").stdout.decode(), expected)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write anywhere")
+    def test_file_calls_report_missing_permission(self):
+        folder = self.root / "locked"
+        folder.mkdir()
+        (folder / "f").write_text("kept")
+        (folder / "f").chmod(0o400)
+        self.addCleanup(folder.chmod, 0o700)
+        self.source.write_text("""import "std/io"
+println(io_append("locked/f", "x"), io_append("locked/g", "x"), io_make_dir("locked/d"), io_remove("locked/f"))
+println(io_rename("locked/f", "f"), io_rename("main.pylos", "locked/f"), io_exists("locked/f"), io_list("locked") == none)
+""")
+        folder.chmod(0o500)
+        self.assertEqual(self.invoke("main.pylos").stdout, b"falsefalsefalsefalse\nfalsefalsetruefalse\n")
+        folder.chmod(0o000)
+        self.assertEqual(self.invoke("main.pylos").stdout, b"falsefalsefalsefalse\nfalsefalsefalsetrue\n")
+
+    def test_a_program_can_have_its_own_join(self):
+        (self.root / "strings.pylos").write_text("""import "std/text"
+
+fn join(items []str, separator str) -> str {
+    var b = Builder.new()
+    for i in 0..len(items) {
+        if i > 0 {
+            b.add(separator)
+        }
+        b.add(items[i])
+    }
+    return b.take()
+}
+""")
+        # A file that does not import it still joins threads.
+        (self.root / "work.pylos").write_text("""fn double(p *int) {
+    *p *= 2
+}
+
+fn doubled(n int) -> int {
+    var x = n
+    let t = spawn double(&x)
+    join(t)
+    return x
+}
+""")
+        self.script("""import "strings"
+import "work"
+let s = join(["a", "b", "c"], ", ")
+defer free(s)
+println(s, " ", len(join(["x"], "")), " ", doubled(4))
+""", b"a, b, c 1 8\n")
+        self.check('import "strings"\nvar xs = ["a"]\nlet s = xs.join("")', "Call the function as join(xs, ...)")
+        self.check("const join = 3", "'join' is a built-in name")
+
+    def test_split_and_replace_need_a_text_to_look_for(self):
+        for call, reason in (('for x in "ab".split("") {}', "panic: split needs a separator that is not empty"),
+                             ('free("ab".replace("", "-"))', "panic: replace needs a text to look for that is not empty")):
+            self.source.write_text('import "std/text"\n' + call)
+            error = self.invoke("main.pylos", status=1).stderr.decode()
+            self.assertTrue(error.startswith("main.pylos:2: " + reason), error)
+
     def test_json_calls_in_the_wrong_place_stop_the_program(self):
         for calls, reason in (
                 ("w.object()\nw.add(1)", "a value in an object needs w.key() first"),
@@ -3154,6 +3361,8 @@ test "reads nothing" { let s = stdin(); assert(s == "" and argc() == 0); free(s)
 test "panics" { panic("no luck") }
 """
         _, tests = self.report(code, "--timeout", "0.5")
+        # Filling 256 MB of stack can take longer than that on a busy machine.
+        tests |= self.report(code, "--filter", "overflows")[1]
         found = {name: (test["status"], test["line"], test["message"]) for name, test in tests.items()}
         self.assertEqual(found, {
             "thread fails": ("failed", 4, "index 3 is out of bounds for length 3"),

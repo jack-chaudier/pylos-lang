@@ -24,7 +24,7 @@ pylos doc Map get                 # the same as Map.get, unless a file is named 
 pylos doc Builder                 # a type and its methods, also str
 pylos doc std/map                 # one line for each declaration in a module
 pylos doc examples/words.pylos    # the declarations in a file, with line numbers
-pylos doc examples/words.pylos count_words
+pylos doc examples/words.pylos words
 ```
 
 A full entry is the import it needs, the comment with its edge cases and who owns the result, and the declaration as written, without a function's body. A list shows the first line of each. A file only has to parse, so this works while it still fails `check`. In your own file, the comment directly above a declaration is its entry, and the first line is the summary in the list. An unknown name exits with status 1 and suggests a close one. The output is plain text in a stable layout, so there is no `--json`.
@@ -134,7 +134,7 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 - **Found:** use of freed memory, a second or partial `free`, a view of a `List`, `Map` or `Builder` that changed since, and a pointer to an entry that a `Map` removed.
 - **Not found:** a local array used after its function returned (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, races, and what C does.
 - After 64 MB of later frees, an old pointer can reach new data without a report.
-- A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns and no thread runs.
+- A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns, with any status, and no thread runs.
 - A checked run takes about 1.5 times the instructions and keeps 64 MB of freed memory. C cannot free or resize memory from `alloc`, as `getline` does, and stops the run.
 
 ## Debuggers and sanitizer reports
@@ -143,20 +143,8 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 ## Editing and running
 
-Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE` to update a file in place. The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
+Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE...` to update files in place. It reports a file that it cannot format, updates the others and exits with status 1. The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
 
 After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. Memory checks only see code that runs, so cover pointer code with tests.
 
 Running a script or its tests can read files, overwrite data and call foreign code with the process's privileges. Inspect unfamiliar source and use an isolated environment when appropriate. The language has no execution sandbox.
-
-## What agent trials showed
-
-Fresh agents that knew only the compiler and its guide wrote programs, and the results were compared with independent Python versions.
-
-| Trial | Tasks | First drafts that passed `check` | Most repair rounds |
-| --- | --- | ---: | ---: |
-| Before optionals and collections | Four small programs | 0 of 4 | 1 |
-| After | The same four | 4 of 4 | 0 |
-| Harder | Three programs and a change to one | 1 of 4 | 1 |
-
-All programs ended up correct. In the harder trial, four of the five compile errors compared an optional with a plain value, which the language now allows. Each trial used one agent, so these are signs of where the language is awkward and not measures of any model.
