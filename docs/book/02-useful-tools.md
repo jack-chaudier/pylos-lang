@@ -91,9 +91,9 @@ Whole numbers default to the signed 64-bit `int`. A `byte` holds 0 to 255. A lit
 ```pylos
 var level byte = 255
 level += 1
-println(level)
+println(level as int)
 let wide = 300
-println(wide as byte)
+println(wide as byte as int)
 ```
 
 ```text
@@ -101,6 +101,6 @@ println(wide as byte)
 44
 ```
 
-Casting to a narrower type drops the high bits. Try `var level byte = 256` and run `./pylos check try.pylos` to see that an out-of-range literal is an error.
+Casting to a narrower type drops the high bits. A `byte` can stand for a character or a number, so `println(level)` is an error that asks which one you mean. Try `var level byte = 256` and run `./pylos check try.pylos` to see that an out-of-range literal is an error.
 
 [← First program](01-first-program.md) · [Book](README.md) · [Next · Text and bad input →](03-text.md)

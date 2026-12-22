@@ -453,11 +453,17 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
     def test_exit_status_arguments_and_staged_output(self):
         self.source.write_text('fn main() -> int { println(argc(), ":", arg(0), "-", arg(1)); return 37 }')
         args = ["--help", "with spaces"]
-        run = self.invoke("main.pylos", "--", *args, status=37)
+        run = self.invoke("main.pylos", *args, status=37)
         self.assertEqual(run.stdout, b"2:--help-with spaces\n")
         name = "dir with spaces/program"
         self.invoke("build", "main.pylos", "-o", name)
         self.assertEqual(self.invoke(*args, exe=self.root / name, status=37).stdout, run.stdout)
+        # A run passes on the same arguments as the built program, also a --.
+        for given in (("--", "a"), ("-", "--")):
+            expected = self.invoke(*given, exe=self.root / name, status=37).stdout
+            self.assertEqual(expected, "2:{}-{}\n".format(*given).encode())
+            for command in ((), ("run", "--release")):
+                self.assertEqual(self.invoke(*command, "main.pylos", *given, status=37).stdout, expected)
         self.invoke("build", "main.pylos", "-o", name, status=1, CC="missing-pylos-cc")
         self.assertEqual(self.invoke(*args, exe=self.root / name, status=37).stdout, run.stdout)
         alias = self.root / "link"
@@ -467,10 +473,24 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
             self.assertIn(b"refusing to overwrite", failed.stderr)
         self.assertFalse(list(self.root.rglob(".pylos-*")))
 
+    def test_a_status_that_does_not_fit_is_an_error(self):
+        message = "exit status {} is outside 0..=255. Return 1 for a failure".format
+        for ty in ("int", "i32"):
+            self.source.write_text(f"fn status(n {ty}) -> {ty} => n * 256\nfn main() -> {ty} {{\n    println(1)\n    return status(argc() as {ty} - 1)\n}}")
+            for mode in ("--debug", "--release", "--sanitize"):
+                for args, value in (((), -256), (("a", "b"), 256)):
+                    failed = self.invoke("run", mode, "main.pylos", *args, status=1)
+                    self.assertEqual((failed.stdout, failed.stderr), (b"1\n", f"main.pylos:4: runtime error: {message(value)}\n".encode()))
+                self.invoke("run", mode, "main.pylos", "a")
+            for value in (256, -1):
+                self.check(f"fn main() -> {ty} => {value}", message(value))
+        # Only the main that starts the program has a status.
+        self.check("fn f() -> int => 256\nfn main() -> int => 255")
+
     def test_output_failure_keeps_a_failing_status(self):
         self.source.write_text('import "std/text"\nfn main() -> int { println(1); return (arg(0).to_int() else 1) }')
         self.invoke("build", "main.pylos")
-        for status, expected in ((0, 1), (2, 2), (256, 1), (37, 37)):
+        for status, expected in ((0, 1), (2, 2), (255, 255), (37, 37)):
             with open(os.devnull, "rb") as sink:
                 out = subprocess.run([self.root / "build/main", str(status)], stdout=sink, stderr=subprocess.PIPE)
             self.assertEqual(out.returncode, expected)
@@ -659,7 +679,7 @@ let low = -9223372036854775808
 let high uint = 18446744073709551615
 let small i8 = -128
 println(0.1 + 0.2, " ", 1.0 / 3.0, " ", narrow, " ", 2.5, " ", 4.0, " ", 1e300, " ", -0.0)
-println(low, " ", high, " ", small, " ", 0, " ", 'a')''',
+println(low, " ", high, " ", small, " ", 0, " ", 'a' as int)''',
                     b"0.30000000000000004 0.3333333333333333 0.1 2.5 4 1e+300 -0\n"
                     b"-9223372036854775808 18446744073709551615 -128 0 97\n")
 
@@ -845,7 +865,7 @@ fn d() -> int => missing""")
         for code, reason in cases:
             with self.subTest(code=code):
                 self.check(pre + code, reason)
-        self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32\nlet none = 4\nprintln(none + 1)")
+        self.check("extern fn abs(x i32) -> i32\nextern fn abs(x i32) -> i32")
 
     def test_one_statement_can_follow_else(self):
         source = """import "std/text"
@@ -904,15 +924,40 @@ println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
         for code, name in [('io_write("a", "b")', "io_write"), ("io_flush()", "io_flush"), ('m.has("a")', "m.has"),
                            ('"a".starts_with("b")', '"a".starts_with'), ("match 1 { 1 => io_flush(), _ => {} }", "io_flush")]:
             with self.subTest(code=code):
-                self.check(pre + code, f"nothing uses the bool that {name} returns. Write if not {name}(...) {{ ... }}, or let _ = {name}(...) to ignore it")
-        self.check(pre + "fn f() { defer io_flush() }", "nothing uses the bool that io_flush returns. Defer a function of your own that tests it, or has let _ = io_flush(...) to ignore it")
+                call = "io_flush()" if code.startswith("match") else code
+                self.check(pre + code, f"nothing uses the bool that {name} returns. Write if not {call} {{ ... }}, or let _ = {call} to ignore it")
+        self.check(pre + "fn f() { defer io_flush() }", "nothing uses the bool that io_flush returns. Defer a function of your own that tests it, or has let _ = io_flush() to ignore it")
+        own = pre + """enum Saved { Yes, No }
+enum Result[T] { Ok(value T), Error(message str) }
+fn save() -> Saved => Saved.No
+fn load[T](x T) -> Result[T] => Result.Ok(x)
+fn find(s str) -> ?int => s.to_int()
+fn same[T](x T) -> T => x
+let maybe ?int = 1
+"""
+        for call, ty, name, use in (
+                ("save()", "Saved", "save", "let result = save() and test it"),
+                ("load(1)", "Result[int]", "load", "let result = load(1) and test it"),
+                ('find("1")', "?int", "find", 'if let x = find("1") { ... }')):
+            with self.subTest(call=call):
+                self.check(own + call, f"nothing uses the {ty} that {name} returns. Write {use}, or let _ = {call} to ignore it")
+                self.check(own + use.replace("...", "").replace(" and test it", "") + f"\nlet _ = {call}")
+        self.check(own + "fn f() { defer save() }", "nothing uses the Saved that save returns. Defer a function of your own")
+        # What it holds may be owned, so ignoring it would leak.
+        for code, advice in (('io_read("a")', 'Write if let x = io_read("a") { ... }'),
+                             ('fn f() { defer io_read("a") }', "Defer a function of your own that tests it")):
+            found = self.check(pre + code, "nothing uses the ?str that io_read returns. ")
+            self.assertTrue(found["message"].endswith(advice), found)
+        self.check(own + 'same(Saved.No)\nsame(maybe)\nm.remove("a")\nfn f(m *Map[str, int]) { defer m.remove("a") }')
+        # The name of a type parameter hides an enum's.
+        self.check(own + "fn give[Saved](x Saved) -> Saved => x\ngive(1)\ngive(Saved.No)")
+        self.check(own + 'var lines = "a\\nb".lines()\nlines.next()\nfn f() { var words = "a".words(); defer words.next() }')
         self.check(pre + """let _ = io_write("/none/a", "b")
 let _ = io_flush()
 if not io_flush() { }
 let done = io_flush() and io_flush()
 fn last() -> bool => io_flush()
 last()
-m.remove("a")
 println(done)""")
         self.check("fn io_write(n int) -> bool => n > 0\nio_write(1)")
         self.check(pre + "fn drain() { let _ = io_flush() }\nfn f() { defer drain() }")
@@ -933,6 +978,9 @@ println(done)""")
 struct Card { suit str, good bool }
 fn Card.beats(c Card, other str, by int) -> bool => c.good and c.suit == other and by > 0
 fn half(n int) -> ?int { if n % 2 == 1 { return none }; return n / 2 }
+enum Shade { Dark, Light }
+let shade = Shade.Light
+let maybe ?Shade = shade
 let one = 1
 let two = 2
 let s = "a,b"
@@ -951,6 +999,8 @@ let card = Card { suit: "red", good: false }
             ("assert((one == 2 and two == 2) or one > two)", "(one == 2 and two == 2) or one > two"),
             ("assert(half(3) != none)", "half(3) != none (none != none)"),
             ("assert(none == half(4))", "none == half(4) (none == 2)"),
+            ("assert(shade == Shade.Dark)", "shade == Shade.Dark (Light == Dark)"),
+            ("assert(maybe != Shade.Light, shade)", "Light: maybe != Shade.Light (Light != Light)"),
             ("assert(half(4) == 3)", "half(4) == 3 (2 == 3)"),
             ("assert(7 == half(3))", "7 == half(3) (7 == none)"),
             ('assert(s.contains("x"))', 's.contains("x") (s = "a,b")'),
@@ -1007,7 +1057,7 @@ println(id(match true { true => 1, false => 2 }))
 fn same[T](a T, b T) -> bool => a == b
 var bytes = [7, 8]
 let at = &bytes[0]
-println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true 1 8\n5 7\n1\nfalse 8\n")
+println(same(0, hash_of("x")), " ", at as *int[1])""", b"true 5 2 1 true Green 8\n5 7\n1\nfalse 8\n")
         self.check("fn id[T](x T) -> T => x\nprintln(" + "id(" * 40 + "1" + ")" * 40 + ")")
         depth = 14
         self.check("struct P[A, B] { a A, b B }\nlet x = " + "P { a: 1, b: " * depth + "2" + " }" * depth)
@@ -1433,12 +1483,11 @@ fn Box.pick(b Box, xs []int) -> []int => alloc(int, b.n)
                            "fn g(ys []int) -> []int => f([1, 2], ys, true)\nlet ys = alloc(int, 3)\nprintln(len(g(ys)))\nfree(ys)")
         for name, body in {
             "parameter": 'if c { let s = "note"; println(s) }\n    return s',
-            "none": 'let none = s\n    if c { return none }\n    return "literal"',
             "constant": 'if c { let s = r; println(s) }\n    return s',
         }.items():
             with self.subTest(name=name):
                 self.script(pre + f'fn f(s str, c bool) -> str {{\n    {body}\n}}\nlet s = f(concat("a", "b"), true)\nprintln(s)\nfree(s)',
-                            {"parameter": b"note\nab\n", "none": b"ab\n", "constant": b"a constant\nab\n"}[name])
+                            {"parameter": b"note\nab\n", "constant": b"a constant\nab\n"}[name])
         self.script(pre + """fn name(s str) -> str {
     if len(s) > 3 { let r = s[..3]; println(r) }
     return r
@@ -1720,7 +1769,7 @@ let larger = realloc(data(bytes), 100 as uint) // and Pylos memory never does
 join(spawn byte.free(larger))
 let big = alloc(byte, 1000000)
 big[999999] = 'x'
-println(big[999999], " ", io_env("HOME") == none)
+println(big[999999] as int, " ", io_env("HOME") == none)
 """)
         result = self.invoke("main.pylos")
         self.assertEqual(result.stdout, b"2 7\n6\n1\nababba\n1\n5\n5 100\n4\nhello\n120 false\n")
@@ -1752,7 +1801,7 @@ for i in 0..n { assert(kept[i][i % 7] == i) }
         self.source.write_text("""for i in 0..4000 { free(alloc(byte, 200000)) }
 let late = alloc(byte, 200000)
 free(late)
-println(late[0])""")
+println(late[0] as int)""")
         # Linux counts what a program may write, also after it is given back.
         limited = self.invoke("-c", 'ulimit -d 1000000; exec "$0" main.pylos', PYLOS, exe="/bin/sh", status=1)
         self.assertIn(b"main.pylos:4: runtime error: use of freed memory", limited.stderr)
@@ -2152,8 +2201,8 @@ println(stale(&xs))
             ('eprintln("{} of {:.2}!", 1, 2.0)', "no placeholders"),
             ('let s = concat("hi {}", 1)', "split the text"),
             ('import "std/text"\nvar b = Builder.new()\nb.add("{:5.1f}", 1.0)', "no placeholders"),
-            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', "add_byte(c) for the character"),
-            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', "double quotes"),
+            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', 'Write pad("", 1, "x"[0]) for the character, or "x"[0] as int for the number'),
+            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', '''Write pad("", 1, 'x') for the character'''),
             ("let s = fixed(1.5, 2)", "concat(fixed(x, 2))"),
             ("println(pad(1))", "as in pad(n, 8)"),
             ("println(fixed(1, 2))", "as float"),
@@ -2248,6 +2297,22 @@ println(stale(&xs))
              "enum E { A, B }\nlet n = match E.A {\n    E.A, E.B => 1\n}"),
             ('concat("a", "b")', "Write let s = concat(...) and free(s)", 'let s = concat("a", "b")\nfree(s)'),
             ("println(7 // 2)", "is never closed", "println(7 / 2)"),
+            ("let n = 010", "Leave it out, or write 0o for octal", "assert(10 != 0o10)"),
+            ("let n = 0_08", "an extra 0", "let n = 8"),
+            ("let x = 00.5e1", "an extra 0", "let x = 0.5e1 + 0.0 + 1e05"),
+            (text + "let x = -7.5.abs().sqrt()", "Write (-7.5).abs().sqrt() or -(7.5.abs().sqrt())",
+             text + 'import "std/math"\nlet n = 7.5\nassert((-7.5).abs().sqrt() == -(-(7.5.abs().sqrt())) and -n.abs() == -7.5)'),
+            ("let none = 1", "found keyword 'none'", "let n = 1"),
+            ("println('a')", """Write pad("", 1, 'a') for the character, or 'a' as int for the number""",
+             """assert(concat(pad("", 1, 'a'), 'a' as int) == "a97")"""),
+            ('let c = "ab"[1]\nassert(false, c | 1)', 'Write pad("", 1, c | 1) for the character, or (c | 1) as int',
+             'let c = "ab"[1]\nassert(concat(pad("", 1, c | 1), (c | 1) as int) == "c99")'),
+            ('let c = "ab"[1]\nprintln(pad(c, 3))',
+             'Write let t = concat(pad("", 1, c)), pad t and free(t) for the character, or c as int for the number',
+             'let c = "ab"[1]\nlet s = concat(pad("", 1, c))\nassert(concat(pad(s, 3), pad(c as int, 3)) == "  b 98")'),
+            ("let c = 'a'\nlet n int = c", "Convert with c as int", "let c = 'a'\nlet n int = c as int"),
+            ("let n = 1 << 1.5", "a shift count must be an integer, found float", "let n = 1 << 1"),
+            ("var n = 1\nn <<= \"a\"", "a shift count must be an integer, found str", "var n = 1\nn <<= 'a' - '`'"),
             # A repair must mean what was meant when it is pasted in.
             ('import "std/map"\nvar m Map[str, int] = Map.new()\nm.set("a", m.get("a") + 1)',
              "Unwrap it with (value else default)",
@@ -2650,7 +2715,7 @@ fn edit(b []byte) -> int { b[0] = 'B'; return 0 }
 var bytes [1]byte = ['A']
 let s = text(bytes[..])
 let Mode = Config { High: 42 }
-println(Mode.High, " ", s[0], " ", edit(bytes[..]), " ", s[0])
+println(Mode.High, " ", s[0] as int, " ", edit(bytes[..]), " ", s[0] as int)
 var x = 4
 let y = x
 var z = y + 1
@@ -2688,6 +2753,8 @@ println(positive(3))''', b"3\n")
             ("argument", "println(arg(3))", "argument 3 is out of bounds for length 1"),
             ("pointer", "println(*p)", "null"),
             ("shift", "println(1 << 64)", "shift"),
+            ("below", "println((b << 2 - a[1] - a[1]) as int)", "shift"),
+            ("narrow", "b <<= 1 as uint + 7", "shift"),
             ("zero", "println(42 / 0)", "zero"),
             ("overflow", "println(-9223372036854775808 / -1)", "overflow"),
             ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
@@ -2703,7 +2770,7 @@ println(positive(3))''', b"3\n")
             ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
         lines = ['import "std/list"', "let op = arg(0)", "let a = [1,2]", "let p *int = null",
-                 "let gone *List[int] = null", "var xs List[int] = List.new()", "xs.push(1); xs.push(2); xs.pop()"]
+                 "let gone *List[int] = null", "var xs List[int] = List.new()", "xs.push(1); xs.push(2); let _ = xs.pop()", "var b u8 = 1"]
         lines += [f'if op == "{op}" {{ {code} }}' for op, code, _ in cases]
         self.source.write_text("\n".join(lines))
         self.invoke("build", "main.pylos")
@@ -2749,7 +2816,40 @@ for i in 9223372036854775807..=-9223372036854775808 by -9223372036854775808 {
     print(i, " ")
 }
 let a byte = 249
-for i in a..=255 by 3 { print(i, " ") }''', b"-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 ")
+for i in a..=255 by 3 { print(i as int, " ") }
+println()
+fn show(from byte, to byte, by int) {
+    for i in from..to by by { print(i as int, " ") }
+    print("|")
+    for i in from..=to by by { print(i as int, " ") }
+    println()
+}
+show(255, 0, -100)
+show(0, 255, 100)
+show(255, 0, -255)
+show(0, 255, 255)
+show(3, 0, -1)
+show(0, 0, -1)
+show(0, 255, -1)
+show(255, 0, -9223372036854775808)
+for c in 'e'..='a' by -2 { print(pad("", 1, c)) }
+let top uint = 18446744073709551615
+let back i8 = -128
+for i in top..top - 256 by back { print(" ", top - i) }
+let odd u16 = 40000
+for i in 65535 as u16..=0 by 0 - odd as int { print(" ", i) }
+let wide uint = 3
+for i in 0..7 by wide { print(" ", [i][0] - 1) }''', b"""-4 2 5 6 4 2 0 -1 9223372036854775807 -1 249 252 255 
+255 155 55 |255 155 55 
+0 100 200 |0 100 200 
+255 |255 0 
+0 |0 255 
+3 2 1 |3 2 1 0 
+|0 
+|
+255 |255 
+eca 0 128 65535 25535 -1 2 5""")
+        self.check("for i in 0..5 by 1.5 {}", "a range step must be an integer, found float")
         self.source.write_text('''var a = [1, 2, 3, 4]
 var xs = a[..]
 let mode = arg(0)

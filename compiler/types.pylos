@@ -88,6 +88,8 @@ struct Decl {
     exact ?int
     params *Member
     spawned bool
+    // Whether the names of an enum's cases are written somewhere.
+    shown bool
     signature str
     next *Decl
     chain *Decl
@@ -285,7 +287,7 @@ fn global(p *Program, n *Node) -> *Decl {
     if bound != null and bound.ty.kind == T.Function {
         return bound.ty.decl
     }
-    if n.name == "none" or bound != null {
+    if bound != null {
         return find(p, n.src, n.name, null, n.at)
     }
     let d = use(p, n.src, n.name, null, n.at)

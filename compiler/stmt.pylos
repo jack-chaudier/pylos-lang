@@ -47,14 +47,24 @@ fn cleanup(b *Body, stop *Scope) {
 
 fn call_like(n *Node) -> bool => n.kind == K.Call or n.kind == K.Method or n.kind == K.Spawn
 
-// A call as a statement. An owned result has to reach a free. A standard function
-// declared to return bool reports a failure or answers a question, so a program
-// may not overlook it.
+fn type_parameter(f *Node, ty *Node) -> bool {
+    var item = f.d
+    while item != null and item.name != ty.name {
+        item = item.next
+    }
+    return item != null
+}
+
+// A call as a statement. An owned result has to reach a free. An optional or an
+// enum can report a failure, and so can the bool of a standard function, so a
+// program may not overlook them. A T or ?T of a generic function is an item, as
+// from xs.pop(), like the ?T of a method next. Not wanting it hides nothing.
 fn run_call(b *Body, n *Node, deferred bool) {
     if n.kind == K.Call and n.name == "concat" {
         reject(b.src, n.at, "concat returns an owned str, which this drops. Write let s = concat(...) and free(s)")
     }
-    if expr(b, n, null).ty != b.p.bool_ty {
+    let ty = expr(b, n, null).ty
+    if ty.kind != T.Bool and ty.kind != T.Option and ty.kind != T.Enum and ty.kind != T.Tagged {
         return
     }
     let m = b.mem
@@ -65,15 +75,31 @@ fn run_call(b *Body, n *Node, deferred bool) {
         shown = cat3(m, source_of(b, n.a), ".", n.name)
     }
     let d = global(b.p, call)
-    if not standard(d.src) or d.n.b.name != "bool" {
+    let declared = match ty.kind {
+        T.Option => d.n.b.kind == K.OptionType and not type_parameter(d.n, d.n.b.a) and not (n.kind == K.Method and n.name == "next"),
+        T.Bool => standard(d.src) and d.n.b.name == "bool",
+        _ => d.n.b.name == owner_name(ty) and not type_parameter(d.n, d.n.b)
+    }
+    if not declared {
         return
     }
-    let msg = cat3(m, "nothing uses the bool that ", shown, " returns. ")
-    let ignore = cat3(m, "let _ = ", shown, "(...) to ignore it")
-    if deferred {
-        reject(b.src, n.at, cat3(m, msg, "Defer a function of your own that tests it, or has ", ignore))
+    let msg = cat5(m, "nothing uses the ", ty.name, " that ", shown, " returns. ")
+    let source_text = source_of(b, n)
+    var advice = match ty.kind {
+        T.Bool => cat3(m, "Write if not ", source_text, " { ... }"),
+        T.Option => cat3(m, "Write if let x = ", source_text, " { ... }"),
+        _ => cat3(m, "Write let result = ", source_text, " and test it")
     }
-    reject(b.src, n.at, cat5(m, msg, "Write if not ", shown, "(...) { ... }, or ", ignore))
+    var ignore = ", or let _ = "
+    if deferred {
+        advice = "Defer a function of your own that tests it"
+        ignore = ", or has let _ = "
+    }
+    // What the optional holds may be owned, and ignoring it would leak.
+    if ty.kind == T.Option and not numeric(ty.inner) and ty.inner.kind != T.Bool and ty.inner.kind != T.Enum {
+        reject(b.src, n.at, cat(m, msg, advice))
+    }
+    reject(b.src, n.at, cat5(m, msg, advice, ignore, source_text, " to ignore it"))
 }
 
 // let x = value else { leave }
@@ -188,7 +214,7 @@ fn inert(b *Body, n *Node) -> bool {
     if k == K.Array or k == K.Repeat or k == K.Record {
         return all_inert(b, n.a)
     }
-    return k == K.Name or k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.SizeOf or k == K.Held
+    return k == K.Name or k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.None or k == K.SizeOf or k == K.Held
 }
 
 // The value runs before the place, so it cannot move the storage the place
@@ -213,10 +239,15 @@ fn assign(b *Body, n *Node) {
     } else {
         // n *= 0.9 as int would compile and multiply by 0.
         let from = probe(b, n.b)
-        if n.name != "=" and integer(place.ty) and from.ty != null and from.ty.kind == T.Float and (from.firm or only_literals(n.b)) {
+        let shifting = shifts(n.name[..len(n.name) - 1])
+        if n.name != "=" and not shifting and integer(place.ty) and from.ty != null and from.ty.kind == T.Float and (from.firm or only_literals(n.b)) {
             reject(b.src, n.b.at, cat5(b.mem, "expected ", place.ty.name, ", found ", from.ty.name, ". Keep the target a float, or assign the converted result with ="))
         }
-        rhs = value(b, n.b, place.ty)
+        var want = place.ty
+        if shifting {
+            want = null
+        }
+        rhs = value(b, n.b, want)
     }
     if not inert(b, n.a) {
         rhs = freeze(b, rhs)
@@ -226,6 +257,18 @@ fn assign(b *Body, n *Node) {
         rhs = binary(b, n.at, n.name[..len(n.name) - 1], freeze(b, place), rhs)
     }
     line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
+}
+
+// A caller sees only eight bits of a status, so 256 would look like success.
+fn check_status(b *Body, n *Node, v Value) {
+    let m = b.mem
+    let status = v.exact else {
+        line(b, cat5(m, "py_status(", v.code, ", ", loc(b, n.at), ");"))
+        return
+    }
+    if status < 0 or status > 255 {
+        reject(b.src, n.a.at, cat3(m, "exit status ", number(m, status), " is outside 0..=255. Return 1 for a failure"))
+    }
 }
 
 fn return_value(b *Body, n *Node) {
@@ -245,7 +288,11 @@ fn return_value(b *Body, n *Node) {
         if v.origin == Origin.Local {
             reject(b.src, n.a.at, "cannot return a reference to local storage")
         }
-        code = cat3(b.mem, "return ", freeze(b, v).code, ";")
+        let result = freeze(b, v)
+        if b.p.current != null and b.p.current.n.name == "main" and find(b.p, b.p.files, "main", null, -1) == b.p.current {
+            check_status(b, n, result)
+        }
+        code = cat3(b.mem, "return ", result.code, ";")
     }
     cleanup(b, null)
     mark(b, n.at)
@@ -297,10 +344,7 @@ fn range_loop(b *Body, n *Node) {
     let m = b.mem
     var hint *Type = null
     if known_type(b, n.a) == null {
-        var t = known_type(b, n.b)
-        if t == null and n.c != null {
-            t = known_type(b, n.c)
-        }
+        let t = known_type(b, n.b)
         if integer(t) {
             hint = t
         }
@@ -313,7 +357,11 @@ fn range_loop(b *Body, n *Node) {
     let i = fresh(b)
     var dir = ""
     if n.c != null {
-        let step = freeze(b, value(b, n.c, lo.ty))
+        // A step has a type of its own, so one down through bytes can be negative.
+        let step = freeze(b, value(b, n.c, null))
+        if not integer(step.ty) {
+            reject(b.src, n.c.at, cat(m, "a range step must be an integer, found ", step.ty.name))
+        }
         if b.emit {
             dir = stepped(b, n, i, lo, hi, step)
         }

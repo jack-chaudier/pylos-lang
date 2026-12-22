@@ -588,11 +588,68 @@ test "a loop over an iterator stops at none and unwinds like any other" {
     assert(log == 1 and shared.left == 0)
 }
 
+fn kept[T](x T) -> T => x
+
+fn width_of[T](x T) -> int => sizeof(T)
+
+fn read_number(s str) -> int {
+    var n = 0
+    for c in s {
+        n = n * 10 + (c - '0') as int
+    }
+    return n
+}
+
+test "a character is a byte unless another integer is expected" {
+    let c = 'a'
+    let s = "abz"
+    assert(s[0] == c and 'a' == s[0] and width_of(c) == 1 and width_of(kept('b')) == 1)
+    let n = 3
+    let sum = 'a' + n
+    let wide i32 = 'a'
+    let other ?int = 'z'
+    assert(sum == 100 and n + 'a' == 100 and wide == 97 and other == 122 and n * 100 + 'a' == 397)
+    // Among literals alone nothing wraps.
+    assert('z' - 'a' + 1 == 26 and 'a' - 'b' == -1 and -'a' == -97 and ~'a' == -98 and 'z' * 3 == 366 and 'a' + 200 == 297)
+    let below = 'a' - 'b'
+    assert(below < 0 and kept('a') - 'b' == -1)
+    assert(read_number("482") == 482)
+    var text_bytes = ['a'; 3]
+    var at = 0
+    for letter in 'x'..='z' {
+        text_bytes[at] = letter
+        at += 1
+    }
+    assert(text(text_bytes[..]) == "xyz")
+    assert(match s[2] {
+            'a' => 1,
+            'z' => 2,
+            _ => 3
+        } == 2)
+}
+
+test "a shift count is any integer and the result has the type of the left side" {
+    let n = 3
+    let b byte = 200
+    let u uint = 5
+    let small i8 = 2
+    assert(u << n == 40 and b << n == 64 and b >> small == 50 and n << b % 8 == 3)
+    assert(width_of(b << n) == 1 and width_of(1 << b % 8) == sizeof(int))
+    let mask = u & (1 << n | 1 << small)
+    let big u64 = 1 << u + 58
+    assert(mask == 4 and big == 0x8000_0000_0000_0000 and -8 >> u == -1)
+    var h u32 = 5381
+    h = (h << n) ^ h
+    h <<= n
+    h >>= small
+    assert(h == 96858 and -(1 << n) == -8)
+}
+
 test "text takes mixed values, places and widths" {
     let n i8 = -7
     let half f32 = 0.1
-    let s = concat("n=", n, " ", 2.5, " ", half, " ", true, " ", n < 0, " ", Op.Stop)
-    assert(s == "n=-7 2.5 0.1 true true 2")
+    let s = concat("n=", n, " ", 2.5, " ", half, " ", true, " ", n < 0, " ", Op.Stop, pad(Op.Stop, 6), Op.Stop as int)
+    assert(s == "n=-7 2.5 0.1 true true Stop  Stop2")
     free(s)
     let t = concat(pad(n, 4), pad(n, 4, '0'), "|", pad("é", -3), "|", pad(fixed(2.0 / 3.0, 2), 6), "|", pad("long", 2), fixed(half, 1))
     assert(t == "  -7-007|é  |  0.67|long0.1")

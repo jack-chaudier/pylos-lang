@@ -4,7 +4,7 @@ For a hands-on introduction, start with [The Book of Pylos](book/README.md). Thi
 
 ## From script to program
 
-A file can contain declarations and top-level statements. A bare `return` among the statements ends the script. To take control of the process exit code, move those statements into `fn main() -> int`. Main takes no parameters and may return `void`, `i32` or `int`. Use either an explicit main or top-level statements in a file.
+A file can contain declarations and top-level statements. A bare `return` among the statements ends the script. To take control of the process exit code, move those statements into `fn main() -> int`. Main takes no parameters and may return `void`, `i32` or `int`. A status is 0 to 255, and any other stops the program with an error. One given to C's `exit` is not checked. Use either an explicit main or top-level statements in a file.
 
 ```pylos
 import "std/math"
@@ -55,9 +55,9 @@ let ratio = (count as float) / 4.0
 - `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records, enum cases and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
 - Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. An integer literal is never a float, so write `1.0`. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
-- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255. Quoted bytes and strings accept the escapes `\n \r \t \0 \\ \" \'` and `\xNN`, and end on the line where they start.
+- Number literals include decimal, binary `0b1010`, octal `0o12`, hexadecimal `0xff`, fractions and exponents. A decimal number cannot start with an extra zero, as in `010`. A single underscore may separate two digits of the same numeric part. A byte literal such as `'a'` is an integer literal in the range 0 through 255. It takes the integer type that is expected or stands beside it. Without one it is a `byte`, as in `let c = 'a'`, but a calculation on literals alone, such as `'a' - 'b'`, is then done in `int`. Where a `byte` is expected it wraps, as in `c = 'b' * 3`. A `byte` wraps at 256, so calculate with letters as in `(c - 'a') as int * 26`. Quoted bytes and strings accept the escapes `\n \r \t \0 \\ \" \'` and `\xNN`, and end on the line where they start.
 - Arithmetic operators are `+ - * / %`, bit operators are `& | ^ ~ << >>` and each binary one has a compound assignment such as `+=`. There is no `++`. `+` does not join strings.
-- Addition, subtraction, negation and multiplication of unsigned integers wrap at the declared width. On signed integers, a result that does not fit fails `check` between integer literals and named constants, and otherwise stops a program built without optimization. An optimized program wraps, with `--sanitize` too. Compute in the unsigned type where wrapping is meant, as in `(x as uint * 31) as int`. `<<` and `as` drop high bits in every build. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. A shift count has the type of the shifted value and must be in `0..width`. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment, and `%` is for integers only.
+- Addition, subtraction, negation and multiplication of unsigned integers wrap at the declared width. On signed integers, a result that does not fit fails `check` between integer literals and named constants, and otherwise stops a program built without optimization. An optimized program wraps, with `--sanitize` too. Compute in the unsigned type where wrapping is meant, as in `(x as uint * 31) as int`. `<<` and `as` drop high bits in every build. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. A shift count can have any integer type and must be in `0..width`, and the result has the type of the shifted value. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment, and `%` is for integers only.
 - `as` converts between any two numeric types, between pointer types and between a pointer and an integer. It turns `bool` and values of an enum without fields into integers and integers into `bool`. An integer keeps its low bits when narrowed. A float truncates toward zero and fails for NaN or a value outside the target's range. The range is checked before truncating, so `-0.5 as uint` fails. No integer converts to an enum.
 - `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
 
@@ -65,7 +65,7 @@ An annotation, function signature or typed peer can set a literal's width. For e
 
 ## Expression order
 
-From tightest to loosest, field access and indexing bind first, followed by prefix operators, then `as`, then the binary levels below. Binary operators at the same level group from the left. As in C, comparisons bind tighter than `&`, `^` and `|`, so write `(x & 4) != 0`. `not` is a prefix operator, so write `not (a == b)`.
+From tightest to loosest, field access and indexing bind first, followed by prefix operators, then `as`, then the binary levels below. Binary operators at the same level group from the left. As in C, comparisons bind tighter than `&`, `^` and `|`, so write `(x & 4) != 0`. `not` is a prefix operator, so write `not (a == b)`. `-x.floor()` negates the result. On a number, as in `-7.5.floor()`, that is an error, so write `(-7.5).floor()` or `-(7.5.floor())`.
 
 1. `*`, `/`, `%`
 2. `+`, `-`
@@ -117,7 +117,7 @@ fn sign(n int) -> int {
 
 Use `if condition { ... } else if condition { ... } else { ... }`, `while condition { ... }`, `break` and `continue`. Parenthesize a record literal used directly in a control header to distinguish its braces from the body.
 
-- `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right, with the same integer type. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
+- `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right. The bounds have the same integer type, and the step can have any. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
 - `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
 - `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind.
 
@@ -208,7 +208,7 @@ let n = "oops".to_int() else 0
 assert(n == 0 and quarter(6) == none)
 ```
 
-`?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` is an ordinary name that a program may reuse, and it needs a known optional type.
+`?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` needs a known optional type.
 
 - `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
 - `else return`, `else return result`, `else break` and `else continue` stand for a block with that one statement. They end a `let`, `var` or assignment and stay on its line, so they cannot be used inside brackets, in a header or after an expression that is a statement or a `return` value. The result can have a default of its own: `let x = a else return b else 0` returns `b else 0`. `fmt` keeps the form that was written.
@@ -261,7 +261,7 @@ let _ = io_write("/none/log.txt", "done")
 
 - Make every message with `concat`, even a fixed one, so that whoever handles the failure can free it. Nothing checks this.
 - `return port` hands on both the value and the message, but only from a function with the same result type. Otherwise write `return Result.Error(port.message)`, and do not free the message.
-- A call whose `bool` comes from the standard library cannot be a statement or follow `defer`. This makes a failed `io_write` or `io_flush` hard to overlook. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. Other ignored results are not reported.
+- A call that returns an optional, an enum or, from the standard library, a `bool` cannot be a statement or follow `defer`. This makes a failed `io_read` or `io_write` hard to overlook. The rule holds for your own functions too, whatever their enum means. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. A generic function that returns `T` or `?T` hands back an item, so `xs.pop()` and `m.remove(k)` can stand alone, and so can a method named `next`. Other ignored results are not reported.
 
 ## Generic declarations
 
@@ -310,7 +310,6 @@ A function whose name starts with a type and a dot belongs to that type. The typ
 - `Type.name(args)` calls the function with exactly the arguments shown. A variable with the same name as the type hides it.
 - Methods are resolved during compilation from the static type. They can be generic, with type parameters after the full name. A field and a method may share a name, because functions are never stored in fields.
 - `extern fn float.sqrt(x float) -> float` declares a foreign method. It calls the C function `sqrt` without taking the name from the program.
-- A quoted character such as `'7'` uses the methods of `byte`.
 
 ## Collections and iterators
 
@@ -408,11 +407,11 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one `{}` or `{:...}` for each value after it is rejected, unless it contains a quote or a brace after a parenthesis, which look like JSON or code. To write such text, split it, as in `"{", "}"`. Strings, numbers, bools, enums without fields (as numbers) and pointers can be printed. Floats use as many digits as it takes to read back the same value. |
+| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one `{}` or `{:...}` for each value after it is rejected, unless it contains a quote or a brace after a parenthesis, which look like JSON or code. To write such text, split it, as in `"{", "}"`. Strings, numbers, bools and pointers can be printed. An enum without fields prints the name of its case, such as `Green`, and `c as int` is its number. A lone byte could mean a character or a number, so it is rejected. Write `s[i..i + 1]` or `pad("", 1, c)` for the character and `c as int` for the number. Floats use as many digits as it takes to read back the same value. |
 | `fixed(x, places)`, `pad(value, width)`, `pad(value, width, fill)` | How `print`, `concat` and `Builder.add` write one argument. They have no value of their own. `fixed` takes a float and 0 to 100 places, rounded from the exact value. `pad` fills up to `width` characters before the value, or after it for a negative width, with spaces or the byte `fill`. Zeros go after a minus sign. The value can be a `fixed`. A program that declares its own function with one of these names gets that one. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. An index out of range fails. |
 | `stdin()` | Read all of standard input into an owned string. Use `defer free(s)` with the original result. |
-| `concat(...)` | New owned string of everything `print` would write. A lone byte is rejected, because it could mean a character or a number. |
+| `concat(...)` | New owned string of everything `print` would write. A lone byte is rejected, as in `print`. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum without fields. It may change between versions. |
 | `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |

@@ -265,6 +265,10 @@ fn lex_number(l *Lexer, t *Token, first byte, second byte) {
     if lex_alpha(suffix) or lex_decimal(suffix) {
         fail(l.src, l.i, "invalid digit or suffix in numeric literal")
     }
+    if base == 10 and first == '0' and (lex_decimal(second) or second == '_') {
+        // C and Go read 010 as octal, so no meaning would be clear to everyone.
+        fail(l.src, start, "a number cannot start with an extra 0. Leave it out, or write 0o for octal")
+    }
     if fractional {
         t.kind = TK.Float
         var clean = buffer(l.src.mem)

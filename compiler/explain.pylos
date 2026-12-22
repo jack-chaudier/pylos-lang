@@ -91,12 +91,12 @@ fn literal_node(n *Node) -> bool {
     if k == K.Unary and n.name == "-" {
         return literal_node(n.a)
     }
-    return k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null
+    return k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.None
 }
 
 fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Witness) {
     let m = b.mem
-    let message = pieces(b, call.a.next, false)
+    let message = pieces(b, call.a.next)
     let out = fresh(b)
     let add = cat3(m, "py_out_str(", out, ", ")
     line(b, cat3(m, "py_out *", out, " = py_claim_open();"))

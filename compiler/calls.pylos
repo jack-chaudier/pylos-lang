@@ -281,7 +281,7 @@ fn printer(ty *Type) -> str {
         T.Float => "float",
         T.Unsigned => "digits",
         T.Signed => "int",
-        T.Enum => "int",
+        T.Enum => "str",
         T.Ptr => "ptr",
         _ => ""
     }
@@ -309,7 +309,12 @@ fn print_value(b *Body, out str, v Value) {
     } else if v.ty.kind == T.Float {
         end = ", true);"
     }
-    write_line(b, cat3(b.mem, cat5(b.mem, "py_out_", printer(v.ty), "(&", out, ", "), v.code, end))
+    var code = v.code
+    if v.ty.kind == T.Enum {
+        v.ty.decl.shown = true
+        code = cat5(b.mem, "pycase_", v.ty.decl.symbol, "(", code, ")")
+    }
+    write_line(b, cat3(b.mem, cat5(b.mem, "py_out_", printer(v.ty), "(&", out, ", "), code, end))
 }
 
 fn print_start(b *Body, file str) -> str {
@@ -337,9 +342,19 @@ struct Piece {
 // A program may have its own function named fixed or pad.
 fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name == name and find(b.p, b.src, name, null, -1) == null
 
-// Lower the values to write, in order. Text for a Builder or concat rejects a
-// lone byte, which could mean a character or a number.
-fn pieces(b *Body, first *Node, builds bool) -> []Piece {
+// A lone byte could mean a character or a number, so show how to write each.
+fn reject_byte(b *Body, n *Node, padded bool) {
+    let m = b.mem
+    let shown = source_of(b, n)
+    var character = cat3(m, "pad(\"\", 1, ", shown, ")")
+    if padded {
+        character = cat3(m, "let t = concat(", character, "), pad t and free(t)")
+    }
+    reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write ", character, " for the character, or ", cat(m, operand(b, n), " as int for the number")))
+}
+
+// Lower the values to write, in order.
+fn pieces(b *Body, first *Node) -> []Piece {
     let count = expr_count(first)
     let items = view(take(b.mem, count * sizeof(Piece)) as *Piece, count)
     if count > 1 and first.kind == K.Str and (first.name != "{}" or probe(b, first.next).ty != b.p.str_ty) and placeholders(first.name) == count - 1 {
@@ -384,8 +399,8 @@ fn pieces(b *Body, first *Node, builds bool) -> []Piece {
             }
             reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, repair))
         }
-        if builds and (ty == b.p.byte_ty or (n.kind == K.Int and b.src.text[n.at] == '\'')) {
-            reject(b.src, n.at, "a byte is text or a number. Use double quotes or add_byte(c) for the character, or c as int for the number")
+        if ty == b.p.byte_ty {
+            reject_byte(b, n, n != x)
         }
         if n != x {
             item.width = freeze(b, value(b, n.next, b.p.int_ty)).code
@@ -446,7 +461,7 @@ fn write_piece(b *Body, out str, item Piece, at int) {
 
 fn call_print(b *Body, n *Node) -> Value {
     let m = b.mem
-    let args = pieces(b, n.a, false)
+    let args = pieces(b, n.a)
     var file = "stdout"
     if n.name[0] == 'e' {
         file = "stderr"
@@ -491,7 +506,7 @@ fn call_add(b *Body, n *Node, d *Decl) -> Value {
     } else {
         builder = freeze(b, value(b, n.a, d.params.ty)).code
     }
-    let items = pieces(b, n.a.next, true)
+    let items = pieces(b, n.a.next)
     if len(items) == 1 and plain_int(items[0]) {
         put(&b.out, content(&late))
         let digits = fresh(b)
@@ -533,7 +548,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         if n.a == null {
             reject(b.src, n.at, "'concat' expects at least one value")
         }
-        let items = pieces(b, n.a, true)
+        let items = pieces(b, n.a)
         // Two strings are the common case, and joining them directly is faster.
         if len(items) == 2 and plain_string(b, items[0]) and plain_string(b, items[1]) {
             return temp(b, b.p.str_ty, cat5(b.mem, "py_concat(", items[0].v.code, ", ", items[1].v.code, cat3(b.mem, ", ", loc(b, n.at), ")")))

@@ -14,7 +14,7 @@ const driver_help = "Pylos — scripts and native programs\n\n  pylos guide     
 
 fn driver_usage(cmd str) -> str {
     if cmd == "run" {
-        return "pylos [run] [--debug | --release] [--sanitize] [--leaks] FILE [--] [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --release optimizes and does not check. Arguments after FILE go to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it."
+        return "pylos [run] [--debug | --release] [--sanitize] [--leaks] FILE [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --release optimizes and does not check. Everything after FILE goes to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it."
     }
     if cmd == "check" {
         return "pylos check [--json] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout."
@@ -286,9 +286,6 @@ fn driver(mem *Arena) -> int {
             format = "json"
         }
         return native_stage(mem, files, code, false, release, sanitize, false, "", [filter, timeout, format])
-    }
-    if i < argc() and arg(i) == "--" {
-        i += 1
     }
     let args = view(take(mem, (argc() - i + 1) * sizeof(str)) as *str, argc() - i)
     for j in 0..len(args) {

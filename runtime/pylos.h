@@ -446,6 +446,11 @@ static _Noreturn void py_panic(py_str msg, const char *file, int line) {
     py_failure f = {.kind = "panic: ", .message = msg};
     py_stop(&f, file, line);
 }
+PY_COLD _Noreturn void py_bad_status(int64_t status, const char *file, int line) {
+    char text[96];
+    snprintf(text, sizeof(text), "exit status %lld is outside 0..=255. Return 1 for a failure", (long long)status);
+    py_fail(file, line, text);
+}
 PY_COLD _Noreturn void py_bad_index(const char *what, int64_t i, int64_t len, const char *file, int line) {
     char text[96];
     snprintf(text, sizeof(text), "%s %lld is out of bounds for length %lld", what, (long long)i, (long long)len);
@@ -827,10 +832,12 @@ PY_COLD _Noreturn void py_claim_fail(py_out *out, const char *file, int line) {
 static inline int py_finish(int status) {
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fputs("cannot write standard output\n", stderr);
-        // Callers see the low eight bits. Keep a failure the program chose.
-        return (status & 0xff) ? status : 1;
+        return status ? status : 1;
     }
     return status;
+}
+static inline void py_status(int64_t status, const char *file, int line) {
+    if ((uint64_t)status > 255) py_bad_status(status, file, line);
 }
 static inline py_str py_arg(int64_t i, const char *file, int line) {
     if (i < 0 || i >= py_argc - 1) py_bad_index("argument", i, py_argc - 1, file, line);

@@ -279,6 +279,19 @@ fn enum_place(b *Body, at int, v Value) -> Value {
 fn may_be_case(ty *Type) -> bool =>
 ty == null or ty.kind == T.Tagged or (ty.inner != null and ty.inner.kind == T.Tagged)
 
+// The text of a case, for print.
+fn case_names(p *Program, d *Decl, out *Buf) {
+    var count = 0
+    put(out, cat3(p.mem, "static py_str pycase_", d.symbol, "(int32_t tag) {\nstatic const char *const names[] = {"))
+    var variant = d.n.a
+    while variant != null {
+        put(out, cat3(p.mem, "\"", variant.name, "\", "))
+        count += 1
+        variant = variant.next
+    }
+    put(out, cat3(p.mem, "};\nreturn py_text_of((uint32_t)tag < ", number(p.mem, count), " ? names[tag] : \"?\");\n}\n"))
+}
+
 // value == Value.Text tests only the case. A null type means n is another
 // kind of comparison.
 fn compare_case(b *Body, n *Node) -> Value {

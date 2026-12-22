@@ -78,7 +78,7 @@ s == "var" or s == "return" or s == "defer" or s == "if" or
 s == "else" or s == "while" or s == "for" or s == "in" or
 s == "break" or s == "continue" or s == "match" or s == "spawn" or
 s == "as" or s == "alloc" or s == "sizeof" or s == "true" or
-s == "false" or s == "null" or s == "and" or s == "or" or s == "not" or
+s == "false" or s == "null" or s == "none" or s == "and" or s == "or" or s == "not" or
 s == "try" or s == "yield"
 
 // What to write instead of another language's syntax, at a place that is
@@ -884,7 +884,15 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         if s == "not" {
             n.name = "!"
         }
+        let from = p.tokens[p.i]
         n.a = pratt(p, 12, records)
+        if s == "-" and n.a.kind == K.Method and (from.kind == TK.Int or from.kind == TK.Float) {
+            // Most readers take -7.5.floor() for a method of -7.5.
+            let number = p.src.text[from.start..from.end]
+            let call = p.src.text[from.end..p.tokens[p.i - 1].end]
+            let mem = p.src.mem
+            fail(p.src, t.start, cat5(mem, "say what the minus belongs to. Write (-", number, cat(mem, ")", call), cat3(mem, " or -(", number, call), ")"))
+        }
     } else if t.kind != TK.Ident {
         parse_error(p, "expected an expression")
     } else if s == "if" {
@@ -894,6 +902,8 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         n.flag = s == "true"
     } else if eat(p, "null") {
         n.kind = K.Null
+    } else if eat(p, "none") {
+        n.kind = K.None
     } else if eat(p, "match") {
         n.kind = K.Match
         n.a = parse_header(p)

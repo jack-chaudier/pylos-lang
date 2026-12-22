@@ -350,6 +350,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         if d.spawned {
             wrapper(p, d, &out)
         }
+        if d.shown {
+            case_names(p, d, &out)
+        }
         d = d.next
     }
     put(&out, content(&bodies))
