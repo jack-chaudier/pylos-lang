@@ -14,12 +14,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Pull requests run on Linux only. Merges to main also run on macOS.
+  # A Mac can take long to arrive. Only the Linux check is required to merge.
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
