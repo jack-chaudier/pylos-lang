@@ -72,7 +72,7 @@ println(count)
 | If you have | Who releases it? |
 | --- | --- |
 | A fixed array or a record | The language. Heap data that its fields refer to still needs an owner. |
-| The result of `alloc`, `concat`, `format_int`, `format_float`, `stdin`, `read_file`, `io_read` or `Map.entries` | The owner calls `free` once on the original result. |
+| The result of `alloc`, `concat`, `format_int`, `format_float`, `stdin`, `read_file`, `io_read`, `io_read_line`, `Map.entries` or `Builder.take` | The owner calls `free` once on the original result. |
 | A `List`, `Map` or `Builder` | The owner calls its `free` method, as in `defer xs.free()`. |
 | A literal, argument, subslice, `text` or `trim` result | Keep the original storage alive. Never free the view. |
 

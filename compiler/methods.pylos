@@ -138,12 +138,14 @@ fn unknown_method(b *Body, n *Node) {
     let m = b.mem
     var owner = named_type(b, n.a)
     var label = owner
+    var sized = false
     if owner == "" {
         // Report a mistake in the receiver itself first.
         var ty = value(b, n.a, null).ty
         if ty.kind == T.Ptr {
             ty = ty.inner
         }
+        sized = has_length(b, ty)
         owner = owner_name(ty)
         label = ty.name
         if ty.kind == T.Option {
@@ -162,9 +164,16 @@ fn unknown_method(b *Body, n *Node) {
     if module != "" {
         reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
     }
-    let free_fn = global(b.p, n.name)
-    if intrinsic(n.name) or (free_fn != null and free_fn.n.kind == K.Fn) {
-        reject(b.src, n.at, cat4(m, msg, ". Call the function as ", n.name, "(value)"))
+    var function = n.name
+    if sized and (function == "length" or function == "size") {
+        function = "len"
+    }
+    if n.name == "append" and global(b.p, cat(m, owner, ".push")) != null {
+        reject(b.src, n.at, cat(m, msg, ". Use push"))
+    }
+    let free_fn = global(b.p, function)
+    if (intrinsic(function) and (sized or function != "len")) or (free_fn != null and free_fn.n.kind == K.Fn) {
+        reject(b.src, n.at, cat5(m, msg, ". Call the function as ", function, "(", cat(m, written(b, n.a), ")")))
     }
     var g = guess(n.name)
     var d = b.p.first

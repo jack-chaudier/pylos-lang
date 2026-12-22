@@ -17,8 +17,7 @@ import "std/text"
 fn average(line str) -> ?float {
     var total = 0
     var count = 0
-    var cells = line.split(',')
-    while let cell = cells.next() {
+    for cell in line.split(',') {
         let n = cell.to_int() else {
             return none
         }

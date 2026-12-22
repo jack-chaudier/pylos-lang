@@ -29,8 +29,7 @@ blue true
 import "std/text"
 
 var total = 0
-var fields = "12, 30, x, 8".split(',')
-while let field = fields.next() {
+for field in "12, 30, x, 8".split(',') {
     let n = field.trim().to_int() else {
         println("not a number: ", field.trim())
         continue
@@ -52,11 +51,11 @@ green starts at byte 5
 0
 ```
 
-There are four ways to unwrap.
+`split`, `lines` and `words` give their pieces to a `for` loop one at a time. There are four ways to unwrap an optional.
 
 - `let x = value else { ... }` keeps the value. The block must leave, with `return`, `break`, `continue` or `panic`.
 - `if let x = value { ... }` runs the block only when there is a value.
-- `while let x = value { ... }` repeats until `none`. Iterators such as `split`, `lines` and `words` use it.
+- `while let x = value { ... }` repeats until `none`.
 - `value else other` supplies a default.
 
 ## Count the words in a file
@@ -69,8 +68,7 @@ import "std/text"
 
 fn count_words(s str) -> int {
     var count = 0
-    var words = s.words()
-    while words.next() != none {
+    for word in s.words() {
         count += 1
     }
     return count
@@ -112,5 +110,7 @@ printf 'one two\nthree\n' | ./pylos examples/words.pylos
 ```
 
 It prints `3`. To see what counts as a space, read `is_space` in [std/text](../../std/text.pylos).
+
+To answer each line as it arrives, write `while let line = io_read_line() { ... }`. The function is in `std/io` and returns `none` at the end of the input. Each line is a string of its own, so call `free(line)` when you are done with it.
 
 [← Loops and types](02-useful-tools.md) · [Book](README.md) · [Next · Organize a program →](04-organization.md)

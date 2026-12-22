@@ -264,9 +264,39 @@ fn range_loop(b *Body, n *Node) {
     leave(b)
 }
 
+// Call next before each pass, until it returns none. An iterator in a var moves
+// along with the loop. Any other is copied first.
+fn iterator_loop(b *Body, n *Node, source Value, next Accessor) {
+    var it = source
+    if not writable(source) or source.ty.kind == T.Ptr {
+        it = temp(b, source.ty, source.code)
+        it.storage = Storage.Local
+    }
+    line(b, "for (;;) {")
+    enter(b, true)
+    let v = call_accessor(b, n.a, next, it)
+    line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
+    var item = unwrapped(b, v)
+    item.storage = Storage.Immutable
+    bind_fixed(b, n.name, item, "a loop variable. Copy it into a var")
+    statements(b, n.b)
+    leave(b)
+}
+
 fn each_loop(b *Body, n *Node) {
     let m = b.mem
-    let seq = freeze(b, value(b, n.a, null))
+    var seq = value(b, n.a, null)
+    let found = elements(b, seq.ty)
+    if found.method != null {
+        seq = call_accessor(b, n.a, found, seq)
+    } else {
+        let next = accessor(b, seq.ty, "next")
+        if next.method != null and next.result.kind == T.Option {
+            iterator_loop(b, n, seq, next)
+            return
+        }
+    }
+    seq = freeze(b, seq)
     let ty = seq.ty
     var elem = ty.inner
     var size = cat3(m, "(", seq.code, ").len")
@@ -275,7 +305,7 @@ fn each_loop(b *Body, n *Node) {
     } else if ty.kind == T.Array {
         size = number(m, ty.count)
     } else if ty.kind != T.Slice {
-        reject(b.src, n.at, cat3(m, "cannot iterate over ", ty.name, use_view(b, ty)))
+        reject(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
     }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")

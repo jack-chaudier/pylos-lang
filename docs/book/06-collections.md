@@ -16,27 +16,30 @@ for n in [3200, 5400, 2800, 7300] {
         best.push(n)
     }
 }
-println(best.count, " goal days")
-for n in best.view() {
+println(len(best), " goal days")
+best[0] += 100
+for n in best {
     println(n)
 }
 println(best.pop() else 0)
-println(best.count)
+println(len(best))
 ```
 
 ```text
 2 goal days
-5400
+5500
 7300
 7300
 1
 ```
 
-`view()` is a slice of the elements and copies nothing. A later `push` can move the elements, so take a new view after you add.
+`best[0]` and `best[..2]` work as they do on a slice. The bounds are those of the items in the list, so after the `pop`, `best[1]` stops the program. `best[..]` passes the items to a function that takes `[]int`. It copies nothing, and neither does `&best[0]`. A later `push` can move the items, so take a new slice or pointer after you add.
+
+A list passed to a function by value shares its items. The function can read and change them, but only a `*List[int]` lets it add or remove some.
 
 ## Count word frequencies
 
-`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A map keeps its keys in the order they arrived.
+`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for entry in counts` visits them in that order.
 
 ```pylos
 import "std/io"
@@ -45,8 +48,7 @@ import "std/sort"
 import "std/text"
 
 fn count_words(s str, counts *Map[str, int]) {
-    var words = s.words()
-    while let word = words.next() {
+    for word in s.words() {
         *counts.at(word) += 1
     }
 }
@@ -64,7 +66,7 @@ fn report(s str) {
     }
     sort_by(order, entries)
     for entry in entries {
-        println(entry.key, " ", entry.value)
+        println(pad(entry.key, -5), pad(entry.value, 3))
     }
 }
 
@@ -91,11 +93,13 @@ test "repeated words add up" {
 ```
 
 ```text
-to 2
-be 2
-or 1
-not 1
+to     2
+be     2
+or     1
+not    1
 ```
+
+`pad` lines up the columns. A negative width puts the spaces after the text.
 
 `sort_by` puts both slices in ascending order of the first. Negating the counts puts the largest first. Sorting is stable, so words with equal counts keep their order.
 
@@ -103,7 +107,7 @@ The keys are views into `input`. The map does not copy them, so `input` must liv
 
 ## Build a string
 
-`concat` allocates a new string every time. A `Builder` appends to one buffer. `clear` empties it and keeps the storage for the next text.
+`concat` allocates a new string every time. A `Builder` appends to one buffer. Both take the same values as `print`. `clear` empties a builder and keeps the storage for the next text.
 
 ```pylos
 import "std/text"
@@ -111,24 +115,23 @@ import "std/text"
 var line = Builder.new()
 defer line.free()
 for word in ["blue", "green", "red"] {
-    if line.count > 0 {
+    if len(line) > 0 {
         line.add(", ")
     }
     line.add(word)
 }
 println(line.view())
 line.clear()
-line.add("average ")
-line.add_float(2.0 / 3.0, 2)
+line.add("average ", fixed(2.0 / 3.0, 2), " of ", 3)
 println(line.view())
 ```
 
 ```text
 blue, green, red
-average 0.67
+average 0.67 of 3
 ```
 
-`view()` borrows the builder's buffer. Do not keep it past the next change.
+`fixed(x, 2)` writes a float with two decimal places. It works only inside `print`, `concat` and `add`, and there is nothing to free. `view()` borrows the builder's buffer. Do not keep it past the next change. To keep the text, `line.take()` hands it over as a string that you free.
 
 ## Write one function for many types
 

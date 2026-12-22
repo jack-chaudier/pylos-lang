@@ -221,9 +221,15 @@ fn probe_node(b *Body, n *Node) -> Probe {
         return unknown
     }
     let base = probe(b, n.a)
-    let t = base.ty
+    var t = base.ty
     if t == null or t.kind == T.Void {
         return unknown
+    }
+    if k == K.Index or k == K.Slice {
+        let found = elements(b, t)
+        if found.method != null {
+            t = found.result
+        }
     }
     var ty *Type = null
     if k == K.Unary {
@@ -395,22 +401,26 @@ fn type_arguments(b *Body, d *Decl, args *TypeArg) -> *TypeArg {
     return ordered
 }
 
+// Errors in the instance name the call outside generic code.
+fn instantiate_at(b *Body, at int, d *Decl, args *TypeArg) -> *Decl {
+    let p = b.p
+    if p.scripting or p.current == null or p.current.args == null {
+        p.site = b.src
+        p.site_at = at
+    } else {
+        p.site = p.current.site
+        p.site_at = p.current.site_at
+    }
+    return instantiate(p, d, args)
+}
+
 fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
     if d.n.d == null {
         return d
     }
     let found = infer(b, n, d, hint)
-    let p = b.p
     if found.args != null {
-        // Errors in the instance name the call outside generic code.
-        if p.scripting or p.current == null or p.current.args == null {
-            p.site = b.src
-            p.site_at = n.at
-        } else {
-            p.site = p.current.site
-            p.site_at = p.current.site_at
-        }
-        return instantiate(p, d, found.args)
+        return instantiate_at(b, n.at, d, found.args)
     }
     // A mistake inside an argument explains the failure better.
     var param = d.n.a
@@ -904,16 +914,138 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     return temp(b, ty, cat5(m, "(", ty.c, ")(", code, ")"))
 }
 
-// Collections are ordinary records. Their elements are reached through view.
-fn use_view(b *Body, ty *Type) -> str {
-    var d = b.p.first
-    while ty.kind == T.Record and ty.generic != null and d != null {
-        if d.n.kind == K.Fn and d.n.name == cat(b.mem, ty.generic.n.name, ".view") {
-            return ". Use value.view()"
-        }
-        d = d.next
+// A method that takes only its own record, and what it returns.
+struct Accessor {
+    method *Decl
+    args *TypeArg
+    result *Type
+}
+
+fn pointee(ty *Type) -> *Type => match ty.kind {
+    T.Ptr => ty.inner,
+    _ => ty,
+}
+
+// Find a method that a loop, an index or len can call by itself, on a record or
+// a pointer to one. Nothing is lowered. A null method means there is none.
+fn accessor(b *Body, ty *Type, name str) -> Accessor {
+    let p = b.p
+    let owner = pointee(ty)
+    var found = Accessor { method: null, args: null, result: null }
+    if owner.kind != T.Record {
+        return found
     }
-    return ""
+    let d = global(p, cat3(b.mem, owner_name(owner), ".", name))
+    if d == null or expr_count(d.n.a) != 1 or not takes_owner(d.n, owner_name(owner)) {
+        return found
+    }
+    if d.n.d != null {
+        var receiver = d.n.a.a
+        if receiver.kind == K.Ptr {
+            receiver = receiver.a
+        }
+        found.args = type_arguments(b, d, unify(b, d, null, receiver, owner))
+    }
+    let saved = p.args
+    p.args = found.args
+    found.result = result_type(p, null, d.n.b, d.n.at)
+    p.args = saved
+    if found.result != null and (d.n.d == null or found.args != null) {
+        found.method = d
+    }
+    return found
+}
+
+// A record with a view method, such as a List, Map or Builder, stands for the
+// slice or string that it returns.
+fn elements(b *Body, ty *Type) -> Accessor {
+    var found = accessor(b, ty, "view")
+    if found.method != null and found.result.kind != T.Slice and found.result.kind != T.Str {
+        found.method = null
+    }
+    return found
+}
+
+fn has_length(b *Body, ty *Type) -> bool =>
+ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Array or elements(b, ty).method != null
+
+// The field that n reads from a parameter, or null.
+fn parameter_field(owner *Type, param *Node, n *Node) -> *Member {
+    if n == null or n.kind != K.Field or n.a.kind != K.Name or n.a.name != param.name {
+        return null
+    }
+    return member(owner, n.name)
+}
+
+// Call an accessor on a value that is already lowered. Every loop, index, slice
+// and length of a collection borrows its elements here.
+fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
+    let m = b.mem
+    let d = found.method
+    let param = d.n.a
+    var code = v.code
+    if param.a.kind != K.Ptr and v.ty.kind == T.Ptr {
+        code = expr_deref(b, n.at, v).code
+    } else if param.a.kind == K.Ptr and v.ty.kind != T.Ptr {
+        if not writable(v) {
+            need_mutable(b, n.at, n, cat3(m, "calling ", d.n.name, " here"))
+        }
+        code = cat3(m, "(&(", code, "))")
+    }
+    // When the method is just xs.items[..xs.count], read the two fields here. Loops
+    // index lists, and an unoptimized call is slow.
+    var items *Member = null
+    var count *Member = null
+    let body = d.n.c
+    if param.a.kind != K.Ptr and body != null and body.kind == K.Return and body.a.kind == K.Slice and body.a.b == null {
+        items = parameter_field(pointee(v.ty), param, body.a.a)
+        count = parameter_field(pointee(v.ty), param, body.a.c)
+    }
+    var call = ""
+    if items != null and items.ty == found.result and count != null and count.ty == b.p.int_ty {
+        let base = cat4(m, "(", code, ").f_", items.name)
+        let size = cat4(m, "(", code, ").f_", count.name)
+        line(b, cat5(m, "if ((uint64_t)", size, " > (uint64_t)", base, ".len)"))
+        line(b, cat3(m, "py_fail(", loc(b, n.at), ", \"invalid slice bounds\");"))
+        call = cat5(m, cat3(m, "(", found.result.c, "){"), base, ".data, ", size, "}")
+    } else {
+        var item = d
+        if found.args != null {
+            item = instantiate_at(b, n.at, d, found.args)
+        }
+        call = cat5(m, "pyf_", item.symbol, "(", code, ")")
+    }
+    var result = temp(b, found.result, call)
+    if result.ty.kind != T.Option {
+        result.origin = Origin.View
+    }
+    return result
+}
+
+// A variable or its field as written, for use in a message.
+fn written(b *Body, n *Node) -> str {
+    if n.kind == K.Name {
+        return n.name
+    }
+    if n.kind == K.Field and (n.a.kind == K.Name or n.a.kind == K.Field) {
+        return cat3(b.mem, written(b, n.a), ".", n.name)
+    }
+    return "value"
+}
+
+// A key is not a position, so a collection with a get method has no index.
+fn reject_key(b *Body, n *Node, ty *Type) {
+    let m = b.mem
+    let label = owner_name(pointee(ty))
+    if global(b.p, cat(m, label, ".get")) == null {
+        return
+    }
+    let name = written(b, n.a)
+    var repair = cat5(m, "a ", label, " has no index. Read with ", name, ".get(key)")
+    if global(b.p, cat(m, label, ".at")) != null {
+        repair = cat5(m, repair, ", write with ", name, ".set(key, value) or count with *", cat(m, name, ".at(key) += 1"))
+    }
+    reject(b.src, n.at, repair)
 }
 
 fn expr_field(b *Body, n *Node) -> Value {
@@ -948,8 +1080,8 @@ fn expr_field(b *Body, n *Node) -> Value {
         }
         var repair = did_you_mean(m, &g)
         if n.name == "len" or n.name == "length" or n.name == "size" {
-            if base.ty.kind == T.Str or base.ty.kind == T.Slice or base.ty.kind == T.Array {
-                repair = ". Use len(value)"
+            if has_length(b, base.ty) {
+                repair = cat3(m, ". Use len(", written(b, n.a), ")")
             } else if member(base.ty, "count") != null {
                 repair = ". Use count"
             }
@@ -986,6 +1118,23 @@ fn expr_sequence(b *Body, n *Node) -> Value {
     let m = b.mem
     let int_ty = b.p.int_ty
     var seq = value(b, n.a, null)
+    var low = plain(null, "")
+    var high = low
+    let found = elements(b, seq.ty)
+    if found.method != null {
+        reject_key(b, n, seq.ty)
+        // An index can add to the collection, so take the elements after it.
+        if seq.ty.kind == T.Ptr {
+            seq = freeze(b, seq)
+        }
+        if n.b != null {
+            low = freeze(b, value(b, n.b, int_ty))
+        }
+        if n.c != null {
+            high = freeze(b, value(b, n.c, int_ty))
+        }
+        seq = call_accessor(b, n.a, found, seq)
+    }
     let ty = seq.ty
     if ty.kind == T.Ptr and n.kind == K.Index {
         let ptr = freeze(b, seq)
@@ -1017,11 +1166,13 @@ fn expr_sequence(b *Body, n *Node) -> Value {
             element = b.p.byte_ty
         }
     } else {
-        reject(b.src, n.at, cat3(m, "cannot index ", ty.name, use_view(b, ty)))
+        reject(b.src, n.at, cat(m, "cannot index ", ty.name))
+    }
+    if n.b != null and low.ty == null {
+        low = value(b, n.b, int_ty)
     }
     if n.kind == K.Index {
-        let idx = value(b, n.b, int_ty)
-        let checked = temp(b, int_ty, expr_index_check(b, n.at, idx.code, length))
+        let checked = temp(b, int_ty, expr_index_check(b, n.at, low.code, length))
         let code = cat5(m, "(", seq.code, ").data[", checked.code, "]")
         // String storage can alias writable bytes through text().
         if ty.kind == T.Str {
@@ -1034,10 +1185,13 @@ fn expr_sequence(b *Body, n *Node) -> Value {
     var start = "0"
     var end = length
     if n.b != null {
-        start = freeze(b, value(b, n.b, int_ty)).code
+        start = freeze(b, low).code
     }
     if n.c != null {
-        end = freeze(b, value(b, n.c, int_ty)).code
+        if high.ty == null {
+            high = freeze(b, value(b, n.c, int_ty))
+        }
+        end = high.code
     }
     let head = cat5(m, "py_bounds(", start, ", ", end, ", ")
     line(b, cat5(m, head, length, ", ", loc(b, n.at), ");"))

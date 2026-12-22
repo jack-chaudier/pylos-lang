@@ -376,7 +376,10 @@ var i = 0
 var rows = s.lines()
 while let row = rows.next() {
     let x = row.to_float() else { panic(row) }
-    print(x, " ", format_float(x, i % 40))
+    let digits = format_float(x, i % 40)
+    let same = concat(fixed(x, i % 40))
+    assert(digits == same)
+    print(x, " ", fixed(x, i % 40))
     if x.abs_below(1e38) { print(" ", x as f32) }
     println()
     i += 1
@@ -387,6 +390,33 @@ fn float.abs_below(x float, limit float) -> bool => x < limit and x > -limit
         for mode in ("--debug", "--release"):
             found = self.invoke("run", mode, "main.pylos", "numbers").stdout.decode().splitlines()
             self.assertEqual(found, expected)
+
+    def test_reading_lines_from_standard_input(self):
+        code = '''import "std/io"
+print("> ")
+while let line = io_read_line() {
+    print("[", line, "]")
+    free(line)
+}
+println(io_read_line() == none)'''
+        self.source.write_text(code)
+        self.invoke("build", "main.pylos")
+        long = b"x" * 1000
+        for data, lines in ((b"", []), (b"\n", [b""]), (b"a\r\n\nb", [b"a", b"", b"b"]), (b"\0\r\n\xff\r", [b"\0", b"\xff\r"]),
+                            (long + b"\n" + long, [long, long])):
+            expected = b"> " + b"".join(b"[" + line + b"]" for line in lines) + b"true\n"
+            self.assertEqual(self.invoke(exe=self.root / "build/main", data=data).stdout, expected)
+
+    def test_text_that_only_looks_like_a_placeholder_prints(self):
+        self.script('''println("{}")
+println("{}", ",")
+println("{\\"a\\": {}", 1)
+println("{} of {}", 1)
+println("100% ", 5, " 50%discount")
+println("a", "{}", 1)
+fn pad(n int, width int) -> str => "mine"
+println(pad(1, 2))
+''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\na{}1\nmine\n')
 
     def test_reading_a_file_starts_where_the_stream_is(self):
         self.source.write_text('''import "std/io"
@@ -637,6 +667,19 @@ free(maybe(false))
 free(copy(same([1])))
 if let home = io_env("HOME") { free(concat(home, "")) }""")
 
+    def test_elements_of_a_collection_are_not_in_its_record(self):
+        source = """import "std/list"
+struct Box { xs List[int] }
+fn first(xs *List[int]) -> *int => &xs[0]
+fn all(xs List[int]) -> []int => xs[..]
+fn deep(b *Box) -> []int { let xs = &b.xs; return xs[..] }
+fn a() -> *int { var xs List[int] = List.new(); xs.push(1); return first(&xs) }
+fn b() -> []int { var xs List[int] = List.new(); xs.push(2); return all(xs) }
+fn c() -> []int { var b = Box { xs: List.new() }; b.xs.push(3); return deep(&b) }
+println(*a(), b()[0], c()[0])"""
+        self.script(source, b"123\n")
+        self.check("fn id(p *int) -> *int => &p[0]\nfn f() -> *int { var x = 1; return id(&x) }", "local storage")
+
     def test_tracing_finds_the_binding_in_scope(self):
         # In each function the last xs, or r, is not the view a name also has elsewhere.
         pre = """import "std/text"
@@ -823,7 +866,7 @@ println(stale(&xs))
             ("let x = if true { 1 } else { 2 }", "match cond"),
             ("let x = 1\nx.push(2)", "i64 has no method 'push'"),
             ('println("a".trim())', 'Add import "std/text"'),
-            ("let xs = [1]\nprintln(xs.len())", "as len(value)"),
+            ("let xs = [1]\nprintln(xs.len())", "as len(xs)"),
             ('println("a".len())', "as len(value)"),
             ('println("a".sizes())', "str has no method 'sizes'"),
             ("println(min(1, 2))", 'Add import "std/math"'),
@@ -840,7 +883,7 @@ println(stale(&xs))
             ("let a i32 = 1\nlet b int = a", "as i64"),
             ("fn f() -> ?int => 1\nlet x int = f()", "Unwrap it"),
             ("struct P { x int }\nfn f() -> ?P => none\nprintln(f().x)", "may be none"),
-            ('import "std/map"\nfn f(m Map[str, int]) -> int => len(m.view())', "Take a *Map[str, i64]"),
+            ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, i64]"),
             ("fn f(n int) { n += 1 }", "'n' is a parameter"),
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
@@ -855,8 +898,34 @@ println(stale(&xs))
             ("var x = 1\nif true { x-- }", "Write -= 1"),
             ('println("a".length)', "Use len(value)"),
             ('import "std/list"\nvar xs List[int] = []', "List.new()"),
-            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs[0])', "value.view()"),
-            ('import "std/list"\nvar xs List[int] = List.new()\nfor x in xs { println(x) }', "value.view()"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs.len())', "as len(xs)"),
+            ('import "std/list"\nstruct H { xs List[int] }\nvar h = H { xs: List.new() }\nprintln(h.xs.length)', "Use len(h.xs)"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs.size())', "as len(xs)"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nxs.append(1)', "Use push"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nxs[0] = "a"', "expected i64"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs["a"])', "expected i64"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nfree(xs[..])', "borrowed"),
+            ('import "std/list"\nfn f(xs List[int]) { xs.push(1) }', "Take a *List[i64]"),
+            ('import "std/map"\nvar m Map[str, int] = Map.new()\nprintln(m["a"])', "Read with m.get(key)"),
+            ('import "std/map"\nvar m Map[str, int] = Map.new()\nm["a"] = 1', "write with m.set(key, value)"),
+            ('import "std/map"\nvar m Map[int, int] = Map.new()\nprintln(m[0])', "a Map has no index"),
+            ('import "std/map"\nfn f(m *Map[str, int]) { m["a"] += 1 }', "*m.at(key) += 1"),
+            ("struct S { a [2]int }\nfn S.view(s *S) -> []int => s.a[..]\nlet s = S { a: [1, 2] }\nprintln(s[0])", "Declare it with var"),
+            ("struct S { a int }\nfn S.view(s S) -> int => s.a\nlet s = S { a: 1 }\nprintln(s[0])", "cannot index S"),
+            ("struct S { a int }\nfn S.next(s *S) -> int => s.a\nfor x in (S { a: 1 }) {}", "cannot iterate over S"),
+            ('import "std/text"\nfor w in "a b".words() { w = "c" }', "a loop variable"),
+            ('import "std/text"\nprintln("1".to_int())', "may be none"),
+            ('import "std/text"\nprintln(Builder.new())', "Print value.view()"),
+            ('println("n = {}", 1)', "no placeholders"),
+            ('eprintln("{} of {:.2}!", 1, 2.0)', "no placeholders"),
+            ('let s = concat("hi %s", "Ann")', "no placeholders"),
+            ('import "std/text"\nvar b = Builder.new()\nb.add("%5.1f%%", 1.0)', "no placeholders"),
+            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', "add_byte(c) for the character"),
+            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', "double quotes"),
+            ("let s = fixed(1.5, 2)", "concat(fixed(x, 2))"),
+            ("println(pad(1))", "as in pad(n, 8)"),
+            ("println(fixed(1, 2))", "as f64"),
+            ("println(concat())", "at least one value"),
             ("extern fn getenv(name *byte) -> ?*byte", "C has no optionals"),
             ("extern fn strlen(s ?*byte) -> uint", "C has no optionals"),
             ("extern fn snprintf(b *byte, n uint, f *byte, v float) -> i32", "variable arguments"),
@@ -1118,13 +1187,22 @@ println(positive(3))''', b"3\n")
             ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
             ("cast", "println(1e200 as int)", "float outside integer range"),
             ("places", "println(format_float(1.0, 101))", "decimal places"),
+            ("fixed", "println(fixed(1.0, -1))", "decimal places"),
+            ("width", "println(pad(1, 1000001))", "width outside"),
+            ("popped", "println(xs[1])", "index"),
+            ("popping", "println(xs[(xs.pop() else 0) - 1])", "index"),
+            ("list", "xs[-1] = 2", "index"),
+            ("part", "println(len(xs[..2]))", "slice"),
+            ("count", "xs.count = 9; println(xs[8])", "slice"),
+            ("missing", "println(len(gone))", "null"),
             ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
-        lines = ["let op = arg(0)", "let a = [1,2]", "let p *int = null"]
+        lines = ['import "std/list"', "let op = arg(0)", "let a = [1,2]", "let p *int = null",
+                 "let gone *List[int] = null", "var xs List[int] = List.new()", "xs.push(1); xs.push(2); xs.pop()"]
         lines += [f'if op == "{op}" {{ {code} }}' for op, code, _ in cases]
         self.source.write_text("\n".join(lines))
         self.invoke("build", "main.pylos")
-        for line, (op, _, msg) in enumerate(cases, 4):
+        for line, (op, _, msg) in enumerate(cases, len(lines) - len(cases) + 1):
             err = self.invoke(op, exe=self.root / "build/main", status=1).stderr.decode()
             self.assertIn(f"main.pylos:{line}:", err)
             self.assertIn(msg, err)
@@ -1207,7 +1285,7 @@ print(payload)''')
             args = ["words.txt"] if words else []
             outputs.append(self.invoke("run", "--sanitize", "main.pylos", *args).stdout)
             if words:
-                self.assertEqual(outputs[-1], b"b 2\na 1\nc 1\n")
+                self.assertEqual(outputs[-1], b"b                2\na                1\nc                1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             self.invoke("test", "main.pylos")
         self.assertEqual(outputs[1:], [b"yes\n0 9 0 0 6 4 2 0 0 9 0 0 seven\n5\n", b"42\n8080 8 true\n", b"one 1\n", b"4 true\n"])

@@ -317,13 +317,42 @@ typedef struct {
     size_t len;
     bool locked;
     char text[256];
+    /* Without a file, text that does not fit moves here. */
+    uint8_t *spill;
+    size_t spilled, room;
+    const char *path;
+    int line;
 } py_out;
+static inline void py_out_open(py_out *out, const char *path, int line) {
+    out->file = NULL;
+    out->len = out->spilled = out->room = 0;
+    out->locked = true; // There is no stream to lock.
+    out->spill = NULL;
+    out->path = path;
+    out->line = line;
+}
+/* Kept out of line, so that printing a short line stays as small as it was. */
+__attribute__((noinline)) static void py_out_send(py_out *out, const void *text, size_t size) {
+    if (out->file) {
+        py_room();
+        fwrite(text, 1, size, out->file);
+        return;
+    }
+    if (out->room - out->spilled < size) {
+        out->room = 2 * (out->spilled + size);
+        uint8_t *grown = realloc(out->spill, out->room);
+        if (!grown) py_fail(out->path, out->line, "out of memory");
+        out->spill = grown;
+    }
+    memcpy(out->spill + out->spilled, text, size);
+    out->spilled += size;
+}
 static inline void py_out_room(py_out *out, size_t need) {
     if (sizeof(out->text) - out->len < need) {
         py_room();
         if (!out->locked) flockfile(out->file);
         out->locked = true;
-        fwrite(out->text, 1, out->len, out->file);
+        if (out->len) py_out_send(out, out->text, out->len);
         out->len = 0;
     }
 }
@@ -332,7 +361,7 @@ static inline void py_out_str(py_out *out, py_str s) {
     size_t size = (size_t)s.len;
     py_out_room(out, size);
     if (size > sizeof(out->text)) {
-        fwrite(s.data, 1, size, out->file);
+        py_out_send(out, s.data, size);
     } else {
         memcpy(out->text + out->len, s.data, size);
         out->len += size;
@@ -346,6 +375,33 @@ static inline void py_out_end(py_out *out) {
     py_room();
     if (out->len) fwrite(out->text, 1, out->len, out->file);
     if (out->locked) funlockfile(out->file);
+}
+/* The collected text, which lasts until the next write or free(out->spill). */
+static inline py_str py_out_text(py_out *out) {
+    if (!out->spilled) return (py_str){(const uint8_t *)out->text, (int64_t)out->len};
+    py_out_send(out, out->text, out->len);
+    out->len = 0;
+    return (py_str){out->spill, (int64_t)out->spilled};
+}
+/* The width counts characters, so it skips the later bytes of UTF-8. A negative
+ * one pads after the text. Zeros go between a minus sign and the digits. */
+static inline void py_out_pad(py_out *out, py_out *value, int64_t width, uint8_t fill) {
+    int64_t limit = 1000000;
+    if (width < -limit || width > limit) py_fail(value->path, value->line, "width outside -1000000..=1000000");
+    py_str s = py_out_text(value);
+    int64_t missing = width < 0 ? -width : width;
+    for (int64_t i = 0; i < s.len; ++i) missing -= (s.data[i] & 0xc0) != 0x80;
+    if (width > 0) {
+        if (fill == '0' && s.len && s.data[0] == '-' && missing > 0) {
+            py_out_byte(out, '-');
+            ++s.data;
+            --s.len;
+        }
+        for (; missing > 0; --missing) py_out_byte(out, (char)fill);
+    }
+    py_out_str(out, s);
+    for (; missing > 0; --missing) py_out_byte(out, (char)fill);
+    free(value->spill);
 }
 static inline void py_out_digits(py_out *out, uint64_t n, bool neg) {
     static const char pairs[] =
@@ -514,18 +570,35 @@ static inline py_str py_format_int(int64_t n, const char *file, int line) {
     char buf[24], *end = buf + sizeof(buf);
     return py_copy(py_decimal(end, n < 0 ? 0 - (uint64_t)n : (uint64_t)n, 0, n < 0), end, file, line);
 }
-static inline py_str py_format_float(double x, int64_t places, const char *file, int line) {
+/* The longest result has a sign, 309 digits, a point and 100 places. */
+#define PY_FIXED 416
+static inline py_str py_fixed(char *buf, double x, int64_t places, const char *file, int line) {
     if (places < 0 || places > 100) py_fail(file, line, "decimal places outside 0..=100");
     py_parts parts = py_split(x);
     if (places < 28 && (x < 0 ? -x : x) * ((double)py_fives[places] * (double)(1 << places)) < 1e19) {
-        char buf[64], *end = buf + sizeof(buf);
-        uint64_t n = py_scale(parts.m, parts.e, (int)places);
-        return py_copy(py_decimal(end, n, (int)places, parts.neg), end, file, line);
+        char *end = buf + PY_FIXED;
+        char *start = py_decimal(end, py_scale(parts.m, parts.e, (int)places), (int)places, parts.neg);
+        return (py_str){(const uint8_t *)start, end - start};
     }
-    int size = snprintf(NULL, 0, "%.*f", (int)places, x);
-    char *buf = py_alloc(1, (int64_t)size + 1, file, line);
-    snprintf(buf, (size_t)size + 1, "%.*f", (int)places, x);
-    return (py_str){(uint8_t *)buf, size};
+    return (py_str){(const uint8_t *)buf, snprintf(buf, PY_FIXED, "%.*f", (int)places, x)};
+}
+static inline void py_out_fixed(py_out *out, double x, int64_t places, const char *file, int line) {
+    char buf[PY_FIXED];
+    py_out_str(out, py_fixed(buf, x, places, file, line));
+}
+static inline py_str py_format_float(double x, int64_t places, const char *file, int line) {
+    char buf[PY_FIXED];
+    py_str s = py_fixed(buf, x, places, file, line);
+    return py_copy((const char *)s.data, (const char *)s.data + s.len, file, line);
+}
+/* Text on the heap already belongs to the caller. */
+static inline py_str py_out_take(py_out *out) {
+    py_str s = py_out_text(out);
+    if (out->spill) {
+        uint8_t *fit = realloc(out->spill, (size_t)s.len);
+        return (py_str){fit ? fit : s.data, s.len};
+    }
+    return py_copy(out->text, out->text + s.len, out->path, out->line);
 }
 static py_str py_read(FILE *in, const char *file, int line) {
     size_t n = 0, cap = 8192;

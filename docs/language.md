@@ -75,7 +75,7 @@ From tightest to loosest, field access and indexing bind first, followed by pref
 9. `and`, `&&`
 10. `or`, `||`
 
-An assignment evaluates its value first and its target second, once. So `xs.items[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
+An assignment evaluates its value first and its target second, once. So `xs[0] = grow(&xs)` writes to the list as `grow` left it, and `a += f()` calls `f` and then adds to `a`, keeping what `f` did to `a`. In `xs[i] = next(&i)` the index is the new `i`.
 
 ## Branches and iteration
 
@@ -113,7 +113,7 @@ fn sign(n int) -> int {
 Use `if condition { ... } else if condition { ... } else { ... }`, `while condition { ... }`, `break` and `continue`. Parenthesize a record literal used directly in a control header to distinguish its braces from the body.
 
 - `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right, with the same integer type. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
-- `for item in items` iterates over a fixed array by value, a slice by its captured view or a string by byte. Each iteration binds a copy of the element.
+- `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
 - `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind.
 
 ## Optional values
@@ -198,6 +198,50 @@ A function whose name starts with a type and a dot belongs to that type. The typ
 - `extern fn float.sqrt(x float) -> float` declares a foreign method. It calls the C function `sqrt` without taking the name from the program.
 - A quoted character such as `'7'` uses the methods of `byte`.
 
+## Collections and iterators
+
+```pylos
+import "std/list"
+
+struct Team {
+    name str,
+    scores List[int]
+}
+
+struct League {
+    teams List[Team]
+}
+
+fn best(league League) -> int {
+    var top = 0
+    for team in league.teams {
+        for i in 0..len(team.scores) {
+            if team.scores[i] > top {
+                top = team.scores[i]
+            }
+        }
+    }
+    return top
+}
+
+var league = League { teams: List.new() }
+league.teams.push(Team { name: "Red", scores: List.new() })
+league.teams[0].scores.push(3)
+league.teams[0].scores[0] += 4
+assert(best(league) == 7 and len(league.teams[0].scores[..]) == 1)
+```
+
+A record whose `view` method takes only the record and returns a slice or `str` stands for those elements. `x[i]`, `x[i] = v`, `&x[i]`, `x[a..b]`, `len(x)` and `for item in x` then mean the same as with `x.view()`, on the record or on a pointer to it. `List`, `Map` and `Builder` are such records, and your own can be.
+
+- `x` is evaluated once, then the index, then `view`. Bounds are those of the view, so a list checks its count and not its capacity. The error names your line.
+- `x[i]` borrows nothing after the expression. `&x[i]`, `x[a..b]` and a `for` loop borrow the elements, so do not add to the collection while you use them.
+- `List.view` takes the list by value. A list in a parameter or a `let` can therefore be read, and its items changed, like those of a slice. Adding or removing items needs a `*List[T]` or a `var`. A `view` that takes a pointer needs a mutable place.
+- A type that also has a `get` method is looked up by key, so `m[key]` is an error that names `m.get` and `m.set`.
+- `p[i]` on a pointer to such a record indexes its elements. To step through several records in memory, write `view(p, n)[i]`.
+- In an optimized loop that writes through a pointer to a list, the compiler may read the list again after each write. A slice taken before the loop avoids that.
+
+A record whose `next` method takes a pointer to it and returns an optional is an iterator. A `for` loop calls `next` before each pass and stops at `none`. An iterator in a `var` moves along, so you can take a header line with `rows.next()` and loop over the rest. Any other is copied first.
+
 ## Storage and ownership
 
 ```pylos
@@ -245,15 +289,16 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. Strings, numbers, bools, enums (as numbers) and pointers can be printed. Floats use as many digits as it takes to read back the same value. |
+| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one for each value after it is rejected, unless it contains a quote. Strings, numbers, bools, enums (as numbers) and pointers can be printed. Floats use as many digits as it takes to read back the same value. |
+| `fixed(x, places)`, `pad(value, width)`, `pad(value, width, fill)` | How `print`, `concat` and `Builder.add` write one argument. They have no value of their own. `fixed` takes a float and 0 to 100 places, rounded from the exact value. `pad` fills up to `width` characters before the value, or after it for a negative width, with spaces or the byte `fill`. Zeros go after a minus sign. The value can be a `fixed`. A program that declares its own function with one of these names gets that one. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. An index out of range fails. |
 | `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. A file that cannot be read fails. |
 | `write_file(path, s)` | Create or truncate the named file and write all bytes, or fail. |
 | `parse_int(s)`, `format_int(n)` | Signed decimal conversion. The whole string must be an `int` in range, or the program fails. A leading `+` or zero is accepted. Formatting returns an owned string. |
 | `format_float(x, places)` | Owned string with 0 to 100 digits after the decimal point, rounded from the exact value. Other counts fail. |
-| `concat(a, b)` | New owned string containing both inputs. |
+| `concat(...)` | New owned string of everything `print` would write. A lone byte is rejected, because it could mean a character or a number. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum. It may change between versions. |
-| `len(value)` | Number of elements in a slice or array, or bytes in a string. |
+| `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
 | `assert(condition)`, `panic(message)` | Stop on a failed assertion or an explicit panic. |
 
@@ -265,9 +310,11 @@ A failure prints the file, line and a message on stderr and exits with status 1.
 
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
-- Free the results of `io_read` and `Map.entries`. Call `free` on a `List`, `Map` or `Builder` when done with it.
+- Free the results of `io_read`, `io_read_line`, `Map.entries` and `Builder.take`. Call `free` on a `List`, `Map` or `Builder` when done with it.
 - Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` and `Map.at` borrow the collection until its next addition. A map also borrows its string keys.
 - Through `Map.view` you can change a value, but never a key or the order, for example by sorting. The map finds entries by both, so it would lose them. Nothing checks this. Sort the copy from `Map.entries`.
+- `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest.
+- `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
 - `List.insert` and `List.remove` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `sort_by` for different lengths and `b.add_date` for a negative year. The error names the line in the module, not the caller's.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order.
 - Importing a module takes all its names, including its helpers and the C functions it declares, such as `strlen` with `std/io` and `memcpy` with `std/text`.

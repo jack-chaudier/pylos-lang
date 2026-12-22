@@ -21,6 +21,10 @@ struct Trace {
     // The parameter to look for. An empty name looks for storage that belongs
     // to the program instead, such as a literal.
     name str
+    // Whether that parameter is a List or another collection, and whether the
+    // result indexes or slices it. Its elements are not inside the record.
+    collection bool
+    indexed bool
     // How many more expressions to look at before giving up.
     fuel int
 }
@@ -34,7 +38,12 @@ fn returns_parameter(p *Program, d *Decl, index int) -> bool {
     for i in 0..index {
         param = param.next
     }
-    return traced(p, d, index as uint, param.name)
+    var ty = param.a
+    if ty.kind == K.Ptr {
+        ty = ty.a
+    }
+    let collection = ty.kind == K.Named and global(p, cat(p.mem, ty.name, ".view")) != null
+    return traced(p, d, index as uint, param.name, collection)
 }
 
 // Whether every result is storage that nobody may free.
@@ -42,10 +51,10 @@ fn returns_borrowed(p *Program, d *Decl) -> bool {
     if d.n.flag {
         return d.n.name[method_dot(d.n.name) + 1..] == "getenv"
     }
-    return traced(p, d, 63, "")
+    return traced(p, d, 63, "", false)
 }
 
-fn traced(p *Program, d *Decl, index uint, name str) -> bool {
+fn traced(p *Program, d *Decl, index uint, name str, collection bool) -> bool {
     if d.n.flag or d.n.b == null {
         return false
     }
@@ -54,7 +63,7 @@ fn traced(p *Program, d *Decl, index uint, name str) -> bool {
     if (d.traced & bit) == 0 {
         // A recursive call finds no answer here yet, which counts as no.
         d.traced |= bit
-        var t = Trace { p: p, d: d, first: all_statements(p.mem, d.n.c), name: name, fuel: 1000 }
+        var t = Trace { p: p, d: d, first: all_statements(p.mem, d.n.c), name: name, collection: collection, indexed: false, fuel: 1000 }
         if trace_results(&t) {
             d.returned |= bit
         }
@@ -167,7 +176,7 @@ fn trace_value(t *Trace, at *Statement, n *Node) -> bool {
     if k == K.Name {
         let found = binder(at, n.name)
         if found == null {
-            return t.name != "" and n.name == t.name
+            return t.name != "" and n.name == t.name and not (t.indexed and t.collection)
         }
         return found.n.kind == K.Let and not found.n.flag and trace_value(t, found, found.n.b)
     }
@@ -175,12 +184,19 @@ fn trace_value(t *Trace, at *Statement, n *Node) -> bool {
         // Freeing an empty string is harmless.
         return t.name == "" and n.name != ""
     }
+    if k == K.Slice {
+        t.indexed = true
+    }
     if k == K.Slice or (k == K.Cast and n.b.kind == K.Ptr) {
         return trace_value(t, at, n.a)
     }
     if k == K.Unary and n.name == "&" {
         // One step stays inside the storage. A second could follow a pointer.
         let place = n.a
+        if place.kind == K.Field and t.indexed {
+            return false
+        }
+        t.indexed = t.indexed or place.kind == K.Index
         return (place.kind == K.Index or place.kind == K.Field) and trace_value(t, at, place.a)
     }
     if k == K.Default {

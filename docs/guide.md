@@ -27,10 +27,8 @@ import "std/sort"
 import "std/text"
 
 fn count_words(s str, counts *Map[str, int]) {
-    var rows = s.lines()
-    while let row = rows.next() {
-        var words = row.words()
-        while let word = words.next() {
+    for row in s.lines() {
+        for word in row.words() {
             *counts.at(word) += 1
         }
     }
@@ -58,7 +56,7 @@ fn main() -> int {
     }
     sort_by(order, entries)
     for entry in entries {
-        println(entry.key, " ", entry.value)
+        println(pad(entry.key, -12), pad(entry.value, 6))
     }
     return 0
 }
@@ -67,7 +65,7 @@ test "counts across lines" {
     var counts Map[str, int] = Map.new()
     defer counts.free()
     count_words("b a\r\nb", &counts)
-    assert(counts.get("b") == 2 and counts.count == 2)
+    assert(counts.get("b") == 2 and len(counts) == 2)
 }
 ```
 
@@ -94,7 +92,7 @@ for i in 0..4 {
 for i in 6..=0 by -2 {
     print(i, " ")
 }
-for item in grid { // also a slice, or a str byte by byte
+for item in grid { // also a slice, List, Map or iterator, or a str byte by byte
     print(item, " ")
 }
 let size = match fixed {
@@ -153,10 +151,11 @@ println(port, " ", ("7".to_int() else 0) + 1, " ", "x".to_int() == none)
 ## Memory
 
 - Free each result marked **owned** below once. Call `free()` on each `List`, `Map` and `Builder`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
-- A borrowed value dies when its owner is freed, grown or reused. The usual mistake is a `Map` with string keys sliced from a file, line buffer or `Builder` that is freed or cleared first. `check` passes, and the program prints wrong results with status 0. `--sanitize` finds freed memory, not reused memory.
-- `push`, `set`, `at` and `add` can move the contents, so earlier results of `view` and `at` die too. Link items by index, not by pointer.
+- A borrowed value, such as `xs[a..b]` or `&xs[i]`, dies when its owner is freed, grown or reused. The usual mistake is a `Map` with string keys sliced from a file, line buffer or `Builder` that is freed or cleared first. `check` passes, and the program prints wrong results with status 0. `--sanitize` finds freed memory, not reused memory.
+- `push`, `set`, `at` and `add` can move the contents, so earlier views and pointers into them die too. Never add to a list inside a `for` over it. Link items by index, not by pointer.
+- A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. `push` needs a `*List[T]`. `xs[i]` works on both.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
-- An assignment evaluates its value, then its target, so `xs.items[0] = grow(&xs)` is safe and `n += f(&n)` keeps the change `f` made.
+- An assignment evaluates its value, then its target, so `xs[0] = grow(&xs)` is safe and `n += f(&n)` keeps the change `f` made.
 - A stack overflow stops with status 1 and a message without a line. Look for endless recursion.
 
 ## Generics
@@ -179,10 +178,12 @@ Type arguments appear only in types. Calls infer them from their arguments or th
 
 | Call | Result |
 | --- | --- |
-| `print(...)`, `println(...)` | Write values with no separators. Records, arrays, slices and optionals cannot be printed. |
+| `print(...)`, `println(...)` | Write values in order, with no separators or `{}` placeholders. Records, arrays, slices and optionals cannot be printed. |
 | `eprint(...)`, `eprintln(...)` | The same on stderr, unbuffered |
+| `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
+| `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. `pad(7, 2, '0')` writes `07`. |
 | `len(x)`, `argc()`, `arg(i)` | Length, argument count and argument, without the program name |
-| `stdin()`, `concat(a, b)`, `format_int(n)`, `format_float(x, places)` | An **owned** `str` |
+| `stdin()`, `format_int(n)`, `format_float(x, places)` | An **owned** `str` |
 | `read_file(path)`, `write_file(path, s)`, `parse_int(s)` | Stop the program on failure. `read_file` is **owned**. Prefer `io_read`, `io_write` and `to_int`. |
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
@@ -211,15 +212,17 @@ println(c.count, " ", c.count.is_even())
 
 `value.name(args)` passes the value as the first argument, or its address when the method takes a pointer, which needs a `var`. Generic methods look like `fn List.push[T](xs *List[T], item T)`.
 
+A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`, `len(x)` and `for`. A type whose `next` method returns an optional works with `for`.
+
 ## Standard modules
 
 | Import | Adds |
 | --- | --- |
-| `std/text` | On `str`: `s.trim()` of spaces, tabs and line ends, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` return an iterator. Keep it in a `var` and call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new(), b.add(s), b.add_byte(c), b.add_int(n), b.add_float(x, places), b.view(), b.clear(), b.free()`. |
-| `std/list` | `List[T]`: `List.new(), xs.push(x), xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.free()`, `xs.view() -> []T` to read and write items, `xs.count`, which you can lower to drop items |
-| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), m.count, m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.view() -> []Entry[K, V]` with `key` and `value`, where changing a key or the order breaks the map unchecked, `m.entries()` for an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/text` | On `str`: `s.trim()` of spaces, tabs and line ends, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.split(','), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
+| `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. |
+| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.free()`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `for e in m` with `e.key` and `e.value`. There is no `m[k]`. `m.view()` is a `[]Entry[K, V]`, where changing a key or the order breaks the map unchecked, and `m.entries()` is an **owned** copy to sort. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |
-| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. Output to a pipe is held until the buffer fills or the program ends, so a server must flush. |
+| `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of standard input, each one **owned**), `io_write(path, s) -> bool, io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. Output to a pipe is held until the buffer fills or the program ends, so a server must flush. |
 | `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970 to compare or subtract, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.sin() x.cos() x.exp() x.log() x.pow(y)`. |
 
