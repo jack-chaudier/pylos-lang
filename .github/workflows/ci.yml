@@ -18,8 +18,12 @@ concurrency:
 
 jobs:
   check:
-    name: check (${{ inputs.os || 'ubuntu-24.04' }})
-    runs-on: ${{ inputs.os || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The older systems are those that a release is built on.
+        os: ${{ fromJSON(inputs.os && format('["{0}"]', inputs.os) || '["ubuntu-24.04", "ubuntu-22.04", "ubuntu-22.04-arm"]') }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

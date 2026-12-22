@@ -3364,9 +3364,12 @@ test "panics" { panic("no luck") }
         # Filling 256 MB of stack can take longer than that on a busy machine.
         tests |= self.report(code, "--filter", "overflows")[1]
         found = {name: (test["status"], test["line"], test["message"]) for name, test in tests.items()}
+        # An older C library keeps no frame while it waits, which hides the line.
+        waits = found["thread hangs"][1]
+        self.assertIn(waits, [9] if sys.platform == "darwin" else [9, None])
         self.assertEqual(found, {
             "thread fails": ("failed", 4, "index 3 is out of bounds for length 3"),
-            "thread hangs": ("timed out", 9, "still running after 0.5 seconds"),
+            "thread hangs": ("timed out", waits, "still running after 0.5 seconds"),
             "exits well": ("failed", None, "the test ended the program with status 0"),
             "exits": ("failed", None, "the test ended the program with status 3"),
             "aborts": ("crashed", tests["aborts"]["line"], "stopped by the C library, often for freeing or resizing memory that is not its own, such as memory from alloc"),
