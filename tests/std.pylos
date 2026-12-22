@@ -5,6 +5,7 @@ import "std/map"
 import "std/math"
 import "std/sort"
 import "std/text"
+import "std/time"
 
 struct Node[T] {
     value T
@@ -382,5 +383,49 @@ fn ends_with_text(s str) -> bool => s[len(s) - 13..] == "[a][][b][]101"
 test "failed file access is a value" {
     assert(io_read("/no/such/file") == none and io_read("a\0b") == none and io_read("/") == none)
     assert(not io_write("/no/such/file", "x"))
+    assert(io_flush())
     assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
+}
+
+test "floats format with fixed decimal places" {
+    var b = Builder.new()
+    defer b.free()
+    let cases = [2.0 / 3.0, -0.005, 0.125, 1e20, -0.0]
+    for x in cases {
+        b.add_float(x, 2)
+        b.add_byte(' ')
+    }
+    assert(b.view() == "0.67 -0.01 0.12 100000000000000000000.00 -0.00 ")
+    let whole = format_float(2.5, 0)
+    defer free(whole)
+    assert(whole == "2")
+}
+
+test "dates convert both ways and reject what is not a date" {
+    var b = Builder.new()
+    defer b.free()
+    var last = Date.from_days(-800000)
+    for n in -799999..800000 by 37 {
+        let d = Date.from_days(n)
+        assert(d.days() == n and d.month >= 1 and d.month <= 12 and d.day >= 1 and d.day <= 31)
+        assert(d.days() - last.days() == 37 or n == -799999)
+        last = d
+    }
+    let leap = "2024-02-29".to_date() else {
+        panic("a real date")
+    }
+    assert(leap.days() == 19782)
+    b.add_date(Date.from_days(leap.days() + 1))
+    b.add_date(Date { year: 7, month: 1, day: 9 })
+    b.add_date(Date { year: 12026, month: 1, day: 1 })
+    assert(b.view() == "2024-03-010007-01-0912026-01-01")
+    assert(Date { year: 2026, month: 13, day: 32 }.days() == Date { year: 2027, month: 2, day: 1 }.days())
+    b.clear()
+    b.add_int(5)
+    assert(b.view() == "5")
+    for bad in ["2023-02-29", "2024-13-01", "2024-00-10", "2024-1-01", "24-01-0001", "2024-01-1x", "2024/01/10", ""] {
+        assert(bad.to_date() == none)
+    }
+    let age = unix_time() / 86400 - Date.today().days()
+    assert(Date.today().year >= 2026 and age >= 0 and age <= 1)
 }

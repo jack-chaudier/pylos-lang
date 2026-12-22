@@ -1,0 +1,81 @@
+// Dates in the Gregorian calendar and the wall clock, both in UTC. To measure
+// how long something takes, use the built-in time() instead.
+import "std/text"
+
+struct Date {
+    year int
+    month int
+    day int
+}
+
+extern fn Date.time(result *int) -> int
+
+// Seconds since the start of 1970.
+fn unix_time() -> int => Date.time(null)
+
+fn Date.today() -> Date => Date.from_days(unix_time() / 86400)
+
+// Days since the start of 1970, for arithmetic and comparison. A month or day
+// past the end carries over.
+fn Date.days(d Date) -> int {
+    // Count years from March, so a leap day is the last day of its year.
+    let months = d.year * 12 + d.month - 3
+    let year = Date.floor(months, 12)
+    let start = ((months - year * 12) * 153 + 2) / 5
+    return year * 365 + Date.floor(year, 4) - Date.floor(year, 100) + Date.floor(year, 400) + start + d.day - 719469
+}
+
+fn Date.from_days(days int) -> Date {
+    let shifted = days + 719468
+    let era = Date.floor(shifted, 146097)
+    let left = shifted - era * 146097
+    let year = (left - left / 1460 + left / 36524 - left / 146096) / 365
+    let day = left - (year * 365 + year / 4 - year / 100)
+    let month = (5 * day + 2) / 153
+    return Date {
+        year: era * 400 + year + (month + 2) / 12,
+        month: (month + 2) % 12 + 1,
+        day: day - (153 * month + 2) / 5 + 1
+    }
+}
+
+fn Date.floor(a int, b int) -> int {
+    if a < 0 {
+        return -((b - 1 - a) / b)
+    }
+    return a / b
+}
+
+// A real date written as YYYY-MM-DD, or none.
+fn str.to_date(s str) -> ?Date {
+    if len(s) != 10 or s[4] != '-' or s[7] != '-' {
+        return none
+    }
+    for i in 0..10 {
+        if i != 4 and i != 7 and not s[i].is_digit() {
+            return none
+        }
+    }
+    let d = Date { year: parse_int(s[..4]), month: parse_int(s[5..7]), day: parse_int(s[8..]) }
+    let real = Date.from_days(d.days())
+    if real.month != d.month or real.day != d.day {
+        return none
+    }
+    return d
+}
+
+// Add a date as YYYY-MM-DD. A year past 9999 takes more digits.
+fn Builder.add_date(b *Builder, d Date) {
+    assert(d.year >= 0)
+    for place in [1000, 100, 10] {
+        if d.year < place {
+            b.add_byte('0')
+        }
+    }
+    b.add_int(d.year)
+    for part in [d.month, d.day] {
+        b.add_byte('-')
+        b.add_int(part / 10)
+        b.add_int(part % 10)
+    }
+}

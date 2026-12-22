@@ -92,7 +92,7 @@ fn binding(b *Body, n *Node) {
 fn assign(b *Body, n *Node) {
     let place = value(b, n.a, null)
     if not writable(place) {
-        reject(b.src, n.a.at, "assignment requires a mutable place, use var")
+        need_mutable(b, n.a.at, n.a, "assignment")
     }
     var rhs = plain(null, "")
     if n.name == "=" {
@@ -173,7 +173,10 @@ fn range_loop(b *Body, n *Node) {
     let m = b.mem
     var hint *Type = null
     if known_type(b, n.a) == null {
-        let t = known_type(b, n.b)
+        var t = known_type(b, n.b)
+        if t == null and n.c != null {
+            t = known_type(b, n.c)
+        }
         if integer(t) {
             hint = t
         }
@@ -213,7 +216,7 @@ fn range_loop(b *Body, n *Node) {
     }
     var index = plain(lo.ty, i)
     index.storage = Storage.Immutable
-    bind(b, n.name, index)
+    bind_fixed(b, n.name, index, "a loop variable. Copy it into a var, or use while")
     statements(b, n.d)
     leave(b)
 }
@@ -229,7 +232,7 @@ fn each_loop(b *Body, n *Node) {
     } else if ty.kind == T.Array {
         size = number(m, ty.count)
     } else if ty.kind != T.Slice {
-        reject(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
+        reject(b.src, n.at, cat3(m, "cannot iterate over ", ty.name, use_view(b, ty)))
     }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
@@ -237,9 +240,34 @@ fn each_loop(b *Body, n *Node) {
     enter(b, true)
     var v = temp(b, elem, cat5(m, "(", seq.code, ").data[", i, "]"))
     v.storage = Storage.Immutable
-    bind(b, n.name, v)
+    bind_fixed(b, n.name, v, "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]")
     statements(b, n.b)
     leave(b)
+}
+
+// True means every arm leaves the enclosing block. Each arm ends with a jump, so
+// break and continue still belong to the loop around the match.
+fn match_statement(b *Body, n *Node) -> bool {
+    let subject = freeze(b, value(b, n.a, null))
+    var cases = match_cases(b, n)
+    let done = fresh(b)
+    var exits = true
+    var arm = n.b
+    while arm != null {
+        match_arm(b, subject, arm, &cases)
+        enter(b, false)
+        if not statements(b, arm.b) {
+            exits = false
+            line(b, cat3(b.mem, "goto ", done, ";"))
+        }
+        leave(b)
+        arm = arm.next
+    }
+    match_end(b, n, subject.ty, cases)
+    if not exits {
+        line(b, cat(b.mem, done, ":;"))
+    }
+    return exits
 }
 
 // True means every path leaves this block.
@@ -253,15 +281,15 @@ fn statements(b *Body, first *Node) -> bool {
             reject(b.src, n.at, "unreachable statement")
         }
         let k = n.kind
+        let start = b.out.size
+        let outer = b.storage
+        b.storage = buffer(b.mem)
         if k == K.Let or k == K.Var {
             binding(b, n)
         } else if k == K.Assign {
             assign(b, n)
         } else if k == K.Expr {
             if n.a.kind != K.Call and n.a.kind != K.Method and n.a.kind != K.Spawn {
-                if n.a.kind == K.Match {
-                    reject(b.src, n.a.at, "expected a call or assignment. A match produces a value, so bind or print it, or use if for effects")
-                }
                 if n.next == null and b.ret != b.p.void_ty {
                     reject(b.src, n.a.at, "expected a call or assignment. Write return before a result")
                 }
@@ -308,6 +336,8 @@ fn statements(b *Body, first *Node) -> bool {
             statements(b, n.b)
             endless = endless or (n.name == "" and n.a.kind == K.Bool and n.a.flag and not b.scope.broken)
             leave(b)
+        } else if k == K.Switch {
+            exits = match_statement(b, n)
         } else if k == K.Range {
             range_loop(b, n)
         } else if k == K.Each {
@@ -329,6 +359,10 @@ fn statements(b *Body, first *Node) -> bool {
             }
             exits = true
         }
+        if b.emit and b.storage.size > 0 {
+            insert(&b.out, start, content(&b.storage))
+        }
+        b.storage = outer
         n = n.next
     }
     if not exits {

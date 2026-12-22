@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Every commit on main gets its own run, so none is skipped.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,7 +27,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - run: make check
-      - run: make sanitize
+      # Build a changed seed from the one it replaces and the reviewed sources.
+      # Do this first, before anything runs the new seed.
       - name: Reproduce a changed seed
-        run: git diff --quiet HEAD^1 -- bootstrap/pylos.c || { make seed && git diff --exit-code --stat -- bootstrap/pylos.c; }
+        run: |
+          if ! git diff --quiet HEAD^1 -- bootstrap/pylos.c; then
+            git show HEAD^1:bootstrap/pylos.c > bootstrap/pylos.c
+            make seed
+            git diff --exit-code --stat -- bootstrap/pylos.c
+          fi
+      - run: make -j4 check
+      - run: make sanitize

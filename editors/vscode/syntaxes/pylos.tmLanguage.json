@@ -181,7 +181,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.pylos",
-          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|join|free|arg|argc|read_file|write_file|stdin|parse_int|format_int|concat|time|sleep|data|view|text)\\b"
+          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|join|free|arg|argc|read_file|write_file|stdin|parse_int|format_int|format_float|concat|time|sleep|data|view|text)\\b"
         }
       ]
     },

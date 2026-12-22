@@ -44,6 +44,8 @@ enum K {
     Defer,
     If,
     While,
+    Switch,
+    Case,
     Range,
     Each,
     Break,

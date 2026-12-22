@@ -128,6 +128,10 @@ fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
         }
         return Group.Brackets
     } else if s == "{" {
+        // An arm of a match statement. A record starts with its name.
+        if left == "=>" {
+            return Group.Block
+        }
         if frame.matches > 0 {
             frame.matches -= 1
             return Group.Match

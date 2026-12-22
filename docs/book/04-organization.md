@@ -37,7 +37,7 @@ test "the boundary counts" {
 Thu goal reached
 ```
 
-A match produces a value. All arms must agree on its type. Cover every variant here so a new enum variant forces you to decide what it means. A final `_ => ...` covers any remaining cases when the same fallback makes sense for all of them.
+A match can produce a value, and then all arms must agree on its type. It can also stand alone as a statement with a block in each arm. Cover every variant here so a new enum variant forces you to decide what it means. A final `_ => ...` covers any remaining cases when the same fallback makes sense for all of them.
 
 ## Give a type its own functions
 

@@ -31,7 +31,11 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     while f != null {
         var v = plain(f.ty, cat(&mem, "a", number(&mem, f.index)))
         v.storage = Storage.Immutable
-        bind(b, f.name, v)
+        var advice = "a parameter. Copy it into a var"
+        if f.ty.kind != T.Ptr {
+            advice = cat3(&mem, "a parameter. Take a *", f.ty.name, " to change the caller's value, or copy it into a var")
+        }
+        bind_fixed(b, f.name, v, advice)
         f = f.next
     }
     let exits = statements(b, n.c)

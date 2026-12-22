@@ -116,6 +116,14 @@ fn push_byte(b *Buf, c byte) {
     b.size += 1
 }
 
+// Move what follows a position to make room for s there.
+fn insert(b *Buf, at int, s str) {
+    let tail = cat(b.mem, content(b)[at..], "")
+    b.size = at
+    put(b, s)
+    put(b, tail)
+}
+
 fn content(b *Buf) -> str => text(b.bytes[..b.size])
 
 fn cat3(mem *Arena, a str, b str, c str) -> str {

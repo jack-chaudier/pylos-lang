@@ -216,8 +216,20 @@ fn Builder.add_int(b *Builder, n int) {
     b.add(digits)
 }
 
+// Add x with a fixed number of decimal places.
+fn Builder.add_float(b *Builder, x float, places int) {
+    let digits = format_float(x, places)
+    defer free(digits)
+    b.add(digits)
+}
+
 // Borrow the text. Adding more can move it.
 fn Builder.view(b *Builder) -> str => text(b.bytes[..b.count])
+
+// Empty the builder and keep its storage for the next text.
+fn Builder.clear(b *Builder) {
+    b.count = 0
+}
 
 fn Builder.free(b *Builder) {
     free(b.bytes)

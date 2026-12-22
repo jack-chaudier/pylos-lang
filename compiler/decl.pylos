@@ -29,6 +29,25 @@ fn method_owner(p *Program, d *Decl) {
     }
 }
 
+// Say where the first declaration is. A standard module cannot be changed, so
+// report a clash with one at the program's own declaration.
+fn duplicate(p *Program, d *Decl, other *Decl) {
+    var mine = d
+    var first = other
+    if d.src.path[0] == '<' {
+        mine = other
+        first = d
+    }
+    let name = cat3(p.mem, "'", mine.n.name, "'")
+    let path = display_text(p.mem, first.src.path)
+    if path[0] == '<' {
+        let module = path[1..len(path) - 1]
+        reject(mine.src, mine.n.at, cat4(p.mem, "duplicate declaration ", name, cat3(p.mem, ", ", module, " already defines it"), ". Choose another name"))
+    }
+    let place = cat3(p.mem, path, ":", number(p.mem, location(first.src, first.n.at)))
+    reject(mine.src, mine.n.at, cat4(p.mem, "duplicate declaration ", name, ", first declared at ", place))
+}
+
 fn declaration(p *Program, src *Source, n *Node) -> *Decl {
     let d = take(p.mem, sizeof(Decl)) as *Decl
     d.src = src
@@ -70,7 +89,7 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
             return d
         }
         if other != null {
-            reject(src, n.at, cat3(p.mem, "duplicate declaration '", n.name, "'"))
+            duplicate(p, d, other)
         }
         let slot = bucket(n.name, len(p.names))
         d.chain = p.names[slot]
@@ -197,12 +216,32 @@ fn math_builtin(p *Program, d *Decl) -> bool {
     return false
 }
 
+// Calling these through a fixed signature reads arguments from the wrong place
+// on common platforms.
+const variadic = ["printf", "fprintf", "dprintf", "sprintf", "snprintf", "scanf", "fscanf", "sscanf"]
+
 fn signature(p *Program, d *Decl, prototypes *Buf) {
     let n = d.n
     d.params = members(p, d)
     d.ty = result_type(p, d.src, n.b, n.at)
     if n.name == "main" and (d.params != null or (d.ty != p.void_ty and d.ty != p.int_ty and d.ty.name != "i32")) {
         reject(d.src, n.at, "main takes no parameters and returns void, i32 or int")
+    }
+    if n.flag {
+        let symbol = n.name[method_dot(n.name) + 1..]
+        for name in variadic {
+            if symbol == name {
+                reject(d.src, n.at, cat3(p.mem, "'", name, "' takes variable arguments, which a declaration cannot express. Use print, format_int or format_float"))
+            }
+        }
+        // C has no such type. A mismatched signature would corrupt the call.
+        var f = d.params
+        while f != null and f.ty.kind != T.Option {
+            f = f.next
+        }
+        if f != null or d.ty.kind == T.Option {
+            reject(d.src, n.at, "C has no optionals. Declare the plain type. A pointer can be null, as in if p == null { ... }")
+        }
     }
     if n.flag and d.instances != null {
         var a = d.params
@@ -294,7 +333,7 @@ fn wrapper(d *Decl, out *Buf) {
     }
     put(out, cat3(m, ");\nreturn NULL;\n}\nstatic py_thread pyspawn_", name, "("))
     parameter_list(out, d.params, false)
-    put(out, cat3(m, ") {\n", packet, " *v = py_alloc(sizeof(*v), 1);\n"))
+    put(out, cat3(m, ") {\n", packet, " *v = py_alloc(sizeof(*v), 1, \"spawn\", 0);\n"))
     f = d.params
     while f != null {
         let i = number(m, f.index)

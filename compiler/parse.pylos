@@ -228,12 +228,19 @@ fn parse_item(p *Parser, kind K) -> *Node {
         return parse_expr(p)
     }
     let item = node(p.src, kind, p.tokens[p.i].start)
-    if kind == K.Arm {
+    if kind == K.Arm or kind == K.Case {
         if not eat(p, "_") {
             item.a = parse_expr(p)
         }
         expect(p, "=>")
-        item.b = parse_expr(p)
+        parse_lines(p)
+        if kind == K.Arm {
+            item.b = parse_expr(p)
+        } else if parse_word(p) == "{" {
+            item.b = parse_block(p)
+        } else {
+            item.b = parse_statement(p)
+        }
     } else {
         item.name = parse_name(p)
         if kind == K.Param {
@@ -255,6 +262,9 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
             parse_error(p, cat3(p.src.mem, "expected '", end, "'"))
         }
         append_node(&xs, parse_item(p, kind))
+        if kind == K.Variant and end == "}" and (parse_word(p) == "(" or parse_word(p) == "{" or parse_word(p) == ":") {
+            parse_error(p, "enum variants hold no values. Use a struct with an enum field for the kind")
+        }
         if eat(p, ",") {
             parse_lines(p)
         } else if parse_word(p) != end and (end != "}" or not parse_separators(p)) {
@@ -265,6 +275,9 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
 }
 
 fn parse_binding(p *Parser, n *Node) {
+    if parse_word(p) == "mut" and p.tokens[p.i + 1].kind == TK.Ident {
+        parse_error(p, "write var instead of let mut")
+    }
     n.name = parse_name(p)
     if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" or parse_word(p) == "?" {
         n.a = parse_type(p)
@@ -340,6 +353,10 @@ fn parse_function(p *Parser) -> *Node {
         }
         return n
     }
+    let next = p.tokens[p.i]
+    if n.b == null and (parse_word(p) == ":" or parse_word(p) == "[" or parse_word(p) == "?" or parse_word(p) == "*" or (next.kind == TK.Ident and not parse_keyword(next.value))) {
+        parse_error(p, "write the result type after ->, as in fn f(x int) -> int")
+    }
     parse_lines(p)
     if eat(p, "=>") {
         let expr = parse_expr(p)
@@ -398,7 +415,7 @@ fn parse_statement(p *Parser) -> *Node {
         n.b = parse_expr(p)
     } else if eat(p, "return") {
         n.kind = K.Return
-        if not statement_end(p) {
+        if not statement_end(p) and parse_word(p) != "," {
             n.a = parse_expr(p)
         }
     } else if eat(p, "defer") {
@@ -430,6 +447,12 @@ fn parse_statement(p *Parser) -> *Node {
         } else {
             p.i = checkpoint
         }
+    } else if eat(p, "match") {
+        n.kind = K.Switch
+        n.a = parse_header(p)
+        parse_lines(p)
+        expect(p, "{")
+        n.b = parse_list(p, "}", K.Case)
     } else if eat(p, "for") {
         n.name = parse_name(p)
         expect(p, "in")
@@ -455,6 +478,9 @@ fn parse_statement(p *Parser) -> *Node {
             n.name = op
             p.i += 1
             n.b = parse_expr(p)
+            if parse_word(p) == "else" {
+                parse_error(p, "only let and var take an else block. Bind the value with let first, then assign it")
+            }
         }
     }
     p.depth -= 1
@@ -560,6 +586,12 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                 break
             }
             p.i += 1
+            if (op == "+" or op == "-") and parse_word(p) == op and p.tokens[p.i].start == p.tokens[p.i - 1].start + 1 {
+                let after = p.tokens[p.i + 1]
+                if after.kind == TK.Newline or after.kind == TK.Eof or after.value == "}" or after.value == ";" or after.value == "," {
+                    parse_error(p, cat4(p.src.mem, "there is no ", op, op, cat3(p.src.mem, ". Write ", op, "= 1")))
+                }
+            }
             n = node(p.src, K.Binary, at)
             n.name = op
             n.b = pratt(p, precedence + 1, records)
@@ -579,6 +611,9 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
     let t = p.tokens[p.i]
     if eat(p, "(") {
         let inner = parse_expr(p)
+        if parse_word(p) == "," {
+            parse_error(p, "there are no tuples. Use a struct")
+        }
         expect(p, ")")
         return inner
     }

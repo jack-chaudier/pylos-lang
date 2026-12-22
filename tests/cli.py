@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -347,7 +348,8 @@ fn d() -> int => missing""")
             ("let x ?int = get(1) else { panic(\"\") }", "without the question mark"),
             ("fn f() -> int { while true { break } }", "every path"),
             ("struct P[A, B] { a A, b B }\nfn f[T](x T) { f(P { a: x, b: x }) }\nf(1)", "larger generic types"),
-            ("fn all[T](xs []T) {}\nall([1, 2])", "Slice it"),
+            ("fn all[T](xs []T) {}\nvar xs = [1, 2]\nall(xs)", "Slice it"),
+            ("fn all[T](xs []T) {}\nall([])", "cannot be empty"),
             ("fn all[T](xs []T) {}\nvar items = [1]\nall(itmes[..])", "did you mean 'items'"),
             ("fn low[T](a T, b T) -> bool => a < b\nprintln(low(true, false))", "in low[bool] needed at main.pylos:5"),
             ("if let x = 3 { println(x) }", "expected an optional value"),
@@ -463,7 +465,11 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             ("var total = 0\nfn f() { total += 1 }", "top-level variable"),
             ("fn f() {}\nlet g = f", "functions are not values"),
             ("exit(3)", "fn main() -> int"),
-            ("match 1 { _ => println(1) }", "produces a value"),
+            ("fn f() -> int { match 1 { 1 => 2, _ => 3 } }", "Write return before"),
+            ("fn f() { for i in 0..3 { match i { 0 => return, _ => {}, 1 => {} } } }", "unreachable arm"),
+            ("enum E { A, B }\nfn f(e E) { match e { E.A => {} } }", "non-exhaustive"),
+            ('import "std/list"\nvar rows List[[]int] = List.new()\nrows.push([1])', "use alloc if the slice is kept"),
+            ("fn f(xs []int) {}\njoin(spawn f([1]))", "a thread can outlive"),
             ("fn f() -> int { 3 }", "return before"),
             ("let x = if true { 1 } else { 2 }", "match cond"),
             ("let x = 1\nx.push(2)", "i64 has no method 'push'"),
@@ -485,12 +491,105 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             ("let a i32 = 1\nlet b int = a", "as i64"),
             ("fn f() -> ?int => 1\nlet x int = f()", "Unwrap it"),
             ("struct P { x int }\nfn f() -> ?P => none\nprintln(f().x)", "may be none"),
+            ('import "std/map"\nfn f(m Map[str, int]) -> int => len(m.view())', "Take a *Map[str, i64]"),
+            ("fn f(n int) { n += 1 }", "'n' is a parameter"),
+            ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
+            ("for i in 0..3 { i = 4 }", "a loop variable"),
+            ("fn f(o ?int) {\n    var x = 0\n    x = o else { return }\n}", "only let and var take an else block"),
+            ("fn f(x int) int { return x }", "result type after ->"),
+            ("fn f(x int): int { return x }", "result type after ->"),
+            ("enum Shape { Circle(float) }", "enum variants hold no values"),
+            ("let t = (1, 2)", "no tuples"),
+            ("var x = 1\nx++", "Write += 1"),
+            ("var x = 1\nif true { x-- }", "Write -= 1"),
+            ('println("a".length)', "Use len(value)"),
+            ('import "std/list"\nvar xs List[int] = []', "List.new()"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nprintln(xs[0])', "value.view()"),
+            ('import "std/list"\nvar xs List[int] = List.new()\nfor x in xs { println(x) }', "value.view()"),
+            ("extern fn getenv(name *byte) -> ?*byte", "C has no optionals"),
+            ("extern fn strlen(s ?*byte) -> uint", "C has no optionals"),
+            ("extern fn snprintf(b *byte, n uint, f *byte, v float) -> i32", "variable arguments"),
+            ("let p *int = none", "Use null"),
+            ('var s = "a"\ns[0] = \'b\'', "a str is read-only"),
+            ('import "std/list"\nvar xs = List[int].new()', "var x List[int] = List.new()"),
+            ("struct P { x int }\nlet p = P", "P { ... }"),
+            ("let mut x = 3", "write var"),
+            ("fn a() {}\nfn a() {}", "first declared at main.pylos:1"),
         ]
         for code, hint in cases:
             with self.subTest(code=code):
                 self.check(code, hint)
         for code in ("println(zebra)", "let a = b\nlet b = 1", "println(" + "x" * 500 + ")"):
             self.assertNotIn("did you mean", self.check(code, "unknown name")["message"])
+
+    def test_a_name_from_a_standard_module_is_reported_in_the_program(self):
+        found = self.check('import "std/map"\nstruct Entry { x int }', "std/map already defines it")
+        self.assertEqual((found["file"], found["line"]), ("main.pylos", 2))
+        # Repeated signs with a space between them are still two operators.
+        self.check("let x = 1\nlet y = 3 - -\n    x\nprintln(y, 1 - -1)")
+
+    def test_output_never_replaces_a_special_file(self):
+        self.source.write_text("println(1)")
+        pipe = self.root / "pipe"
+        os.mkfifo(pipe)
+        for command in ("build", "emit-c"):
+            result = self.invoke(command, "main.pylos", "-o", "pipe", status=1)
+            self.assertIn(b"not a regular file", result.stderr)
+            self.assertTrue(pipe.is_fifo())
+        # A link to an open pipe has no path of its own to resolve.
+        (self.root / "stdout").symlink_to("/dev/fd/1")
+        self.invoke("emit-c", "main.pylos", "-o", "stdout", status=1)
+        self.assertTrue((self.root / "stdout").is_symlink())
+        (self.root / "real").mkdir()
+        (self.root / "real/out").write_text("old")
+        (self.root / "link").symlink_to("real/out")
+        self.invoke("build", "main.pylos", "-o", "link")
+        self.assertTrue((self.root / "link").is_symlink())
+        self.assertEqual(self.invoke(exe=self.root / "real/out").stdout, b"1\n")
+        self.assertEqual(sorted(p.name for p in (self.root / "real").iterdir()), ["out"])
+
+    def test_a_failed_format_keeps_the_source(self):
+        text = "fn   f(){}\n" + "// filler\n" * 2000
+        self.source.write_text(text)
+        os.chmod(self.source, 0o750)
+        command = 'trap "" XFSZ; ulimit -f 4; exec "$0" fmt main.pylos'
+        result = subprocess.run(["bash", "-c", command, PYLOS], cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.source.read_text(), text)
+        (self.root / "link.pylos").symlink_to("main.pylos")
+        self.invoke("fmt", "link.pylos")
+        self.assertTrue((self.root / "link.pylos").is_symlink())
+        self.assertTrue(self.source.read_text().startswith("fn f() {"))
+        self.assertEqual(self.source.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["link.pylos", "main.pylos"])
+
+    def test_the_c_compiler_setting_and_its_warnings(self):
+        self.source.write_text("""fn hide(flags byte, mask u16) -> int {
+    return ((flags & ~4) as int) + ((mask & ~1) as int)
+}
+let p = alloc(int, 1)
+println(hide(7, 3), " ", data(p) as i32 == 0, " ", arg(0) > "")
+free(p)
+let x f32 = 1.000000059604644775390625000000001
+println(x)
+let s i32 = 4
+for i in 0..9 by s { print(i, " ") }
+""")
+        for mode in ("--debug", "--release"):
+            for cc in ("", "cc", "cc -O1", "env  cc"):
+                result = self.invoke("run", mode, "main.pylos", "a", CC=cc)
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(result.stdout, b"5 false true\n1.0000001\n0 4 8 ")
+        # The generated C is also clean for someone who compiles it separately.
+        code = self.invoke("emit-c", "main.pylos").stdout
+        self.source.with_suffix(".c").write_bytes(code)
+        flags = ["-std=c11", "-pthread", "-Werror=overflow", "-Werror=pointer-to-int-cast", "-c", "-o", os.devnull]
+        subprocess.run(["cc", *flags, "main.c"], cwd=self.root, check=True)
+
+    def test_sanitized_programs_keep_their_status(self):
+        self.source.write_text('fn main() -> int {\n    println(concat("a", "b"))\n    return 3\n}')
+        env = {"ASAN_OPTIONS": ""}
+        self.assertEqual(self.invoke("run", "--sanitize", "main.pylos", status=3, **env).stdout, b"ab\n")
 
     def test_output_failures_are_command_failures(self):
         # An unwritable descriptor is portable. Linux /dev/full also accepts
@@ -550,7 +649,7 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             ('f(' * 1000, 1, 127, 'syntax nesting is too deep'),
             ('if true {' * 1000, 1, 571, 'syntax nesting is too deep'),
             ('if true {} else ' * 1000, 1, 1012, 'syntax nesting is too deep'),
-            ('match 1 { 1 => ' * 1000, 1, 937, 'syntax nesting is too deep'),
+            ('match 1 { 1 => ' * 1000, 1, 952, 'syntax nesting is too deep'),
             ('Q { x: ' * 1000, 1, 442, 'syntax nesting is too deep'),
             ('!' * 1000, 1, 64, 'syntax nesting is too deep'),
             ('1+' * 1000 + '0', 1, 130, 'expression is too deeply nested'),
@@ -574,6 +673,9 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
              "let xs [4]int = [-2; 4]\nx := xs[1] * *p + (-3)\ny := alloc(*int, 4) as **int\n"),
             ('fn f(x int)->int=>match x{0=>-1,_=>x}\np:=Person{name:"Jo",age:2}',
              'fn f(x int) -> int => match x {\n    0 => -1,\n    _ => x\n}\np := Person { name: "Jo", age: 2 }\n'),
+            ("fn f(x int){match x{0=>{g();h()},1=>return\n_=>{for i in 0..x{g()}}}}",
+             "fn f(x int) {\n    match x {\n        0 => {\n            g();\n            h()\n        },\n        1 => return\n"
+             "        _ => {\n            for i in 0..x {\n                g()\n            }\n        }\n    }\n}\n"),
             ('struct Node{next *Node,items []int}\nenum Flag{On,Off}\ntest "empty"{}',
              'struct Node {\n    next *Node,\n    items []int\n}\nenum Flag {\n    On,\n    Off\n}\ntest "empty" {}\n'),
             ("if match true {true=>true,false=>false}{println(1)}",
@@ -663,6 +765,8 @@ println(positive(3))''', b"3\n")
             ("decimal", 'println(parse_int("9223372036854775808"))', "decimal"),
             ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
             ("cast", "println(1e200 as int)", "float outside integer range"),
+            ("places", "println(format_float(1.0, 101))", "decimal places"),
+            ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
         lines = ["let op = arg(0)", "let a = [1,2]", "let p *int = null"]
         lines += [f'if op == "{op}" {{ {code} }}' for op, code, _ in cases]
@@ -705,6 +809,15 @@ for i in 1..100 by 101 { print(xs[i]) }''')
         self.assertEqual(self.invoke("ok", exe=exe).stdout, b"1343212")
         for arg in ("shrink", "offset", "low"):
             self.assertIn(b"index out of bounds", self.invoke(arg, status=1, exe=exe).stderr)
+
+    def test_flushed_output_leaves_a_running_program(self):
+        self.source.write_text('import "std/io"\nprintln("ready")\nassert(io_flush())\nfree(stdin())\n')
+        run = subprocess.Popen([PYLOS, self.source], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        with run:
+            ready = select.select([run.stdout], [], [], 30)[0]
+            line = run.stdout.readline() if ready else b""
+            run.stdin.close()
+        self.assertEqual((line, run.returncode), (b"ready\n", 0))
 
     def test_bytes_roundtrip_across_buffer_boundaries(self):
         payload = b"\xcf\x80\x00" + bytes(range(256)) * 256

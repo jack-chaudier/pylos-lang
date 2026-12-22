@@ -69,7 +69,7 @@ fn driver_format(mem *Arena, start int, usage str) -> int {
             }
         } else if file == "-" {
             stdout(formatted)
-        } else if input != formatted and not native_write(&scratch, file, formatted) {
+        } else if input != formatted and not native_replace(&scratch, file, formatted) {
             drop_arena(&scratch)
             return 1
         }
@@ -114,7 +114,7 @@ fn driver(mem *Arena) -> int {
         return 0
     }
     if first == "version" or first == "--version" or first == "-V" {
-        stdout("pylos 0.3.0\n")
+        stdout("pylos 0.4.0\n")
         return 0
     }
     var cmd = first

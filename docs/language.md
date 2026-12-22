@@ -1,6 +1,6 @@
 # Writing Pylos
 
-For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.3.0.
+For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the compact reference for version 0.4.0.
 
 ## From script to program
 
@@ -87,7 +87,21 @@ for n in 5..=1 by -2 {
 }
 ```
 
-Match is an expression. Its subject is evaluated once, then patterns are evaluated in order until one is equal. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
+Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
+
+As a statement, each arm holds one statement or a block, and `break` and `continue` apply to the loop around the match. When every arm leaves the function, no return is needed after it.
+
+```pylos
+fn sign(n int) -> int {
+    match n > 0 {
+        true => return 1
+        false => {
+            println("not positive")
+            return 0
+        }
+    }
+}
+```
 
 Use `if condition { ... } else if condition { ... } else { ... }`, `while condition { ... }`, `break` and `continue`. Parenthesize a record literal used directly in a control header to distinguish its braces from the body.
 
@@ -188,7 +202,7 @@ defer free(buf)
 buf[0] = p.x
 ```
 
-Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals. `[x; n]` evaluates x once. Use a slice to share storage.
+Records require each named field exactly once. Fixed arrays such as `[3]int` and records copy on assignment, calls and returns. Array lengths are positive integer literals. `[x; n]` evaluates x once. Use a slice to share storage. An array literal passed where a function expects a slice, as in `total([1, 2, 3])`, lasts as long as a variable declared just before that statement. Only a parameter written as `[]T` accepts one. A list of slices or a spawned call could keep it for longer, so both reject it.
 
 | Form | Meaning |
 | --- | --- |
@@ -215,15 +229,16 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. |
 | `write_file(path, s)` | Create or truncate the named file and write all bytes. |
 | `parse_int(s)`, `format_int(n)` | Strict signed decimal conversion. Formatting returns an owned string. |
+| `format_float(x, places)` | Owned string with 0 to 100 digits after the decimal point, rounded from the exact value. |
 | `concat(a, b)` | New owned string containing both inputs. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum. It may change between versions. |
 | `len(value)` | Number of elements in a slice or array, or bytes in a string. |
-| `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. |
+| `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. The date is in `std/time`. |
 | `assert(condition)`, `panic(message)` | Exit on a failed assertion or an explicit panic. |
 
 `import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. Embedded modules are written in Pylos.
 
-The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
+The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 
 ## Threads, C and tests
 
@@ -244,6 +259,6 @@ test "foreign call" {
 }
 ```
 
-Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
+Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Callbacks and variadic functions are not supported. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
 `pylos test file.pylos` checks the whole graph and runs test blocks in source traversal order. A failed assertion stops the run. Running the program normally skips the tests.
