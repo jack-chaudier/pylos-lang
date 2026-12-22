@@ -13,5 +13,22 @@ Prefer ordinary Pylos functions to language features. When behavior changes, upd
 
 1. Change the version in `compiler/main.pylos`. `make check` names the other places that must match.
 2. Merge that change, then tag the commit on `main` with the version, as in `git tag v0.4.0 && git push origin v0.4.0`.
+3. The release workflow tests the tag on each platform and publishes the binaries with checksums. Then write what is new and what breaks, for people who upgrade: `gh release edit TAG --notes-file FILE`.
 
-The release workflow tests the tag on each platform and publishes the binaries with checksums. It also publishes `main` as the `nightly` prerelease once a day, if it changed. A nightly goes out without macOS when GitHub has no Mac to build it, and the next day's run tries again. While the version starts with 0, a new middle number can break existing programs and a new last number does not.
+A release needs every platform. When GitHub has no Mac, the workflow ends after 15 minutes and publishes nothing. Run the missing job again with `gh run rerun RUN --failed`, or build on a Mac and publish by hand within five days, while the Linux builds are kept:
+
+```sh
+git clone --branch TAG https://github.com/jack-chaudier/pylos-lang release && cd release
+export MACOSX_DEPLOYMENT_TARGET=13.0    # or the binary needs the macOS it was built on
+make -j4 check && make sanitize
+mkdir pylos-macos-arm64 && cp LICENSE pylos-macos-arm64/
+cp target/bootstrap/stage2 pylos-macos-arm64/pylos
+tar -czf pylos-macos-arm64.tar.gz pylos-macos-arm64
+gh run download RUN && mv linux-*/*.tar.gz .
+shasum -a 256 *.tar.gz > SHA256SUMS
+gh release create TAG --verify-tag --title "Pylos VERSION" --notes-file FILE *.tar.gz SHA256SUMS
+```
+
+The workflow also publishes `main` as the `nightly` prerelease once a day, if it changed. A nightly goes out without macOS when there is no Mac, and the next day's run tries again.
+
+A new last number only fixes things. A new middle number can add to the language and the library. Neither breaks a program, as [the README](README.md#what-10-promises) says.

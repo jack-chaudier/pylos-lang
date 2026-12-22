@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag such as v0.4.0 that matches the version in compiler/main.pylos.
+# Push a tag such as v1.0.0 that matches the version in compiler/main.pylos.
 # Once a day, and on request, main becomes the nightly prerelease instead.
 on:
   push:
@@ -86,7 +86,8 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: "*.tar.gz"
-          retention-days: 1
+          # Long enough to run a missing macOS job again, or to publish by hand.
+          retention-days: 5
 
   # A release needs every platform. A nightly can go out without macOS when
   # GitHub had no Mac to run the job, but not when the job ran and failed.
