@@ -67,7 +67,7 @@ echo 'println("hello")' | pylos -
 
 The compiler is one file, so without `sudo` you can move it to any directory on your PATH. [Tooling](docs/tooling.md#install-update-and-remove) covers checksums, updates, browser downloads and removal.
 
-A release can be behind these pages. `pylos guide` always describes the binary you have. For the newest changes, replace `latest/download` with `download/nightly`. The nightly build comes from `main` each day that it changes and passes the same tests. `pylos --version` names its commit.
+A release can be behind these pages. `pylos guide` always describes the binary you have. For the newest changes, replace `latest/download` with `download/nightly`. The nightly build comes from `main` each day that it changes and passes the same tests. It can lack a macOS build on days when GitHub has no Mac free. `pylos --version` names its commit.
 
 To build from source you need Git, Make and that C compiler:
 

@@ -16,7 +16,7 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
-  # Skip a nightly build when main has not moved since the last one.
+  # Skip a nightly build when main has not moved since the last complete one.
   plan:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -30,7 +30,10 @@ jobs:
         run: |
           last=
           if [ "$GITHUB_EVENT_NAME" != push ]; then
-            last=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/nightly" --jq .sha || true)
+            assets=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' || true)
+            if echo "$assets" | grep -q macos; then
+              last=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/nightly" --jq .sha || true)
+            fi
           fi
           if [ "$last" = "$GITHUB_SHA" ]; then build=false; else build=true; fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
@@ -85,11 +88,15 @@ jobs:
           path: "*.tar.gz"
           retention-days: 1
 
+  # A release needs every platform. A nightly can go out without macOS when
+  # GitHub had no Mac to run the job, but not when the job ran and failed.
   publish:
-    needs: build
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.build == 'true' && (needs.build.result == 'success' || github.event_name != 'push') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -100,6 +107,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          missing=
+          if [ ! -f pylos-macos-arm64.tar.gz ]; then
+            job=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name | contains("macos")) | "\(.conclusion) after \(.steps | length) steps"')
+            if [ "$GITHUB_EVENT_NAME" = push ] || [ "$job" != "cancelled after 0 steps" ]; then
+              echo "The macOS build is missing: $job"
+              exit 1
+            fi
+            missing=" It has no macOS build, because GitHub did not provide a Mac."
+          fi
+          ls pylos-linux-x86_64.tar.gz pylos-linux-arm64.tar.gz
           sha256sum *.tar.gz > SHA256SUMS
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             last=$(gh release view --json tagName --jq .tagName)
@@ -107,5 +124,5 @@ jobs:
           else
             gh release delete nightly --cleanup-tag --yes || true
             gh release create nightly --prerelease --target "$GITHUB_SHA" --title "Pylos nightly" \
-              --notes "Built from $GITHUB_SHA on main. It passed every test, but the language can change before a release." *.tar.gz SHA256SUMS
+              --notes "Built from $GITHUB_SHA on main. It passed every test, but the language can change before a release.$missing" *.tar.gz SHA256SUMS
           fi
