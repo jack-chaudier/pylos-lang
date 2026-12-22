@@ -595,11 +595,11 @@ println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
 
     def test_a_reported_failure_is_not_ignored(self):
         pre = 'import "std/io"\nimport "std/map"\nimport "std/text"\nvar m Map[str, int] = Map.new()\n'
-        for code, name in [('io_write("a", "b")', "io_write"), ("io_flush()", "io_flush"), ('m.has("a")', "has"),
-                           ('"a".starts_with("b")', "starts_with"), ("fn f() { defer io_flush() }", "io_flush"),
-                           ("match 1 { 1 => io_flush(), _ => {} }", "io_flush")]:
+        for code, name in [('io_write("a", "b")', "io_write"), ("io_flush()", "io_flush"), ('m.has("a")', "m.has"),
+                           ('"a".starts_with("b")', "value.starts_with"), ("match 1 { 1 => io_flush(), _ => {} }", "io_flush")]:
             with self.subTest(code=code):
                 self.check(pre + code, f"nothing uses the bool that {name} returns. Write if not {name}(...) {{ ... }}, or let _ = {name}(...) to ignore it")
+        self.check(pre + "fn f() { defer io_flush() }", "nothing uses the bool that io_flush returns. Defer a function of your own that tests it, or has let _ = io_flush(...) to ignore it")
         self.check(pre + """let _ = io_write("/none/a", "b")
 let _ = io_flush()
 if not io_flush() { }
@@ -609,7 +609,11 @@ last()
 m.remove("a")
 println(done)""")
         self.check("fn io_write(n int) -> bool => n > 0\nio_write(1)")
-        self.check("let _ = 1\nprintln(_)", "unknown name '_'")
+        self.check(pre + "fn drain() { let _ = io_flush() }\nfn f() { defer drain() }")
+        # A bool that a generic function hands back is an item, not a report.
+        self.check('import "std/list"\nfn drop_first[T](xs *List[T]) { xs.remove(0) }\nvar xs List[bool] = List.new()\nxs.push(true)\ndrop_first(&xs)')
+        for code in ("let _ = 1\nprintln(_)", "fn f(_ int) -> int => _", "_ = 1", "for _ in 0..3 { println(_) }"):
+            self.check(code, "_ drops a value, so it cannot be read. Give the value a name, or drop it with let _ = value")
 
     def test_try_is_reserved(self):
         for code in ("let try = 1", "fn try() {}", "fn f(try int) {}", "struct S { try int }", "try f()", "for try in 0..3 {}"):
@@ -1783,7 +1787,8 @@ print(payload)''')
             if words:
                 self.assertEqual(outputs[-1], b"b                2\na                1\nc                1\n")
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
-            self.invoke("test", "main.pylos")
+            if 'test "' in code:
+                self.invoke("test", "main.pylos")
         self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n"])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):

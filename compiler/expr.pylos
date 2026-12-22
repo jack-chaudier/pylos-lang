@@ -523,6 +523,9 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         return *(n.call as *Value)
     }
     if k == K.Name {
+        if n.name == "_" {
+            reject(b.src, n.at, "_ drops a value, so it cannot be read. Give the value a name, or drop it with let _ = value")
+        }
         let v = lookup(b, n.name)
         if v.ty == null {
             if n.name == "none" {

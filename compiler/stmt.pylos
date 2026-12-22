@@ -15,7 +15,7 @@ fn defer_call(b *Body, n *Node) {
     b.out = buffer(b.mem)
     line(b, "{")
     mark(b, n.at)
-    run_call(b, n.a)
+    run_call(b, n.a, true)
     line(b, "}")
     let item = take(b.mem, sizeof(Cleanup)) as *Cleanup
     item.code = content(&b.out)
@@ -38,20 +38,30 @@ fn cleanup(b *Body, stop *Scope) {
 
 fn call_like(n *Node) -> bool => n.kind == K.Call or n.kind == K.Method or n.kind == K.Spawn
 
-// A call as a statement. A standard function that returns bool reports a
+// A call as a statement. A standard function declared to return bool reports a
 // failure or answers a question, so a program may not overlook it.
-fn run_call(b *Body, n *Node) {
+fn run_call(b *Body, n *Node, deferred bool) {
     if expr(b, n, null).ty != b.p.bool_ty {
         return
     }
+    let m = b.mem
     var name = n.name
+    var shown = n.name
     if n.kind == K.Method {
         name = method_call(b, n).name
+        shown = cat3(m, written(b, n.a), ".", n.name)
     }
-    let from = global(b.p, name).src.id
-    if from != "" and from[0] == '<' {
-        reject(b.src, n.at, cat5(b.mem, "nothing uses the bool that ", n.name, " returns. Write if not ", n.name, cat3(b.mem, "(...) { ... }, or let _ = ", n.name, "(...) to ignore it")))
+    let d = global(b.p, name)
+    let from = d.src.id
+    if from == "" or from[0] != '<' or d.n.b.name != "bool" {
+        return
     }
+    let msg = cat3(m, "nothing uses the bool that ", shown, " returns. ")
+    let ignore = cat3(m, "let _ = ", shown, "(...) to ignore it")
+    if deferred {
+        reject(b.src, n.at, cat3(m, msg, "Defer a function of your own that tests it, or has ", ignore))
+    }
+    reject(b.src, n.at, cat5(m, msg, "Write if not ", shown, "(...) { ... }, or ", ignore))
 }
 
 // let x = value else { leave }
@@ -472,7 +482,7 @@ fn statements(b *Body, first *Node) -> bool {
                 }
                 reject(b.src, n.a.at, "expected a call or assignment")
             }
-            run_call(b, n.a)
+            run_call(b, n.a, false)
             exits = n.a.kind == K.Call and n.a.name == "panic"
         } else if k == K.Defer {
             defer_call(b, n)

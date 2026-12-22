@@ -258,7 +258,7 @@ let _ = io_write("/none/log.txt", "done")
 
 - Make every message with `concat`, even a fixed one, so that whoever handles the failure can free it. Nothing checks this.
 - `return port` hands on both the value and the message, but only from a function with the same result type. Otherwise write `return Result.Error(port.message)`, and do not free the message.
-- A call whose `bool` comes from the standard library cannot be a statement or follow `defer`. This makes a failed `io_write` or `io_flush` hard to overlook. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. Other ignored results are not reported.
+- A call whose `bool` comes from the standard library cannot be a statement or follow `defer`. This makes a failed `io_write` or `io_flush` hard to overlook. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. Other ignored results are not reported.
 
 ## Generic declarations
 
@@ -390,7 +390,7 @@ Records require each named field exactly once. Fixed arrays such as `[3]int` and
 | `*T` | Raw pointer. `&x` needs a mutable place. `*p` dereferences. `p.field` dereferences a pointer to a record. `null` needs a pointer context. |
 | `alloc(T, n)` | Zero-initialized heap allocation returning a slice. Fails for a negative count or when memory runs out. |
 | `free(x)` | Release the allocation behind a slice, `str` or pointer. Free each one exactly once. |
-| `data(slice)`, `data(str)` | Raw pointer to the first element. Never write through a string's pointer. Pointer indexing has no bounds check. |
+| `data(slice)`, `data(str)` | Raw pointer to the first element. `data("")` is null. Never write through a string's pointer. Pointer indexing has no bounds check. |
 | `view(p, n)` | Borrow n elements at p. Fails for a negative n, or a null p with a nonzero n. You must supply a valid size, alignment and lifetime. |
 | `text(bytes)` | Borrow a byte slice as a string without copying. |
 | `sizeof(T)` | Host storage size in bytes including padding. |

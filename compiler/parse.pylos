@@ -241,7 +241,7 @@ fn parse_item(p *Parser, kind K) -> *Node {
     let item = node(p.src, kind, p.tokens[p.i].start)
     if kind == K.Arm or kind == K.Case {
         if parse_word(p) == "else" {
-            parse_error(p, "write _ for the remaining cases")
+            fail(p.src, p.tokens[p.i].start, "write _ for the remaining cases")
         }
         if not eat(p, "_") {
             var patterns = NodeList { first: null, last: null }
