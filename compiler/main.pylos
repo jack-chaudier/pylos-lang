@@ -53,24 +53,28 @@ fn driver_error(msg str, usage str) -> int {
 }
 
 fn driver_format(mem *Arena, start int, usage str) -> int {
-    var i = start
-    let check = i < argc() and arg(i) == "--check"
-    if check {
-        i += 1
-    }
-    if i == argc() {
-        return driver_error(usage, "")
-    }
     // Validate every option before modifying even the first file.
-    for j in i..argc() {
-        if driver_option(arg(j)) {
-            return driver_error(cat3(mem, "unknown option '", arg(j), "'"), usage)
+    var check = false
+    var files = 0
+    for i in start..argc() {
+        if arg(i) == "--check" {
+            check = true
+        } else if driver_option(arg(i)) {
+            return driver_error(cat3(mem, "unknown option '", arg(i), "'"), usage)
+        } else {
+            files += 1
         }
     }
+    if files == 0 {
+        return driver_error("expected a source file", usage)
+    }
     var status = 0
-    for j in i..argc() {
+    for i in start..argc() {
+        let file = arg(i)
+        if file == "--check" {
+            continue
+        }
         var scratch = arena()
-        let file = arg(j)
         let input = read_source(&scratch, file, false)
         let formatted = format_source(source(&scratch, file, input, false))
         if check {

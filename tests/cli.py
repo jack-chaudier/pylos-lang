@@ -2695,6 +2695,7 @@ fn long(n int) {
         self.assertEqual(self.invoke("fmt", "-", data=src).stdout, expected)
         self.source.write_bytes(src)
         self.invoke("fmt", "--check", "main.pylos", status=1)
+        self.invoke("fmt", "main.pylos", "--check", status=1)
         self.assertEqual(self.source.read_bytes(), src)
         self.invoke("fmt", "main.pylos")
         self.invoke("fmt", "--check", "main.pylos")
