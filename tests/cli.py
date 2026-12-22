@@ -744,12 +744,13 @@ println("{} of {}", 1)
 println("100% ", 5, " 50%discount")
 println("http://x/?q%3d", 7)
 println("a%2f 50%d", 7)
+println("%used ", 7)
 println("fn main() {}\\n", 7)
 println("{:id ", 7)
 println("a", "{}", 1)
 fn pad(n int, width int) -> str => "mine"
 println(pad(1, 2))
-''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\nhttp://x/?q%3d7\na%2f 50%d7\nfn main() {}\n7\n{:id 7\na{}1\nmine\n')
+''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\nhttp://x/?q%3d7\na%2f 50%d7\n%used 7\nfn main() {}\n7\n{:id 7\na{}1\nmine\n')
 
     def test_reading_a_file_starts_where_the_stream_is(self):
         self.source.write_text('''import "std/io"

@@ -454,10 +454,11 @@ fn placeholders(s str) -> int {
         while s[i] == '%' and end < len(s) and ((s[end] >= '-' and s[end] <= '9') or s[end] == 'l') {
             end += 1
         }
-        // 50% and %% are percent signs, and %2f is a byte in a URL.
+        // 50% and %% are percent signs, %2f is a byte in a URL, and "%used" is a label.
         let sign = i > 0 and (s[i - 1] == '%' or lex_decimal(s[i - 1]))
         let hex = end == i + 2 and lex_decimal(s[i + 1])
-        if s[i] == '%' and end < len(s) and not sign and not hex and conversion(s[end]) {
+        let word = end + 1 < len(s) and lex_alpha(s[end + 1])
+        if s[i] == '%' and end < len(s) and not sign and not hex and not word and conversion(s[end]) {
             found += 1
         }
     }
