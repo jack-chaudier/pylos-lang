@@ -2,6 +2,7 @@
 import argparse
 import html
 import json
+import os
 from pathlib import Path
 import re
 from statistics import median
@@ -11,7 +12,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PYLOS = ROOT / "target/bootstrap/stage2"
-PAGES = [p for p in ROOT.rglob("*.md") if not {"target", "node_modules", "build"} & set(p.relative_to(ROOT).parts)]
+# Hidden folders can hold other checkouts of this repository.
+PAGES = [p for p in ROOT.rglob("*.md")
+         if not any(part.startswith(".") or part in ("target", "node_modules", "build") for part in p.relative_to(ROOT).parts)]
 SITE = ROOT / "site/index.html"
 MEASURED = [ROOT / "bench/README.md", ROOT / "README.md", SITE]
 LABELS = {
@@ -70,6 +73,11 @@ def rendered(page):
     return re.sub(r'(<pre class="output">).*?(</pre>)', lambda m: m[1] + html.escape(output, quote=False) + m[2], text, flags=re.S)
 
 
+def intrinsics():
+    source = (ROOT / "compiler/calls.pylos").read_text()
+    return re.findall(r'"(\w+)"', re.search(r"const intrinsics = \[(.*?)\]", source, re.S)[1])
+
+
 def prose(text):
     return re.sub(r"```.*?```", "", text, flags=re.S)
 
@@ -80,12 +88,15 @@ def anchors(text):
 
 
 class Docs(unittest.TestCase):
-    def run_listing(self, code):
+    def run_listing(self, code, *args, test=False):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "main.pylos"
             file.write_text(code)
             subprocess.run([PYLOS, "fmt", "--check", file], check=True)
-            return subprocess.run([PYLOS, file], check=True, capture_output=True, text=True).stdout
+            env = {**os.environ, "PYLOS_CACHE": os.environ.get("PYLOS_CACHE", str(ROOT / "target/bootstrap/cache"))}
+            if test:
+                subprocess.run([PYLOS, "test", file], check=True, capture_output=True, env=env)
+            return subprocess.run([PYLOS, file, *args], check=True, capture_output=True, text=True, env=env).stdout
 
     def test_links_and_anchors_resolve(self):
         for page in PAGES:
@@ -106,6 +117,19 @@ class Docs(unittest.TestCase):
         code, output = front_example()
         self.assertEqual(self.run_listing(code), output)
 
+    def test_reference_listings_run(self):
+        listings = re.findall(r"```pylos\n(.*?)```", (ROOT / "docs/language.md").read_text(), re.S)
+        self.assertGreater(len(listings), 5)
+        for number, code in enumerate(listings, 1):
+            with self.subTest(listing=number):
+                # The arguments are for the listing that computes a divisor.
+                self.run_listing(code, "12", "18", test=True)
+
+    def test_the_site_shows_the_readme_install_commands(self):
+        block = re.search(r"## Install.*?```sh\n(.*?)```", (ROOT / "README.md").read_text(), re.S)[1]
+        download = block.split("sudo")[0].rstrip("\n")
+        self.assertIn(html.escape(download, quote=False), SITE.read_text())
+
     def test_generated_parts_are_current(self):
         for page in MEASURED:
             self.assertEqual(page.read_text(), rendered(page), "run python3 tests/docs.py --write")
@@ -113,6 +137,7 @@ class Docs(unittest.TestCase):
     def test_the_version_is_the_same_everywhere(self):
         version = subprocess.run([PYLOS, "--version"], check=True, capture_output=True, text=True).stdout.split()[1]
         self.assertIn(f"reference for version {version}.", (ROOT / "docs/language.md").read_text())
+        self.assertIn(f"git tag v{version} ", (ROOT / "CONTRIBUTING.md").read_text())
         self.assertEqual(json.loads((ROOT / "editors/vscode/package.json").read_text())["version"], version)
 
     def test_every_command_is_listed(self):
@@ -123,37 +148,63 @@ class Docs(unittest.TestCase):
         for name in commands:
             self.assertIn(f"`pylos {name}", readme)
 
-    def test_every_library_name_is_documented(self):
-        guide = (ROOT / "docs/guide.md").read_text()
-        reference = (ROOT / "docs/language.md").read_text()
-        source = (ROOT / "compiler/calls.pylos").read_text()
-        builtins = re.findall(r'"(\w+)"', re.search(r"const intrinsics = \[(.*?)\]", source, re.S)[1])
+    def test_every_builtin_is_documented(self):
+        builtins = intrinsics()
         self.assertGreater(len(builtins), 20)
-        for name in builtins:
-            self.assertRegex(guide, rf"\b{name}\b")
-            self.assertRegex(reference, rf"\b{name}\b")
+        for page in ("docs/guide.md", "docs/language.md"):
+            text = (ROOT / page).read_text()
+            # alloc and sizeof take a type, so the parser handles them.
+            for name in [*builtins, "alloc", "sizeof"]:
+                with self.subTest(page=page, name=name):
+                    self.assertRegex(text, rf"(?<![\w.]){name}\(")
+
+    def test_the_guide_lists_each_standard_module(self):
+        guide = (ROOT / "docs/guide.md").read_text()
         for file in (ROOT / "std").glob("*.pylos"):
-            self.assertIn(f"`std/{file.stem}`", guide)
-            for name in re.findall(r"^(?:extern )?fn (\w+\.\w+|(?<!extern fn )\w+)", file.read_text(), re.M):
+            row = re.search(rf"^\| `std/{file.stem}` \|(.*)\|$", guide, re.M)
+            with self.subTest(module=file.stem):
+                self.assertIsNotNone(row, "add a row under Standard modules in docs/guide.md")
+            names = re.findall(r"^(?:extern )?fn (\w+\.\w+|(?<!extern fn )\w+)", file.read_text(), re.M)
+            for name in set(names) - INTERNAL:
+                owner, _, method = name.rpartition(".")
+                pattern = rf"\.{method}\b" if owner and owner != "byte" else rf"\b{method}\b"
                 with self.subTest(module=file.stem, name=name):
-                    owner, _, method = name.rpartition(".")
-                    pattern = rf"\.{method}\(" if owner and owner != "byte" else rf"\b{method}\b"
-                    self.assertTrue(re.search(pattern, guide) or name in INTERNAL,
-                                    "document it in docs/guide.md or list it as internal")
+                    self.assertRegex(row[1], pattern, "document it in docs/guide.md or list it as internal")
+            known = {name.rpartition(".")[2] for name in names}
+            for name in re.findall(r"(\w+)\(", row[1]):
+                with self.subTest(module=file.stem, listed=name):
+                    self.assertIn(name, known, "docs/guide.md lists a function the module does not have")
+
+    def test_editor_colours_type_names_and_not_arguments(self):
+        grammar = json.loads((ROOT / "editors/vscode/syntaxes/pylos.tmLanguage.json").read_text())
+        line = "fn f(p Point) -> ?Date { println(total, mean) }"
+        found = [m[0] for rule in grammar["repository"]["types"]["patterns"] for m in re.finditer(rule["match"], line)]
+        self.assertEqual(found, ["Point", "Date"])
 
     def test_editor_knows_every_builtin(self):
-        grammar = (ROOT / "editors/vscode/syntaxes/pylos.tmLanguage.json").read_text()
-        words = set(re.findall(r"\w+", grammar))
-        source = (ROOT / "compiler/calls.pylos").read_text()
-        self.assertLessEqual(set(re.findall(r'"(\w+)"', re.search(r"const intrinsics = \[(.*?)\]", source, re.S)[1])), words)
+        def patterns(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key in ("match", "begin", "end") and isinstance(value, str):
+                        yield value
+                    else:
+                        yield from patterns(value)
+            elif isinstance(node, list):
+                for item in node:
+                    yield from patterns(item)
+
+        grammar = json.loads((ROOT / "editors/vscode/syntaxes/pylos.tmLanguage.json").read_text())
+        # Drop \b and similar, so that a word is not glued to the escape before it.
+        words = {word for pattern in patterns(grammar) for word in re.findall(r"\w+", re.sub(r"\\.", " ", pattern))}
+        self.assertLessEqual(set(intrinsics()), words)
         source = (ROOT / "compiler/parse.pylos").read_text()
         keywords = re.search(r"fn parse_keyword.*?\n\n", source, re.S)[0]
         self.assertLessEqual(set(re.findall(r'"(\w+)"', keywords)), words)
 
 
 INTERNAL = {
-    "float.fabs", "byte.memset", "Date.time", "Date.floor",
-    "io_name", "io_open", "Map.slot", "Map.grow", "sort_start", "sort_middle", "sort_least",
+    "float.fabs", "byte.memset", "byte.memchr", "byte.fseek", "byte.ftell", "Date.time", "Date.floor",
+    "io_name", "io_open", "io_size", "Map.slot", "Map.grow", "sort_start", "sort_middle", "sort_least",
     "SortSpan.skip", "SortSpan.quick", "SortSpan.pivot", "SortSpan.partition", "SortSpan.partition_equal",
     "SortSpan.insert", "SortSpan.merge",
 }

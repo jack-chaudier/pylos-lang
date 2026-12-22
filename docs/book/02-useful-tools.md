@@ -1,4 +1,4 @@
-# 2. Make a useful tool
+# 2. Loops and types
 
 You have seven daily step counts. How many days reached 5,000 steps, and what was the average? Start by walking over the values once.
 
@@ -21,14 +21,16 @@ Goal days: 4
 Average: 5000
 ```
 
-Use `let` by default and `var` where a value changes. Conditions have type `bool`. A new block gives you a fresh scope. The iteration variable `n` holds a copy of each count.
+Use `let` by default and `var` where a value changes. A condition must be a `bool`, so write `count > 0` rather than `count`. The loop variable `n` holds a copy of each count.
 
-## Keep the fraction
+## Keep the fraction, then test it
 
-Integer division drops the fractional part toward zero. Choose floating-point division explicitly by converting both operands. The parameter type `[4]int` means exactly four integers.
+Integer division drops the fraction. To keep it, convert both sides with `as`. Types never convert by themselves.
+
+The parameter type `[]int` is a slice, a view of any number of integers. An array literal can be passed straight in. To pass an array held in a variable, write `steps[..]`. A slice could write into the array, so that array must be a `var`.
 
 ```pylos
-fn average(values [4]int) -> float {
+fn average(values []int) -> float {
     var total = 0
     for value in values {
         total += value
@@ -36,35 +38,69 @@ fn average(values [4]int) -> float {
     return (total as float) / (len(values) as float)
 }
 
+var steps = [3200, 5400, 2800, 5000, 7300, 4700, 6600]
+println(average(steps[..]))
 println(average([7, 2, 9, 5]))
+
+test "the fraction survives" {
+    assert(average([1, 2]) == 1.5)
+}
 ```
 
 ```text
+5000
 5.75
 ```
 
-Fixed arrays copy when passed to a function. [Chapter 5](05-memory.md) shows how to accept different lengths and share storage.
+A `test` block holds checks. `./pylos try.pylos` skips it. `./pylos test try.pylos` runs it. `assert` stops with the line number when its condition is false. Change `1.5` to `2.0` and read the message.
 
-## Choose a width
+## Repeat until something is true
 
-Ordinary integers default to signed 64-bit `int`. A byte holds values from 0 to 255. Pylos checks a literal against the chosen width, then arithmetic wraps at that width. See what happens at the edge.
+Use `while` when you do not know the number of passes. `break` leaves a loop and `continue` starts the next pass. A range can step down with `by`.
 
 ```pylos
-var level byte = 255
-level += 1
-println(level)
-for n in 5..=1 by -2 {
+var total = 0
+var days = 0
+while total < 20000 {
+    total += 4500
+    days += 1
+}
+println(days, " days")
+
+for n in 9..=1 by -2 {
+    if n == 5 {
+        continue
+    } else if n < 3 {
+        break
+    }
     println(n)
 }
 ```
 
 ```text
-0
-5
+5 days
+9
+7
 3
-1
 ```
 
-Try changing the initial value to 256. Run `./pylos check try.pylos` to see the difference between an out-of-range literal and an operation that wraps.
+## Choose a width
 
-[← First program](01-first-program.md) · [Book](README.md) · [Next · Work with text →](03-text.md)
+Whole numbers default to the signed 64-bit `int`. A `byte` holds 0 to 255. A literal must fit its type, but arithmetic wraps at the edge.
+
+```pylos
+var level byte = 255
+level += 1
+println(level)
+let wide = 300
+println(wide as byte)
+```
+
+```text
+0
+44
+```
+
+Casting to a narrower type drops the high bits. Try `var level byte = 256` and run `./pylos check try.pylos` to see that an out-of-range literal is an error.
+
+[← First program](01-first-program.md) · [Book](README.md) · [Next · Text and bad input →](03-text.md)

@@ -1,6 +1,6 @@
 # 5. Copies, views and owners
 
-Before you call a function, decide whether it needs its own value or a view into yours. Here the original and the slice see a change. The fixed array copy keeps its old value.
+Pylos has no garbage collector. Before you call a function, decide whether it needs its own value or a view into yours. Here the original and the slice see a change. The fixed array copy keeps its old value.
 
 ```pylos
 var values = [2, 4, 6, 8]
@@ -14,11 +14,11 @@ println(values[1], " ", copy[1], " ", middle[0])
 10 4 10
 ```
 
-A slice is a pointer and an element count. The range `1..3` covers indexes 1 and 2. A `let` binding keeps the same view while allowing element writes. You need a mutable fixed array to create this view.
+`values` has the type `[4]int`, a fixed array of exactly four integers. It is copied on assignment, calls and returns. A slice is a pointer and an element count. The range `1..3` covers indexes 1 and 2. A `let` slice keeps the same view but still allows element writes. A writable view needs a `var` array.
 
-## Accept any length
+## Allocate and release
 
-Keep the allocation in the caller. The function only needs a slice, and the same function works on part of a buffer.
+`alloc` makes a zeroed buffer whose size can be decided while the program runs. Register its cleanup on the next line.
 
 ```pylos
 fn sum(values []int) -> int {
@@ -36,14 +36,18 @@ buffer[1] = 8
 buffer[2] = 5
 println(sum(buffer))
 println(sum(buffer[1..3]))
+println(sum([1, 2, 3]))
 ```
 
 ```text
 25
 13
+6
 ```
 
-Allocation fills every byte with zero. The fourth integer starts at zero. Register cleanup immediately against the original `let` binding. A deferred call evaluates its arguments when the block exits and runs in reverse registration order. A panic or fatal error stops the process without running that cleanup.
+`defer` runs its call when the enclosing block ends, in reverse order of registration. A panic or runtime error stops the process without running it.
+
+The literal in `sum([1, 2, 3])` needs no `free`, but it lasts only until the block ends. A function that keeps its argument for longer needs a buffer from `alloc`.
 
 ## Pass an address
 
@@ -61,14 +65,32 @@ println(count)
 10
 ```
 
-Here `&` takes the address of a mutable value and `*` follows it. A raw pointer carries no length. Use a slice when you need to index a sequence with bounds checks.
+`&` takes the address of a `var` and `*` follows it. A pointer carries no length, so use a slice for a sequence that needs bounds checks.
+
+## Who releases it?
 
 | If you have | Who releases it? |
 | --- | --- |
-| A fixed array or a record | Its enclosing scope manages the value. Any heap data referenced by its fields still needs an owner. |
-| The result of `alloc`, `concat`, `format_int`, `format_float`, `stdin` or `read_file` | The owner calls `free` once on the original result. |
-| A literal, argument, subslice, `text` or `trim` result | Keep the underlying storage alive. Never free the borrowed result. |
+| A fixed array or a record | The language. Heap data that its fields refer to still needs an owner. |
+| The result of `alloc`, `concat`, `format_int`, `format_float`, `stdin`, `read_file` or `io_read` | The owner calls `free` once on the original result. |
+| A `List`, `Map` or `Builder` | The owner calls its `free` method, as in `defer xs.free()`. |
+| A literal, argument, subslice, `text` or `trim` result | Keep the original storage alive. Never free the view. |
 
-The compiler catches some immediate mistakes such as returning the address of a local variable. It cannot track every alias. A dangling pointer can be non-null and a freed slice can still have a plausible length. Use `./pylos run --sanitize try.pylos` to check exercised paths on a supported toolchain.
+## What the compiler cannot see
 
-[← Organization](04-organization.md) · [Book](README.md) · [Next · Share work between threads →](06-threads.md)
+It rejects the obvious mistakes, such as `free("text")` or returning a view of a local array. It does not track every alias. This program frees a buffer and then reads it.
+
+```sh
+cat > try.pylos <<'END'
+let buffer = alloc(int, 2)
+free(buffer)
+println(buffer[0])
+END
+./pylos check try.pylos
+./pylos try.pylos
+./pylos run --sanitize try.pylos
+```
+
+`check` passes, and the ordinary run may print a number and succeed. The sanitized run stops with `heap-use-after-free` and shows where the buffer was allocated and freed. Its line numbers refer to the generated C. It only checks the code that runs, so run it on your tests as well, with `./pylos test --sanitize try.pylos`.
+
+[← Organization](04-organization.md) · [Book](README.md) · [Next · Lists, maps and generics →](06-collections.md)
