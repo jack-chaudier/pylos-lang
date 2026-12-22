@@ -38,11 +38,19 @@ fn str.find(s str, needle str) -> ?int {
     if len(needle) == 0 {
         return 0
     }
-    let first = needle[0]
-    for i in 0..len(s) - len(needle) + 1 {
-        if s[i] == first and s[i..i + len(needle)] == needle {
-            return i
+    let bytes = data(s)
+    let starts = len(s) - len(needle) + 1
+    var at = 0
+    while at < starts {
+        let found = memchr(&bytes[at], needle[0] as i32, (starts - at) as uint)
+        if found == null {
+            return none
         }
+        at = (found as int) - (bytes as int)
+        if s[at..at + len(needle)] == needle {
+            return at
+        }
+        at += 1
     }
     return none
 }

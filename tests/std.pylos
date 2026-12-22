@@ -1057,3 +1057,22 @@ test "JSON floats read back as the same value" {
     }
     assert(w.view().ends_with(",0.1]"))
 }
+
+test "find tries again after a first byte that leads nowhere" {
+    let s = "aab\0aac"
+    assert("aaab".find("aab") == 1 and s.find("aac") == 4 and s.find("\0a") == 3)
+    assert(s.find("c") == 6 and s.find("ca") == none and s[..6].find("aac") == none)
+    assert("ab".find("abc") == none and "".find("a") == none and "\xff\xfe".find("\xfe") == 1)
+}
+
+test "insert and remove move records at both ends" {
+    var xs List[MapEntry[str, int]] = List.new()
+    defer xs.free()
+    for i in 0..20 {
+        xs.insert(0, MapEntry { key: "k", value: i })
+    }
+    xs.insert(20, MapEntry { key: "end", value: 20 })
+    assert(xs[0].value == 19 and xs[19].value == 0 and xs[20].key == "end")
+    assert(xs.remove(20).value == 20 and xs.remove(0).value == 19 and xs.remove(9).value == 9)
+    assert(len(xs) == 18 and xs[8].value == 10 and xs[9].value == 8 and xs[17].value == 0)
+}
