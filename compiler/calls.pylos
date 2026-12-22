@@ -7,6 +7,7 @@ import "core"
 import "enums"
 import "explain"
 import "expr"
+import "lex"
 import "methods"
 import "parse"
 import "program"
@@ -366,7 +367,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
     let count = expr_count(first)
     let items = view(take(b.mem, count * sizeof(Piece)) as *Piece, count)
     if count > 1 and first.kind == K.Str and (first.name != "{}" or probe(b, first.next).ty != b.p.str_ty) and placeholders(first.name) == count - 1 {
-        reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write the braces themselves, split the text, as in \"{\", \"}\"")
+        reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write a {} or % itself, split the text, as in \"{\", \"}\"")
     }
     var x = first
     for i in 0..count {
@@ -426,8 +427,8 @@ fn pieces(b *Body, first *Node) -> []Piece {
     return items
 }
 
-// Count placeholders such as {} or {:.2}, which nothing fills in. Text with a
-// quote can be JSON, and braces after a parenthesis are code.
+// Count placeholders such as {}, {:.2}, %d or %5.1f, which nothing fills in. Text with
+// a quote can be JSON, and braces after a parenthesis are code.
 fn placeholders(s str) -> int {
     var found = 0
     var last byte = 0
@@ -445,8 +446,22 @@ fn placeholders(s str) -> int {
         if s[i] == '{' and end < len(s) and s[end] == '}' {
             found += 1
         }
+        while s[i] == '%' and end < len(s) and ((s[end] >= '-' and s[end] <= '9') or s[end] == 'l') {
+            end += 1
+        }
+        // 50% and %% are percent signs, and %2f is a byte in a URL.
+        let sign = i > 0 and (s[i - 1] == '%' or lex_decimal(s[i - 1]))
+        let hex = end == i + 2 and lex_decimal(s[i + 1])
+        if s[i] == '%' and end < len(s) and not sign and not hex and conversion(s[end]) {
+            found += 1
+        }
     }
     return found
+}
+
+fn conversion(c byte) -> bool => match c {
+    'd', 's', 'f', 'i', 'u', 'x', 'c', 'g', 'e', 'v' => true,
+    _ => false
 }
 
 fn plain_string(b *Body, item Piece) -> bool => item.v.ty == b.p.str_ty and item.width == ""
