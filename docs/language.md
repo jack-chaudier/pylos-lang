@@ -420,7 +420,7 @@ A failure prints the file, line and a message on stderr and exits with status 1.
 
 ## Imports and the standard library
 
-`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and reject cycles. A name starting with `std/` is always the embedded module, which is written in Pylos.
+`import "helpers"` looks for a single matching `.pylos`, `.pls` or `.pyl` file relative to the importing file. A broken or looping symbolic link blocks automatic selection, so a different module cannot silently take its place. Use `import "helpers.pylos"` to name the intended file explicitly. Imported files contain declarations and tests only. Transitive imports share a single namespace, load once per canonical path and may form cycles. A name starting with `std/` is always the embedded module, which is written in Pylos.
 
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions. Their sources are short and state who owns each result.
 

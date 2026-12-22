@@ -145,8 +145,6 @@ class Compiler(Commands):
         self.assertEqual((err["file"], err["line"], err["column"]), ("lib.pls", 2, 11))
         lib.write_text("println(1)")
         self.check('import "lib"', "only contain declarations")
-        lib.write_text('import "main"')
-        self.check('import "lib"', "import cycle")
         lib.write_text('const A = B + 1\nconst B = 41\nfn answer() -> int => A\ntest "imported" { assert(B == 41) }')
         code = '''import "lib"
 import "./lib.pls"
@@ -164,6 +162,25 @@ println(gcd(answer(), 21))'''
         self.script('import "lib.pyl"\nprintln(answer)', b"5\n")
         self.invoke("build", "main.pylos", "-o", "sub/../lib.pyl", status=1)
         self.assertEqual((self.root / "lib.pyl").read_text(), "const answer = 5")
+
+    def test_files_may_import_each_other(self):
+        (self.root / "even.pylos").write_text('''import "odd"
+import "main"
+const LOW = 1
+fn even(n int) -> bool {
+    if n == 0 { return base() }
+    return odd(n - LOW)
+}''')
+        (self.root / "odd.pylos").write_text('''import "even"
+const STEP = LOW
+fn odd(n int) -> bool {
+    if n == 0 { return not base() }
+    return even(n - STEP)
+}''')
+        code = 'import "even"\nfn base() -> bool => true\n'
+        self.script(code + 'fn main() { println(even(7), " ", even(8)) }', b"false true\n")
+        found = self.check(code + "println(1)", "only contain declarations")
+        self.assertEqual((found["file"], found["line"]), ("main.pylos", 3))
 
     def test_import_resolution_does_not_fall_back_after_a_bad_link(self):
         link = self.root / "lib.pylos"

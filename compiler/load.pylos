@@ -251,9 +251,8 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
     var seen = loader.first
     while seen != null {
         if seen.id == id {
-            if seen.active {
-                fail(src, item.at, cat3(mem, "import cycle through '", name, "'"))
-            }
+            // Files may import each other, and one of them can be the entry file.
+            only_declares(seen)
             return
         }
         seen = seen.next
@@ -268,27 +267,29 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) {
     load_visit(loader, child, depth + 1)
 }
 
-fn load_visit(loader *Loader, src *Source, depth int) {
-    src.active = true
-    src.root = parse(src)
+fn only_declares(src *Source) {
     var item = src.root
-    if depth > 1 {
-        while item != null {
-            let k = item.kind
-            if k != K.Import and k != K.Struct and k != K.Enum and k != K.Fn and k != K.Const and k != K.Test {
-                fail(src, item.at, "imported files may only contain declarations and tests")
-            }
-            item = item.next
+    while item != null {
+        let k = item.kind
+        if k != K.Import and k != K.Struct and k != K.Enum and k != K.Fn and k != K.Const and k != K.Test {
+            fail(src, item.at, "imported files may only contain declarations and tests")
         }
+        item = item.next
     }
-    item = src.root
+}
+
+fn load_visit(loader *Loader, src *Source, depth int) {
+    src.root = parse(src)
+    if depth > 1 {
+        only_declares(src)
+    }
+    var item = src.root
     while item != null {
         if item.kind == K.Import {
             load_import(loader, src, item, depth)
         }
         item = item.next
     }
-    src.active = false
 }
 
 fn load(mem *Arena, path str, json bool) -> *Source {

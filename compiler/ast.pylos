@@ -113,7 +113,6 @@ struct Source {
     json bool
     lines []int
     id str
-    active bool
     root *Node
     // Set once lowering begins, when an error no longer ends the check.
     program *byte
