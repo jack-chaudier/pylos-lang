@@ -41,11 +41,12 @@ for line in ["3,4,8", "3,x,8"] {
 
 - **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 90 ms.
 - **Fast when built.** Nine small programs run between 0.86 and 1.43 times the time of their Rust versions. [See the measurements](bench/README.md).
-- **Failure is a value.** A function that can fail returns an optional such as `?int`, and the compiler makes you unwrap it.
-- **Errors that help.** `pylos check --json` reports every broken function in a few milliseconds and often suggests the fix.
+- **Failure is a value.** A function that can fail returns an optional such as `?int`, or an enum with the reason. The compiler rejects a result that you ignore.
+- **Memory mistakes have a line.** Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines, and a test that leaks fails. Optimized builds carry no checks.
+- **Errors that help.** `pylos check --json` reports every broken function in a few milliseconds and often gives the code to write.
 - **Self-hosted.** The compiler is written in Pylos and emits C11. There is no VM or garbage collector.
 
-Pylos is experimental. Indexing is checked, but memory is managed by hand and the compiler cannot prove it safe. There is no package manager.
+The checks find most memory mistakes in the code that runs, not all of them. [Memory checks](docs/tooling.md#memory-checks) lists what they miss.
 
 ## Install
 
@@ -64,7 +65,7 @@ echo 'println("hello")' | pylos -
 
 The compiler is one file, so without `sudo` you can move it to any directory on your PATH. [Tooling](docs/tooling.md#install-update-and-remove) covers checksums, updates, browser downloads and removal.
 
-A release can be behind these pages. `pylos guide` always describes the binary you have. For the newest changes, replace `latest/download` with `download/nightly`. The nightly build comes from `main` each day that it changes and passes the same tests. It can lack a macOS build on days when GitHub has no Mac free. `pylos --version` names its commit.
+These pages describe `main`, which can be ahead of the release. `pylos guide` always describes the binary you have. For the newest changes, replace `latest/download` with `download/nightly`. The nightly build comes from `main` each day that it changes and passes the same tests. It can lack a macOS build.
 
 To build from source you need Git, Make and that C compiler:
 
@@ -88,7 +89,7 @@ sudo make install   # optional, copies it to /usr/local/bin
 | `pylos guide` | Print the language on one page |
 | `pylos doc [NAME]` | Say what a function, type or built-in does |
 
-A run or a test looks for uses of freed memory, and a test that leaks fails. Optimized builds do not check. `pylos help COMMAND` lists a command's options, and `pylos help run` covers running scripts.
+`pylos help COMMAND` lists a command's options, and `pylos help run` covers running scripts.
 
 A coding agent can learn Pylos from the binary alone. Add this to your project's agent instructions:
 
@@ -106,6 +107,16 @@ In a checkout, run one with `./pylos examples/hello.pylos`.
 - [words.pylos](examples/words.pylos) counts words from a file or a pipe.
 - [robot.pylos](examples/robot.pylos) moves a robot with an enum and `match`.
 - [parallel.pylos](examples/parallel.pylos) splits work between threads.
+
+## What 1.0 promises
+
+A program that passes `check` in 1.0 and follows [the reference](docs/language.md) keeps compiling and keeps its meaning in every 1.x release. The same goes for the standard library, the commands with their options, and the JSON of `check` and `test`, which can only gain fields and values. A library name added later gives way to the same name in your program.
+
+Any release can change the text of messages, the layout that `fmt` writes, the generated C, the values of `hash_of` and speed. It can also start to reject or stop a program that was always wrong, such as one that reads freed memory.
+
+The binaries are built for macOS 13 or later on Apple silicon, and for Linux with glibc 2.35 or later on x86-64 and arm64. Windows is not supported.
+
+Pylos stays small on purpose. It has no garbage collector, exceptions, closures or classes. 1.0 also has no networking, package manager or locks between threads. [C functions](docs/language.md#threads-c-and-tests) can fill some of these gaps.
 
 ## Learn
 

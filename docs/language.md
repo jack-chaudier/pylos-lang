@@ -1,6 +1,6 @@
 # The Pylos language
 
-For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the reference for version 0.4.0.
+For a hands-on introduction, start with [The Book of Pylos](book/README.md). This page is the reference for version 0.4.0. The README says [what stays compatible](../README.md#what-10-promises).
 
 ## From script to program
 
