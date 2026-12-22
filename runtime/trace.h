@@ -16,7 +16,7 @@ extern const char py_code_start[] __asm__("section$start$__TEXT$__pycode"), py_c
 extern const int32_t py_lines_start[] __asm__("section$start$__TEXT$__pylines"), py_lines_end[] __asm__("section$end$__TEXT$__pylines");
 #else
 #define PY_CODE __attribute__((section("pycode")))
-// An older linker packs the sections of a program without a gap.
+// Without .balign the table can start at any address.
 #define PY_LINES ".pushsection pylines,\"a\"\n.balign 4\n"
 #define PY_ORIGIN "."
 extern const char py_code_start[] __asm__("__start_pycode"), py_code_end[] __asm__("__stop_pycode");

@@ -109,11 +109,17 @@ static void py_record_and_leave(const py_failure *f) {
 #ifdef PY_SANITIZED
 /* The sanitizer calls this before it writes its own report and ends the test. */
 const char *__asan_get_report_description(void);
+uintptr_t __asan_get_report_pc(void);
+uintptr_t __asan_get_report_bp(void);
 void __asan_on_error(void);
 void __asan_on_error(void) {
     py_failure f = {.kind = "", .message = py_text_of(__asan_get_report_description()), .status = "crashed"};
 #ifdef PY_TRACED
-    py_trace(&f, 0, (uintptr_t)__builtin_frame_address(0), ~(uintptr_t)0);
+    // The sanitizer knows where a bad load or store was. For other mistakes it
+    // gives 0. Its own code can lack frames, so do not start there without need.
+    uintptr_t pc = __asan_get_report_pc(), frame = __asan_get_report_bp();
+    if (!pc) frame = (uintptr_t)__builtin_frame_address(0);
+    py_trace(&f, pc ? pc - 1 : 0, frame, ~(uintptr_t)0);
 #endif
     if (py_own) py_record(&f);
 }

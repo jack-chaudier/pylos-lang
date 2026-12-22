@@ -79,7 +79,7 @@ check-examples: $(B)/stage2
 
 check-std: $(B)/stage2
 	$< test tests/std.pylos
-	$< test --sanitize tests/std.pylos
+	$< test --sanitize --timeout 60 tests/std.pylos
 	$< test --release tests/std.pylos
 
 check-compiler: $(B)/stage2
