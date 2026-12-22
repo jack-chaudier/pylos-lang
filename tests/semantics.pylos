@@ -156,6 +156,8 @@ fn first_even(items []?int, spare ?int) -> int {
     }
     let _ = sum
     let _ = spare else return sum
+    let held = spare else panic("spare was there")
+    assert(held == spare)
     var last = 0
     match len(items) {
         1 => last = items[0] else return spare else -2,
@@ -930,4 +932,18 @@ test "cases of any match can share an arm" {
             "no", "n" => 2,
             _ => 3
         } == 2)
+}
+
+struct Counter {
+    n int
+}
+
+fn Counter.get(c Counter) -> int => c.n
+fn Counter.at(c Counter, step int) -> int => c.n + step
+
+test "get and at of a program's own type are ordinary methods" {
+    let c = Counter { n: 2 }
+    let n = c.get()
+    let next = c.at(1)
+    assert(n == 2 and next == 3)
 }

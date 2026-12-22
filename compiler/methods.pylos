@@ -235,7 +235,7 @@ fn unknown_method(b *Body, n *Node) {
             rest = ", ...)"
         }
         var given = written(b, n.a)
-        if owner == "List" and not intrinsic(n.name) {
+        if owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
             given = cat(m, given, "[..]")
         }
         reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, given, rest)))

@@ -225,7 +225,10 @@ fn parse_error(p *Parser, msg str) {
 }
 
 // Whether a statement that leaves the block starts here.
-fn leaving(t Token) -> bool => t.kind == TK.Ident and (t.value == "return" or t.value == "break" or t.value == "continue")
+fn leaving(t Token) -> bool => t.kind == TK.Ident and match t.value {
+    "return", "break", "continue", "panic" => true,
+    _ => false
+}
 
 fn parse_enter(p *Parser) {
     if p.depth >= 64 {

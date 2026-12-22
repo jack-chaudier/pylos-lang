@@ -135,7 +135,7 @@ A pattern is the name of a case and binds nothing. Read the fields on the value,
 import "std/text"
 
 fn half(s str) -> ?int {
-    let n = s.to_int() else return none // also break, continue or a block that leaves
+    let n = s.to_int() else return none // or break, continue, panic(...), { ... }
     return n / 2
 }
 

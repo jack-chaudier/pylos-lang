@@ -457,7 +457,7 @@ fn placeholders(s str) -> int {
         // 50% and %% are percent signs, %2f is a byte in a URL, and "%used" is a label.
         let sign = i > 0 and (s[i - 1] == '%' or lex_decimal(s[i - 1]))
         let hex = end == i + 2 and lex_decimal(s[i + 1])
-        let word = end + 1 < len(s) and lex_alpha(s[end + 1])
+        let word = end + 1 < len(s) and (lex_alpha(s[end + 1]) or lex_decimal(s[end + 1]))
         if s[i] == '%' and end < len(s) and not sign and not hex and not word and conversion(s[end]) {
             found += 1
         }
@@ -466,7 +466,7 @@ fn placeholders(s str) -> int {
 }
 
 fn conversion(c byte) -> bool => match c {
-    'd', 's', 'f', 'i', 'u', 'x', 'c', 'g', 'e', 'v' => true,
+    'd', 's', 'f', 'v' => true,
     _ => false
 }
 

@@ -62,7 +62,11 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
     if hint != null and hint != v.ty {
         if hint == b.p.str_ty and quoted(b, n) {
             let given = source_of(b, n)
-            reject(b.src, n.at, cat3(b.mem, "expected str, found a byte literal. Use double quotes, as in \"", given[1..len(given) - 1], "\""))
+            let inner = match given {
+                "'\"'" => "\\\"",
+                _ => given[1..len(given) - 1]
+            }
+            reject(b.src, n.at, cat3(b.mem, "expected str, found a byte literal. Use double quotes, as in \"", inner, "\""))
         }
         if hint == b.p.byte_ty and n.kind == K.Str {
             reject(b.src, n.at, "expected byte, found str. A byte has single quotes, as in ','")
@@ -964,6 +968,9 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
         let found = probe(b, n.a).ty
         if found != null and nothing(found) != "" {
             let one = operand(b, n.a)
+            if found.kind == T.Option and found.inner == b.p.bool_ty {
+                reject(b.src, n.a.at, cat5(m, "expected bool, found ?bool. Write not (", one, " else false)", "", ""))
+            }
             let empty = cat3(m, one, " == ", nothing(found))
             reject(b.src, n.a.at, cat5(m, "expected bool, found ", found.name, ". not applies to ", one, cat5(m, " alone. Write ", empty, ", or not (", one, " == other)")))
         }
@@ -1197,7 +1204,9 @@ fn operand_type(b *Body, n *Node) -> Probe {
 // Lower both sides in order. A literal takes the width of the other side.
 fn operands(b *Body, n *Node, hint *Type) -> Operands {
     var want = hint
-    if want == null {
+    if want == null or want == b.p.bool_ty {
+        // n & 4 as a condition fails as a whole, not at n.
+        want = null
         let found = operand_type(b, n)
         if found.firm or probe(b, n.a).ty == b.p.byte_ty {
             want = found.ty

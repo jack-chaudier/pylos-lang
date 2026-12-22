@@ -134,7 +134,7 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 - **Found:** use of freed memory, a second or partial `free`, a view of a `List`, `Map` or `Builder` that changed since, and a pointer to an entry that a `Map` removed.
 - **Not found:** a local array used after its function returned (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, races, and what C does.
 - After 64 MB of later frees, an old pointer can reach new data without a report.
-- A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns and no thread runs.
+- A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns, with any status, and no thread runs.
 - A checked run takes about 1.5 times the instructions and keeps 64 MB of freed memory. C cannot free or resize memory from `alloc`, as `getline` does, and stops the run.
 
 ## Debuggers and sanitizer reports

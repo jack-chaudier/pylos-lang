@@ -193,7 +193,15 @@ fn copy_advice(b *Body, n *Node, kind T) -> str {
 
 // A value from m.get(key) is a copy too. Pushing to a var of it would lose the change.
 fn found_advice(b *Body, n *Node) -> str {
-    if n.kind != K.Method or n.name != "get" or method(b, probe(b, n.a).ty, "at") == null {
+    if n.kind != K.Method or n.name != "get" or n.a.next == null {
+        return ""
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null or owner_name(pointee(ty)) != "Map" {
+        return ""
+    }
+    let d = method(b, pointee(ty), "at")
+    if d == null or not standard(d.src) {
         return ""
     }
     let m = b.mem

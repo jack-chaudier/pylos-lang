@@ -745,12 +745,14 @@ println("100% ", 5, " 50%discount")
 println("http://x/?q%3d", 7)
 println("a%2f 50%d", 7)
 println("%used ", 7)
+println("caf%c3%a9?id=", 7)
+println("%i = load ", 7)
 println("fn main() {}\\n", 7)
 println("{:id ", 7)
 println("a", "{}", 1)
 fn pad(n int, width int) -> str => "mine"
 println(pad(1, 2))
-''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\nhttp://x/?q%3d7\na%2f 50%d7\n%used 7\nfn main() {}\n7\n{:id 7\na{}1\nmine\n')
+''', b'{}\n{},\n{"a": {}1\n{} of {}1\n100% 5 50%discount\nhttp://x/?q%3d7\na%2f 50%d7\n%used 7\ncaf%c3%a9?id=7\n%i = load 7\nfn main() {}\n7\n{:id 7\na{}1\nmine\n')
 
     def test_reading_a_file_starts_where_the_stream_is(self):
         self.source.write_text('''import "std/io"
@@ -908,6 +910,7 @@ println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
             ("let x = get(1) else return get(2) else return 3\nreturn x", "else return " + place),
             ("return get(1) else return 2", "else return " + place),
             ("while true { get(1) else break }", "else break " + place),
+            ('return id(get(1) else panic("no"))', "else panic " + place),
             ("let x = get(1) else\nreturn 2\nreturn x", "expected '{'"),
             ("if let x = get(1) { return x } else return 2", "expected '{'"),
             ("let x = get(1) else return id(2), id(3)\nreturn x", "expected a newline"),
@@ -1921,6 +1924,11 @@ test "after" {
         self.assertEqual(self.invoke("run", "--leaks", "main.pylos", "x", "y", status=1).stderr, b"")
         for mode in ("--release", "--sanitize"):
             self.assertIn(b"--leaks needs an ordinary run", self.invoke("run", "--leaks", mode, "main.pylos", status=1).stderr)
+        # A status of its own does not hide a leak.
+        self.source.write_text("fn main() -> int {\n    let kept = alloc(int, 5)\n    return 2\n}\n")
+        self.invoke("main.pylos", status=2)
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr,
+                         b"main.pylos:2: leak: 40 bytes in 1 block, never freed\n")
 
     def test_the_sanitizer_finds_expired_locals(self):
         self.source.write_text("""struct Kept {
@@ -2203,6 +2211,10 @@ println(stale(&xs))
             ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nxs.sort()', "as sort(xs[..])"),
             ("fn text(xs []str) {}", "is a built-in name. Choose another"),
             ("let x = 3\nif x {}", "Write x != 0"),
+            ("let x = 3\nif x & 4 {}", "Write (x & 4) != 0"),
+            ("let x ?bool = true\nif not x {}", "Write not (x else false)"),
+            ("let s str = '\"'", 'as in "\\""'),
+            ('import "std/list"\nfn total(xs List[int]) -> int => len(xs)\nvar xs List[int] = List.new()\nprintln(xs.total())', "as total(xs)"),
             ('let s = "a"\nif s {}', 'Write s != ""'),
             ("fn f(p *int) { if p {} }", "Write p != null"),
             ("let x ?int = 3\nif x {}", "Write x != none"),
