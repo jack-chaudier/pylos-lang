@@ -217,6 +217,8 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
         native_arg(&job, "-fsanitize=address,undefined")
         native_arg(&job, "-fno-sanitize-recover=all")
         native_arg(&job, "-fno-omit-frame-pointer")
+        // Some symbolizers name only the outer function of merged code.
+        native_arg(&job, "-fno-inline")
     }
     return job
 }
