@@ -143,6 +143,11 @@ fn sum_until_none(items []?int) -> int {
 test "assignment takes an else block" {
     assert(sum_until_none([1, 2, none, 4]) == 322)
     assert(sum_until_none([none]) == 0)
+    let panic = 7
+    let missing ?int = none
+    let n = missing else panic
+    let next = missing else panic + 1
+    assert(n == 7 and next == 8)
 }
 
 fn first_even(items []?int, spare ?int) -> int {

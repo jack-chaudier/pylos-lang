@@ -142,13 +142,14 @@ fn declares(code str, declaration str) -> bool {
     return false
 }
 
-// The type that programs in other languages call by this name, or "".
+// The type that programs in other languages, or before 1.0, call by this name, or "".
 fn type_habit(name str) -> str => match name {
     "string", "String" => "str",
     "char" => "byte",
     "double", "float64" => "float",
     "long", "int64", "usize" => "int",
     "boolean" => "bool",
+    "Entry" => "MapEntry",
     _ => ""
 }
 
@@ -235,8 +236,12 @@ fn unknown_method(b *Body, n *Node) {
             rest = ", ...)"
         }
         var given = written(b, n.a)
+        let known = probe(b, n.a).ty
+        let plain_receiver = known != null and known.kind != T.Ptr
         if owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
             given = cat(m, given, "[..]")
+        } else if plain_receiver and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.Ptr {
+            given = cat(m, "&", given)
         }
         reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, given, rest)))
     }

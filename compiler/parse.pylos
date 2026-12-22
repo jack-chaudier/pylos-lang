@@ -204,8 +204,11 @@ fn parse_unclosed(p *Parser) {
 
 fn parse_error(p *Parser, msg str) {
     let at = p.tokens[p.i].start
-    if parse_word(p) == "else" and leaving(p.tokens[p.i + 1]) {
-        let word = p.tokens[p.i + 1].value
+    if parse_word(p) == "else" and leaving(p, p.i + 1) {
+        let word = match p.tokens[p.i + 1].value {
+            "panic" => "panic(...)",
+            _ => p.tokens[p.i + 1].value
+        }
         fail(p.src, at, cat4(p.src.mem, "else ", word, " ends a let, var or assignment and stays on its line, as in let x = value else ", word))
     }
     var text = msg
@@ -226,9 +229,10 @@ fn parse_error(p *Parser, msg str) {
     fail(p.src, at, text)
 }
 
-// Whether a statement that leaves the block starts here.
-fn leaving(t Token) -> bool => t.kind == TK.Ident and match t.value {
-    "return", "break", "continue", "panic" => true,
+// Whether a statement that leaves the block starts at a token.
+fn leaving(p *Parser, i int) -> bool => p.tokens[i].kind == TK.Ident and match p.tokens[i].value {
+    "return", "break", "continue" => true,
+    "panic" => p.tokens[i + 1].kind == TK.Symbol and p.tokens[i + 1].value == "(",
     _ => false
 }
 
@@ -628,7 +632,7 @@ fn parse_block(p *Parser) -> *Node {
 // What follows the else of a binding or an assignment: a block, or one
 // statement that leaves.
 fn parse_leave(p *Parser) -> *Node {
-    if leaving(p.tokens[p.i]) {
+    if leaving(p, p.i) {
         return parse_statement(p)
     }
     return parse_block(p)
@@ -773,12 +777,13 @@ fn parse_statement(p *Parser) -> *Node {
 
 fn parse_expr(p *Parser) -> *Node {
     let first = pratt(p, 0, true)
-    let following = p.tokens[p.i + match p.tokens[p.i].kind == TK.Eof {
-            true => 0,
-            false => 1
-        }]
+    let after = p.i + match p.tokens[p.i].kind == TK.Eof {
+        true => 0,
+        false => 1
+    }
+    let following = p.tokens[after]
     let block = following.kind == TK.Symbol and following.value == "{"
-    if parse_word(p) != "else" or block or following.kind == TK.Newline or leaving(following) {
+    if parse_word(p) != "else" or block or following.kind == TK.Newline or leaving(p, after) {
         return first
     }
     p.i += 1

@@ -177,7 +177,7 @@ fn io_exists(path str) -> bool {
 }
 
 // Create a folder, and report whether it is there now, so one that existed gives true.
-// False when the folder around it is missing or a file has the name.
+// False when the folder around it is missing, a file has the name or you may not enter it.
 fn io_make_dir(path str) -> bool {
     let name = _io_name(path) else {
         return false

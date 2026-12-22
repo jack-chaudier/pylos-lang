@@ -119,6 +119,7 @@ size_t pthread_get_stacksize_np(pthread_t);
 #else
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE 1
 #endif
 #include <errno.h>
 #include <limits.h>
