@@ -17,6 +17,11 @@ import "types"
 
 const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
 
+// Whether a call means a built-in function. A program may have its own join.
+fn built_in(b *Body, name str) -> bool {
+    return intrinsic(name) and (name != "join" or find(b.p, b.src, name, null, -1) == null)
+}
+
 fn intrinsic(name str) -> bool {
     for item in intrinsics {
         if item == name {
@@ -557,7 +562,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         expire(b, n)
         return plain(b.p.void_ty, "")
     }
-    if not intrinsic(name) {
+    if not built_in(b, name) {
         return call_named(b, n, hint)
     }
     b.brief = false

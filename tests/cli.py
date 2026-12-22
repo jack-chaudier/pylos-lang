@@ -2200,7 +2200,7 @@ println(stale(&xs))
             ('import "std/text"\nvar b = Builder.new()\nb.append("a")', "Use add"),
             ("var xs = [1]\nxs.push(2)", "An array keeps its size"),
             ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nxs.sort()', "as sort(xs[..])"),
-            ("fn join(xs []str) {}", "is a built-in name. Choose another"),
+            ("fn text(xs []str) {}", "is a built-in name. Choose another"),
             ("let x = 3\nif x {}", "Write x != 0"),
             ('let s = "a"\nif s {}', 'Write s != ""'),
             ("fn f(p *int) { if p {} }", "Write p != null"),
@@ -3010,6 +3010,41 @@ assert(payload == bytes)
 print(payload)''')
         self.assertEqual(self.invoke("main.pylos", data=payload).stdout, payload)
         self.assertEqual((self.root / "payload.bin").read_bytes(), payload)
+
+    def test_a_program_can_have_its_own_join(self):
+        (self.root / "strings.pylos").write_text("""import "std/text"
+
+fn join(items []str, separator str) -> str {
+    var b = Builder.new()
+    for i in 0..len(items) {
+        if i > 0 {
+            b.add(separator)
+        }
+        b.add(items[i])
+    }
+    return b.take()
+}
+""")
+        # A file that does not import it still joins threads.
+        (self.root / "work.pylos").write_text("""fn double(p *int) {
+    *p *= 2
+}
+
+fn doubled(n int) -> int {
+    var x = n
+    let t = spawn double(&x)
+    join(t)
+    return x
+}
+""")
+        self.script("""import "strings"
+import "work"
+let s = join(["a", "b", "c"], ", ")
+defer free(s)
+println(s, " ", len(join(["x"], "")), " ", doubled(4))
+""", b"a, b, c 1 8\n")
+        self.check('import "strings"\nvar xs = ["a"]\nlet s = xs.join("")', "Call the function as join(xs, ...)")
+        self.check("const join = 3", "'join' is a built-in name")
 
     def test_split_and_replace_need_a_text_to_look_for(self):
         for call, reason in (('for x in "ab".split("") {}', "panic: split needs a separator that is not empty"),

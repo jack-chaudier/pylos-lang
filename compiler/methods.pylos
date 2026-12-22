@@ -224,7 +224,7 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List, with import \"std/list\""))
     }
     let free_fn = find(b.p, b.src, n.name, null, -1)
-    if n.name == "join" and owner != "thread" {
+    if n.name == "join" and owner != "thread" and free_fn == null {
         reject(b.src, n.at, cat(m, msg, ". std has no join. Add the pieces to a Builder from std/text"))
     }
     // These built-ins take nothing that could be the receiver.
