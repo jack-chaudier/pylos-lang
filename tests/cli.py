@@ -301,7 +301,8 @@ println(gcd(answer(), 21))'''
         selected = subprocess.run(["xcode-select", "-p"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(self.invoke("main.pylos", DEVELOPER_DIR=selected).stdout, b"1\n")
         self.source.write_text("println(2)")
-        self.invoke("main.pylos", DEVELOPER_DIR=str(self.root), status=1)
+        # For a directory that exists, macOS would open a window that offers to install tools.
+        self.invoke("main.pylos", DEVELOPER_DIR=str(self.root / "missing"), status=1)
 
     @unittest.skipUnless(os.access("/Library/Developer/CommandLineTools/usr/bin/clang", os.X_OK), "Apple's command line tools")
     def test_the_default_compiler_is_run_directly(self):
