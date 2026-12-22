@@ -66,7 +66,7 @@ Here `&` takes the address of a mutable value and `*` follows it. A raw pointer 
 | If you have | Who releases it? |
 | --- | --- |
 | A fixed array or a record | Its enclosing scope manages the value. Any heap data referenced by its fields still needs an owner. |
-| The result of `alloc`, `concat`, `format_int`, `stdin` or `read_file` | The owner calls `free` once on the original result. |
+| The result of `alloc`, `concat`, `format_int`, `format_float`, `stdin` or `read_file` | The owner calls `free` once on the original result. |
 | A literal, argument, subslice, `text` or `trim` result | Keep the underlying storage alive. Never free the borrowed result. |
 
 The compiler catches some immediate mistakes such as returning the address of a local variable. It cannot track every alias. A dangling pointer can be non-null and a freed slice can still have a plausible length. Use `./pylos run --sanitize try.pylos` to check exercised paths on a supported toolchain.

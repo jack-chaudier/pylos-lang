@@ -163,7 +163,7 @@ Type arguments appear only in types. Calls and record literals infer them from t
 | `print(...)`, `println(...)` | Write values with no separators. Records, arrays, slices and optionals cannot be printed. |
 | `eprint(...)`, `eprintln(...)` | The same on stderr |
 | `len(x)`, `argc()`, `arg(i)` | Length, argument count, argument. The program name is excluded. |
-| `stdin()`, `concat(a, b)`, `format_int(n)` | A new `str`. Free it. |
+| `stdin()`, `concat(a, b)`, `format_int(n)`, `format_float(x, places)` | A new `str`. Free it. `format_float(2.0 / 3.0, 2)` is `0.67`. |
 | `read_file(path)`, `write_file(path, s)`, `parse_int(s)` | Stop the program on failure. Prefer `io_read`, `io_write` and `to_int`. |
 | `alloc(T, n)`, `free(x)` | A zeroed `[]T`. Free the original once, never a literal, argument or subslice. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | `[]byte` to `str`, slice or `str` to pointer, pointer to slice, size in bytes |
@@ -192,7 +192,7 @@ A function named `Type.name` belongs to a type. `value.name(args)` passes the va
 
 | Import | Adds |
 | --- | --- |
-| `std/text` | On `str`: `s.trim()`, `s.starts_with(p)`, `s.ends_with(p)`, `s.contains(p)`, `s.find(p) -> ?int`, `s.to_int() -> ?int`, `s.to_float() -> ?float`, and `s.split(',')`, `s.lines()` and `s.words()`, whose `it.next()` returns `?str`. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(s)`, `b.add_byte(c)`, `b.add_int(n)`, `b.view()`, `b.free()`. |
+| `std/text` | On `str`: `s.trim()`, `s.starts_with(p)`, `s.ends_with(p)`, `s.contains(p)`, `s.find(p) -> ?int`, `s.to_int() -> ?int`, `s.to_float() -> ?float`, and `s.split(',')`, `s.lines()` and `s.words()`, whose `it.next()` returns `?str`. On `byte`, for ASCII: `is_digit is_letter is_space to_lower`. `Builder` makes strings: `Builder.new()`, `b.add(s)`, `b.add_byte(c)`, `b.add_int(n)`, `b.add_float(x, places)`, `b.view()`, `b.free()`. |
 | `std/list` | `List[T]`: `List.new()`, `xs.push(x)`, `xs.pop() -> ?T`, `xs.insert(at, x)`, `xs.remove(at) -> T`, `xs.view() -> []T`, `xs.count`, `xs.reserve(n)`, `xs.free()` |
 | `std/map` | `Map[K, V]` in insertion order: `Map.new()`, `m.set(k, v)`, `m.get(k) -> ?V`, `m.has(k)`, `m.remove(k) -> ?V` (the last entry takes its place), `m.at(k) -> *V` (adds a zero), `m.count`, `m.view()` for read-only `[]Entry[K, V]` with `key` and `value`, `m.entries()` for a copy to sort (free it), `m.free()`. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, `sort_by(keys, values)` reorders both by key, `reverse(slice)`. Sorting is stable. For two orders, sort by the less important key first. |

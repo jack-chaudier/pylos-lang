@@ -2,7 +2,7 @@
 // captures every argument before acquiring the stream lock.
 import "methods"
 
-const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "read_file", "write_file", "stdin", "parse_int", "format_int", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
+const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "read_file", "write_file", "stdin", "parse_int", "format_int", "format_float", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
 
 fn intrinsic(name str) -> bool {
     for item in intrinsics {
@@ -263,6 +263,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "sleep" {
         first = p.float_ty
     }
+    if name == "format_float" {
+        first = p.float_ty
+        second = p.int_ty
+    }
     if name == "join" {
         first = p.thread_ty
     }
@@ -309,6 +313,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     } else if name == "concat" {
         ret = p.str_ty
         code = cat5(m, "py_concat(", a, ", ", c, cat3(m, ", ", where, ")"))
+    } else if name == "format_float" {
+        ret = p.str_ty
+        code = cat5(m, "py_format_float(", a, ", ", c, cat3(m, ", ", where, ")"))
     } else if name == "format_int" {
         ret = p.str_ty
         code = cat5(m, "py_format_int(", a, ", ", where, ")")

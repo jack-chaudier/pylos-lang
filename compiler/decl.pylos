@@ -216,6 +216,10 @@ fn math_builtin(p *Program, d *Decl) -> bool {
     return false
 }
 
+// Calling these through a fixed signature reads arguments from the wrong place
+// on common platforms.
+const variadic = ["printf", "fprintf", "dprintf", "sprintf", "snprintf", "scanf", "fscanf", "sscanf"]
+
 fn signature(p *Program, d *Decl, prototypes *Buf) {
     let n = d.n
     d.params = members(p, d)
@@ -224,6 +228,12 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
         reject(d.src, n.at, "main takes no parameters and returns void, i32 or int")
     }
     if n.flag {
+        let symbol = n.name[method_dot(n.name) + 1..]
+        for name in variadic {
+            if symbol == name {
+                reject(d.src, n.at, cat3(p.mem, "'", name, "' takes variable arguments, which a declaration cannot express. Use print, format_int or format_float"))
+            }
+        }
         // C has no such type. A mismatched signature would corrupt the call.
         var f = d.params
         while f != null and f.ty.kind != T.Option {

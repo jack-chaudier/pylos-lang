@@ -242,6 +242,13 @@ static inline py_str py_format_int(int64_t n, const char *file, int line) {
     int len = snprintf(buf, 22, "%" PRId64, n);
     return (py_str){(uint8_t *)buf, len};
 }
+static inline py_str py_format_float(double x, int64_t places, const char *file, int line) {
+    if (places < 0 || places > 100) py_fail(file, line, "decimal places outside 0..=100");
+    int size = snprintf(NULL, 0, "%.*f", (int)places, x);
+    char *buf = py_alloc(1, (int64_t)size + 1, file, line);
+    snprintf(buf, (size_t)size + 1, "%.*f", (int)places, x);
+    return (py_str){(uint8_t *)buf, size};
+}
 static py_str py_read(FILE *in, const char *file, int line) {
     size_t n = 0, cap = 8192;
     uint8_t *buf = py_alloc(1, cap, file, line);

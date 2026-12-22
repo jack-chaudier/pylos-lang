@@ -385,3 +385,17 @@ test "failed file access is a value" {
     assert(io_flush())
     assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
 }
+
+test "floats format with fixed decimal places" {
+    var b = Builder.new()
+    defer b.free()
+    let cases = [2.0 / 3.0, -0.005, 0.125, 1e20, -0.0]
+    for x in cases {
+        b.add_float(x, 2)
+        b.add_byte(' ')
+    }
+    assert(b.view() == "0.67 -0.01 0.12 100000000000000000000.00 -0.00 ")
+    let whole = format_float(2.5, 0)
+    defer free(whole)
+    assert(whole == "2")
+}

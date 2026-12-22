@@ -215,6 +215,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `stdin()`, `read_file(path)` | Read all bytes into an owned string. Use `defer free(s)` with the original result. |
 | `write_file(path, s)` | Create or truncate the named file and write all bytes. |
 | `parse_int(s)`, `format_int(n)` | Strict signed decimal conversion. Formatting returns an owned string. |
+| `format_float(x, places)` | Owned string with 0 to 100 digits after the decimal point, rounded from the exact value. |
 | `concat(a, b)` | New owned string containing both inputs. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum. It may change between versions. |
 | `len(value)` | Number of elements in a slice or array, or bytes in a string. |

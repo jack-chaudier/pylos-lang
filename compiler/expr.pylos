@@ -259,7 +259,7 @@ fn probe_intrinsic(b *Body, n *Node) -> Probe {
     if name == "len" or name == "argc" or name == "parse_int" {
         return firm(p.int_ty)
     }
-    if name == "arg" or name == "stdin" or name == "read_file" or name == "concat" or name == "format_int" or name == "text" {
+    if name == "arg" or name == "stdin" or name == "read_file" or name == "concat" or name == "format_int" or name == "format_float" or name == "text" {
         return firm(p.str_ty)
     }
     if name == "time" {

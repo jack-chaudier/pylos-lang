@@ -502,6 +502,7 @@ println(next(&calls).double(), " ", 9.half().double(), " ", int.double(3), " ", 
             ('import "std/list"\nvar xs List[int] = List.new()\nfor x in xs { println(x) }', "value.view()"),
             ("extern fn getenv(name *byte) -> ?*byte", "C has no optionals"),
             ("extern fn strlen(s ?*byte) -> uint", "C has no optionals"),
+            ("extern fn snprintf(b *byte, n uint, f *byte, v float) -> i32", "variable arguments"),
             ("let p *int = none", "Use null"),
             ("fn a() {}\nfn a() {}", "first declared at main.pylos:1"),
         ]
@@ -693,6 +694,7 @@ println(positive(3))''', b"3\n")
             ("decimal", 'println(parse_int("9223372036854775808"))', "decimal"),
             ("step", "for i in 0..10 by 0 { println(i) }", "zero range step"),
             ("cast", "println(1e200 as int)", "float outside integer range"),
+            ("places", "println(format_float(1.0, 101))", "decimal places"),
             ("alloc", "println(len(alloc(int, argc() - 9)))", "invalid allocation size"),
         ]
         lines = ["let op = arg(0)", "let a = [1,2]", "let p *int = null"]
