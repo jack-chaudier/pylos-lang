@@ -439,6 +439,57 @@ test "sorting is ordered and stable at every length" {
     assert(some[0] == 3 and some[2] == 1)
 }
 
+// A record that stands for its items, like List.
+struct Deck {
+    cards []int
+}
+
+fn Deck.view(d Deck) -> []int => d.cards
+
+fn lower_deck(a Deck, b Deck) -> bool => a[0] < b[0]
+
+fn lower_row(a List[int], b List[int]) -> bool => a[0] < b[0]
+
+fn longer_text(a Builder, b Builder) -> bool => len(a) > len(b)
+
+test "items that can be indexed themselves move whole" {
+    var rows List[List[int]] = List.new()
+    var decks List[Deck] = List.new()
+    var texts List[Builder] = List.new()
+    defer rows.free()
+    defer decks.free()
+    defer texts.free()
+    for i in 0..300 {
+        var row List[int] = List.new()
+        row.push(i)
+        row.push(-i)
+        rows.insert(0, row)
+        let cards = alloc(int, 2)
+        cards[0] = i
+        cards[1] = -i
+        decks.insert(0, Deck { cards: cards })
+        var text = Builder.new()
+        for _ in 0..i {
+            text.add("x")
+        }
+        texts.insert(len(texts) / 2, text)
+    }
+    rows.push(rows.remove(0))
+    decks.push(decks.remove(150))
+    texts.insert(300 - 1, texts.remove(299))
+    sort_by(rows[..], lower_row)
+    sort_by(decks[..], lower_deck)
+    sort_by(texts[..], longer_text)
+    for i in 0..300 {
+        assert(rows[i][0] == i and rows[i][1] == -i and len(rows[i]) == 2)
+        assert(decks[i][0] == i and decks[i][1] == -i)
+        assert(len(texts[i]) == 299 - i)
+        rows[i].free()
+        free(decks[i].cards)
+        texts[i].free()
+    }
+}
+
 // Items whose order is decided while they are compared, so that every pivot is a bad one.
 struct Rival {
     id int
