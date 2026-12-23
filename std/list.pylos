@@ -76,8 +76,9 @@ fn List.remove[T](xs *List[T], at int) -> T {
 // Move count items from one position to another.
 // A loop would take many times as long in a program that is not optimized.
 fn _shift[T](xs *List[T], from int, to int, count int) {
-    let items = data(xs._items)
-    memmove(&items[to] as *byte, &items[from] as *byte, (count * sizeof(T)) as uint)
+    if count > 0 {
+        memmove(&xs._items[to] as *byte, &xs._items[from] as *byte, (count * sizeof(T)) as uint)
+    }
 }
 
 // Drop the items after the first count and keep the storage for the next ones.

@@ -169,7 +169,7 @@ fn driver(mem *Arena) -> int {
         return 0
     }
     if first == "version" or first == "--version" or first == "-V" {
-        stdout("pylos 1.0.0\n")
+        stdout("pylos 1.0.1\n")
         return 0
     }
     var cmd = first

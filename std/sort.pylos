@@ -44,7 +44,7 @@ fn sort_by[T, F](xs []T, before F) {
         limit += 2
         size /= 2
     }
-    _quick(data(xs), data(spare), count, limit, before)
+    _quick(data(xs) as *_Slot[T], data(spare) as *_Slot[T], count, limit, before)
 }
 
 // Reverse a slice in place, which turns ascending order into descending.
@@ -61,9 +61,14 @@ fn reverse[T](xs []T) {
 // The functions below sort the count items at xs, with room for as many at spare. Their
 // indexes stay under count whatever F answers.
 
+// An item in memory. An index on a pointer to a List would mean the items of that list.
+struct _Slot[T] {
+    item T
+}
+
 // Partition around a pivot until a span is short. Repeated bad pivots use up
 // the limit and hand the span to a merge sort, which has no bad case.
-fn _quick[T, F](start *T, spare *T, total int, depth int, before F) {
+fn _quick[T, F](start *_Slot[T], spare *_Slot[T], total int, depth int, before F) {
     var xs = start
     var count = total
     var limit = depth
@@ -107,63 +112,63 @@ fn _middle[T, F](a T, b T, c T, before F) -> T {
 }
 
 // An item near the middle of the span.
-fn _pivot[T, F](xs *T, count int, before F) -> T {
+fn _pivot[T, F](xs *_Slot[T], count int, before F) -> T {
     let step = count / 8
     if count < 200 {
-        return _middle(xs[step], xs[4 * step], xs[7 * step], before)
+        return _middle(xs[step].item, xs[4 * step].item, xs[7 * step].item, before)
     }
-    let low = _middle(xs[0], xs[step], xs[2 * step], before)
-    let middle = _middle(xs[3 * step], xs[4 * step], xs[5 * step], before)
-    let high = _middle(xs[6 * step], xs[7 * step], xs[count - 1], before)
+    let low = _middle(xs[0].item, xs[step].item, xs[2 * step].item, before)
+    let middle = _middle(xs[3 * step].item, xs[4 * step].item, xs[5 * step].item, before)
+    let high = _middle(xs[6 * step].item, xs[7 * step].item, xs[count - 1].item, before)
     return _middle(low, middle, high, before)
 }
 
 // Move the items before the pivot to the front, in order, and return their
 // count. Writing every item to both places avoids a branch per item.
-fn _partition[T, F](xs *T, spare *T, count int, pivot T, before F) -> int {
+fn _partition[T, F](xs *_Slot[T], spare *_Slot[T], count int, pivot T, before F) -> int {
     var left = 0
     for i in 0..count {
-        let item = xs[i]
-        xs[left] = item
-        spare[i - left] = item
+        let item = xs[i].item
+        xs[left].item = item
+        spare[i - left].item = item
         left += F(item, pivot) as int
     }
     for i in 0..count - left {
-        xs[left + i] = spare[i]
+        xs[left + i].item = spare[i].item
     }
     return left
 }
 
 // When no item comes before the pivot, move the equal ones to the front.
-fn _partition_equal[T, F](xs *T, spare *T, count int, pivot T, before F) -> int {
+fn _partition_equal[T, F](xs *_Slot[T], spare *_Slot[T], count int, pivot T, before F) -> int {
     var left = 0
     for i in 0..count {
-        let item = xs[i]
-        xs[left] = item
-        spare[i - left] = item
+        let item = xs[i].item
+        xs[left].item = item
+        spare[i - left].item = item
         left += (not F(pivot, item)) as int
     }
     for i in 0..count - left {
-        xs[left + i] = spare[i]
+        xs[left + i].item = spare[i].item
     }
     return left
 }
 
 // Insertion sort for a short span.
-fn _insert[T, F](xs *T, count int, before F) {
+fn _insert[T, F](xs *_Slot[T], count int, before F) {
     for i in 1..count {
-        let item = xs[i]
+        let item = xs[i].item
         var j = i
-        while j > 0 and F(item, xs[j - 1]) {
-            xs[j] = xs[j - 1]
+        while j > 0 and F(item, xs[j - 1].item) {
+            xs[j].item = xs[j - 1].item
             j -= 1
         }
-        xs[j] = item
+        xs[j].item = item
     }
 }
 
 // Merge sort, which has no bad case.
-fn _merge[T, F](xs *T, spare *T, count int, before F) {
+fn _merge[T, F](xs *_Slot[T], spare *_Slot[T], count int, before F) {
     var width = 1
     while width < count {
         for start in 0..count by 2 * width {
@@ -172,17 +177,17 @@ fn _merge[T, F](xs *T, spare *T, count int, before F) {
             var a = start
             var b = middle
             for out in start..end {
-                if a == middle or (b < end and F(xs[b], xs[a])) {
-                    spare[out] = xs[b]
+                if a == middle or (b < end and F(xs[b].item, xs[a].item)) {
+                    spare[out].item = xs[b].item
                     b += 1
                 } else {
-                    spare[out] = xs[a]
+                    spare[out].item = xs[a].item
                     a += 1
                 }
             }
         }
         for i in 0..count {
-            xs[i] = spare[i]
+            xs[i].item = spare[i].item
         }
         width *= 2
     }
