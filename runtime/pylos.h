@@ -1038,6 +1038,36 @@ static inline void py_sleep(double seconds, const char *file, int line) {
     struct timespec t = {whole, (long)((seconds - (double)whole) * 1e9)};
     while (nanosleep(&t, &t)) if (errno != EINTR) py_fail(file, line, "sleep failed");
 }
+#ifdef PY_SANITIZED
+// A sanitizer ends the program in its own words when a thread is joined a second
+// time, before pthread_join can answer. These are the threads not yet joined.
+static struct {
+    pthread_t *threads;
+    size_t len, room;
+    char lock;
+} py_unjoined;
+// Adds a thread, or takes one out and says whether it was there.
+static bool py_unjoined_change(pthread_t t, bool add) {
+    bool found = false, grown = true;
+    while (__atomic_test_and_set(&py_unjoined.lock, __ATOMIC_ACQUIRE)) nanosleep(&(struct timespec){0, 1000}, NULL);
+    if (add) {
+        if (py_unjoined.len == py_unjoined.room) {
+            size_t room = py_unjoined.room ? py_unjoined.room * 2 : 16;
+            pthread_t *threads = realloc(py_unjoined.threads, room * sizeof(*threads));
+            grown = threads != NULL;
+            if (grown) py_unjoined.threads = threads, py_unjoined.room = room;
+        }
+        if (grown) py_unjoined.threads[py_unjoined.len++] = t;
+    } else {
+        for (size_t i = py_unjoined.len; i-- > 0 && !found;) {
+            found = py_unjoined.threads[i] == t;
+            if (found) py_unjoined.threads[i] = py_unjoined.threads[--py_unjoined.len];
+        }
+    }
+    __atomic_clear(&py_unjoined.lock, __ATOMIC_RELEASE);
+    return add ? grown : found;
+}
+#endif
 static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *file, int line) {
     pthread_t t;
     pthread_attr_t attributes;
@@ -1058,11 +1088,16 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *fil
         snprintf(text, sizeof(text), "cannot start a thread: %s", strerror(error));
         py_fail(file, line, text);
     }
+#ifdef PY_SANITIZED
+    if (!py_unjoined_change(t, true)) py_fail(file, line, "out of memory");
+#endif
     return t;
 }
 static inline void py_join(py_thread t, const char *file, int line) {
     if (!t) py_fail(file, line, "this thread was never started. Join what spawn returned");
-#if defined(__linux__)
+#if defined(PY_SANITIZED)
+    int error = py_unjoined_change(t, false) ? pthread_join(t, NULL) : ESRCH;
+#elif defined(__linux__)
     // The handle points into the thread's stack, which goes back to the system
     // after the first join. Looking there again would end the program without a word.
     uintptr_t page = (uintptr_t)t & -(uintptr_t)sysconf(_SC_PAGESIZE);

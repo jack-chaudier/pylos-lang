@@ -2005,6 +2005,15 @@ println("done")
                     result = self.invoke("-c", limit + ' && exec "$0" "$@"', PYLOS, "run", *mode, "main.pylos", exe="/bin/sh", status=1)
                     self.assertIn(b"main.pylos:4: runtime error: the thread was joined before", result.stderr)
 
+    def test_a_second_join_through_a_copy_is_reported_after_other_threads(self):
+        # A sanitizer stops a second pthread_join in its own words, so the program must not get that far.
+        self.source.write_text("fn f(n int) { sleep(n as float) }\nlet ts = alloc(thread, 40)\nfor i in 0..40 { ts[i] = spawn f(0) }\n"
+                               "for i in 0..40 { join(ts[i]) }\nlet t = spawn f(0)\nlet copy = t\njoin(t)\njoin(copy)")
+        for mode in ((), ("--sanitize",)):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", *mode, "main.pylos", status=1)
+                self.assertEqual(result.stderr, b"main.pylos:8: runtime error: the thread was joined before. Join each one once\n")
+
     def test_a_join_of_an_empty_handle_is_reported(self):
         self.source.write_text("fn f() {}\nlet ts = alloc(thread, 2)\nts[0] = spawn f()\njoin(ts[0])\njoin(ts[1])")
         for mode in ("--debug", "--release"):
