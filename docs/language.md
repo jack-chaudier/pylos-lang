@@ -518,7 +518,7 @@ println(bad.message)
 - A number keeps its text. `to_int` is `none` for `1.0`, `1e3` and an integer beyond 64 bits and never rounds. `to_float` gives the nearest float for any number, or `none` when it is too large. `w.add(v)` writes the digits as they were.
 - When a key is repeated, `get` finds the last one, and `to_object` has them all.
 - `get` and `has` look through the keys from the end. For thousands of lookups in one large object, fill a `Map` from `to_object` first, unless an attacker can choose the keys.
-- `JsonWriter` stops the program at a call in the wrong place, such as a value without a key in an object or `view` before the last `end`, so what it returns is always valid. It does not notice a repeated key. NaN and infinity are written as `null`, and bytes that are not UTF-8 as U+FFFD. `add` does not take a `byte`, an enum of your own, an optional or a slice. Write an array with `w.array()` and a loop.
+- `JsonWriter` stops the program at a call in the wrong place, such as a value without a key in an object or `view` before the last `end`, so what it returns is always valid. It does not notice a repeated key. NaN and infinity are written as `null`, and bytes that are not UTF-8 as U+FFFD. `add` does not take a `byte`, an enum of your own, an optional or a slice. Write an array with `w.array()` and a loop. It can nest arrays and objects more deeply than the 256 levels that `json_parse` reads.
 - The slices of `to_array` and `to_object` are the document's own, so `items[i] = v` replaces a value and `get` then finds the new one. Nothing can be added or removed. For that, write a new document, as above, with the values that stay.
 
 ## Threads, C and tests

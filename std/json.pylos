@@ -438,6 +438,7 @@ fn _Reader._digits(r *_Reader, start int, problem str) -> int {
 
 // Writes one JSON value from a program's own data. Release it with free.
 // The result is always valid JSON, because a call in the wrong place stops the program.
+// Arrays and objects can nest more deeply than the 256 levels that json_parse reads.
 struct JsonWriter {
     // The end of the text tells what may follow, because only a key leaves a colon there.
     _out Builder
