@@ -164,6 +164,7 @@ class Docs(unittest.TestCase):
         self.assertIn(f"reference for version {version}.", (ROOT / "docs/language.md").read_text())
         self.assertIn(f"git tag v{version} ", (ROOT / "CONTRIBUTING.md").read_text())
         self.assertEqual(json.loads((ROOT / "editors/vscode/package.json").read_text())["version"], version)
+        self.assertIn(f"Version {version}.", SITE.read_text())
 
     def test_every_command_is_listed(self):
         text = subprocess.run([PYLOS, "--help"], check=True, capture_output=True, text=True).stdout
