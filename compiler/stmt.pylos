@@ -247,7 +247,7 @@ fn check_owned(b *Body, n *Node, from *Node, v Value) {
         last = last.b
     }
     let repair = match whole {
-        true => borrowed_repair(b, n, from, part, v.ty.kind == T.Str),
+        true => borrowed_repair(b, n, from, part, v.ty.kind == T.Str and not n.flag),
         false => part_repair(b, n, part, last == part and from != last, ty.kind == T.Str)
     }
     reject(b.src, part.at, cat(m, "own frees a value at the end of its block, and this one is borrowed. ", repair))
@@ -298,7 +298,7 @@ fn borrowed_repair(b *Body, n *Node, from *Node, part *Node, copied bool) -> str
                 }
                 return cat5(m, keep, ". If the function is to free its parameter, write defer ", call, "", "")
             }
-            if item.advice == "" {
+            if item.advice == "" and item.v.origin == Origin.Unknown {
                 return cat5(m, keep, ", or declare ", part.name, " with own", "")
             }
         }

@@ -1755,6 +1755,7 @@ fn keep[T](x T) { own y = make(x) }
             ("let a = alloc(int, 2)\nown b = a[1..]", "this one is borrowed", 2),
             ("var n = 1\nown p = &n", "this one is borrowed", 2),
             ('import "std/io"\nown home = io_env("HOME") else return', "this one is borrowed. Write let home", 2),
+            ('let name = "a"\nown x = name', "Write let x, or own a copy, as in own x = concat(name)", 2),
             # Nothing to free.
             ("own n = 1", "own frees a value at the end of its block, and int has nothing to free. Write let n", 1),
             ("own n = \"1\".to_int()", "?int has nothing to free. Write let n", 1),
@@ -1880,6 +1881,9 @@ fn keep[T](x T) { own y = make(x) }
                 found = self.check(pre + code, message if message else "this refers to 's'")
                 if line:
                     self.assertEqual(found["line"], pre.count("\n") + line)
+        # concat takes no optional, so there is no copy to suggest.
+        found = self.check('import "std/io"\nown home = io_env("HOME") else return', "borrowed. Write let home")
+        self.assertNotIn("concat", found["message"])
 
     def test_own_accepts_what_may_be_right(self):
         self.script("""import "std/list"
