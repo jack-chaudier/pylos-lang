@@ -232,6 +232,8 @@ fn format_source(src *Source) -> str {
     var lines = 0
     var split = false
     var comment = false
+    // Whether a line ended since the last token that is not a comment.
+    var ended = true
     for i in 0..len(tokens) {
         let tok = tokens[i]
         if tok.kind == TK.Eof {
@@ -241,6 +243,7 @@ fn format_source(src *Source) -> str {
             if lines < 2 {
                 lines += 1
             }
+            ended = true
             continue
         }
         let s = src.text[tok.start..tok.end]
@@ -299,6 +302,12 @@ fn format_source(src *Source) -> str {
             pattern = s == "," and not frame.arrow
             frame.arrow = s == "=>" or (frame.arrow and s != "," and s != ";")
         }
+        if s == "{" and frame.header == Group.Root and frame.matches == 0 and (group == Group.Root or group == Group.Block) and
+        (ended or left == ";" or left == "{") {
+            // A block that is a statement. A record starts with its name.
+            frame.header = Group.Block
+        }
+        ended = false
         let open = next_group(frame, left, s, prev.ty, prev.type_name)
         if s == "if" or s == "while" or s == "for" or s == "struct" or s == "enum" {
             frame.word = i

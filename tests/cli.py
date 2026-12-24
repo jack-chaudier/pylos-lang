@@ -2035,6 +2035,23 @@ x.kids = alloc(int, 5)
         err = self.invoke("run", "--leaks", "main.pylos", status=1).stderr
         self.assertEqual(err, b"main.pylos:3: leak: 16 bytes in 1 block, never freed\n")
 
+    def test_a_block_ends_what_it_owns(self):
+        text = 'fn show(x str) { println("end ", x) }\n'
+        self.source.write_text(text + 'let n = 1\n{\n    own s = concat("a", n)\n    defer show(s)\n    let n = 2\n    println(s, n)\n}\n'
+                               '{}\nfor i in 0..2 {\n    {\n        own s = concat("b", i)\n        defer show(s)\n        if i == 0 { continue }\n'
+                               '        println("last")\n    }\n}\nprintln(n)\n')
+        for args in (("main.pylos",), ("run", "--leaks", "main.pylos"), ("run", "--release", "main.pylos")):
+            self.assertEqual(self.invoke(*args).stdout, b"a12\nend a1\nend b0\nlast\nend b1\n1\n")
+        for code, error in (("{ let x = 1 }\nprintln(x)", "unknown name 'x'"),
+                            ("fn f() -> int { { return 1 } }\nfn g() -> int { { f() } }", "'g' must return int on every path"),
+                            ("fn f() { { return }\nprintln(1) }", "unreachable statement"), ("{ break }", "loop control outside a loop"),
+                            ("{ println(1)", "is never closed"), ("fn f() -> int { { return 1 }\n{} }", "unreachable statement"),
+                            ("let p = { x: 1 }", "expected an expression")):
+            with self.subTest(code=code):
+                self.check(code, error)
+        # What a block keeps outlives an owned value of the block.
+        self.check('import "std/list"\nvar all List[str] = List.new()\n{\n    own s = concat("a")\n    all.push(s)\n}\nprintln(all[0])', "'s' is freed")
+
     def test_own_stays_an_ordinary_name(self):
         self.script("""import "std/list"
 struct own {
@@ -3786,6 +3803,10 @@ fn long(n int) {
             ("p=P{x:1,..}\nq=P{..}\nr=P{x,\n..\n}\ns=xs[..]\nt=xs[f(1,2)..]",
              "p = P { x: 1, .. }\nq = P { .. }\nr = P { x,\n    ..\n}\ns = xs[..]\nt = xs[f(1, 2)..]\n"),
             ("for i,x in xs{f(i)}\nfor k , v in m{\ng()}", "for i, x in xs { f(i) }\nfor k, v in m {\n    g()\n}\n"),
+            # A block that is a statement is always spread out.
+            ("{own a=f();{g()}}\nx=1;{}\n// c\n{b()}\nfn f(){{c()}\nd=P{x:1}\n/* c */{ }}\nif x\n{e()}\nq=[P{x}]",
+             "{\n    own a = f()\n    {\n        g()\n    }\n}\nx = 1\n{}\n// c\n{\n    b()\n}\nfn f() {\n    {\n        c()\n    }\n"
+             "    d = P { x: 1 }\n    /* c */ {}\n}\nif x\n{\n    e()\n}\nq = [P { x }]\n"),
             # Everything else is spread out: a second statement, a comment, an else, an inner block or a line break.
             ("if x{f();g()}\nif x{f()/* c */}", "if x {\n    f()\n    g()\n}\nif x {\n    f() /* c */\n}\n"),
             ("if x{f()}\nelse{g()}\nif x{f()}else if y{g()}",

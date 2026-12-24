@@ -115,7 +115,7 @@ fn all_statements(mem *Arena, body *Node) -> *Statement {
         let n = item.n
         let k = n.kind
         blocks = [null, null]
-        if k == K.If or k == K.While or k == K.Each or k == K.Switch or k == K.Case {
+        if k == K.If or k == K.While or k == K.Each or k == K.Switch or k == K.Case or k == K.Block {
             blocks[0] = n.b
         } else if k == K.Range {
             blocks[0] = n.d

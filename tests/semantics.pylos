@@ -1455,3 +1455,54 @@ test "a loop with two names over a map gives keys and values" {
         own.free()
     }
 }
+
+fn blocks(log *List[int], how int) -> int {
+    for i in 0..3 {
+        {
+            defer log.push(i)
+            let i = 10 * i
+            if how == 1 { continue }
+            if how == 2 and i == 10 { break }
+            if how == 3 and i == 10 { return i }
+            {}
+        }
+        log.push(100)
+    }
+    {
+        return 1
+    }
+}
+
+test "a block is a statement with its own scope" {
+    own log List[int] = List.new()
+    assert(blocks(&log, 0) == 1 and len(log) == 6 and log[0] == 0 and log[1] == 100 and log[5] == 100)
+    log.clear()
+    assert(blocks(&log, 1) == 1 and len(log) == 3 and log[2] == 2)
+    log.clear()
+    assert(blocks(&log, 2) == 1 and len(log) == 3 and log[2] == 1)
+    log.clear()
+    assert(blocks(&log, 3) == 10 and len(log) == 3)
+    var n = 1
+    {
+        own n = concat(n, "x")
+        assert(n == "1x")
+        {
+            own n = concat(n, "y")
+            assert(n == "1xy")
+        }
+    }
+    match n {
+        1 => {
+            {
+                n += 1
+            }
+        }
+        _ => {}
+    }
+    if n == 1 {} else {
+        {
+            n += 1
+        }
+    }
+    assert(n == 3)
+}

@@ -954,6 +954,12 @@ fn statements(b *Body, first *Node) -> bool {
             exits = true
         } else if k == K.If {
             exits = branches(b, n)
+        } else if k == K.Block {
+            line(b, "{")
+            enter(b, false)
+            exits = statements(b, n.b)
+            mark(b, n.at)
+            leave(b)
         } else if k == K.While {
             line(b, "for (;;) {")
             enter(b, true)

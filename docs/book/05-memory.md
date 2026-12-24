@@ -44,7 +44,7 @@ println(sum([1, 2, 3]))
 6
 ```
 
-`own` frees the value when the enclosing block ends, also when a `return` or `break` leaves it early. A panic or runtime error stops the process without that. An `own` variable can be changed like a `var`, but not replaced by another value.
+`own` frees the value when the enclosing block ends, also when a `return` or `break` leaves it early. A panic or runtime error stops the process without that. An `own` variable can be changed like a `var`, but not replaced by another value. To free a value before the function goes on, put `{` and `}` around the lines that use it. They make a block of their own.
 
 The literal in `sum([1, 2, 3])` needs no `free`, but it lasts only until the block ends. A function that keeps its argument for longer needs a buffer from `alloc`.
 

@@ -117,6 +117,8 @@ fn sign(n int) -> int {
 
 Use `if condition { ... } else if condition { ... } else { ... }`, `while condition { ... }`, `break` and `continue`. Parenthesize a record literal used directly in a control header to distinguish its braces from the body.
 
+A statement that starts with `{` is a block with its own scope. Its names, its `own` variables and its `defer` calls end with it, and `return`, `break` and `continue` pass through it. Use one to free a large value before the function goes on.
+
 - `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right. The bounds have the same integer type, and the step can have any. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
 - `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
 - `for i, item in items` also counts the items from 0 in `i`, an `int`. Over a [`Map`](#imports-and-the-standard-library) or its `view()` the two names are the key and the value, as in `for word, count in counts`. A `continue` counts too. A range takes one name. Name what you do not need `_`. Neither name can be assigned to.

@@ -858,6 +858,10 @@ fn parse_statement(p *Parser) -> *Node {
             parse_error(p, "defer takes one call. Put the block in a function and defer that")
         }
         n.a = parse_expr(p)
+    } else if parse_word(p) == "{" {
+        // No expression starts with a brace, because a record has its name first.
+        n.kind = K.Block
+        n.b = parse_block(p)
     } else if eat(p, "break") {
         n.kind = K.Break
     } else if eat(p, "continue") {
