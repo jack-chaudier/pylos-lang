@@ -704,7 +704,23 @@ fn generic_type(p *Program, src *Source, n *Node) -> *Type {
     }
     if param != null or item != null {
         if src != null {
-            reject(src, n.at, cat3(p.mem, "wrong number of type arguments for '", n.name, "'"))
+            var wanted = 0
+            param = d.n.d
+            while param != null {
+                wanted += 1
+                param = param.next
+            }
+            var found = 0
+            item = n.a
+            while item != null {
+                found += 1
+                item = item.next
+            }
+            var takes = cat(p.mem, number(p.mem, wanted), " type arguments")
+            if wanted == 1 {
+                takes = "1 type argument"
+            }
+            reject(src, n.at, cat5(p.mem, "'", n.name, "' takes ", takes, cat(p.mem, ", found ", number(p.mem, found))))
         }
         return null
     }
