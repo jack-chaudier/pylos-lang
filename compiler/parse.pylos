@@ -208,19 +208,16 @@ fn parse_unclosed(p *Parser) {
 fn parse_error(p *Parser, msg str) {
     let at = p.tokens[p.i].start
     let name = len(msg) > 22 and msg[..22] == "expected an identifier"
-    let die = parse_word(p) == "else" and parse_word_at(p, p.i + 1) == "die" and parse_word_at(p, p.i + 2) == "("
-    let header = msg == "expected '{'"
-    if parse_word(p) == "else" and (leaving(p, p.i + 1) or (die and not (header and parse_declares(p, "fn", "die")))) {
-        let word = match p.tokens[p.i + 1].value {
-            "panic" => "panic(...)",
-            "die" => "die(...)",
-            _ => p.tokens[p.i + 1].value
+    if parse_word(p) == "else" {
+        let next = parse_word_at(p, p.i + 1)
+        let ends = (next == "panic" or next == "die") and parse_word_at(p, p.i + 2) == "("
+        if leaving(p, p.i + 1) or (ends and msg != "expected '{'") {
+            let word = match ends {
+                true => cat(p.src.mem, next, "(...)"),
+                false => next
+            }
+            fail(p.src, at, cat4(p.src.mem, "else ", word, " ends a let, var or assignment and stays on its line, as in let x = value else ", word))
         }
-        var rule = cat4(p.src.mem, "else ", word, " ends a let, var or assignment and stays on its line, as in let x = value else ", word)
-        if die and header and parse_declares(p, "import", "") {
-            rule = cat(p.src.mem, rule, ". If you import a die that returns a value, put the default in parentheses")
-        }
-        fail(p.src, at, rule)
     }
     var text = msg
     let habit = parse_foreign(p, msg)
@@ -317,24 +314,10 @@ fn parse_closure(p *Parser, msg str) -> bool {
 
 fn takes_value(before str) -> bool => before == "=" or before == "(" or before == ","
 
-// Whether the file has a word before a name, or before any name that is not a
-// standard module for "". Only an error asks, so it may read all tokens.
-fn parse_declares(p *Parser, word str, name str) -> bool {
-    for i in 0..len(p.tokens) - 1 {
-        let next = p.tokens[i + 1].value
-        if p.tokens[i].kind == TK.Ident and p.tokens[i].value == word and
-        (next == name or (name == "" and (len(next) < 4 or next[..4] != "std/"))) {
-            return true
-        }
-    }
-    return false
-}
-
-// Whether a statement that leaves the block starts at a token. A die could be a
-// function of the program, so lowering decides about that.
+// Whether a statement that leaves the block starts at a token. After an else, a
+// panic(...) or die(...) is parsed as a default, whose type does not matter.
 fn leaving(p *Parser, i int) -> bool => p.tokens[i].kind == TK.Ident and match p.tokens[i].value {
     "return", "break", "continue" => true,
-    "panic" => p.tokens[i + 1].kind == TK.Symbol and p.tokens[i + 1].value == "(",
     _ => false
 }
 
@@ -1090,10 +1073,6 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
             parse_error(p, no_tuples)
         }
         expect(p, ")")
-        if inner.kind == K.Default or (inner.kind == K.Call and inner.name == "die") {
-            // An else die(...) in here does not end the statement around it.
-            inner.number = 1
-        }
         return inner
     }
     let n = node(p.src, K.Name, t.start)

@@ -201,6 +201,10 @@ fn trace_value(t *Trace, at *Statement, n *Node) -> bool {
         t.indexed = t.indexed or place.kind == K.Index
         return (place.kind == K.Index or place.kind == K.Field) and trace_value(t, at, place.a)
     }
+    if k == K.Call and (n.name == "panic" or (n.name == "die" and global(t.p, n) == null)) {
+        // It gives no result.
+        return true
+    }
     // Each side of else and each arm of a match is a result of its own.
     let indexed = t.indexed
     if k == K.Default {

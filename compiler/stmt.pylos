@@ -204,26 +204,15 @@ fn run_call(b *Body, n *Node, deferred bool) {
     reject(b.src, n.at, cat5(m, msg, advice, ignore, source_text, " to ignore it"))
 }
 
-// The parser cannot tell whether a program has a die of its own, whose result is
-// a default. It reads else die(...) as one, and this makes it leave as else
-// panic(...) does.
-fn leave_by_die(b *Body, n *Node) {
-    var outer *Node = null
-    var last = n.b
-    while last.kind == K.Default and last.number == 0 and last.b.kind == K.Default {
-        outer = last
-        last = last.b
-    }
-    if last.kind != K.Default or last.number != 0 or last.b.number != 0 or not is_die(b, last.b) {
-        return
-    }
-    n.flag = true
-    n.c = node(b.src, K.Expr, last.b.at)
-    n.c.a = last.b
-    if outer == null {
-        n.b = last.a
-    } else {
-        outer.b = last.a
+// The parser reads else panic(...) and else die(...) as a default. In a binding or
+// an assignment they leave as in a block.
+fn leave_by_call(b *Body, n *Node) {
+    let given = n.b
+    if given.kind == K.Default and never(b, given.b) {
+        n.flag = true
+        n.c = node(b.src, K.Expr, given.b.at)
+        n.c.a = given.b
+        n.b = given.a
     }
 }
 
@@ -925,15 +914,16 @@ fn statements(b *Body, first *Node) -> bool {
         let outer = b.storage
         b.storage = buffer(b.mem)
         if (k == K.Let or k == K.Var or k == K.Assign) and not n.flag {
-            leave_by_die(b, n)
+            leave_by_call(b, n)
         }
         if k == K.Let or k == K.Var {
             binding(b, n)
         } else if k == K.Assign {
             assign(b, n)
         } else if k == K.Expr {
-            if n.a.kind == K.Default and is_die(b, n.a.b) {
-                misplaced_die(b, n.a.b)
+            if n.a.kind == K.Default and never(b, n.a.b) {
+                let call = cat(b.mem, n.a.b.name, "(...)")
+                reject(b.src, n.a.b.at, cat4(b.mem, "else ", call, " needs a use for the value, as in let x = value else ", call))
             }
             if not call_like(n.a) {
                 let inner = n.a.a
@@ -946,7 +936,7 @@ fn statements(b *Body, first *Node) -> bool {
                 reject(b.src, n.a.at, "expected a call or assignment")
             }
             run_call(b, n.a, false)
-            exits = (n.a.kind == K.Call and n.a.name == "panic") or is_die(b, n.a)
+            exits = never(b, n.a)
         } else if k == K.Defer {
             defer_call(b, n)
         } else if k == K.Return {

@@ -468,7 +468,9 @@ fn probe_node(b *Body, n *Node) -> Probe {
         var best = unknown
         var arm = n.b
         while arm != null {
-            best = better(best, probe(b, arm.b))
+            if not never(b, arm.b) {
+                best = better(best, probe(b, arm.b))
+            }
             arm = arm.next
         }
         return best
@@ -740,19 +742,17 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
     return d
 }
 
-fn misplaced_die(b *Body, n *Node) {
-    reject(b.src, n.at, "else die(...) ends a let, var or assignment and stays on its line, as in let x = value else die(...)")
-}
-
 // value else other, where other is evaluated only for none.
 fn expr_default(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
-    if is_die(b, n.b) {
-        misplaced_die(b, n.b)
-    }
     let v = optional(b, n.a, hint)
     var result = unwrapped(b, v)
     line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
+    if never(b, n.b) {
+        expr(b, n.b, null)
+        line(b, "}")
+        return result
+    }
     let other = value(b, n.b, v.ty.inner)
     line(b, cat4(m, result.code, " = ", other.code, ";"))
     line(b, "}")
@@ -2334,8 +2334,16 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     line(b, "do {")
     var arm = n.b
     var origin = Origin.View
+    var gives = false
     while arm != null {
         match_arm(b, subject, arm, cases)
+        if never(b, arm.b) {
+            expr(b, arm.b, null)
+            line(b, "}")
+            arm = arm.next
+            continue
+        }
+        gives = true
         let v = value(b, arm.b, ty)
         if v.origin == Origin.Local {
             origin = Origin.Local
@@ -2348,6 +2356,9 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
         line(b, "break;")
         line(b, "}")
         arm = arm.next
+    }
+    if not gives {
+        reject(b.src, n.at, "no arm of this match gives a value. Write the match as a statement")
     }
     match_end(b, n, cases)
     line(b, "} while (0);")

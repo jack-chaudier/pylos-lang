@@ -1139,7 +1139,6 @@ println(f(none, []), f(2, [1, none]), "x".to_int() else 7)
             ("let x = get(1) else return get(2) else return 3\nreturn x", "else return " + place),
             ("return get(1) else return 2", "else return " + place),
             ("while true { get(1) else break }", "else break " + place),
-            ('return id(get(1) else panic("no"))', "else panic(...) " + place),
             ("let x = get(1) else\nreturn 2\nreturn x", "expected '{'"),
             ("if let x = get(1) { return x } else return 2", "expected '{'"),
             ("let x = get(1) else return id(2), id(3)\nreturn x", "expected a newline"),
@@ -4423,22 +4422,61 @@ fn main() {
         self.assertIn("bad 1\n", out)
         self.assertIn("1 passed, 1 failed", out)
         text = 'import "std/text"\n'
-        rule = "else die(...) ends a let, var or assignment and stays on its line, as in let x = value else die(...)"
-        for code in ('println("1".to_int() else die("no"))', 'fn f() -> int {\n    return "1".to_int() else die("no")\n}',
-                     'if ("1".to_int() else die("no")) == 1 {}', 'let x = "1".to_int()\nelse die("no")',
-                     'if let x = "1".to_int() else die("no") {}', 'for i in "1".to_int() else die("no") {}',
-                     'let x = "1".to_int() else (die("no"))', 'let x = ("1".to_int() else die("no"))',
-                     'let x = "1".to_int() else ("2".to_int() else die("no"))', '"1".to_int() else die("no")'):
-            with self.subTest(code=code):
-                self.assertTrue(self.check(text + code, rule)["message"].endswith(rule))
-                if "(die" not in code:
-                    self.check(text + code.replace("die", "panic"), rule.replace("die", "panic"))
-        for leave in ('panic("no")', 'die("no")'):
-            self.check(text + f'let x = "1".to_int() else "2".to_int() else {leave}', "expected int, found ?int")
+        for call in ("die", "panic"):
+            for code, rule in (('let x = "1".to_int()\nelse die("no")', "ends a let, var or assignment and stays on its line"),
+                               ('if let x = "1".to_int() else die("no") {}', "a default in a header needs parentheses"),
+                               ('for i in "1".to_int() else die("no") {}', "a default in a header needs parentheses"),
+                               ('"1".to_int() else die("no")', "needs a use for the value, as in let x = value else die(...)"),
+                               ("let x int = match 1 { 1 => die(\"a\"), _ => die(\"b\") }", "no arm of this match gives a value"),
+                               ("let x = match 1 { 1 => die(\"a\"), 2 => 1, _ => true }", "expected bool, found int"),
+                               ('let x = die("no")', "expected a value, found void")):
+                with self.subTest(code=code, call=call):
+                    self.check(text + code.replace("die", call), rule.replace("die", call))
         self.check('die("no")\nprintln(1)', "unreachable statement")
         self.check('let x = 1 else die("no")', "Only optionals need unwrapping")
         self.check("die('a')", "Write pad(")
         self.check('spawn die("no")', "spawn expects a named function")
+
+    def test_a_call_that_ends_the_program_stands_for_any_value(self):
+        source = """import "std/text"
+enum K { A, B, C }
+fn number(k K, s str) -> int => match k { K.A => 1, K.B => die("bad ", s), _ => panic("no") }
+fn word(k K) -> str => match k { K.C => panic("word"), K.A => "a", _ => "b" }
+fn maybe(n int) -> ?int => match n { 0 => none, 1 => die("one"), _ => n }
+fn whole(s str) -> int => s.to_int() else panic("whole")
+fn more(s str) -> int { return (s.to_int() else (die("more ", s))) + 1 }
+fn last(s str) -> int { return s.to_int() else "9".to_int() else die("last") }
+let step = arg(0)
+own s = match step { "own" => die("own"), _ => concat("s", number(K.A, "")) }
+println(s, word(K.B), maybe(2) else die("no"), whole("7"), more("8"), last("q"))
+let x = "q".to_int() else (step.to_int() else die("z"))
+for c in ("a,b".find(",") else panic("p"))..3 { print(c) }
+if (maybe(x) else die("none ", s)) == 3 { println() }
+match x {
+    3 => println(word(K.C))
+    4 => println(number(K.B, "four"))
+    5 => println(number(K.C, ""))
+    6 => println(maybe(1) else 0)
+    7 => println(whole("x"))
+    8 => println(more("y"))
+    _ => println("end")
+}
+"""
+        self.source.write_text(source)
+        line = "s1b2799\n"
+        for modes in (["run"], ["run", "--release"], ["run", "--sanitize"], ["run", "--leaks"]):
+            for step, out, error in (("own", "", "own\n"), ("q", line, "z\n"), ("0", line + "12", "none s1\n"), ("4", line + "12", "bad four\n"),
+                                     ("3", line + "12\n", "word"), ("5", line + "12", "no"), ("6", line + "12", "one\n"),
+                                     ("7", line + "12", "whole"), ("8", line + "12", "more y\n"), ("9", line + "12end\n", None)):
+                with self.subTest(modes=modes, step=step):
+                    result = self.invoke(*modes, "main.pylos", step, status=int(error is not None))
+                    self.assertEqual(result.stdout.decode(), out)
+                    self.assertIn(error or "", result.stderr.decode())
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        for level in ("-O0", "-O2"):
+            command = [*os.environ.get("CC", "cc").split(), "-std=gnu11", level, "-Werror=uninitialized", "-Werror=return-type", "-Wall", "-c", "main.c", "-o", "main.o"]
+            result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True)
+            self.assertNotIn("uninitialized", result.stderr)
 
     def test_a_program_can_have_its_own_die(self):
         # Every one of these ran in 1.0.
@@ -4459,6 +4497,7 @@ println(roll(die), g.die, g.die())
                           ("enum die { One, Two }\nprintln(die.Two)", b"Two\n"), ("const die = 6\nprintln(die)", b"6\n"),
                           ("fn die() -> int => 4\nlet a ?int = none\nlet x = (a else die())\nlet y = a else (a else die())\n"
                            "if (a else (die())) == 4 { println(x, y) }", b"44\n"),
+                          ("fn die(n int) -> int => n + 1\nlet x = match 2 { 1 => 0, _ => die(2) }\nprintln(x)", b"3\n"),
                           ("fn die[T](x T) -> T => x\nprintln(die(8))", b"8\n")):
             self.script(code, out)
         # Its result is a default, so the advice for one holds in a header.

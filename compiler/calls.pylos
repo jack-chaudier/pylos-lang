@@ -28,6 +28,9 @@ fn built_in(b *Body, name str) -> bool {
 
 fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and n.name == "die" and built_in(b, "die")
 
+// Whether a call ends the program, so that no value is needed from it.
+fn never(b *Body, n *Node) -> bool => (n.kind == K.Call and n.name == "panic") or is_die(b, n)
+
 fn intrinsic(name str) -> bool {
     for item in intrinsics {
         if item == name {
