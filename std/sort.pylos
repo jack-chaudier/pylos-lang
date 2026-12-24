@@ -38,8 +38,7 @@ fn sort_by[T, F](xs []T, before F) {
     if sorted {
         return
     }
-    let spare = alloc(T, count)
-    defer free(spare)
+    own spare = alloc(T, count)
     var limit = 0
     var size = count
     while size > 0 {

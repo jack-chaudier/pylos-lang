@@ -7,8 +7,7 @@ fn fill(xs []int, start int) {
 }
 
 fn main() {
-    let numbers = alloc(int, 1000000)
-    defer free(numbers)
+    own numbers = alloc(int, 1000000)
     let mid = len(numbers) / 2
     let left = spawn fill(numbers[..mid], 1)
     let right = spawn fill(numbers[mid..], mid + 1)

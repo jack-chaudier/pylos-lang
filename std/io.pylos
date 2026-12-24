@@ -33,10 +33,9 @@ fn _io_name(s str) -> ?[]byte {
 
 // Open a file for reading or writing bytes, or none.
 fn _io_open(path str, mode byte) -> ?*byte {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return none
     }
-    defer free(name)
     var flags = [mode, 'b', 0]
     let file = fopen(data(name), data(flags[..]))
     if file == null {
@@ -145,50 +144,44 @@ fn _io_save(path str, s str, mode byte) -> bool {
 // one and never a part. Both paths must be on the same file system. A full folder at to
 // stays and gives false.
 fn io_rename(from str, to str) -> bool {
-    let old = _io_name(from) else {
+    own old = _io_name(from) else {
         return false
     }
-    defer free(old)
-    let new = _io_name(to) else {
+    own new = _io_name(to) else {
         return false
     }
-    defer free(new)
     return rename(data(old), data(new)) == 0
 }
 
 // Delete a file or an empty folder, and report whether that worked.
 // A missing one gives false. A link is deleted and not what it leads to.
 fn io_remove(path str) -> bool {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return false
     }
-    defer free(name)
     return remove(data(name)) == 0
 }
 
 // Whether a file or folder is there.
 // False also for a link that leads nowhere or a path inside a folder you may not enter.
 fn io_exists(path str) -> bool {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return false
     }
-    defer free(name)
     return access(data(name), 0) == 0
 }
 
 // Create a folder, and report whether it is there now, so one that existed gives true.
 // False when the folder around it is missing, a file has the name or you may not enter it.
 fn io_make_dir(path str) -> bool {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return false
     }
-    defer free(name)
     if mkdir(data(name), 0o777) == 0 {
         return true
     }
     // Only a folder can have something inside it.
-    let inside = concat(path, "/.")
-    defer free(inside)
+    own inside = concat(path, "/.")
     return len(path) > 0 and io_exists(inside)
 }
 
@@ -196,10 +189,9 @@ fn io_make_dir(path str) -> bool {
 // The names are not paths, so join them with path. The slice is owned and holds the names
 // too, so one free(names) releases everything.
 fn io_list(path str) -> ?[]str {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return none
     }
-    defer free(name)
     var count = 0
     let names = py_folder(data(name), &count)
     if names == null {
@@ -220,10 +212,9 @@ fn io_env(name str) -> ?str {
     if not named {
         return none
     }
-    let key = _io_name(name) else {
+    own key = _io_name(name) else {
         return none
     }
-    defer free(key)
     let found = getenv(data(key))
     if found == null {
         return none

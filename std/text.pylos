@@ -240,8 +240,7 @@ fn str.to_float(s str) -> ?float {
     if digits == 0 {
         return none
     }
-    let copy = alloc(byte, len(s) + 1)
-    defer free(copy)
+    own copy = alloc(byte, len(s) + 1)
     memcpy(data(copy), data(s), len(s) as uint)
     var end = data(copy)
     let value = strtod(data(copy), &end)

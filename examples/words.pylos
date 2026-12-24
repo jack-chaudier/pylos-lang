@@ -16,15 +16,16 @@ fn words(s str) -> int {
     return count
 }
 
-var input = ""
-if argc() == 0 {
-    input = stdin()
-} else {
-    input = io_read(arg(0)) else {
-        panic("cannot read the file")
+fn read_input() -> ?str {
+    if argc() == 0 {
+        return stdin()
     }
+    return io_read(arg(0))
 }
-defer free(input)
+
+own input = read_input() else {
+    panic("cannot read the file")
+}
 println(words(input))
 
 test "count runs of non-whitespace bytes" {
