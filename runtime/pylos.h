@@ -390,8 +390,8 @@ static inline void py_catch_overflow(void *top) {
         getrlimit(RLIMIT_STACK, &limit);
     }
     py_use_spare(&spare, top, limit.rlim_cur);
-    // A limit on addresses would run out after a few large stacks.
-    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur != RLIM_INFINITY) py_thread_stack = PY_SMALL_STACK;
+    // A limit on addresses with room for only a few large stacks would run out.
+    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur / 32 < PY_STACK_SIZE) py_thread_stack = PY_SMALL_STACK;
 #endif
     action.sa_sigaction = py_fault;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;

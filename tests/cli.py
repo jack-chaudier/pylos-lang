@@ -1960,6 +1960,13 @@ println("done")
                         self.assertRegex(result.stderr, b"^main.pylos:4: runtime error: cannot start a thread: ")
                     else:
                         self.assertEqual(result.stdout, b"done\n")
+        # A limit with room for many large stacks leaves a thread its deep calls.
+        self.source.write_text("fn down(n int) -> int {\n    if n == 0 { return 0 }\n    return 1 + down(n - 1)\n}\n"
+                               "fn work(out *int) { *out = down(400000) }\nvar got = 0\njoin(spawn work(&got))\nprintln(got)")
+        self.invoke("build", "--debug", "main.pylos")
+        roomy = lambda: resource.setrlimit(resource.RLIMIT_AS, (16_000_000_000, 16_000_000_000))
+        result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=roomy, timeout=45)
+        self.assertEqual((result.returncode, result.stdout), (0, b"400000\n"), result.stderr)
 
     def test_a_second_join_is_reported(self):
         self.source.write_text("fn f(n int) { sleep(n as float) }\nlet t = spawn f(0)\njoin(t)\njoin(t)")
