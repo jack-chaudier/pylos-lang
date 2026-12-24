@@ -125,7 +125,7 @@ Later versions can add fields and values of `status`. If the C compiler fails, `
 
 Set `CC` to choose the C compiler. It can include a wrapper or options, as in `CC="ccache gcc"`. On macOS, leave it unset unless you need it. With `CC` and `SDKROOT` unset, the driver uses the compiler and SDK of Apple's command line tools. It asks `xcrun` for them when those tools are not installed or `DEVELOPER_DIR` is set.
 
-A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. Stop the process group in that case.
+A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. `pylos` passes SIGINT, SIGTERM and SIGHUP on to it and removes the build when it ends. SIGKILL cannot be passed on, so send that to the process group.
 
 ## Memory checks
 

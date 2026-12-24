@@ -609,6 +609,64 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
                 result = subprocess.run([PYLOS, "main.pylos"], cwd=self.root, capture_output=True, env={**env, **more}, timeout=45)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"1\n", b""))
 
+    def test_a_signal_during_a_build_leaves_nothing_behind(self):
+        # A C compiler that says when it runs and then takes its time. It is one
+        # process, because a shell ignores an interrupt while it starts another.
+        cc = self.root / "cc"
+        cc.write_text('#!/bin/sh\necho x > "$0.started"\nexec sleep 20\n')
+        cc.chmod(0o755)
+        started = self.root / "cc.started"
+        self.source.write_text('test "x" {}')
+        folder = self.root / "stage"
+        folder.mkdir()
+        away = {"PYLOS_CACHE": "off", "TMPDIR": str(folder)}
+        commands = [(["build", "main.pylos", "-o", "stage/main"], {}), (["main.pylos"], away),
+                    (["test", "--json", "main.pylos"], away), (["main.pylos"], {"PYLOS_CACHE": str(folder)})]
+        def stop(command, more, send, number, group=True):
+            started.unlink(missing_ok=True)
+            env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent), "CC": str(cc), **more}
+            run = subprocess.Popen(command, cwd=self.root, env=env, start_new_session=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            deadline = time.monotonic() + 30
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            send(run.pid, number)
+            out = run.communicate(timeout=10)
+            self.assertEqual((run.returncode, *out), (-number, b"", b""))
+            self.assertEqual([str(path) for path in folder.rglob(".pylos-*")], [])
+        for command, more in commands:
+            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(command=command, number=number):
+                    stop([PYLOS, *command], more, os.killpg, number)
+        # A signal to the driver alone reaches the C compiler too.
+        stop([PYLOS, "build", "main.pylos", "-o", "stage/main"], {}, os.kill, signal.SIGTERM)
+
+    def test_a_signal_reaches_a_program_outside_the_cache(self):
+        folder = self.root / "stage"
+        folder.mkdir()
+        self.source.write_text("""import "std/io"
+extern fn getpid() -> i32
+extern fn signal(number i32, action *byte) -> *byte
+extern fn exit(status i32)
+if argc() > 0 { signal(2, 1 as *byte) }
+println(getpid())
+assert(io_flush())
+sleep(match argc() { 0 => 20.0, _ => 1.0 })
+exit(7)
+""")
+        env = {**os.environ, "PYLOS_CACHE": "off", "TMPDIR": str(folder)}
+        for args, send, number, status in [([], os.killpg, signal.SIGINT, -signal.SIGINT), ([], os.kill, signal.SIGINT, -signal.SIGINT),
+                                           ([], os.kill, signal.SIGTERM, -signal.SIGTERM), (["ignore"], os.killpg, signal.SIGINT, 7)]:
+            with self.subTest(args=args, send=send.__name__, number=number):
+                run = subprocess.Popen([PYLOS, "main.pylos", *args], cwd=self.root, env=env, start_new_session=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                child = int(run.stdout.readline())
+                send(run.pid, number)
+                self.assertEqual((*run.communicate(timeout=10), run.returncode), (b"", b"", status))
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child, 0)
+                self.assertEqual(list(folder.iterdir()), [])
+
     def test_messages_about_files_and_the_c_compiler_say_what_to_do(self):
         folder = self.root / "folder"
         folder.mkdir()

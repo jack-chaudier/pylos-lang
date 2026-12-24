@@ -28,6 +28,12 @@ extern fn chmod(path *byte, mode u32) -> i32
 extern fn utimes(path *byte, times *byte) -> i32
 extern fn waitpid(child i32, status *i32, options i32) -> i32
 extern fn _exit(code i32)
+extern fn kill(pid i32, number i32) -> i32
+extern fn signal(number i32, action *byte) -> *byte
+extern fn sigaddset(set *byte, number i32) -> i32
+extern fn sigismember(set *byte, number i32) -> i32
+extern fn sigpending(set *byte) -> i32
+extern fn sigprocmask(how i32, set *byte, old *byte) -> i32
 extern fn int.time(result *int) -> int
 
 // Everything outside the generated C that can change how it is compiled.
@@ -81,6 +87,8 @@ fn native_replace(mem *Arena, path str, contents str) -> bool {
     not native_test(mem, "[ -f \"$0\" ]", dest) {
         return native_write(mem, path, contents)
     }
+    let held = native_hold(mem)
+    defer native_release(mem, held)
     let pattern = cstr(mem, join_path(mem, parent_dir(dest), ".pylos-XXXXXX"))
     let stage = mkdtemp(pattern)
     if stage == null {
@@ -119,16 +127,70 @@ fn native_mkdir(mem *Arena, path str) -> bool {
     return true
 }
 
+// Hangup, interrupt and terminate.
+const native_endings = [1, 2, 15]
+
+// Block the signals in a set for 0, or block exactly those for 2.
+fn native_mask(mem *Arena, how i32, set *byte, old *byte) {
+    var number = how
+    if native_darwin(mem) {
+        number += 1
+    }
+    sigprocmask(number, set, old)
+}
+
+// Keep the signals that end the driver waiting while it has a stage, so that it
+// can remove the stage first. The result is the mask to go back to.
+fn native_hold(mem *Arena) -> *byte {
+    // A sigset_t has at most 128 bytes.
+    let set = take(mem, 128)
+    let old = take(mem, 128)
+    for n in native_endings {
+        sigaddset(set, n as i32)
+    }
+    native_mask(mem, 0, set, old)
+    return old
+}
+
+// A signal that came meanwhile ends the driver here.
+fn native_release(mem *Arena, held *byte) {
+    native_mask(mem, 2, held, null)
+}
+
+// Whether a signal waits to end the driver.
+fn native_waits(set *byte, n int) -> bool {
+    if sigpending(set) != 0 or sigismember(set, n as i32) != 1 {
+        return false
+    }
+    // Under nohup a hangup waits too, although it will be ignored.
+    let action = signal(n as i32, null)
+    signal(n as i32, action)
+    return action != 1 as *byte
+}
+
+fn native_interrupted(mem *Arena) -> bool {
+    let set = take(mem, 128)
+    for n in native_endings {
+        if native_waits(set, n) {
+            return true
+        }
+    }
+    return false
+}
+
 struct Job {
     mem *Arena,
     argv []*byte,
-    count int
+    count int,
+    // The result of native_hold, for a program that a signal may end. Null if
+    // it has to finish.
+    held *byte
 }
 
 fn native_job(mem *Arena, capacity int) -> Job {
     // The arena is zeroed, including the final null argv entry.
     let argv = view(take(mem, (capacity + 1) * sizeof(*byte)) as **byte, capacity + 1)
-    return Job { mem: mem, argv: argv, count: 0 }
+    return Job { mem: mem, argv: argv, count: 0, held: null }
 }
 
 fn native_arg(job *Job, s str) {
@@ -147,6 +209,9 @@ fn native_launch(job *Job, failure str) -> int {
         return 1
     }
     if pid == 0 {
+        if job.held != null {
+            native_release(job.mem, job.held)
+        }
         execvp(job.argv[0], data(job.argv))
         if failure != "" {
             perror(msg)
@@ -154,13 +219,41 @@ fn native_launch(job *Job, failure str) -> int {
         _exit(127)
     }
     var status i32 = 0
-    if waitpid(pid, &status, 0) < 0 {
+    var ended i32 = 0
+    if job.held == null {
+        ended = waitpid(pid, &status, 0)
+    } else {
+        // Pass on each signal once. A terminal has sent it to the program too,
+        // but kill has not. Look less often the longer the program runs.
+        let set = take(job.mem, 128)
+        var told = 0
+        var pause = 0.0001
+        var waited = 0.0
+        while true {
+            ended = waitpid(pid, &status, 1)
+            if ended != 0 {
+                break
+            }
+            for n in native_endings {
+                if ((told >> n) & 1) == 0 and native_waits(set, n) {
+                    kill(pid, n as i32)
+                    told = told | (1 << n)
+                }
+            }
+            sleep(pause)
+            waited += pause
+            if waited > pause * 64.0 and pause < 0.02 {
+                pause = waited / 64.0
+            }
+        }
+    }
+    if ended < 0 {
         perror(msg)
         return 1
     }
-    let signal = (status as int) & 127
-    if signal != 0 {
-        return -signal
+    let number = (status as int) & 127
+    if number != 0 {
+        return -number
     }
     return ((status as int) >> 8) & 255
 }
@@ -253,6 +346,9 @@ const native_said = "a file could not be written or a program not started. The r
 
 // Report why there is no program to run. A tool that asked for JSON always gets it.
 fn native_error(mem *Arena, json bool, why str) -> int {
+    if native_interrupted(mem) {
+        return 1
+    }
     if json {
         var entry = buffer(mem)
         put(&entry, "{\"file\":null,\"line\":null,\"column\":null,\"message\":")
@@ -516,6 +612,7 @@ fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
 fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> str {
     let object = join_path(mem, dir, "heap.o")
     var job = native_job(mem, compiler.count + 8)
+    job.held = compiler.held
     for i in 0..compiler.count {
         native_arg(&job, from_c(compiler.argv[i]))
     }
@@ -580,6 +677,9 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
         utimes(cstr(mem, entry), null)
         execv(job.argv[0], data(job.argv))
     }
+    let held = native_hold(mem)
+    defer native_release(mem, held)
+    compiler.held = held
     let stage = mkdtemp(cstr(mem, join_path(mem, root, ".pylos-XXXXXX")))
     if stage == null {
         return -1
@@ -617,6 +717,7 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
         native_remove(mem, dir)
     }
     if native_cached(mem, entry, key) {
+        native_release(mem, held)
         execv(job.argv[0], data(job.argv))
     }
     return -1
@@ -684,6 +785,8 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         return native_error(mem, json, cat3(mem, "cannot stage output in '", parent, "'"))
     }
     let pattern = cstr(mem, join_path(mem, base, ".pylos-XXXXXX"))
+    let held = native_hold(mem)
+    defer native_release(mem, held)
     let stage = mkdtemp(pattern)
     if stage == null {
         perror(cstr(mem, cat3(mem, "cannot stage output in '", base, "'")))
@@ -702,6 +805,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
             return native_error(mem, json, native_said)
         }
         var compiler = native_compiler(mem, release, sanitize, true)
+        compiler.held = held
         let heap = heap_code(mem, code)
         if heap != "" {
             let why = native_heap(mem, "", dir, compiler, heap)
@@ -731,6 +835,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         return 0
     }
     var job = native_program(mem, exe, args)
+    job.held = held
     let status = native_launch(&job, "cannot run program")
     // The test runner itself ends with 0 or 1.
     if json and status == 127 {
@@ -738,6 +843,10 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
     }
     if status < 0 {
         return 128 - status
+    }
+    // A program that outlived a signal chose its own status, so forget the signal.
+    for n in native_endings {
+        signal(n as i32, 1 as *byte)
     }
     return status
 }
