@@ -90,6 +90,7 @@ timed out: waits for the reply
 - Output goes through memory and never to a file. A test that prints more than 64 MB is stopped. A file it writes can reach 256 MB, and it leaves no core dump. Memory is not limited.
 - A process that a test starts through C is not stopped with it.
 - `--release` tests the optimized program, where signed integers wrap. Errors then name only the line that failed, and a crash or timeout only the test.
+- `--sanitize` replaces the checks of an ordinary run with those of the C compiler's sanitizers. A wrong use of memory still fails the test, but a test that leaks passes. On Linux, `ASAN_OPTIONS=detect_leaks=1` in the environment makes a leak fail the test, with the status `failed`. Apple's sanitizer cannot look for leaks.
 
 `--json` writes one object to stdout, after the last test.
 

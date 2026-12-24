@@ -3672,6 +3672,13 @@ test "says summary" { println("ERROR: AddressSanitizer\\nx\\nSUMMARY: y"); asser
         test, = json.loads(out)["failures"]
         self.assertRegex(test["message"], "^cannot start a process: ")
 
+    def test_a_sanitized_test_reports_leaks_only_on_request(self):
+        self.source.write_text('fn lose() { let p = alloc(int, 100) }\ntest "leaks" { lose() }')
+        self.assertEqual(self.invoke("test", "main.pylos", status=1).stdout.splitlines()[-1], b"0 passed, 1 leaked")
+        self.assertEqual(self.invoke("test", "--sanitize", "main.pylos", ASAN_OPTIONS="").stdout, b"1 passed\n")
+        self.assertIn(b"\n--sanitize looks for wrong uses of memory with the C compiler's sanitizers, but not for leaks.\n",
+                      self.invoke("help", "test").stdout)
+
     def test_json_reports_a_build_that_failed(self):
         def message(**env):
             result = self.invoke("test", "--json", *more, "main.pylos", status=1, **env)
