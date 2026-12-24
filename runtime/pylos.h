@@ -391,7 +391,15 @@ static inline void py_catch_overflow(void *top) {
     }
     py_use_spare(&spare, top, limit.rlim_cur);
     // A limit on addresses with room for only a few large stacks would run out.
-    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur / 32 < PY_STACK_SIZE) py_thread_stack = PY_SMALL_STACK;
+    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur / 32 < PY_STACK_SIZE) {
+        py_thread_stack = PY_SMALL_STACK;
+#ifdef __GLIBC__
+        // So would glibc, which sets 64 MB of addresses aside for each of the
+        // first threads that allocate, 8 for each core. One heap serves them all.
+        int mallopt(int, int);
+        mallopt(-8 /* M_ARENA_MAX */, 1);
+#endif
+    }
 #endif
     action.sa_sigaction = py_fault;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;

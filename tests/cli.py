@@ -1946,7 +1946,7 @@ fn begin(n int) -> thread {
     return spawn wait_here(n)
 }
 var count = 60
-var seconds = 0
+var seconds = 1
 if arg(0) == "many" { count = 100000; seconds = 30 }
 join(spawn nothing())
 let threads = alloc(thread, count)
@@ -1959,6 +1959,7 @@ println("done")
         limit = lambda: resource.setrlimit(resource.RLIMIT_AS, (2_000_000_000, 2_000_000_000))
         for mode in ("--debug", "--release"):
             self.invoke("build", mode, "main.pylos")
+            # The few all run at once, which is when glibc gives each a heap of its own.
             for kind, status in (("few", 0), ("many", 1)):
                 with self.subTest(mode=mode, kind=kind):
                     result = subprocess.run([self.root / "build/main", kind], capture_output=True, preexec_fn=limit, timeout=45)
