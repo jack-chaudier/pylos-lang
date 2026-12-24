@@ -301,13 +301,13 @@ fn driver(mem *Arena) -> int {
         if json {
             format = "json"
         }
-        return native_stage(mem, files, code, false, release, sanitize, false, "", [filter, timeout, format])
+        return native_stage(mem, files, code, false, release, sanitize, false, "", [filter, timeout, format], json)
     }
     let args = view(take(mem, (argc() - i + 1) * sizeof(str)) as *str, argc() - i)
     for j in 0..len(args) {
         args[j] = arg(i + j)
     }
-    return native_stage(mem, files, code, cmd == "emit-c", release, sanitize, publish, output, args)
+    return native_stage(mem, files, code, cmd == "emit-c", release, sanitize, publish, output, args, false)
 }
 
 fn main() -> int {

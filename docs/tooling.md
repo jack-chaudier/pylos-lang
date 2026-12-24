@@ -100,7 +100,7 @@ timed out: waits for the reply
 | Field | Meaning |
 | --- | --- |
 | `ok` | Whether at least one test ran and all of them passed |
-| `diagnostics` | Empty when the tests ran. If the program does not compile, has no tests or no name matches, the object has only `ok` and this field, in the format of `check --json`. |
+| `diagnostics` | Empty when the tests ran. If the program does not compile or link, no C compiler starts, there are no tests or no name matches, the object has only `ok` and this field, in the format of `check --json`. |
 | `passed`, `left_out` | How many tests passed, and how many `--filter` left out |
 | `failures` | One entry for each test that did not pass, with the fields below |
 | `test_line` | Where the test starts, in the file that declares it |
@@ -112,7 +112,7 @@ timed out: waits for the reply
 | `output_dropped` | How many bytes of it are left out |
 | `ms` | Milliseconds from the start of the process to its end |
 
-Later versions can add fields and values of `status`. If the C compiler fails, there is no JSON on stdout and the reason is on stderr.
+Later versions can add fields and values of `status`. If the C compiler fails, `diagnostics` says so and the compiler's own report is on stderr.
 
 ## The run cache
 

@@ -248,7 +248,25 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
     return job
 }
 
-fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
+// Stands for a reason that perror has written already.
+const native_said = "a file could not be written or a program not started. The reason is on stderr"
+
+// Report why there is no program to run. A tool that asked for JSON always gets it.
+fn native_error(mem *Arena, json bool, why str) -> int {
+    if json {
+        var entry = buffer(mem)
+        put(&entry, "{\"file\":null,\"line\":null,\"column\":null,\"message\":")
+        json_string(&entry, why)
+        push_byte(&entry, '}')
+        stdout(json_report(mem, content(&entry)))
+    } else if why != native_said {
+        stderr(cat(mem, why, "\n"))
+    }
+    return 1
+}
+
+// The result is empty, or the reason why there is no executable.
+fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> str {
     var job = compiler
     native_arg(&job, source_path)
     // Apple's C library contains libm, and naming it costs the linker time. The size
@@ -262,16 +280,15 @@ fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
     native_arg(&job, exe)
     let status = native_launch(&job, "")
     if status == 0 {
-        return true
+        return ""
     }
     if status == 127 {
-        stderr(cat3(mem, "could not start the C compiler '", from_c(job.argv[0]), "'. Install one, or set CC to the command to use\n"))
-    } else if status < 0 {
-        stderr(cat3(mem, "native compilation failed (signal: ", number(mem, -status), ")\n"))
-    } else {
-        stderr(cat3(mem, "native compilation failed (exit status: ", number(mem, status), ")\n"))
+        return cat3(mem, "could not start the C compiler '", from_c(job.argv[0]), "'. Install one, or set CC to the command to use")
     }
-    return false
+    if status < 0 {
+        return cat3(mem, "native compilation failed (signal: ", number(mem, -status), ")")
+    }
+    return cat3(mem, "native compilation failed (exit status: ", number(mem, status), "). The C compiler wrote the reason to stderr")
 }
 
 // Debug builds on macOS leave a nested .dSYM bundle. Remove only absolute
@@ -495,8 +512,8 @@ fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
 // and keep the object in the cache. Optimize it, because a checked run spends
 // much of its time there. The result is a file in dir for the linker. It is a
 // link to the entry, which stays whole if another run replaces that one. An
-// empty root means that there is no cache.
-fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> bool {
+// empty root means that there is no cache. The result is that of native_compile.
+fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> str {
     let object = join_path(mem, dir, "heap.o")
     var job = native_job(mem, compiler.count + 8)
     for i in 0..compiler.count {
@@ -513,20 +530,24 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> bool {
         entry = join_path(mem, root, native_hash(mem, "heap-", key))
         if native_cached(mem, entry, key) and link(cstr(mem, join_path(mem, entry, "heap.o")), cstr(mem, object)) == 0 {
             utimes(cstr(mem, entry), null)
-            return true
+            return ""
         }
     }
     let c = join_path(mem, dir, "heap.c")
-    if not native_write_code(mem, c, code) or not native_compile(mem, job, c, object) {
-        return false
+    if not native_write_code(mem, c, code) {
+        return native_said
+    }
+    let why = native_compile(mem, job, c, object)
+    if why != "" {
+        return why
     }
     unlink(cstr(mem, c))
     if root == "" {
-        return true
+        return ""
     }
     let stage = mkdtemp(cstr(mem, join_path(mem, root, ".pylos-XXXXXX")))
     if stage == null {
-        return true
+        return ""
     }
     let made = from_c(stage)
     if link(cstr(mem, object), cstr(mem, join_path(mem, made, "heap.o"))) == 0 and native_write(mem, join_path(mem, made, "key"), native_record(mem, made, key)) {
@@ -535,14 +556,14 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> bool {
     if access(stage, 0) == 0 {
         native_remove(mem, made)
     }
-    return true
+    return ""
 }
 
 // Replace the driver with the program. Signals, exit status and terminal
 // control then reach the script directly, and nothing is left to clean up.
 // execv never falls back to a shell. Return only when the script has to run
 // without the cache.
-fn native_script(mem *Arena, files *Source, code str, release bool, args []str) -> int {
+fn native_script(mem *Arena, files *Source, code str, release bool, args []str, json bool) -> int {
     let root = native_cache(mem)
     if root == "" {
         return -1
@@ -571,18 +592,20 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str) 
         return -1
     }
     if heap != "" {
-        if not native_heap(mem, root, dir, compiler, heap) {
+        let why = native_heap(mem, root, dir, compiler, heap)
+        if why != "" {
             native_cleanup(mem, dir, c, exe)
-            return 1
+            return native_error(mem, json, why)
         }
         native_arg(&compiler, join_path(mem, dir, "heap.o"))
     }
     if getenv(cstr(mem, "CC")) == null and native_darwin(mem) {
         native_quick_link(mem, &compiler, files, dir)
     }
-    if not native_compile(mem, compiler, c, exe) {
+    let why = native_compile(mem, compiler, c, exe)
+    if why != "" {
         native_cleanup(mem, dir, c, exe)
-        return 1
+        return native_error(mem, json, why)
     }
     unlink(cstr(mem, c))
     unlink(cstr(mem, join_path(mem, dir, "system.tbd")))
@@ -614,9 +637,9 @@ fn native_symbols(mem *Arena, dir str, target str) {
 }
 
 fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, sanitize bool,
-    publish bool, output str, args []str) -> int {
+    publish bool, output str, args []str, json bool) -> int {
     if not publish and not sanitize {
-        let status = native_script(mem, files, code, release, args)
+        let status = native_script(mem, files, code, release, args, json)
         if status >= 0 {
             return status
         }
@@ -658,14 +681,13 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
     // rename. Absolute paths cannot be mistaken for compiler options.
     let base = canonical(mem, parent)
     if base == "" {
-        stderr(cat3(mem, "cannot stage output in '", parent, "'\n"))
-        return 1
+        return native_error(mem, json, cat3(mem, "cannot stage output in '", parent, "'"))
     }
     let pattern = cstr(mem, join_path(mem, base, ".pylos-XXXXXX"))
     let stage = mkdtemp(pattern)
     if stage == null {
         perror(cstr(mem, cat3(mem, "cannot stage output in '", base, "'")))
-        return 1
+        return native_error(mem, json, native_said)
     }
     let dir = from_c(stage)
     let c = join_path(mem, dir, "program.c")
@@ -677,18 +699,20 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         }
     } else {
         if not native_write_code(mem, c, code) {
-            return 1
+            return native_error(mem, json, native_said)
         }
         var compiler = native_compiler(mem, release, sanitize, true)
         let heap = heap_code(mem, code)
         if heap != "" {
-            if not native_heap(mem, "", dir, compiler, heap) {
-                return 1
+            let why = native_heap(mem, "", dir, compiler, heap)
+            if why != "" {
+                return native_error(mem, json, why)
             }
             native_arg(&compiler, join_path(mem, dir, "heap.o"))
         }
-        if not native_compile(mem, compiler, c, exe) {
-            return 1
+        let why = native_compile(mem, compiler, c, exe)
+        if why != "" {
+            return native_error(mem, json, why)
         }
     }
     if publish {
@@ -708,6 +732,10 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
     }
     var job = native_program(mem, exe, args)
     let status = native_launch(&job, "cannot run program")
+    // The test runner itself ends with 0 or 1.
+    if json and status == 127 {
+        return native_error(mem, json, native_said)
+    }
     if status < 0 {
         return 128 - status
     }

@@ -3608,6 +3608,25 @@ test "says summary" { println("ERROR: AddressSanitizer\\nx\\nSUMMARY: y"); asser
         test, = json.loads(out)["failures"]
         self.assertRegex(test["message"], "^cannot start a process: ")
 
+    def test_json_reports_a_build_that_failed(self):
+        def message(**env):
+            result = self.invoke("test", "--json", *more, "main.pylos", status=1, **env)
+            report = json.loads(result.stdout)
+            diagnostic, = report.pop("diagnostics")
+            self.assertEqual(report, {"ok": False})
+            self.assertEqual([diagnostic.pop(key) for key in ("file", "line", "column")], [None] * 3)
+            return diagnostic["message"], result.stderr
+        for more in ((), ("--sanitize",), ("--release",)):
+            with self.subTest(more=more):
+                self.source.write_text('test "heap" { let a = alloc(int, 1); free(a) }')
+                self.assertEqual(message(CC="nosuchcc"), ("could not start the C compiler 'nosuchcc'. Install one, or set CC to the command to use", b""))
+                self.source.write_text('extern fn pylos_missing()\ntest "x" { pylos_missing() }')
+                why, err = message()
+                self.assertIn("native compilation failed", why)
+                self.assertIn(b"pylos_missing", err)
+        more = ()
+        self.assertEqual(message(PYLOS_CACHE="off", TMPDIR="absent")[0], "cannot stage output in 'absent'")
+
     def test_a_stopped_runner_leaves_no_test_behind(self):
         self.source.write_text("""import "std/io"
 extern fn getpid() -> i32
