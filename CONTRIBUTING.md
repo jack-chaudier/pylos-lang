@@ -9,6 +9,8 @@ Prefer ordinary Pylos functions to language features. When behavior changes, upd
 3. Have someone else review the pushed diff against its base. Record the reviewed commit, findings and evidence in the pull request. Resolve findings, rerun checks and have the reviewer examine any fixes.
 4. Merge only the reviewed revision after checks pass. Verify the resulting `main` checkout.
 
+No workflow runs when `main` changes. That is safe only while the rule for `main` takes nothing but squashed pull requests that are up to date and passed the `gate` check, with no way around it. If that rule changes, give `.github/workflows/ci.yml` a `push` trigger for `main` again.
+
 ## Releasing
 
 1. Change the version in `compiler/main.pylos`. `make check` names the other places that must match.
@@ -29,6 +31,6 @@ shasum -a 256 *.tar.gz > SHA256SUMS
 gh release create TAG --verify-tag --title "Pylos VERSION" --notes-file FILE *.tar.gz SHA256SUMS
 ```
 
-The workflow also publishes `main` as the `nightly` prerelease once a day, if it changed. It goes out with the Linux builds first, and later runs that day add the macOS build once GitHub has a Mac. A macOS run without a Mac ends as cancelled. A red one is a failed test.
+The workflow also publishes `main` as the `nightly` prerelease once a day, if it changed. It goes out with the Linux builds first. A run half an hour later adds the macOS build, or a later one that day once GitHub has a Mac. A macOS run without a Mac ends as cancelled. A red one is a failed test.
 
 A new last number only fixes things. A new middle number can add to the language and the library. Neither breaks a program, as [the README](README.md#what-10-promises) says.

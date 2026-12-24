@@ -2,13 +2,15 @@ name: Release
 
 # Push a tag such as v1.0.0 that matches the version in compiler/main.pylos.
 # Once a day, and on request, main becomes the nightly prerelease instead. That has
-# only Linux builds at first. Later runs add the macOS build once GitHub has a Mac.
+# only Linux builds at first. The run half an hour later adds the macOS build, or a
+# later one does once GitHub has a Mac.
 on:
   push:
     tags: ["v*"]
   schedule:
     - cron: "23 7 * * *"
-    - cron: "23 9,13,17,21 * * *"
+    - cron: "53 7 * * *"
+    - cron: "23 11,15,19 * * *"
   workflow_dispatch:
 
 permissions:
@@ -128,7 +130,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
-          notes="Built from $SHA on main. It passed every test, but the language can change before a release."
+          notes="Built from $SHA on main. The language can change before a release."
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             ls pylos-linux-x86_64.tar.gz pylos-linux-arm64.tar.gz pylos-macos-arm64.tar.gz
             sha256sum *.tar.gz > SHA256SUMS
@@ -138,11 +140,11 @@ jobs:
             gh release download nightly --pattern 'pylos-linux-*'
             sha256sum *.tar.gz > SHA256SUMS
             gh release upload nightly --clobber pylos-macos-arm64.tar.gz SHA256SUMS
-            gh release edit nightly --notes "$notes"
+            gh release edit nightly --notes "$notes It passed every test on Linux and macOS."
           else
             ls pylos-linux-x86_64.tar.gz pylos-linux-arm64.tar.gz
             sha256sum *.tar.gz > SHA256SUMS
             gh release delete nightly --cleanup-tag --yes || true
             gh release create nightly --prerelease --target "$SHA" --title "Pylos nightly" \
-              --notes "$notes The macOS build follows when GitHub has a Mac." *.tar.gz SHA256SUMS
+              --notes "$notes It passed every test on Linux. The macOS build follows once it passes them too." *.tar.gz SHA256SUMS
           fi
