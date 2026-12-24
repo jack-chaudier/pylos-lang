@@ -609,6 +609,12 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
                 result = subprocess.run([PYLOS, "main.pylos"], cwd=self.root, capture_output=True, env={**env, **more}, timeout=45)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"1\n", b""))
 
+    def test_help_lists_every_command(self):
+        listed = re.findall(r"^  pylos ([a-z][a-z-]*) ", self.invoke("--help").stdout.decode(), re.M)
+        self.assertEqual(sorted(listed), ["build", "check", "doc", "emit-c", "fmt", "guide", "run", "test"])
+        for name in listed:
+            self.assertTrue(self.invoke("help", name).stdout.startswith(b"pylos "), name)
+
     def test_a_signal_during_a_build_leaves_nothing_behind(self):
         # A C compiler that says when it runs and then takes its time. It is one
         # process, because a shell ignores an interrupt while it starts another.

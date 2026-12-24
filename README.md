@@ -81,6 +81,7 @@ sudo make install   # optional, copies it to /usr/local/bin
 | Command | Purpose |
 | --- | --- |
 | `pylos FILE [ARGS...]` | Run a script |
+| `pylos run [OPTION] FILE` | Run a script with an option, such as `--leaks` |
 | `pylos check [--json] FILE` | Find errors without running or compiling |
 | `pylos test FILE` | Run the `test` blocks in a file and its imports, each in its own process |
 | `pylos build FILE [-o PATH]` | Write an optimized executable |
