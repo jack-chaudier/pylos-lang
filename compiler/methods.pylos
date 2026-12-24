@@ -250,6 +250,9 @@ fn unknown_method(b *Body, n *Node) {
         }
         var given = written(b, n.a)
         let known = probe(b, n.a).ty
+        if known != null and known.kind == T.Slice {
+            given = operand(b, n.a)
+        }
         let plain_receiver = known != null and known.kind != T.Ptr
         if owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
             given = cat(m, given, "[..]")

@@ -377,6 +377,22 @@ var o ?int = 1
                 self.assertEqual(self.check(f"{pre}let x = sum([{item}])", message)["message"], message)
         self.check(pre + "let x = sum([true])", "operator '+' is not defined for bool, in sum[bool]")
 
+    def test_a_function_called_like_a_method_gets_its_receiver_back(self):
+        pre = """import "std/list"
+import "std/math"
+struct Row { cells []int }
+var a = [1, 2]
+var row = Row { cells: a[..] }
+var xs List[int] = List.new()
+"""
+        for call, hint in (("a[..].sum()", "sum(a[..])"), ("a[1..].fill(0)", "fill(a[1..], ...)"),
+                           ("row.cells[..1].clone()", "clone(row.cells[..1])"), ("row.cells.sum()", "sum(row.cells)"),
+                           ("alloc(int, 2).sum()", "sum(alloc(int, 2))"), ("xs.clone()", "clone(xs[..])"),
+                           ("xs[..].clone()", "clone(xs[..])")):
+            with self.subTest(call=call):
+                found = self.check(f"{pre}let x = {call}", "Call the function as ")
+                self.assertEqual(found["message"].partition("Call the function as ")[2], hint)
+
     def test_private_helpers_of_one_name_do_not_meet(self):
         self.files(lib="""// Doubles.
 fn _step(n int) -> int => n * 2
