@@ -1,4 +1,4 @@
-// Growable arrays.
+// Growable arrays, and two functions for any slice: fill and clone.
 
 extern fn memmove(dst *byte, src *byte, n uint) -> *byte
 extern fn py_grow(old int, count int, size int) -> *byte
@@ -125,6 +125,26 @@ fn List.view[T](xs List[T]) -> []T => xs._items[..xs._count]
 fn List.free[T](xs *List[T]) {
     free(xs._items)
     *xs = List.new()
+}
+
+// Set every item of a slice to one value.
+// Pass a List or array as xs[..]. Each item is a copy of value, so when that is a str,
+// slice or pointer, all items share what it points to.
+fn fill[T](xs []T, value T) {
+    for i in 0..len(xs) {
+        xs[i] = value
+    }
+}
+
+// A new slice with the same items, to keep or change while the first one changes.
+// The result is owned, so free it. Pass a List or array as xs[..]. A str, slice or pointer
+// in it still borrows what it did before.
+fn clone[T](xs []T) -> []T {
+    let copy = alloc(T, len(xs))
+    if len(xs) > 0 {
+        memmove(data(copy) as *byte, data(xs) as *byte, (len(xs) * sizeof(T)) as uint)
+    }
+    return copy
 }
 
 // Internal. A checked run moves storage that the program has a view of here, so that a

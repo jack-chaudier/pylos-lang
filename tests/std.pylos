@@ -886,6 +886,44 @@ test "math works on any ordered type" {
     assert(xs[0] == 3 and xs[1] == 2 and xs[2] == 1)
 }
 
+test "sum adds up any kind of number" {
+    var bytes = [200 as byte, 100]
+    var floats = [0.5 as f32, 0.25]
+    var xs List[int] = List.new()
+    defer xs.free()
+    assert(sum(xs[..]) == 0 and sum(floats[..0]) == 0.0)
+    for i in 1..=10 {
+        xs.push(i)
+    }
+    assert(sum(xs[..]) == 55 and sum(xs[8..]) == 19 and sum([-1, 1, -5]) == -5)
+    assert(sum(bytes[..]) as int == 44 and sum(floats[..]) == 0.75 and sum([0 as uint - 1, 2]) == 1)
+    // From left to right, so the small number is lost before the large ones cancel.
+    assert(sum([1.0, 1e100, -1e100]) == 0.0 and sum([1e100, -1e100, 1.0]) == 1.0)
+}
+
+test "fill and clone take slices of any type" {
+    var xs List[str] = List.new()
+    defer xs.free()
+    let empty = clone(xs[..])
+    defer free(empty)
+    fill(xs[..], "x")
+    assert(len(empty) == 0 and len(xs) == 0)
+    for word in ["a", "b", "c"] {
+        xs.push(word)
+    }
+    let copy = clone(xs[..])
+    defer free(copy)
+    fill(xs[1..], "z")
+    assert(xs[0] == "a" and xs[1] == "z" and xs[2] == "z")
+    assert(len(copy) == 3 and copy[0] == "a" and copy[1] == "b" and copy[2] == "c")
+    var grid [3][2]int = [[0; 2]; 3]
+    fill(grid[..2], [1, 2])
+    let rows = clone(grid[1..])
+    defer free(rows)
+    grid[1][0] = 9
+    assert(len(rows) == 2 and rows[0][0] == 1 and rows[0][1] == 2 and rows[1][1] == 0)
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))

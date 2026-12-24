@@ -1,4 +1,4 @@
-// Numbers: min, max, clamp, gcd, abs and C math functions as methods on float.
+// Numbers: min, max, sum, clamp, gcd, abs and C math functions as methods on float.
 
 // The square root of x, or NaN when x is negative.
 extern fn float.sqrt(x float) -> float
@@ -52,6 +52,17 @@ fn max[T](a T, b T) -> T {
         return b
     }
     return a
+}
+
+// The numbers of a slice added up from left to right, or 0 when it is empty.
+// The result has the type of the items and overflows like +, so bytes wrap at 256. Pass a
+// List or array as xs[..].
+fn sum[T](xs []T) -> T {
+    var total = 0 as T
+    for x in xs {
+        total += x
+    }
+    return total
 }
 
 // x limited to the range from low to high, both included.

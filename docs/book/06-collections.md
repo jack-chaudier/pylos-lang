@@ -157,6 +157,6 @@ println(largest(["pear", "fig"]) else "nothing")
 pear
 ```
 
-Structs take parameters the same way, as in `struct Pair[A, B] { left A, right B }`. `std/math` already has `min` and `max` for two values.
+Structs take parameters the same way, as in `struct Pair[A, B] { left A, right B }`. `std/math` already has `min` and `max` for two values and `sum` for a slice.
 
 [← Memory](05-memory.md) · [Book](README.md) · [Next · Share work between threads →](07-threads.md)

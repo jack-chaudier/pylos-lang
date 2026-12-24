@@ -281,36 +281,89 @@ xs.free()""", b"k5372\n41\n")
             self.assertNotIn(". ", self.check(f'import "std/io"\nimport "std/sort"\n{name}', "unknown function")["message"])
 
     def test_names_the_library_gained_after_1_0_give_way(self):
-        imports = 'import "std/json"\nimport "std/list"\n'
+        imports = 'import "std/json"\nimport "std/list"\nimport "std/math"\n'
         for code, output in (
-                # A method that the library now has on that type.
+                # Functions of the program, with other parameters and results.
+                ("""fn sum(a int, b int) -> str => "mine"
+fn fill(p *int) {
+    *p = 7
+}
+fn clone(n int) -> int => n + 1
+var n = 1
+fill(&n)
+println(sum(1, 2), n, clone(1))""", b"mine72\n"),
+                # A method, also when the library has one on that type.
                 ("""fn JsonWriter.sort_keys(w *JsonWriter, n int) -> int => n * 2
+fn List.fill[T](xs *List[T], x T) => xs.push(x)
+fn List.clone[T](xs List[T]) -> int => len(xs)
+fn List.sum(xs List[int]) -> int => xs[0]
 var w = JsonWriter.new()
 println(w.sort_keys(4))
-w.object()
-w.key("b").add(1)
-w.key("a").add(2)
-w.end()
-println(w.view())
-w.free()""", b'8\n{"b":1,"a":2}\n'),
+var b = JsonWriter.pretty()
+b.object()
+b.key("b").add(1)
+println(b.sort_keys(1))
+b.key("a").add(2)
+b.end()
+println(b.view())
+b.free()
+var xs List[int] = List.new()
+xs.fill(5)
+println(xs.clone(), xs.sum())
+xs.free()""", b'8\n2\n{\n  "b": 1,\n  "a": 2\n}\n15\n'),
+                # Variables, parameters, fields, types and constants.
+                ("""struct Total {
+    sum int
+    fill bool
+    clone str
+}
+fn add(sum int, fill int, clone int) -> int => sum + fill + clone
+let t = Total { sum: 1, fill: true, clone: "c" }
+var sum = 0
+let fill = 2
+for clone in 0..3 {
+    sum += clone
+}
+println(t.sum, t.fill, t.clone, sum, fill, add(1, 2, 3))""", b"1truec326\n"),
+                ("""struct sum {
+    x int
+}
+enum fill { A, B }
+const clone = 3
+fn sum.next(s sum) -> int => s.x + clone
+println(sum { x: 1 }.next(), fill.B)""", b"4B\n"),
+                ("""struct Box[sum] {
+    x sum
+}
+fn first[fill](xs []fill) -> fill => xs[0]
+println(Box { x: 1 }.x, first([2]))""", b"12\n"),
                 # The library's own code still means its own names.
                 ("""fn sort_by(x int) -> int => x
 fn memcpy(x int) -> int => x
+fn memmove(x int) -> int => x
 var w = JsonWriter.new()
 w.sort_keys()
 w.object()
 w.key("b").add(sort_by(1))
-w.key("a").add(memcpy(2))
+w.key("a").add(memcpy(memmove(2)))
 w.end()
 println(w.view())
-w.free()""", b'{"a":2,"b":1}\n')):
+w.free()
+let c = clone([3])
+println(c[0])
+free(c)""", b'{"a":2,"b":1}\n3\n')):
             with self.subTest(code=code):
                 self.script(imports + code, output)
-        self.files(own='import "std/json"\nfn JsonWriter.sort_keys(w *JsonWriter) -> int => 4')
+        self.files(own="""import "std/json"
+fn sum(n int) -> int => n
+fn fill(n int) -> int => n
+fn clone(n int) -> int => n
+fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
+""")
         # An import of the program comes before the library, whichever is first.
-        use = "var w = JsonWriter.new()\nprintln(w.sort_keys())"
-        self.script('import "own"\n' + imports + use, b"4\n")
-        self.script(imports + 'import "own"\n' + use, b"4\n")
+        use = "var w = JsonWriter.new()\nprintln(sum(1), fill(2), clone(3), w.sort_keys())"
+        self.script('import "own"\n' + imports + use, b"1234\n")
+        self.script(imports + 'import "own"\n' + use, b"1234\n")
 
     def test_private_helpers_of_one_name_do_not_meet(self):
         self.files(lib="""// Doubles.
