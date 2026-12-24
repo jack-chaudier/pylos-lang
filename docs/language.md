@@ -456,15 +456,20 @@ assert(len(all) == 2 and all[1] == "green")
 - A value whose type has a `free` method, such as a `List` or your own record, is released as by `x.free()`. So is a pointer to such a type. Any other slice, `str` or pointer is released as by `free(x)`. An optional of one of these is released only when it holds a value. Any other type is an error.
 - For a pointer to a type with a `free` method, `own` calls that method and nothing else, so the method must free the pointer too. If it frees only what the value holds, the block that the pointer refers to is left. `pylos test` and `pylos run --leaks` report that.
 - It happens wherever the block is left, also by `break`, `continue`, `return` or the `else` of a later statement, and at the end of a script. The order is that of a `defer` on the next line, so the last value is freed first.
-- `return x` gives the value to the caller and does not free it. So does a return with `x` as the field of a record or enum case, as in `return Names.Ok(x)` or `return Pair { left: x, right: y }`. Other owned values are still freed. To return something that depends on `x`, such as `x[1..]`, return a copy.
+- `return x` gives the value to the caller and does not free it. So does a return with `x` in a record, an enum case or an array in one of these, as in `return Names.Ok(x)` or `return Pair { left: x, right: y }`. Other owned values are still freed. To return something that depends on `x`, such as `x[1..]`, return a copy.
 - The variable is mutable like a `var`, so `x.push(1)`, `x[0] = 1` and `&x` work. Only `x = other` is an error, because the first value would be lost.
 - Freeing a list does not free what its items own. That needs a loop, as in `free_all`.
 
-The compiler rejects a second `free` of the variable, a value that is known to be borrowed and a returned view of the variable. It also rejects keeping `x`, or a `let` name for it, in a `List` or `Map` that is known to last longer, by `xs.push(x)`, `xs.insert(i, x)`, `xs[i] = x` or `m.set(k, x)`. A collection that is declared after `x` may take it. The collection then refers to `x`, so it cannot be returned or stored in something that lasts longer, unless it was cleared or changed in another way that may have dropped the value.
+The compiler rejects a second `free` of the variable and a returned view of it. It also rejects keeping `x` where it lasts longer than its block:
 
-The compiler goes by where the names are declared. It also rejects a collection that is emptied in time, or that ends in the same block as `x` but was declared before it. There, store a copy, or declare `x` with `let` and free it yourself.
+- in a `List` or `Map`, by `xs.push(x)`, `xs.insert(i, x)`, `xs[i] = x`, `m.set(k, x)`, or as a key of `m.set` or `m.at`,
+- by `last = x` or `r.name = x` for a variable declared before `x`, or for a parameter and what it points to.
 
-The compiler does not follow the value through your own functions, pointers to the collection or fields of your records. A script or `pylos test` finds those mistakes when the code runs. For a value that several places share or that is freed early, use `let` and `free`.
+The same goes for what contains `x` or is a view of it: a `let` name for it, `x[1..]`, `x.trim()`, `Job { name: x }`, an enum case or an array. A variable that is declared after `x` may take it. It then refers to `x`, so it cannot be returned or stored in something that lasts longer, unless it was cleared or changed in another way that may have dropped the value.
+
+The compiler goes by where the names are declared. It also rejects a collection that is emptied in time, or that ends in the same block as `x` but was declared before it, and `m.at(x)` where the map has an equal key already. There, store a copy, or declare `x` with `let` and free it yourself.
+
+It does not see what your own functions store, as in `keep(&xs, x)`, a store through a pointer or slice in a local variable, or the second of two owned values in one variable. A script or `pylos test` finds those mistakes when the code runs. For a value that several places share or that is freed early, use `let` and `free`.
 
 `own` is a keyword only at the start of a statement, with a name after it on the same line. It can still name a variable, function, field or type.
 

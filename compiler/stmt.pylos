@@ -498,9 +498,10 @@ fn binding(b *Body, n *Node) {
             item.keeper = item
         }
     }
-    let from_other = carried(b, n.b)
-    if from_other != null and not n.flag {
-        set_hold(b, local(b.scope, n.name), from_other)
+    let kept = local(b.scope, n.name)
+    let other = stored(b, n.b)
+    if other != null and kept.keeper == null and not n.flag {
+        hold_value(b, kept, other, false)
     }
 }
 
@@ -664,9 +665,9 @@ fn return_value(b *Body, n *Node) {
     }
     if n.a != null {
         hand_over(b, n.a, true)
-        let found = carried(b, n.a)
+        let found = stored(b, n.a)
         if found != null {
-            let name = found.of.name
+            let name = found.name
             reject(b.src, n.a.at, cat5(b.mem, "this refers to '", name, "', which is freed here. Store a copy of ", name, cat3(b.mem, " instead, or declare ", name, " with let")))
         }
     }

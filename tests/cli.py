@@ -1696,6 +1696,7 @@ fn keep[T](x T) { own y = make(x) }
         make = 'own s = concat("a")\n'
         tree = "struct Tree { left *Tree }\nfn Tree.free(t *Tree) { free(t) }\n"
         maybe = "fn f(n int) -> ?str => none\n"
+        row = "var rows List[Text] = List.new()\n"
         kept = 'own kept List[str] = List.new()\n'
         names = "fn f() -> List[str] { " + make + "var out List[str] = List.new()\nout.push(s)\n"
         cases = [
@@ -1794,6 +1795,36 @@ fn keep[T](x T) { own y = make(x) }
              "Store a copy, declare kept after s, or declare s with let and free it yourself", 3),
             ("fn f(xs *List[str]) { " + make + "xs[0] = s }", "and xs[0] lasts longer. Store a copy, or declare s with let", 2),
             (kept + "if true { " + make + "let t = s\nkept.push(t) }", "this refers to 's', which is freed at the end of its block, and kept lasts longer", 4),
+            # So does what takes it along, or a view of it.
+            (row + "if true { " + make + "rows.push(Text { s }) }", "this refers to 's', which is freed at the end of its block, and rows lasts longer. "
+             "Store a copy, declare rows after s, or declare s with let and free it yourself", 3),
+            (row + "if true { " + make + "let r = Text { s }\nrows.push(r) }", "this refers to 's'", 4),
+            (row + "if true { " + make + "rows[0] = Text { s: same(s) } }", "and rows[0] lasts longer", 3),
+            (row + "if true { " + make + 'rows.push(match 1 { 1 => Text { s: "" }, _ => Text { s } }) }', "this refers to 's'", 3),
+            ("var all List[Result] = List.new()\nif true { " + make + "all.push(Result.Ok(s)) }", "this refers to 's'", 3),
+            ("var pairs List[[2]str] = List.new()\nif true { " + make + 'pairs.push(["", s]) }', "this refers to 's'", 3),
+            ("fn f(xs *List[str]) { " + make + "xs.push(s[1..]) }", "this refers to 's'", 2),
+            ("fn f(xs *List[str]) { " + make + "xs.push(s.trim()) }", "this refers to 's'", 2),
+            ("fn f(xs *List[str], n ?str) { " + make + "xs.push(n else s) }", "this refers to 's'", 2),
+            ("fn f(xs *List[str]) { own w = JsonWriter.new()\nxs.push(w.view()) }", "this refers to 'w'", 2),
+            ('fn f(xs *List[Json]) { own doc = json_parse("1")\nxs.push(doc.root) }', "this refers to 'doc'", 2),
+            ("var m Map[str, int] = Map.new()\nif true { " + make + "*m.at(s) += 1 }", "'s' is freed at the end of its block, and m lasts longer", 3),
+            ("var m Map[str, int] = Map.new()\nif true { " + make + "let n = m.at(s[1..]) }", "this refers to 's'", 3),
+            ("var m Map[int, str] = Map.new()\nif true { " + make + "*m.at(1) = s }", "and *m.at(1) lasts longer. Store a copy, declare m after s", 3),
+            ("var m Map[int, List[str]] = Map.new()\nif true { " + make + "m.at(1).push(s) }", "and m.at(1) lasts longer", 3),
+            ("var m Map[int, Row] = Map.new()\nif true { " + make + "m.at(1).names.push(s) }", "and m.at(1).names lasts longer", 3),
+            # An assignment keeps it too.
+            ('var last = ""\nfor i in 0..2 { own s = concat(i)\nlast = s }', "'s' is freed at the end of its block, and last lasts longer. "
+             "Store a copy, declare last after s, or declare s with let and free it yourself", 3),
+            ('var last ?str = none\nif true { ' + make + "last = s.trim() }", "this refers to 's'", 3),
+            ('var last = Text { s: "" }\nif true { ' + make + "last = Text { s } }", "this refers to 's'", 3),
+            ('var last = Text { s: "" }\nif true { ' + make + "last.s = s }", "and last.s lasts longer. Store a copy, declare last after s", 3),
+            ("fn f(t *Text) { " + make + "t.s = s }", "and t.s lasts longer. Store a copy, or declare s with let", 2),
+            ("fn f(xs []str) { " + make + "xs[0] = s }", "and xs[0] lasts longer", 2),
+            ("own xs = alloc(str, 2)\nfor i in 0..2 { own s = concat(i)\nxs[i] = s }", "and xs[i] lasts longer", 3),
+            ("fn f() -> str { " + make + 'var last = ""\nlast = s\nreturn last }', "this refers to 's', which is freed here", 4),
+            ("fn f() -> Text { " + make + "let t = Text { s }\nreturn t }", "this refers to 's', which is freed here", 3),
+            ("struct Both { all [2]str }\nfn f() -> Both { " + make + 'return Both { all: ["", s[1..]] } }', "this refers to 's', which is freed here", 3),
             # A collection that has stored an owned value refers to it.
             (names + "return out }", "this refers to 's', which is freed here. Store a copy of s instead, or declare s with let", 4),
             (names + "let more = out\nreturn more }", "this refers to 's'", 5),
@@ -1900,6 +1931,70 @@ own pair = d()
 own text = e("x")
 println(pair.left, pair.right, text)
 """, b"one\n3\nnodes 5\n5\nlrx\n")
+        self.invoke("run", "--leaks", "main.pylos")
+
+    def test_own_values_may_be_kept_as_long_as_they_live(self):
+        self.script("""import "std/json"
+import "std/list"
+import "std/map"
+import "std/text"
+struct Job { name str, n int }
+struct Pair { both [2]str }
+struct Rows { all []Job, first *Job }
+fn array() -> Pair {
+    own a = concat("a", 1)
+    own b = concat("b", 1)
+    own c = concat("c", 1)
+    return Pair { both: [a, b] }
+}
+fn first(xs []str) -> str => xs[0]
+fn item() -> str {
+    own xs = alloc(str, 1)
+    xs[0] = "item"
+    return first(xs)
+}
+fn number() -> int {
+    own s = concat("a b")
+    own jobs List[Job] = List.new()
+    jobs.push(Job { name: s[1..], n: 3 })
+    let job = Job { name: s, n: 4 }
+    var other = job
+    other.name = "x"
+    var counts Map[str, int] = Map.new()
+    defer counts.free()
+    *counts.at(s) += 2
+    return job.n + jobs[0].n + *counts.at(s)
+}
+fn replaced() -> Job {
+    own s = concat("a b")
+    var job = Job { name: s, n: 1 }
+    job = Job { name: "other", n: 2 }
+    var last = ""
+    last = s
+    last = "last"
+    return Job { name: last, n: job.n }
+}
+fn with_view() -> Rows {
+    own rows = alloc(Job, 2)
+    return Rows { all: rows, first: &rows[0] }
+}
+var names List[str] = List.new()
+var last = ""
+for i in 0..3 {
+    own line = concat("w", i, " x")
+    names.push(concat(line[1..]))
+    last = match i { 0 => "zero", _ => "more" }
+    var parts List[str] = List.new()
+    for word in line.words() { parts.push(word) }
+    parts.free()
+}
+let pair = array()
+println(pair.both[0], pair.both[1], names[2], last, item(), number(), replaced().name)
+for s in pair.both { free(s) }
+for s in names { free(s) }
+names.free()
+free(with_view().all)
+""", b"a1b12 xmoreitem9last\n")
         self.invoke("run", "--leaks", "main.pylos")
 
     def test_own_may_free_an_empty_value(self):

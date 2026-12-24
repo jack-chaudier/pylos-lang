@@ -289,21 +289,22 @@ fn root_of(b *Body, place *Node) -> *Binding {
 // The C names of parameters start with an a and all others with a v.
 fn is_parameter(item *Binding) -> bool => item.v.code[0] == 'a'
 
-fn is_reference(item *Binding) -> bool => item.v.ty.kind == T.Ptr or item.v.ty.kind == T.Slice
+// Whether a variable refers to storage that may die before it does.
+fn is_reference(item *Binding) -> bool => item.keeper != item and (item.v.ty.kind == T.Ptr or item.v.ty.kind == T.Slice)
 
 // Whether a variable surely lasts longer than an owned name.
 fn outlives(root *Binding, item *Binding) -> bool => is_parameter(root) or (root.order < item.order and not is_reference(root))
 
 // The next value that a record or an enum case takes, or null.
 fn first_part(b *Body, n *Node) -> *Node {
-    if n.kind == K.Record {
+    if n.kind == K.Record or n.kind == K.Array or n.kind == K.Repeat {
         return n.a
     }
     var call = n
     if n.kind == K.Method {
         call = method_call(b, n)
     }
-    if call != null and call.kind == K.Call {
+    if call != null and call.kind == K.Call and not built_in(b, call.name) {
         let d = global(b.p, call)
         if d != null and constructed(d.n) != null {
             return call.a
@@ -379,6 +380,9 @@ fn only_owned(b *Body, n *Node, found **Binding) -> bool {
     if call.name == "view" or call.name == "text" or call.name == "data" {
         return call.a == null or only_owned(b, call.a, found)
     }
+    if built_in(b, call.name) {
+        return true
+    }
     let d = global(b.p, call)
     if d == null or d.n.kind != K.Fn {
         return true
@@ -395,41 +399,102 @@ fn only_owned(b *Body, n *Node, found **Binding) -> bool {
     return true
 }
 
-// What an expression takes along from a variable that has stored an owned value. A
-// return that hands the value to the caller too is right.
-fn carried(b *Body, n *Node) -> *Hold {
-    if n.kind == K.Name {
+// The owned value that an expression refers to or takes along, or null. A return that
+// hands the value to the caller too is right.
+fn stored(b *Body, n *Node) -> *Binding {
+    let k = n.kind
+    if k == K.Name {
         let item = find_binding(b, n.name)
-        if item != null and item.holds != null and not item.holds.of.release.skip {
-            return item.holds
+        if item == null {
+            return null
+        }
+        if item.keeper != null and not item.keeper.release.skip {
+            return item.keeper
+        }
+        if item.holds != null and not item.holds.of.release.skip {
+            return item.holds.of
+        }
+        return null
+    }
+    if k == K.Default {
+        let found = stored(b, n.a)
+        if found != null {
+            return found
+        }
+        return stored(b, n.b)
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null {
+            let found = stored(b, arm.b)
+            if found != null {
+                return found
+            }
+            arm = arm.next
         }
         return null
     }
     var part = first_part(b, n)
-    while part != null {
-        let value = part_value(n, part)
-        if value != null {
-            let found = carried(b, value)
+    if part != null {
+        while part != null {
+            let found = stored(b, part_value(n, part))
+            if found != null {
+                return found
+            }
+            part = part.next
+        }
+        return null
+    }
+    let ty = probe(b, n).ty
+    if ty != null and not refers(ty) {
+        return null
+    }
+    if k == K.Unary and n.name == "&" {
+        let root = root_of(b, n.a)
+        if root == null or root.keeper == null or root.keeper.release.skip {
+            return null
+        }
+        return root.keeper
+    }
+    if k == K.Field {
+        // What a collection or a document of the library holds dies with it.
+        let base = probe(b, n.a).ty
+        if base == null or (base.kind != T.Record and base.kind != T.Tagged) or not standard(type_decl(base).src) {
+            return null
+        }
+        return stored(b, n.a)
+    }
+    if k == K.Slice or k == K.Cast {
+        return stored(b, n.a)
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return null
+    }
+    if call.name == "view" or call.name == "text" or call.name == "data" {
+        return stored(b, call.a)
+    }
+    if built_in(b, call.name) {
+        return null
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return null
+    }
+    var item = call.a
+    var index = 0
+    while item != null {
+        if returns_parameter(b.p, d, index) or reaches_into(b, d, item) {
+            let found = stored(b, item)
             if found != null {
                 return found
             }
         }
-        part = part.next
-    }
-    return null
-}
-
-// The owned value that a collection keeps when it stores an expression, or null.
-fn stored(b *Body, n *Node) -> *Binding {
-    if n.kind == K.Name {
-        let item = find_binding(b, n.name)
-        if item != null and item.keeper != null {
-            return item.keeper
-        }
-    }
-    let found = carried(b, n)
-    if found != null {
-        return found.of
+        item = item.next
+        index += 1
     }
     return null
 }
@@ -455,15 +520,49 @@ fn only_adds(d *Decl) -> bool => standard(d.src) and match d.n.name {
     _ => false
 }
 
+// The library's m.at(key) in *m.at(key), m.at(key).push(x) and the like, or null.
+fn entry_call(b *Body, place *Node) -> *Node {
+    var x = place
+    while x.kind == K.Field or (x.kind == K.Unary and x.name == "*") {
+        x = x.a
+    }
+    if x.kind != K.Method and x.kind != K.Call {
+        return null
+    }
+    var call = x
+    if x.kind == K.Method {
+        call = method_call(b, x)
+    }
+    if call == null or call.kind != K.Call or built_in(b, call.name) {
+        return null
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.name != "Map.at" or not standard(d.src) {
+        return null
+    }
+    return call
+}
+
+// The variable that surely keeps what is stored in a place, or null.
+fn store_root(b *Body, place *Node) -> *Binding {
+    let entry = entry_call(b, place)
+    if entry != null {
+        return root_of(b, argument_place(entry.a))
+    }
+    return root_of(b, place)
+}
+
 // Record what a call stores in its receiver.
 fn check_store(b *Body, n *Node, d *Decl) {
-    if not only_adds(d) {
+    let finds = d.n.name == "Map.at" and standard(d.src)
+    if not only_adds(d) and not finds {
         return
     }
     let place = argument_place(n.a)
-    let root = root_of(b, place)
+    let root = store_root(b, place)
     let ty = probe(b, place).ty
-    if root == null or (place.kind != K.Name and (ty == null or ty.kind == T.Ptr)) {
+    let entry = place.kind == K.Method or place.kind == K.Call
+    if root == null or (place.kind != K.Name and not entry and (ty == null or ty.kind == T.Ptr)) {
         return
     }
     var found = false
@@ -475,7 +574,7 @@ fn check_store(b *Body, n *Node, d *Decl) {
                 reject_store(b, x, item, place, root)
             }
             if not is_reference(root) {
-                hold_value(b, root, item, d.n.name == "Map.set" and x == n.a.next)
+                hold_value(b, root, item, finds or (d.n.name == "Map.set" and x == n.a.next))
             }
             found = true
         }
@@ -494,41 +593,27 @@ fn hold_value(b *Body, root *Binding, item *Binding, keyed bool) {
     set_hold(b, root, now)
 }
 
-// Whether a place is an item of a library collection, or inside one.
-fn in_collection(b *Body, place *Node) -> bool {
-    var x = place
-    while x.kind == K.Field {
-        x = x.a
-    }
-    if x.kind != K.Index {
-        return false
-    }
-    let ty = probe(b, x.a).ty
-    return ty != null and pointee(ty).kind == T.Record and standard(type_decl(pointee(ty)).src)
-}
-
 // Record what an assignment stores. from is null for a value that cannot be told.
 fn store(b *Body, place *Node, ty *Type, from *Node) {
-    let root = root_of(b, place)
+    let root = store_root(b, place)
     if root == null or not refers(ty) {
         return
     }
     var item *Binding = null
     if from != null {
-        let found = carried(b, from)
-        if found != null {
-            item = found.of
-        }
-        if in_collection(b, place) {
-            item = stored(b, from)
-        }
+        item = stored(b, from)
     }
     if item != null and outlives(root, item) {
         reject_store(b, from, item, place, root)
     }
-    if place.kind == K.Name {
+    var x = place
+    while x.kind == K.Field {
+        x = x.a
+    }
+    if x.kind == K.Name {
         set_hold(b, root, null)
     } else {
+        // Copies of a collection share its items.
         forget(b, root)
     }
     if item != null and not is_reference(root) {
