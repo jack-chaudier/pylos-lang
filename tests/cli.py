@@ -2779,7 +2779,7 @@ println(stale(&xs))
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
             ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
-            ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue or panic"),
+            ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue, panic or die"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
             ("fn f(p *int) { free(view(p, 1)) }", "write free(p)"),
             ("for i in range(3) {}", "Write for i in 0..n"),

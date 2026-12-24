@@ -250,7 +250,7 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
     }
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) {"))
     enter(b, false)
-    let rule = "this else block must return, break, continue or panic. For a default, write value else other on one line, without braces"
+    let rule = "this else block must return, break, continue, panic or die. For a default, write value else other on one line, without braces"
     var last = n.c
     while last != null and last.next != null {
         last = last.next
