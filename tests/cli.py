@@ -1814,6 +1814,36 @@ println(late[0] as int)""")
         limited = self.invoke("-c", 'ulimit -d 1000000; exec "$0" main.pylos', PYLOS, exe="/bin/sh", status=1)
         self.assertIn(b"main.pylos:4: runtime error: use of freed memory", limited.stderr)
 
+    def test_checked_runs_find_writes_just_past_a_block(self):
+        cases = [
+            ("let s = alloc(int, 3)\ndata(s)[3] = 0", "access outside allocated memory", 2, "past the end of its memory\n  24 bytes allocated at main.pylos:1\n"),
+            ("let s = alloc(byte, 1)\nprintln(data(s)[8] as int)", "access outside allocated memory", 2, "1 bytes allocated at main.pylos:1\n"),
+            ("let s = alloc(byte, 13)\ndata(s)[13] = 7\nfree(s)", "write past the end of allocated memory", 3, "13 bytes allocated at main.pylos:1. The write came earlier"),
+            ("let s = alloc(int, 0)\nprintln(data(s)[0])", "access outside allocated memory", 2, "0 bytes allocated"),
+            ("let s = alloc(byte, 0)\nmemset(data(s), 0, 0)\nfree(s)", None, 0, ""),
+            ("let s = alloc(byte, 0)\nmemset(data(s), 7, 1)\nfree(s)", "write past the end of allocated memory", 3, "0 bytes allocated"),
+            ("let s = alloc(byte, 1000001)\ndata(s)[1000001] = 7\nfree(s)", "write past the end of allocated memory", 3, "1000001 bytes"),
+            ('import "std/list"\nvar xs List[byte] = List.new()\nxs.reserve(5)\nxs.push(1)\nmemset(data(xs[..]), 1, 6)\nxs.reserve(50)',
+             "write past the end of allocated memory", 6, "5 bytes allocated at main.pylos:3 by List.reserve"),
+            ("let s = alloc(byte, 3)\nrealloc(data(s), 30)\n// a change without a write is fine", None, 0, ""),
+            ("let s = alloc(byte, 3)\nmemset(data(s), 1, 4)\nrealloc(data(s), 30)", "write past the end of allocated memory", 3, "3 bytes allocated"),
+            # Nothing frees this one, so the search for leaks finds it.
+            ("let s = alloc(byte, 13)\ndata(s)[13] = 7", "write past the end of allocated memory", 1, "13 bytes allocated at main.pylos:1"),
+        ]
+        extern = "\nextern fn memset(p *byte, c i32, n uint) -> *byte\nextern fn realloc(p *byte, n uint) -> *byte"
+        for code, message, line, detail in cases:
+            with self.subTest(code=code):
+                self.source.write_text(code + extern)
+                result = self.invoke("run", *["--leaks"] * (line == 1), "main.pylos", status=int(message is not None))
+                error = result.stderr.decode()
+                if message is None:
+                    self.assertEqual(error, "")
+                    continue
+                self.assertIn(f"main.pylos:{line}: runtime error: {message}", error)
+                self.assertIn(detail, error)
+        self.source.write_text('test "past" {\n    let s = alloc(byte, 13)\n    data(s)[13] = 7\n}')
+        self.assertIn(b"main.pylos:2: write past the end of allocated memory", self.invoke("test", "main.pylos", status=1).stdout)
+
     def test_a_nan_prints_the_same_with_every_c_compiler(self):
         self.source.write_text('let z = 0.0\nprintln(z / z, " ", -(z / z), " ", fixed(z / z, 1), " ", fixed(-(z / z), 1))')
         for compiler in filter(shutil.which, ("cc", "gcc", "clang")):

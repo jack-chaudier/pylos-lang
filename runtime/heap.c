@@ -21,10 +21,13 @@
 
 /* The mark of memory that is not in use is zero. A block starts with the first two.
  * Where a part of it expired, PY_PARTS replaces PY_USED, and PY_HALF then says for each
- * 8 bytes whether they are in use. */
+ * 8 bytes whether they are in use. A block may end with PY_FRONT, where only the
+ * first 8 are in use, and one without any bytes has PY_EMPTY. */
 #define PY_USED 1
 #define PY_FIRST 2
 #define PY_PARTS 28
+#define PY_FRONT 20
+#define PY_EMPTY 16
 #define PY_HALF(p) (4 << (PY_OFFSET(p) >> 3 & 1))
 
 /* The place of a block is a file and a line. For code in the library it is py_here,
@@ -122,6 +125,23 @@ static py_block *py_find(const void *p) {
     return block->made ? block : NULL;
 }
 #define PY_ROOM(size) (((size) + !(size) + 15) & ~(size_t)15)
+/* Mark a block as in use, up to the half of the last 16 bytes where it ends. */
+static void py_mark_used(void *p, size_t size) {
+    uint8_t *marks = &PY_MARK(p);
+    size_t count = PY_ROOM(size) >> 4;
+    memset(marks, PY_USED, count);
+    if ((size - 1) % 16 < 8) marks[count - 1] = PY_FRONT;
+    else if (!size) marks[0] = PY_EMPTY;
+    marks[0] |= PY_FIRST;
+}
+/* A block starts out as zeros up to its room. Whatever else is there now was
+ * written past the end. */
+static bool py_spilled(const py_block *block) {
+    size_t room = PY_ROOM(block->size), extra = room - block->size;
+    unsigned __int128 last;
+    memcpy(&last, (const uint8_t *)(block + 1) + room - sizeof(last), sizeof(last));
+    return extra && last >> (128 - 8 * extra);
+}
 /* A copy of the dead block around an address, with gone null if there is none.
  * A block leaves the queue only under the lock, and could have a new owner before
  * the report ends. */
@@ -150,12 +170,23 @@ static void py_describe(const py_block *block) {
     py_say_place(" allocated at ", py_marked(block->made, block->made_line));
     if (block->gone) py_say_place(", freed at ", py_marked(block->gone, block->note));
 }
+static _Noreturn void py_overrun(const py_block *block, const char *file, int line) {
+    py_problem("write past the end of allocated memory");
+    py_describe(block);
+    py_say(". The write came earlier");
+    py_misused(file, line, py_text);
+}
 static const char py_unknown[] = "\n  The pointer is out of bounds, or its memory was freed long ago";
 static _Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
     py_block dead = {0};
     py_find_dead(p, &dead);
     const char *by = dead.gone ? py_marked(dead.gone, dead.note).function : NULL;
-    if (!dead.gone && PY_MARK(p) & PY_PARTS) {
+    const py_block *block = dead.gone || !(PY_MARK(p) & PY_PARTS) ? NULL : py_find(p);
+    if (block && (size_t)((const uint8_t *)p - (uint8_t *)(block + 1)) >= block->size) {
+        py_problem("access outside allocated memory");
+        py_say("\n  The pointer is past the end of its memory");
+        py_describe(block);
+    } else if (!dead.gone && PY_MARK(p) & PY_PARTS) {
         py_problem("use of a removed entry");
         py_say("\n  Its key was removed from the map. Copy the value first, or look the key up again");
     } else if (!dead.gone) {
@@ -176,6 +207,10 @@ static _Noreturn void py_dead(const void *p, const char *file, int line, bool ke
 bool py_usable(const void *p) {
     return !PY_INSIDE(p) || PY_MARK(p) & PY_USED || PY_MARK(p) & PY_HALF(p);
 }
+/* Whether a block that is in use starts at an address. */
+static bool py_whole(const void *p) {
+    return PY_INSIDE(p) && PY_MARK(p) & PY_FIRST && !(PY_OFFSET(p) & 15);
+}
 /* The check before an access. */
 void py_live(const void *p, const char *file, int line) {
     if (!py_usable(p)) py_dead(p, file, line, false);
@@ -185,9 +220,10 @@ void py_live_text(py_str s, const char *file, int line) {
     if (!py_usable(s.data)) py_dead(s.data, file, line, true);
     if (!py_usable(s.data + s.len - 1)) py_dead(s.data + s.len - 1, file, line, true);
 }
-/* C may get the address just past a block, with a length of zero. */
+/* C may get the address just past a block, or a block without any bytes, with a
+ * length of zero. */
 void py_live_for_c(const void *p, const char *file, int line) {
-    if (!py_usable(p) && !py_usable((const uint8_t *)p - 1)) py_dead(p, file, line, false);
+    if (!py_usable(p) && !py_usable((const uint8_t *)p - 1) && !py_whole(p)) py_dead(p, file, line, false);
 }
 
 /* Reserve addresses without using memory. A limit on them can refuse. Marks take
@@ -328,16 +364,10 @@ void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (block->made) memset(block + 1, 0, room);
     block->note = 0;
     block->made_line = py_mark_place(&block->made, file, line);
-    uint8_t *marks = &PY_MARK(block + 1);
-    memset(marks, PY_USED, room >> 4);
-    marks[0] |= PY_FIRST;
+    py_mark_used(block + 1, bytes);
     return block + 1;
 }
 
-/* Whether a block that is in use starts at an address. */
-static bool py_whole(const void *p) {
-    return PY_INSIDE(p) && PY_MARK(p) & PY_FIRST && !(PY_OFFSET(p) & 15);
-}
 static _Noreturn void py_not_whole(const void *p, const char *file, int line) {
     py_block dead = {0};
     py_find_dead(p, &dead);
@@ -364,6 +394,7 @@ void py_free(void *p, const char *file, int line) {
     // Of two threads that free a block at once, one finds it gone.
     if (!py_whole(p) || !(__atomic_exchange_n(&PY_MARK(p), 0, __ATOMIC_ACQ_REL) & PY_FIRST)) py_not_whole(p, file, line);
     py_block *block = (py_block *)p - 1;
+    if (py_spilled(block)) py_overrun(block, file, line);
     size_t slot = PY_SPAN_OF(p)->slot;
     if (slot < PY_SPAN) {
         memset(&PY_MARK(p), 0, PY_ROOM(block->size) >> 4);
@@ -446,8 +477,7 @@ void py_expire(const void *p, int64_t bytes) {
 
 void py_revive(const void *p, int64_t bytes) {
     if (!py_whole(p)) return;
-    memset(&PY_MARK(p), PY_USED, PY_ROOM((size_t)bytes) >> 4);
-    PY_MARK(p) |= PY_FIRST;
+    py_mark_used((void *)p, (size_t)bytes);
 }
 
 /* What is still in use, by the line that allocated it. A thread that still runs may
@@ -474,7 +504,12 @@ bool py_leaked(py_place *first, const char **text) {
     for (py_span *span = py_heap.spans; span < py_heap.spans + py_heap.ready; ++span) {
         for (uint32_t i = 0; i < span->top; ++i) {
             const py_block *block = py_slot(span, i);
-            if (py_whole(block + 1)) py_add_leak(leaks, limit, block);
+            if (!py_whole(block + 1)) continue;
+            if (py_spilled(block)) {
+                py_place at = py_marked(block->made, block->made_line);
+                py_overrun(block, at.file, at.line);
+            }
+            py_add_leak(leaks, limit, block);
         }
     }
     py_size = 0;

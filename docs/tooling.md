@@ -131,8 +131,8 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 `pylos FILE` and `pylos test FILE` check how the program uses memory, and stop at the first mistake they find. `build`, `emit-c`, `--release` and `--sanitize` leave these checks out.
 
-- **Found:** use of freed memory, a second or partial `free`, a view of a `List`, `Map` or `Builder` that changed since, and a pointer to an entry that a `Map` removed.
-- **Not found:** a local array used after its function returned (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, races, and what C does.
+- **Found:** use of freed memory, a second or partial `free`, a view of a `List`, `Map` or `Builder` that changed since, a pointer to an entry that a `Map` removed, an access through a pointer outside allocated memory, and a write of up to 15 bytes past a block, at the latest when it is freed, when a test ends or with `--leaks`.
+- **Not found:** a read, or a write of zeros, of up to 7 bytes past a block whose size is not a multiple of 8, a pointer that lands in another block, a local array used after its function returned (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, races, and what C does.
 - After 64 MB of later frees, an old pointer can reach new data without a report.
 - A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns, with any status, and no thread runs.
 - A checked run takes about 1.5 times the instructions and keeps 64 MB of freed memory. C cannot free or resize memory from `alloc`, as `getline` does, and stops the run.
