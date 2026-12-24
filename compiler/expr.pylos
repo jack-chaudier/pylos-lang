@@ -2345,13 +2345,27 @@ fn match_arm(b *Body, subject Value, arm *Node, cases *Cases) {
             reject(b.src, x.at, cat3(b.mem, "unknown name '", x.name, "'. A pattern binds nothing. Write _ for the remaining cases"))
         }
         var found = ""
+        let saved = b.out
+        b.out = buffer(b.mem)
         if cases.ty.kind == T.Tagged {
             found = case_pattern(b, x, subject, cases)
         } else {
             found = match_pattern(b, x, subject, cases)
         }
-        if cond != "" {
+        let steps = content(&b.out)
+        b.out = saved
+        if cond == "" {
+            put(&b.out, steps)
+        } else if steps == "" {
             found = cat3(b.mem, cond, " || ", found)
+        } else {
+            // What this pattern runs has to wait until those before it differ.
+            let same = temp(b, b.p.bool_ty, cond).code
+            line(b, cat3(b.mem, "if (!", same, ") {"))
+            put(&b.out, steps)
+            line(b, cat4(b.mem, same, " = ", found, ";"))
+            line(b, "}")
+            found = same
         }
         cond = found
         x = x.next
