@@ -469,6 +469,8 @@ The same goes for what contains `x` or is a view of it: a `let` name for it, `x[
 
 The compiler goes by where the names are declared. It also rejects a collection that is emptied in time, or that ends in the same block as `x` but was declared before it, and `m.at(x)` where the map has an equal key already. There, store a copy, or declare `x` with `let` and free it yourself.
 
+A thread that is given `x` or a view of it, as in `let t = spawn show(x)`, must be joined before `x` is freed. The compiler rejects a `return`, `break` or end of the block with no `join` before it. Join the thread first, or declare `x` with `let` and free it after the join. A `join` of a loop variable counts for every collection of threads, a call of your own function for each variable that it is given, and a `join` in one branch as if it always ran.
+
 It does not see what your own functions store, as in `keep(&xs, x)`, a store through a pointer or slice in a local variable, or the second of two owned values in one variable. A script or `pylos test` finds those mistakes when the code runs. For a value that several places share or that is freed early, use `let` and `free`.
 
 `own` is a keyword only at the start of a statement, with a name after it on the same line. It can still name a variable, function, field or type.

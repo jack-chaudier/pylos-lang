@@ -1696,6 +1696,7 @@ fn keep[T](x T) { own y = make(x) }
         make = 'own s = concat("a")\n'
         tree = "struct Tree { left *Tree }\nfn Tree.free(t *Tree) { free(t) }\n"
         maybe = "fn f(n int) -> ?str => none\n"
+        show = "fn show(s str) {}\n"
         row = "var rows List[Text] = List.new()\n"
         kept = 'own kept List[str] = List.new()\n'
         names = "fn f() -> List[str] { " + make + "var out List[str] = List.new()\nout.push(s)\n"
@@ -1825,6 +1826,20 @@ fn keep[T](x T) { own y = make(x) }
             ("fn f() -> str { " + make + 'var last = ""\nlast = s\nreturn last }', "this refers to 's', which is freed here", 4),
             ("fn f() -> Text { " + make + "let t = Text { s }\nreturn t }", "this refers to 's', which is freed here", 3),
             ("struct Both { all [2]str }\nfn f() -> Both { " + make + 'return Both { all: ["", s[1..]] } }', "this refers to 's', which is freed here", 3),
+            # A thread may use it until it is joined.
+            (show + "fn f() { " + make + "let t = spawn show(s)\nif len(s) > 0 { return }\njoin(t) }", "'s' is freed here, and the thread that uses it may still run. "
+             "Join the thread first, or declare s with let and free it after the join", 4),
+            (show + "fn f() -> thread { " + make + "return spawn show(s) }", "'s' is freed here, and the thread", 3),
+            (show + "fn f() -> thread { " + make + "let t = spawn show(s[1..])\nreturn t }", "'s' is freed here, and the thread", 4),
+            (show + "fn f() { " + make + "spawn show(s) }", "'s' is freed at the end of its block, and this thread may still use it then. "
+             "Join the thread before that, or declare s with let and free it after the join", 3),
+            (show + "fn f() { " + make + "let _ = spawn show(s) }", "'s' is freed at the end of its block, and this thread", 3),
+            (show + "fn Text.show(t *Text) {}\nfn f() { own t = data(alloc(Text, 1))\nlet u = spawn t.show() }", "'t' is freed at the end of its block, and this thread", 4),
+            (show + "for i in 0..3 { own s = concat(i)\nlet t = spawn show(s)\nif i == 1 { continue }\njoin(t) }", "'s' is freed here, and the thread", 4),
+            (show + "var ts List[thread] = List.new()\nfor i in 0..3 { own s = concat(i)\nts.push(spawn show(s)) }\nfor t in ts { join(t) }",
+             "'s' is freed at the end of its block, and this thread", 4),
+            (show + make + "let t = spawn show(s)\nlet u = spawn show(s)\njoin(t)", "'s' is freed at the end of its block, and this thread", 4),
+            (show + make + "own ts = alloc(thread, 2)\nts[0] = spawn show(s)\nif argc() > 0 { return }\njoin(ts[0])", "'s' is freed here, and the thread", 5),
             # A collection that has stored an owned value refers to it.
             (names + "return out }", "this refers to 's', which is freed here. Store a copy of s instead, or declare s with let", 4),
             (names + "let more = out\nreturn more }", "this refers to 's'", 5),
@@ -1995,6 +2010,80 @@ for s in names { free(s) }
 names.free()
 free(with_view().all)
 """, b"a1b12 xmoreitem9last\n")
+        self.invoke("run", "--leaks", "main.pylos")
+
+    def test_a_thread_may_use_an_owned_value_until_its_join(self):
+        self.script("""import "std/list"
+struct Job { text str, n int }
+struct Pool { threads List[thread] }
+fn Pool.wait(p *Pool) {
+    for t in p.threads { join(t) }
+    p.threads.free()
+}
+struct Worker { t thread, n int }
+fn show(s str) {
+    assert(len(s) > 0)
+}
+fn work(j *Job) {
+    j.n = len(j.text)
+}
+fn str.shout(s str) {
+    assert(len(s) > 0)
+}
+fn wait(xs []thread) {
+    for t in xs { join(t) }
+}
+fn a() {
+    own msg = concat("job ", 1)
+    let t = spawn show(msg)
+    let u = spawn msg.shout()
+    defer join(u)
+    if len(msg) > 100 {
+        join(t)
+        return
+    }
+    join(t)
+    if len(msg) > 0 { return }
+}
+fn b() {
+    own msg = concat("job ", 1)
+    own jobs = alloc(Job, 4)
+    own handles = alloc(thread, 4)
+    for i in 0..4 {
+        jobs[i] = Job { text: msg[i..], n: 0 }
+        handles[i] = spawn work(&jobs[i])
+    }
+    for h in handles { join(h) }
+    var more List[thread] = List.new()
+    defer more.free()
+    for i in 0..3 { more.push(spawn show(msg)) }
+    while let h = more.pop() { join(h) }
+    var ws [2]Worker = [Worker { t: spawn show(msg[1..]), n: 1 }, Worker { t: spawn show(msg), n: 1 }]
+    for w in ws { join(w.t) }
+}
+fn c() {
+    own msg = concat("job ", 1)
+    var pool = Pool { threads: List.new() }
+    defer pool.wait()
+    pool.threads.push(spawn show(msg))
+    var hs [2]thread = [spawn show(msg), spawn show("x")]
+    wait(hs[..])
+    for i in 0..3 {
+        own s = concat(i)
+        let t = spawn show(s)
+        let same = t
+        if i == 1 {
+            join(same)
+            continue
+        }
+        join(same)
+    }
+}
+a()
+b()
+c()
+println("done")
+""", b"done\n")
         self.invoke("run", "--leaks", "main.pylos")
 
     def test_own_may_free_an_empty_value(self):

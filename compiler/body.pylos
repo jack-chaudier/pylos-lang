@@ -49,6 +49,8 @@ struct Binding {
     exposed bool
     // Whether it is one of two names that a loop over a Map gives.
     pair bool
+    // Whether a defer calls a function of the program with it, which may join its threads.
+    deferred bool
     next *Binding
 }
 
@@ -56,6 +58,8 @@ struct Hold {
     of *Binding
     // Whether it is a key of a Map, which stays when the value of that key changes.
     keyed bool
+    // The spawn whose thread uses the value, if the variable holds that thread instead.
+    started *Node
 }
 
 // What a variable held before and after a statement, the latest change first.
@@ -269,11 +273,11 @@ fn forget(b *Body, item *Binding) {
     if item == null or item.holds == null {
         return
     }
-    let lost = item.holds.of
+    let lost = item.holds
     var change = b.changes
     while change != null {
         let other = change.item
-        if other.holds != null and other.holds.of == lost {
+        if other.holds != null and other.holds.of == lost.of and other.holds.started == lost.started {
             set_hold(b, other, null)
         }
         change = change.next

@@ -26,6 +26,14 @@ fn defer_call(b *Body, n *Node) {
     line(b, "{")
     mark(b, n.at)
     run_call(b, n.a, true)
+    var x = n.a.a
+    while x != null {
+        let item = named_in(b, x)
+        if item != null {
+            item.deferred = true
+        }
+        x = x.next
+    }
     line(b, "}")
     add_cleanup(b, content(&b.out))
     b.out = saved
@@ -473,7 +481,11 @@ fn binding(b *Body, n *Node) {
         place.origin = v.origin
     }
     place.exact = none
+    let thread = thread_in(b, n.b)
     if n.name == "_" {
+        if thread != null {
+            hold_thread(b, null, thread)
+        }
         return
     }
     let from = n.b.kind
@@ -499,6 +511,10 @@ fn binding(b *Body, n *Node) {
         }
     }
     let kept = local(b.scope, n.name)
+    if thread != null {
+        hold_thread(b, kept, thread)
+        return
+    }
     let other = stored(b, n.b)
     if other != null and kept.keeper == null and not n.flag {
         hold_value(b, kept, other, false)
@@ -663,6 +679,13 @@ fn return_value(b *Body, n *Node) {
         }
         code = cat3(b.mem, "return ", result.code, ";")
     }
+    if n.a != null {
+        let thread = thread_in(b, n.a)
+        if thread != null {
+            hold_thread(b, null, thread)
+        }
+    }
+    check_threads(b, null, n.at)
     if n.a != null {
         hand_over(b, n.a, true)
         let found = stored(b, n.a)
@@ -1136,6 +1159,10 @@ fn statements(b *Body, first *Node) -> bool {
                 reject(b.src, n.a.at, "expected a call or assignment")
             }
             run_call(b, n.a, false)
+            let thread = thread_in(b, n.a)
+            if thread != null {
+                hold_thread(b, null, thread)
+            }
             exits = never(b, n.a)
         } else if k == K.Defer {
             defer_call(b, n)
@@ -1179,6 +1206,7 @@ fn statements(b *Body, first *Node) -> bool {
             if s == null {
                 reject(b.src, n.at, "loop control outside a loop")
             }
+            check_threads(b, s.prev, n.at)
             cleanup(b, s.prev)
             mark(b, n.at)
             if k == K.Break {
@@ -1196,6 +1224,7 @@ fn statements(b *Body, first *Node) -> bool {
         n = n.next
     }
     if not exits {
+        check_threads(b, b.scope.prev, -1)
         cleanup(b, b.scope.prev)
     } else {
         // What follows runs only when this block did not.
