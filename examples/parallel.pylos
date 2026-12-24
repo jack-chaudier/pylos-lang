@@ -1,3 +1,5 @@
+import "std/math"
+
 // Split a buffer between workers. The caller owns the allocation and
 // waits for both workers before reading it or freeing the storage.
 fn fill(xs []int, start int) {
@@ -14,10 +16,7 @@ fn main() {
     join(left)
     join(right)
 
-    var total = 0
-    for x in numbers {
-        total += x
-    }
+    let total = sum(numbers)
     println(total)
     assert(total == 500000500000)
 }
