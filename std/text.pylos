@@ -60,6 +60,111 @@ fn str.find(s str, needle str) -> ?int {
             return at
         }
         at += 1
+        if len(needle) > 16 {
+            return _find_long(s, needle, at)
+        }
+    }
+    return none
+}
+
+// Find a needle of more than 16 bytes, comparing all of it only where its start matches.
+fn _find_long(s str, needle str, start int) -> ?int {
+    var at = start
+    var compared = 0
+    while let i = s[at..].find(needle[..16]) {
+        at += i
+        if len(s) - at < len(needle) {
+            break
+        }
+        if s[at..at + len(needle)] == needle {
+            return at
+        }
+        at += 1
+        // Where the start repeats, comparing the rest each time takes too long.
+        compared += len(needle)
+        if compared > 4 * (at + len(needle)) {
+            return _find_repetitive(s, needle, at)
+        }
+    }
+    return none
+}
+
+// Where to cut a needle in two, and the period of the part after the cut.
+struct _Cut {
+    at int
+    period int
+}
+
+// Cut before the last suffix in the order of bytes, or in the opposite order.
+fn _last_suffix(needle str, opposite bool) -> _Cut {
+    var cut = _Cut { at: 0, period: 1 }
+    var other = 1
+    var same = 0
+    while other + same < len(needle) {
+        let a = needle[cut.at + same]
+        let b = needle[other + same]
+        if a == b {
+            same += 1
+            if same == cut.period {
+                other += same
+                same = 0
+            }
+        } else if (a > b) != opposite {
+            other += same + 1
+            same = 0
+            cut.period = other - cut.at
+        } else {
+            cut = _Cut { at: other, period: 1 }
+            other += 1
+            same = 0
+        }
+    }
+    return cut
+}
+
+// Find a needle from start on, in linear time and without storage for any two texts. This
+// is the two-way search of Crochemore and Perrin. The memmem of macOS is not linear.
+fn _find_repetitive(s str, needle str, start int) -> ?int {
+    let size = len(needle)
+    // The later cut is the one where a mismatch after it rules out every start up to there.
+    var cut = _last_suffix(needle, false)
+    let opposite = _last_suffix(needle, true)
+    if opposite.at > cut.at {
+        cut = opposite
+    }
+    // When the whole needle has the period, this much still matches after a step by it.
+    var kept = size - cut.period
+    if needle[..cut.at] != needle[cut.period..cut.period + cut.at] {
+        kept = 0
+        cut.period = size - cut.at + 1
+        if cut.period < cut.at {
+            cut.period = cut.at
+        }
+    }
+    var at = start
+    var known = 0
+    while at <= len(s) - size {
+        var i = cut.at
+        if i < known {
+            i = known
+        }
+        while i < size and s[at + i] == needle[i] {
+            i += 1
+        }
+        if i < size {
+            at += i - cut.at + 1
+            known = 0
+            continue
+        }
+        i = cut.at
+        while i > known and s[at + i - 1] == needle[i - 1] {
+            i -= 1
+        }
+        if i <= known {
+            return at
+        }
+        at += cut.period
+        known = kept
     }
     return none
 }

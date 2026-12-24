@@ -1191,6 +1191,67 @@ test "find tries again after a first byte that leads nowhere" {
     assert("ab".find("abc") == none and "".find("a") == none and "\xff\xfe".find("\xfe") == 1)
 }
 
+// Where needle first is in s, found by looking everywhere.
+fn first_place(s str, needle str) -> int {
+    for at in 0..=len(s) - len(needle) {
+        if s[at..at + len(needle)] == needle {
+            return at
+        }
+    }
+    return -1
+}
+
+test "find agrees with looking everywhere in texts that repeat themselves" {
+    var letters = [0 as byte; 120]
+    var part = [0 as byte; 120]
+    for period in 1..24 {
+        for round in 0..40 {
+            for i in 0..len(letters) {
+                letters[i] = match i < period {
+                    true => (hash_of(1000 * round + i) % 3) as byte,
+                    false => letters[i - period]
+                }
+            }
+            letters[60 + round] = 2
+            let from = round * 7 % 50
+            for size in [1, 2, 15, 16, 17, 18, 33, 50, 70] {
+                for i in 0..size {
+                    part[i] = letters[from + i]
+                }
+                for odd in [0, size / 2, size - 1] {
+                    let s = text(letters[..])
+                    let needle = text(part[..size])
+                    assert((s.find(needle) else -1) == first_place(s, needle))
+                    part[odd] = (part[odd] + 1) % 3
+                }
+            }
+        }
+    }
+}
+
+test "find takes needles of any length" {
+    let long = "0123456789abcdef\0\0z"
+    assert("".find("") == 0 and "ab".find("") == 0 and "".find(long) == none)
+    assert(long.find(long) == 0 and long[1..].find(long) == none and long[..18].find(long) == none)
+    assert("0123456789abcdef0123456789abcdef\0\0z".find(long) == 16)
+    assert("0123456789abcdef\0y0123456789abcdef\0\0y".find(long) == none)
+}
+
+test "find and replace take linear time in repetitive text" {
+    let same = alloc(byte, 200000)
+    defer free(same)
+    for i in 0..len(same) {
+        same[i] = 'a'
+    }
+    let s = text(same)
+    let needle = concat(s[..len(s) / 2], "b")
+    defer free(needle)
+    // Trying the needle at every place takes most of a second for these two.
+    let copy = s.replace(needle, "")
+    defer free(copy)
+    assert(copy == s and not s.contains(needle))
+}
+
 test "insert and remove move records at both ends" {
     var xs List[MapEntry[str, int]] = List.new()
     defer xs.free()
