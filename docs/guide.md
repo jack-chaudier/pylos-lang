@@ -101,7 +101,7 @@ println(size)
 - Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero. `p.x` also works through a pointer.
 - A statement ends at the line break, except inside `(` or `[` and after an operator.
 - Everything runs from left to right, except that an assignment runs its value before its target.
-- `own x = f()` is a `var` that is freed at the end of the block, also after `return`, `break` or an `else` that leaves. See [Memory](#memory).
+- `own x = f()` declares a mutable variable that cannot be assigned again and is freed at the end of the block, also after `return`, `break` or an `else` that leaves. See [Memory](#memory).
 - `defer call(...)` runs at the end of the block, the last one first and in turn with `own`. It evaluates its arguments then, after the return value.
 
 ## Enums with fields
@@ -195,7 +195,7 @@ To pass a failure on as another `Result`, write `return Result.Error(port.messag
 ## Memory
 
 - Free each result marked **owned** below, and each `List`, `Map` and `Builder`, once. Declare it with `own` and the block does that, with `free(x)` or `x.free()`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
-- `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it. Never free or assign it yourself. Do not store it in something that lasts longer. For that, use `let` and free it with the collection. Freeing a list does not free its items: loop over them first, as in `defer free_all(xs)` after `own xs`.
+- `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it. Never free or assign it yourself. Do not store it in something that lasts longer, such as a list that you return. For that, use `let` and free it with the collection. Freeing a list does not free its items: loop over them first, as in `defer free_all(xs)` after `own xs`.
 - A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. Only a `Map` lets its loop remove keys, and `m.at(k)` lasts while others are removed. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
 - A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. To add or remove, take a `*List[T]`, where `xs[i]` works too.
