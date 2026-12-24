@@ -723,6 +723,9 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
                 if v.ty.src != null and v.ty.src.id == "<std/map>" {
                     reject(b.src, given.at, cat(b.mem, found, ". Pass m.entries(), a copy to free"))
                 }
+                if v.ty.kind != T.Slice {
+                    reject(b.src, given.at, found)
+                }
             }
         }
         if param != null {

@@ -393,6 +393,13 @@ var xs List[int] = List.new()
                 found = self.check(f"{pre}let x = {call}", "Call the function as ")
                 self.assertEqual(found["message"].partition("Call the function as ")[2], hint)
 
+    def test_a_generic_function_says_when_it_needs_a_slice(self):
+        for call, found in (('clone("abc")', "str"), ("clone(3)", "int"), ("clone(o)", "?[]int")):
+            message = f"expected a slice, found {found}"
+            with self.subTest(call=call):
+                self.assertEqual(self.check(f'import "std/list"\nvar o ?[]int = none\nlet c = {call}', message)["message"], message)
+        self.check('import "std/list"\nlet e []int = clone([])')
+
     def test_private_helpers_of_one_name_do_not_meet(self):
         self.files(lib="""// Doubles.
 fn _step(n int) -> int => n * 2

@@ -138,7 +138,7 @@ fn fill[T](xs []T, value T) {
 
 // A new slice with the same items, to keep or change while the first one changes.
 // The result is owned, so free it. Pass a List or array as xs[..]. A str, slice or pointer
-// in it still borrows what it did before.
+// in it still borrows what it did before. For a copy of a str, write concat(s).
 fn clone[T](xs []T) -> []T {
     let copy = alloc(T, len(xs))
     if len(xs) > 0 {
