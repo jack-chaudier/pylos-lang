@@ -404,20 +404,25 @@ fn c_quote(mem *Arena, s str) -> str {
     var out = buffer(mem)
     reserve(&out, len(s) + 2)
     push_byte(&out, '"')
-    for c in s {
+    var start = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= ' ' and c <= '~' and c != '?' and c != '"' and c != '\\' {
+            continue
+        }
+        put(&out, s[start..i])
+        start = i + 1
+        push_byte(&out, '\\')
         if c == '"' or c == '\\' {
-            push_byte(&out, '\\')
-            push_byte(&out, c)
-        } else if c >= ' ' and c <= '~' and c != '?' {
             push_byte(&out, c)
         } else {
             // Three octal digits cannot swallow the next source digit.
-            push_byte(&out, '\\')
             push_byte(&out, '0' + (c >> 6))
             push_byte(&out, '0' + ((c >> 3) & 7))
             push_byte(&out, '0' + (c & 7))
         }
     }
+    put(&out, s[start..])
     push_byte(&out, '"')
     return content(&out)
 }
