@@ -1907,12 +1907,30 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
 
 fn array_literal(n *Node) -> bool => n.kind == K.Array or n.kind == K.Repeat
 
+// Whether nothing runs between an argument and its call that could change it. That
+// is a later argument, or an earlier address that the call takes last.
+fn unchanged(b *Body, call *Node, n *Node) -> bool {
+    var before = call.a
+    while before != n {
+        if moved(b, call, before) {
+            return false
+        }
+        before = before.next
+    }
+    return all_inert(b, n.next)
+}
+
 // An array literal passed as a slice needs storage. It lasts as long as a
 // variable declared just before the statement. Only a parameter written as a
 // slice takes one, so xs.push([1]) cannot quietly keep a view of it.
 fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
     if declared.kind != K.SliceType or not array_literal(n) or n.a == null or constructed(global(b.p, call).n) != null {
-        return freeze(b, value(b, n, ty))
+        let v = value(b, n, ty)
+        // C copies these for the call, so one that stays as it is until then needs no snapshot.
+        if (ty.kind == T.Record or ty.kind == T.Tagged or ty.kind == T.Array) and unchanged(b, call, n) {
+            return v
+        }
+        return freeze(b, v)
     }
     if call.kind == K.Spawn {
         reject(b.src, n.at, "a thread can outlive an array literal. Pass memory from alloc, or a slice of a var that lives until join")

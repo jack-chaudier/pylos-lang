@@ -78,6 +78,88 @@ fn at(xs []int, calls *int) -> *int {
     return &xs[*calls]
 }
 
+struct Pack {
+    n int
+    items [3]int
+}
+
+enum Parcel {
+    Empty,
+    Full(size int, weight int)
+}
+
+// The view that the program wrote changes the pack.
+struct Watched {
+    items List[int]
+    pack *Pack
+}
+
+fn Watched.view(w *Watched) -> []int {
+    w.pack.n += 100
+    return w.items[..]
+}
+
+fn refill(p *Pack) -> int {
+    p.n += 10
+    p.items[0] += 10
+    return 1
+}
+
+fn Pack.total(p Pack, more int) -> int => p.n + p.items[0] + more
+
+fn total_after(more int, p Pack) -> int => p.total(more)
+
+fn total_between(at *int, more int, p Pack) -> int => p.total(more) + *at
+
+fn overwrite(p Pack, original *Pack) -> int {
+    original.n = 70
+    original.items[0] = 70
+    return p.total(0)
+}
+
+fn overwrite_items(items [3]int, original *[3]int) -> int {
+    *original = [0; 3]
+    return items[0]
+}
+
+fn overwrite_parcel(p Parcel, original *Parcel) -> int {
+    *original = Parcel.Empty
+    return match p {
+        Parcel.Full => p.size + p.weight,
+        Parcel.Empty => 0
+    }
+}
+
+fn overwrite_list(p Pack, packs *List[Pack]) -> int {
+    for i in 0..100 {
+        packs.push(Pack { n: i, items: [i; 3] })
+    }
+    packs[0].n = 0
+    return p.total(0)
+}
+
+test "a function has its own copy of a record, as it was in its turn" {
+    var p = Pack { n: 1, items: [2, 3, 4] }
+    assert(p.total(refill(&p)) == 4)
+    assert(p.total(0) == 23 and total_after(refill(&p), p) == 44)
+    assert(overwrite(p, &p) == 43 and p.n == 70)
+    assert(overwrite_items(p.items, &p.items) == 70 and p.items[0] == 0)
+    var parcel = Parcel.Full(3, 4)
+    assert(overwrite_parcel(parcel, &parcel) == 7 and parcel == Parcel.Empty)
+    var packs List[Pack] = List.new()
+    defer packs.free()
+    packs.push(Pack { n: 5, items: [6; 3] })
+    assert(overwrite_list(packs[0], &packs) == 11 and packs[0].n == 0)
+    var w = Watched { items: List.new(), pack: &p }
+    defer w.items.free()
+    w.items.push(5)
+    p = Pack { n: 1, items: [2, 3, 4] }
+    // The view for an address runs last if a later argument calls something.
+    assert(total_between(&w[0], refill(&p), p) == 29 and p.n == 111)
+    assert(total_between(&w[0], 1, p) == 229 and p.n == 211)
+    assert(p.total(w[0]) == 228 and p.n == 311)
+}
+
 enum Side {
     Left,
     Right
