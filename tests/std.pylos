@@ -1120,6 +1120,28 @@ test "JSON nests 256 levels and not one more" {
     assert(deeper == JsonDoc.Error and deeper.column == 257)
 }
 
+test "JSON strings full of punctuation leave room for the values around them" {
+    // Long enough that the reader counts again without what is in strings.
+    var b = Builder.new()
+    defer b.free()
+    b.add("[{\"\\\\\": [1, 2], \"\\\":[,\": \"")
+    for _ in 0..5000 {
+        b.add(":::[[,,\\\"")
+    }
+    let end = len(b)
+    b.add("\", \"c\": {\"d\": [[], 3]}}, 4]")
+    let doc = json_parse(b.view())
+    defer doc.free()
+    let first = doc.root.at(0)
+    let long = first.get("\":[,").to_str() else ""
+    assert(len(long) == 40000 and long.starts_with(":::[[,,\":::") and long.ends_with(",\""))
+    assert(first.get("\\").at(1).to_int() == 2 and first.get("c").get("d").at(1).to_int() == 3)
+    assert(doc.root.at(1).to_int() == 4)
+    // The string has no end here.
+    let cut = json_parse(b.view()[..end])
+    assert(cut == JsonDoc.Error and cut.column == end + 1)
+}
+
 test "JSON lookup finds the last of repeated keys and what replaced it" {
     let doc = json_parse("{\"a\": 1, \"b\": null, \"a\": 2, \"\": 3}")
     defer doc.free()

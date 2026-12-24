@@ -41,17 +41,8 @@ const _max_depth = 256
 // Call doc.free() on the result, also after an error. A byte order mark at the start is
 // skipped. More than 256 arrays and objects inside each other are an error.
 fn json_parse(s str) -> JsonDoc {
-    // Every item follows a bracket or a comma, and every key has a colon.
-    let bytes = alloc(byte, len(s) + 1)
-    var items = 0
-    var keys = 0
-    for i in 0..len(s) {
-        let c = s[i]
-        bytes[i] = c
-        items += (c == ',' or c == '[') as int
-        keys += (c == ':') as int
-    }
-    let storage = _Storage { bytes: bytes, items: alloc(Json, items), entries: alloc(JsonEntry, keys) }
+    let storage = _room_for(s)
+    let bytes = storage.bytes
     let start = 3 * (s.starts_with("\xef\xbb\xbf") as int)
     var r = _Reader { bytes: bytes, at: start, open: List.new(), room: storage, failed: 0, problem: "" }
     defer r.open.free()
@@ -74,6 +65,35 @@ fn json_parse(s str) -> JsonDoc {
         }
     }
     return JsonDoc.Error(line, column, r.problem)
+}
+
+// A copy of s with a zero after it, and room for its items and entries.
+fn _room_for(s str) -> _Storage {
+    // Every item follows a bracket or a comma, and every key has a colon.
+    let bytes = alloc(byte, len(s) + 1)
+    var items = 0
+    var keys = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        bytes[i] = c
+        items += (c == ',' or c == '[') as int
+        keys += (c == ':') as int
+    }
+    // Those in strings count too, which is fast and seldom matters. An array of digits needs
+    // 12 bytes for each byte of text, so leave out the ones in strings when it is more.
+    if items * sizeof(Json) + keys * sizeof(JsonEntry) > 12 * len(s) + 65536 {
+        items = 0
+        keys = 0
+        var inside = false
+        var escaped = false
+        for c in s {
+            items += (not inside and (c == ',' or c == '[')) as int
+            keys += (not inside and c == ':') as int
+            inside = inside != (c == '"' and not escaped)
+            escaped = c == '\\' and not escaped
+        }
+    }
+    return _Storage { bytes: bytes, items: alloc(Json, items), entries: alloc(JsonEntry, keys) }
 }
 
 // Release the document with every value, string and slice read from it.
