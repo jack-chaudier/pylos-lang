@@ -636,6 +636,23 @@ fn range_loop(b *Body, n *Node) {
     }
 }
 
+// How to change a value of a Map in a loop over keys and values.
+fn value_advice(b *Body, n *Node) -> str {
+    let m = b.mem
+    var key = n.c.name
+    var name = ""
+    if key == "_" {
+        key = match n.name {
+            "key" => "k",
+            _ => "key"
+        }
+        name = cat5(m, "Name its key, as in for ", key, ", ", n.name, cat3(m, " in ", source_of(b, n.a), ". Then change"))
+    } else {
+        name = "Change"
+    }
+    return cat5(m, "a copy of the value. ", name, " it with set(", key, cat3(m, ", value) or through the pointer at(", key, ")"))
+}
+
 // The first name of a loop with two.
 fn bind_first(b *Body, n *Node, ty *Type, code str) {
     if n.c == null or n.c.name == "_" {
@@ -707,11 +724,7 @@ fn each_loop(b *Body, n *Node) {
         gone = seq.code
         fixed = cat5(m, "a copy of the entry. Change its value with set(", n.name, ".key, value) or through the pointer at(", n.name, ".key)")
         if n.c != null {
-            let key = match n.c.name {
-                "_" => "key",
-                _ => n.c.name
-            }
-            fixed = cat5(m, "a copy of the value. Change it with set(", key, ", value) or through the pointer at(", key, ")")
+            fixed = value_advice(b, n)
         }
         seq = plain(seq.ty.fields.ty, cat(m, gone, ".f__entries"))
     }
