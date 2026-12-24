@@ -564,6 +564,8 @@ static inline void py_out_open(py_out *out, const char *path, int line) {
 #else
 #define PY_CALL
 #endif
+/* The output code says __builtin_memcpy, because some Linux distributions define
+ * _FORTIFY_SOURCE, which makes memcpy a call that checks the size again. */
 /* Kept out of line, so that printing a short line stays as small as it was. */
 __attribute__((noinline)) static void py_out_send(py_out *out, const void *text, size_t size) {
     if (out->file) {
@@ -577,7 +579,7 @@ __attribute__((noinline)) static void py_out_send(py_out *out, const void *text,
         if (!grown) py_fail(out->path, out->line, "out of memory");
         out->spill = grown;
     }
-    memcpy(out->spill + out->spilled, text, size);
+    __builtin_memcpy(out->spill + out->spilled, text, size);
     out->spilled += size;
 }
 static inline void py_out_room(py_out *out, size_t need) {
@@ -596,7 +598,7 @@ static inline void py_out_str(py_out *out, py_str s) {
     if (size > sizeof(out->text)) {
         py_out_send(out, s.data, size);
     } else {
-        memcpy(out->text + out->len, s.data, size);
+        __builtin_memcpy(out->text + out->len, s.data, size);
         out->len += size;
     }
 }
@@ -646,11 +648,11 @@ static inline char *py_digits(char *end, uint64_t n, bool neg) {
         "8081828384858687888990919293949596979899";
     for (; n >= 100; n /= 100) {
         end -= 2;
-        memcpy(end, pairs + n % 100 * 2, 2);
+        __builtin_memcpy(end, pairs + n % 100 * 2, 2);
     }
     if (n >= 10) {
         end -= 2;
-        memcpy(end, pairs + n * 2, 2);
+        __builtin_memcpy(end, pairs + n * 2, 2);
     } else {
         *--end = (char)('0' + n);
     }
@@ -662,7 +664,7 @@ static inline void py_out_digits(py_out *out, uint64_t n, bool neg) {
     char *start = py_digits(buf + sizeof(buf), n, neg);
     size_t size = (size_t)(buf + sizeof(buf) - start);
     py_out_room(out, size);
-    memcpy(out->text + out->len, start, size);
+    __builtin_memcpy(out->text + out->len, start, size);
     out->len += size;
 }
 static inline void py_out_int(py_out *out, int64_t n) {
