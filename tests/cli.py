@@ -2897,6 +2897,13 @@ fn long(n int) {
         error = self.invoke("main.pylos", status=1).stderr.decode()
         self.assertIn("main.pylos:6: runtime error: stale view\n  the collection changed at main.pylos:5 by Builder.add,", error)
 
+    def test_each_result_is_traced_on_its_own(self):
+        element = "let q = view(r as *int, 2); return &q[1]"
+        for first, last in ((element, "return &r.n"), ("return &r.n", element)):
+            error = self.check("struct Rec { n int, m int }\nfn pick(c bool, r *Rec) -> *int { if c { " + first + " }; " + last + " }\n"
+                               "fn bad() -> *int { var r = Rec { n: 1, m: 2 }; return pick(true, &r) }", "local storage")
+            self.assertEqual(error["line"], 3)
+
     def test_formatting_keeps_meaning_and_layout(self):
         cases = [
             ("fn main(){var x=add(1,2);if x>0{x+=1}else{x=0}}",

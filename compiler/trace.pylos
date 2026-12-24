@@ -152,6 +152,7 @@ fn trace_results(t *Trace) -> bool {
     var results = 0
     var item = t.first
     while item != null {
+        t.indexed = false
         // Only a value can be freed, so none says nothing about borrowing.
         if item.n.kind == K.Return and not (t.name == "" and item.n.a != null and item.n.a.kind == K.None) {
             if item.n.a == null or not trace_value(t, item, item.n.a) {
