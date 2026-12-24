@@ -1346,7 +1346,7 @@ fn change(k *Kind) -> int {
             ("struct S { v Value }\nfn f(s S) { match s.v { Value.Text(t) => {}, _ => {} } }", "a pattern is only the name of a case. Write Value.Text => and read s.v.text"),
             (arm % "1 => {}", "expected a case of Value, such as Value.Null, or _ for the rest"),
             ("enum Other { Null }\n" + arm % "Other.Null => {}", "expected a case of Value, such as Value.Null, or _ for the rest"),
-            (arm % "Value.Txt => {}", "unknown variant 'Value.Txt', did you mean 'Text'?"),
+            (arm % "Value.Txt => {}", "unknown case 'Value.Txt', did you mean 'Text'?"),
             (arm % "Value.Null, Value.Null => {}", "duplicate match pattern"),
             ("fn f(v Value) { match v { Value.Null, _ => {} } }", "_ matches everything, so it stands alone"),
             ("fn f(v Value) { match v { Value.Null => {} } }",
@@ -1415,7 +1415,7 @@ fn change(k *Kind) -> int {
             ("enum E { A(x int), B(x str) }", "field 'x' has two types. Cases that share a field name must give it the same type"),
             ("enum E[T] { A(x T), B(x int) }\nlet e E[str] = E.A(\"a\")", "field 'x' has two types. Cases that share a field name must give it the same type, in E[str] needed at main.pylos:2"),
             ("enum E { A(x int, x int) }", "duplicate field 'x'"),
-            ("enum E { A(x int), A }", "duplicate variant 'A'"),
+            ("enum E { A(x int), A }", "duplicate case 'A'"),
             ("enum E { A(), B }", "a case without fields has no parentheses"),
             ("enum E { A(*E), B }", "expected a name and then a type, as in count int"),
             ("enum E { A(List[E]), B }", "expected a name and then a type, as in count int"),
@@ -2684,6 +2684,34 @@ println(stale(&xs))
                 self.check(imports + repair)
         for wrong in ("var n int", "var n ?int", "var n", "const N int"):
             self.check(wrong, "a variable needs a value. Add = and the value")
+
+    def check_places(self, cases):
+        for code, line, column, message in cases:
+            with self.subTest(code=code):
+                error = self.check(code, message)
+                self.assertEqual((error["line"], error["column"]), (line, column))
+
+    def test_type_errors_say_what_to_write(self):
+        text = "is not defined for str. Use concat(a, b), or pass several values to print"
+        self.check_places((
+            ('let x = "a" + 5', 1, 9, f"operator '+' {text}"),
+            ('let x = 5 + "a"', 1, 9, f"operator '+' {text}"),
+            ('let n = 5\nprintln("n=%d" % n)', 2, 9, f"operator '%' {text}"),
+            ("enum C { Red, Green }\nlet c = C.Gren", 2, 9, "unknown case 'C.Gren', did you mean 'Green'?"),
+            ("struct P { name int }\nlet p = P { nam: 1 }", 2, 13, "P has no field 'nam', did you mean 'name'?"),
+            ("struct P { x int }\nlet p = P { x: 1, x: 2 }", 2, 19, "duplicate field 'x'"),
+            ("struct Point { x int }\nlet p = Pont { x: 1 }", 2, 9, "unknown struct 'Pont', did you mean 'Point'?"),
+            ("for i in 5 {}", 1, 10, "cannot iterate over int. Write for i in 0..5"),
+            ("for i in 2.5 {}", 1, 10, "cannot iterate over float"),
+            ('let s = "5"\nlet n = s as int', 2, 9, 'cannot cast str to int. Write s.to_int(), which gives a ?int, with import "std/text"'),
+            ('let s = "5"\nlet n = s as f32', 2, 9, 'cannot cast str to f32. Write s.to_float(), which gives a ?float, with import "std/text"'),
+            ("let n = 5\nlet s = n as str", 2, 9, "cannot cast int to str. Write concat(n), which returns an owned str"),
+            ("struct P { x int }\nlet p = P { x: 1 }\nlet b = p == p", 3, 9, "operator '==' is not defined for P. Compare its fields"),
+            ("let xs = [1, 2]\nlet b = xs == xs", 2, 9, "operator '==' is not defined for [2]int. Compare the items in a loop"),
+            ('import "std/list"\nlet xs List[int] = List.new()\nlet b = xs == xs', 3, 9, "is not defined for List[int]. Compare the items in a loop"),
+            ("enum E { A, B, A }", 1, 16, "duplicate case 'A'"),
+            ("enum E { }", 1, 1, "an enum needs at least one case"),
+        ))
 
     def test_a_bool_match_takes_any_condition(self):
         self.check('let x = 7\nprintln(match true { x > 5 or x < 1 => "out", _ => "in" })')

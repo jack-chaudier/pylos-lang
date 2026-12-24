@@ -47,7 +47,7 @@ fn declare_cases(p *Program, src *Source, n *Node) {
     var variant = n.a
     while variant != null {
         if find_variant(n.a, variant.name) != variant {
-            reject(src, variant.at, cat3(p.mem, "duplicate variant '", variant.name, "'"))
+            reject(src, variant.at, cat3(p.mem, "duplicate case '", variant.name, "'"))
         }
         variant.number = count
         count += 1
@@ -209,15 +209,19 @@ fn named_case(b *Body, n *Node) -> *Node {
     }
     let variant = find_variant(d.n.a, n.name)
     if variant == null {
-        var g = guess(n.name)
-        var item = d.n.a
-        while item != null {
-            consider(&g, item.name)
-            item = item.next
-        }
-        reject(b.src, n.at, cat(b.mem, cat5(b.mem, "unknown variant '", n.a.name, ".", n.name, "'"), did_you_mean(b.mem, &g)))
+        unknown_case(b, n, d)
     }
     return variant
+}
+
+fn unknown_case(b *Body, n *Node, d *Decl) {
+    var g = guess(n.name)
+    var item = d.n.a
+    while item != null {
+        consider(&g, item.name)
+        item = item.next
+    }
+    reject(b.src, n.at, cat(b.mem, cat5(b.mem, "unknown case '", n.a.name, ".", n.name, "'"), did_you_mean(b.mem, &g)))
 }
 
 // Text such as "Value.Text and Value.Raw", for the cases that keep includes.

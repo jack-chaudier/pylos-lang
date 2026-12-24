@@ -247,6 +247,11 @@ fn mixed_inside(b *Body, n *Node) -> bool {
 fn check_numbers(b *Body, n *Node, want *Type) {
     let x = probe(b, n.a)
     let y = probe(b, n.b)
+    let texts = x.ty == b.p.str_ty or (y.ty == b.p.str_ty and n.name == "+")
+    if texts and (n.name == "+" or n.name == "%") and x.ty != null and y.ty != null {
+        // Converting the other side to a str would only lead to this error.
+        expr_unsupported(b, n.at, n.name, b.p.str_ty)
+    }
     // A literal keeps its kind, but a generic call can still become either.
     if not (x.firm or only_literals(n.a)) or not (y.firm or only_literals(n.b)) {
         return
@@ -1047,7 +1052,18 @@ fn expr_cast(b *Body, n *Node) -> Value {
         (s.kind == T.Ptr and t.kind == T.Ptr) or
         (integer(t) and (s.kind == T.Bool or s.kind == T.Ptr or s.kind == T.Enum)) or
         (integer(s) and (t.kind == T.Bool or t.kind == T.Ptr))) {
-        reject(b.src, n.at, cat4(m, "cannot cast ", s.name, " to ", t.name))
+        let msg = cat4(m, "cannot cast ", s.name, " to ", t.name)
+        if s.kind == T.Str and numeric(t) {
+            let kind = match t.kind {
+                T.Float => "float",
+                _ => "int"
+            }
+            reject(b.src, n.at, cat5(m, msg, ". Write ", written(b, n.a), ".to_", cat5(m, kind, "(), which gives a ?", kind, ", with import \"std/text\"", "")))
+        }
+        if t.kind == T.Str and (numeric(s) or s.kind == T.Enum) and s != b.p.byte_ty {
+            reject(b.src, n.at, cat4(m, msg, ". Write concat(", written(b, n.a), "), which returns an owned str"))
+        }
+        reject(b.src, n.at, msg)
     }
     if s.kind == T.Float and integer(t) {
         var power = t.bits
@@ -1242,10 +1258,10 @@ fn compare_optional(b *Body, n *Node, optional_left bool, right *Type) -> Compar
 }
 
 fn expr_unsupported(b *Body, at int, op str, ty *Type) {
-    if op == "+" and ty.kind == T.Str {
-        reject(b.src, at, "operator '+' is not defined for str. Use concat(a, b), or pass several values to print")
-    }
     let msg = cat4(b.mem, "operator '", op, "' is not defined for ", ty.name)
+    if (op == "+" or op == "%") and ty.kind == T.Str {
+        reject(b.src, at, cat(b.mem, msg, ". Use concat(a, b), or pass several values to print"))
+    }
     if ty.kind == T.Option {
         reject(b.src, at, cat(b.mem, msg, ". Unwrap it with (value else default) or if let x = value { }"))
     }
@@ -1254,6 +1270,12 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     }
     if b.src.id == "<std/sort>" {
         reject(b.src, at, cat5(b.mem, msg, ". Use sort_by(xs, first) with a fn first(a ", ty.name, ", b ", cat(b.mem, ty.name, ") -> bool")))
+    }
+    if expr_compare(op) and (ty.kind == T.Array or ty.kind == T.Slice or elements(b, ty).method != null) {
+        reject(b.src, at, cat(b.mem, msg, ". Compare the items in a loop"))
+    }
+    if expr_compare(op) and ty.kind == T.Record and ty.src == b.src {
+        reject(b.src, at, cat(b.mem, msg, ". Compare its fields"))
     }
     reject(b.src, at, msg)
 }
@@ -1594,6 +1616,18 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
     return ""
 }
 
+fn guess_field(b *Body, ty *Type, name str) -> str {
+    var g = guess(name)
+    var f = ty.fields
+    while f != null {
+        if not hidden(b, ty.src, f.name) {
+            consider(&g, f.name)
+        }
+        f = f.next
+    }
+    return did_you_mean(b.mem, &g)
+}
+
 // A record or case with a hidden field can be made only in its own file.
 fn check_maker(b *Body, n *Node, d *Decl) {
     var field = d.n.a
@@ -1620,7 +1654,7 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
         if d != null and d.n.kind == K.Enum {
             let variant = member(d.ty, n.name)
             if variant == null {
-                reject(b.src, n.at, cat5(m, "unknown variant '", n.a.name, ".", n.name, "'"))
+                unknown_case(b, n, d)
             }
             return discriminant(d.ty, number(m, variant.index))
         }
@@ -1638,17 +1672,9 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     }
     let field = member(base.ty, n.name)
     if (base.ty.kind != T.Record and base.ty.kind != T.Tagged) or field == null {
-        var g = guess(n.name)
-        var f = base.ty.fields
-        while f != null {
-            if not hidden(b, base.ty.src, f.name) {
-                consider(&g, f.name)
-            }
-            f = f.next
-        }
         var repair = instead_of(b, n, base.ty, n.name)
         if repair == "" {
-            repair = did_you_mean(m, &g)
+            repair = guess_field(b, base.ty, n.name)
         }
         reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", repair))
     }
@@ -1948,7 +1974,15 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     var d = global(b.p, n)
     if d == null or d.n.kind != K.Struct {
-        reject(b.src, n.at, cat3(m, "unknown struct '", n.name, "'"))
+        var g = guess(n.name)
+        var other = b.p.first
+        while other != null {
+            if other.n.kind == K.Struct and visible(b.src, other) {
+                consider(&g, other.n.name)
+            }
+            other = other.next
+        }
+        reject(b.src, n.at, cat4(m, "unknown struct '", n.name, "'", did_you_mean(m, &g)))
     }
     check_maker(b, n, d)
     d = instance(b, n, d, hint)
@@ -1958,10 +1992,10 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     while item != null {
         let field = member(d.ty, item.name)
         if field == null {
-            reject(b.src, item.a.at, cat4(m, n.name, " has no field '", item.name, "'"))
+            reject(b.src, item.at, cat5(m, n.name, " has no field '", item.name, "'", guess_field(b, d.ty, item.name)))
         }
         if seen[field.index] != 0 {
-            reject(b.src, item.a.at, cat3(m, "duplicate field '", item.name, "'"))
+            reject(b.src, item.at, cat3(m, "duplicate field '", item.name, "'"))
         }
         seen[field.index] = 1
         let v = value(b, item.a, field.ty)

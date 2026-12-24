@@ -485,7 +485,11 @@ fn each_loop(b *Body, n *Node) {
     } else if ty.kind == T.Array {
         size = number(m, ty.count)
     } else if ty.kind != T.Slice {
-        reject(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
+        var repair = ""
+        if integer(ty) {
+            repair = cat4(m, ". Write for ", n.name, " in 0..", source_of(b, n.a))
+        }
+        reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
     }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")

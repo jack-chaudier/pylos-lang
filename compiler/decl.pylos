@@ -141,7 +141,7 @@ fn collect(p *Program, files *Source) {
                     d.ty.at = n.at
                 } else if k == K.Enum {
                     if n.a == null {
-                        reject(src, n.at, "an enum needs at least one variant")
+                        reject(src, n.at, "an enum needs at least one case")
                     }
                     if n.flag {
                         declare_cases(p, src, n)
@@ -191,7 +191,7 @@ fn members(p *Program, d *Decl) -> *Member {
                     label = "duplicate parameter '"
                 }
                 if k == K.Enum {
-                    reject(d.src, d.n.at, cat3(p.mem, "duplicate variant '", item.name, "'"))
+                    reject(d.src, item.at, cat3(p.mem, "duplicate case '", item.name, "'"))
                 }
                 reject(d.src, item.at, cat3(p.mem, label, item.name, "'"))
             }
