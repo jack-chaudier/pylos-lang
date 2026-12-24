@@ -2748,7 +2748,17 @@ println(stale(&xs))
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
             ("fn f(p *int) { free(view(p, 1)) }", "write free(p)"),
             ("for i in range(3) {}", "Write for i in 0..n"),
-            ("for i, x in [1] {}", "for has one name"),
+            ("for i, x in 0..3 {}", "a range gives one number at a time, so it has one name. Write for i in and the range"),
+            ("for i, x in 5..=0 by -1 {}", "so it has one name"),
+            ("for i, x, y in [1] {}", "for has one name or two. Write for i, x in xs"),
+            ("for x, x in [1] {}", "both names of this loop are 'x'"),
+            ("for i, in [1] {}", "found keyword 'in'"),
+            ("let xs = [1]\nfor i, x in enumerate(xs) {}", "Write for i, x in xs"),
+            ("for i, x in [1] { i = 2 }", "'i' is a loop variable. Copy it into a var"),
+            ("var xs = [1]\nfor i, x in xs { x = 2 }", "'x' is a copy of the element. Change xs[i]"),
+            ("for i, x in [1] { let i = 2 }", "duplicate local 'i'"),
+            ("for _, x in [1] { println(_) }", "_ drops a value"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value) or through the pointer at(k)"),
             ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
             ("for (int i = 0; i < 3; i++) {}", "write for i in 0..n"),
             ("for true {}", "or while for a loop with a condition"),
@@ -3532,6 +3542,7 @@ fn long(n int) {
             ("p=P{x,y:y,z}\nq=P{\nx\ny,}", "p = P { x, y: y, z }\nq = P {\n    x\n    y, }\n"),
             ("p=P{x:1,..}\nq=P{..}\nr=P{x,\n..\n}\ns=xs[..]\nt=xs[f(1,2)..]",
              "p = P { x: 1, .. }\nq = P { .. }\nr = P { x,\n    ..\n}\ns = xs[..]\nt = xs[f(1, 2)..]\n"),
+            ("for i,x in xs{f(i)}\nfor k , v in m{\ng()}", "for i, x in xs { f(i) }\nfor k, v in m {\n    g()\n}\n"),
             # Everything else is spread out: a second statement, a comment, an else, an inner block or a line break.
             ("if x{f();g()}\nif x{f()/* c */}", "if x {\n    f()\n    g()\n}\nif x {\n    f() /* c */\n}\n"),
             ("if x{f()}\nelse{g()}\nif x{f()}else if y{g()}",
@@ -4151,7 +4162,7 @@ println(s, " ", len(join(["x"], "")), " ", doubled(4))
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             if 'test "' in code:
                 self.invoke("test", "main.pylos")
-        self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n",
+        self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 0:9 1:0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n",
                                        b'{"name":"Ada","points":[3,4]}\n'])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):

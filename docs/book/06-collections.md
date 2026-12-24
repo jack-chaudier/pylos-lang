@@ -34,11 +34,13 @@ println(len(best))
 
 `best[0]` and `best[..2]` work as they do on a slice. The bounds are those of the items in the list, so after the `pop`, `best[1]` stops the program. `best[..]` passes the items to a function that takes `[]int`. It copies nothing, and neither does `&best[0]`. A later `push` or `remove` ends both, so take a new slice or pointer after a change. Using the old one stops the run with `stale view`.
 
+To count along, write two names: `for i, n in best` gives the position in `i`, from 0, and the item in `n`. It works for arrays, slices and strings too.
+
 A list passed to a function by value shares its items. The function can read and change them, but only a `*List[int]` lets it add or remove some.
 
 ## Count word frequencies
 
-`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for entry in counts` visits them in that order. `counts.remove(word)` leaves the others in order. The loop may remove keys but not add any.
+`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for word, count in counts` visits them in that order. With one name, `for entry in counts` gives `entry.key` and `entry.value`. `counts.remove(word)` leaves the others in order. The loop may remove keys but not add any.
 
 ```pylos
 import "std/io"

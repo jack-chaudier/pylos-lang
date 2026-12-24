@@ -1339,3 +1339,109 @@ test "a record that ends with .. makes the other fields zero" {
     // Every field may be named too.
     assert(Shorthand { value: 1, count: 2, .. }.count == 2)
 }
+
+fn second_at(xs []str, want int) -> str {
+    let x = "literal"
+    for x, item in xs {
+        if x == want {
+            return item
+        }
+    }
+    return x
+}
+
+test "a loop with two names counts its items" {
+    let grid = [5, 6, 7]
+    var sum = 0
+    for i, x in grid {
+        if i == 1 {
+            continue
+        }
+        sum += i * 100 + x
+    }
+    assert(sum == 212)
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i, c in "ab" {
+        xs.push(i * 1000 + c as int)
+    }
+    assert(xs[1] == 1098)
+    // The first name can index what the loop reads, and shadows an outer one.
+    let i = 9
+    for i, x in xs {
+        assert(xs[i] == x)
+        for i, y in xs[1..] {
+            assert(i == 0 and y == 1098)
+        }
+        xs[i] += 1
+    }
+    assert(i == 9 and xs[0] == 98)
+    for i, _ in &xs {
+        assert(i < 2)
+    }
+    for _, x in xs[..] {
+        assert(x > 0)
+    }
+    for i, x in xs[..0] {
+        assert(false, i, x)
+    }
+    assert(second_at(["a", "b"], 1) == "b")
+}
+
+test "a loop with two names counts what an iterator gives" {
+    var seen = 0
+    for i, left in (Countdown { left: 3 }) {
+        if left == 1 {
+            continue
+        }
+        assert(i + left == 2)
+        seen += 1
+    }
+    assert(seen == 2)
+    for i, left in (Rocket { stages: 2 }) {
+        assert(i + left == 1)
+    }
+    var words = "a b c".words()
+    let first = words.next() else ""
+    var at = -1
+    for i, word in words {
+        at = i
+        assert(word == match i {
+            0 => "b",
+            _ => "c"
+        })
+    }
+    assert(first == "a" and at == 1)
+}
+
+test "a loop with two names over a map gives keys and values" {
+    var m Map[str, List[int]] = Map.new()
+    defer m.free()
+    for i, word in ["a", "b", "c", "d"] {
+        m.at(word).push(i)
+    }
+    var removed = m.remove("a") else return
+    removed.free()
+    var keys = 0
+    for word, xs in m {
+        assert(xs[0] == (word[0] - 'a') as int)
+        keys += 1
+        if word == "b" {
+            var gone = m.remove("c") else return
+            gone.free()
+        }
+        var own = xs
+        own.free()
+        let _ = m.remove(word)
+    }
+    assert(keys == 2 and len(m) == 0)
+    // The view of a map is an iterator, whose entries are counted.
+    m.at("e").push(4)
+    for i, entry in m.view() {
+        assert(i == 0 and entry.key == "e" and entry.value[0] == 4)
+    }
+    for _, xs in m {
+        var own = xs
+        own.free()
+    }
+}

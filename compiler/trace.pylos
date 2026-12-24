@@ -140,8 +140,11 @@ fn binder(at *Statement, name str) -> *Statement {
             before = before.before
         }
         // The name in if let, while let or for belongs to the main block.
-        if s.outer != null and s.main and s.outer.n.name == name {
-            return s.outer
+        if s.outer != null and s.main {
+            let loop = s.outer.n
+            if loop.name == name or (loop.kind == K.Each and loop.c != null and loop.c.name == name) {
+                return s.outer
+            }
         }
         s = s.outer
     }

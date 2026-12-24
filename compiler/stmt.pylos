@@ -613,10 +613,21 @@ fn range_loop(b *Body, n *Node) {
     }
 }
 
+// The first name of a loop with two.
+fn bind_first(b *Body, n *Node, ty *Type, code str) {
+    if n.c == null or n.c.name == "_" {
+        return
+    }
+    var v = temp(b, ty, code)
+    v.storage = Storage.Immutable
+    bind_fixed(b, n.c.name, v, "a loop variable. Copy it into a var")
+}
+
 // Call next before each pass, until it returns none. An iterator in a var moves
 // along with the loop. Any other is copied first.
 fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     var it = source
+    var first = ""
     // The body can move the storage or change the case of an enum, so find the
     // iterator again for each pass.
     let again = writable(source) and source.ty.kind != T.Ptr
@@ -627,7 +638,14 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
         it = temp(b, source.ty, source.code)
         it.storage = Storage.Local
     }
-    line(b, "for (;;) {")
+    if n.c == null {
+        line(b, "for (;;) {")
+    } else {
+        // The count goes up on the way to the next pass, also after continue.
+        let count = fresh(b)
+        line(b, cat5(b.mem, "for (int64_t ", count, " = 0;; ++", count, ") {"))
+        first = count
+    }
     enter(b, true)
     if again {
         it = value(b, place, null)
@@ -636,6 +654,7 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
     var item = unwrapped(b, v)
     item.storage = Storage.Immutable
+    bind_first(b, n, b.p.int_ty, first)
     bind_fixed(b, n.name, item, "a loop variable. Copy it into a var")
     statements(b, n.b)
     mark(b, n.at)
@@ -657,10 +676,20 @@ fn each_loop(b *Body, n *Node) {
     }
     var gone = ""
     var fixed = "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"
+    if n.c != null and n.c.name != "_" and (n.a.kind == K.Name or n.a.kind == K.Field) {
+        fixed = cat5(m, "a copy of the element. Change ", source_of(b, n.a), "[", n.c.name, "]")
+    }
     if found.method != null and seq.ty.kind == T.Record and standard(found.method.src) {
         // The view of a Map. Its next would take a call for each entry.
         gone = seq.code
         fixed = cat5(m, "a copy of the entry. Change its value with set(", n.name, ".key, value) or through the pointer at(", n.name, ".key)")
+        if n.c != null {
+            let key = match n.c.name {
+                "_" => "key",
+                _ => n.c.name
+            }
+            fixed = cat5(m, "a copy of the value. Change it with set(", key, ", value) or through the pointer at(", key, ")")
+        }
         seq = plain(seq.ty.fields.ty, cat(m, gone, ".f__entries"))
     }
     let next = accessor(b, seq.ty, "next")
@@ -703,7 +732,16 @@ fn each_loop(b *Body, n *Node) {
     if ty.kind != T.Array {
         check_live(b, cat(m, "&", item), n.at)
     }
-    var v = temp(b, elem, item)
+    var own = item
+    if gone != "" and n.c != null {
+        // The two names are the fields of an entry.
+        bind_first(b, n, member(elem, "key").ty, cat(m, item, ".f_key"))
+        elem = member(elem, "value").ty
+        own = cat(m, item, ".f_value")
+    } else {
+        bind_first(b, n, b.p.int_ty, i)
+    }
+    var v = temp(b, elem, own)
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, fixed)
     statements(b, n.b)

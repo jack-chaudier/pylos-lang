@@ -858,16 +858,30 @@ fn parse_statement(p *Parser) -> *Node {
     } else if eat(p, "for") {
         // Other languages put more than one name here.
         let next = p.tokens[p.i + (p.tokens[p.i].kind != TK.Eof) as int].value
-        if next == "," {
-            parse_error(p, "for has one name. To count, write for i in 0..len(xs) and read xs[i]. A Map gives entries, with e.key and e.value")
-        }
-        if next != "in" {
+        if next != "in" and next != "," {
             parse_error(p, "write for i in 0..n, for item in items, or while for a loop with a condition")
         }
+        let first = node(p.src, K.Name, p.tokens[p.i].start)
         n.name = parse_name(p)
+        let second = p.tokens[p.i + 1].start
+        if eat(p, ",") {
+            // The position or the key goes to c, and the item keeps its place.
+            first.name = n.name
+            n.c = first
+            n.name = parse_name(p)
+            if n.name == first.name and n.name != "_" {
+                fail(p.src, second, cat3(p.src.mem, "both names of this loop are '", n.name, "'. Choose another for one of them"))
+            }
+            if parse_word(p) == "," {
+                parse_error(p, "for has one name or two. Write for i, x in xs to count the items, or for key, value in m on a Map")
+            }
+        }
         expect(p, "in")
         n.a = parse_header(p)
         if parse_word(p) == ".." or parse_word(p) == "..=" {
+            if n.c != null {
+                fail(p.src, second, cat3(p.src.mem, "a range gives one number at a time, so it has one name. Write for ", first.name, " in and the range"))
+            }
             n.kind = K.Range
             n.flag = parse_word(p) == "..="
             p.i += 1

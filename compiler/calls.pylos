@@ -77,6 +77,7 @@ fn advice(name str) -> str => match name {
     "str", "string", "String" => "print and concat take numbers as they are. For an owned str, write concat(x)",
     "int", "float", "int64", "float64" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str, with import \"std/text\"",
     "range" => "Write for i in 0..n",
+    "enumerate" => "Write for i, x in xs",
     "rename", "remove", "exists" => "std/io has io_rename, io_remove and io_exists",
     "mkdir", "makedirs", "listdir", "read_dir" => "std/io has io_make_dir and io_list",
     "parse_int", "parseInt" => "Write let n = s.to_int() else { ... } with import \"std/text\"",
