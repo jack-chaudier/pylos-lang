@@ -3478,7 +3478,7 @@ fn long(n int) {
     def test_formatting_keeps_meaning_and_layout(self):
         cases = [
             ("fn main(){var x=add(1,2);if x>0{x+=1}else{x=0}}",
-             "fn main() {\n    var x = add(1, 2);\n    if x > 0 {\n        x += 1\n    } else {\n        x = 0\n    }\n}\n"),
+             "fn main() {\n    var x = add(1, 2)\n    if x > 0 {\n        x += 1\n    } else {\n        x = 0\n    }\n}\n"),
             ('#! /usr/bin/env pylos\r\nfn main(){let s="a  b"// keep\n/* nested /* c */ */return}\n',
              '#! /usr/bin/env pylos\nfn main() {\n    let s = "a  b" // keep\n    /* nested /* c */ */ return\n}\n'),
             ("f(1e-9,// hi\n2.4E+7,\n'\\n')", "f(1e-9, // hi\n    2.4E+7,\n    '\\n')\n"),
@@ -3489,15 +3489,15 @@ fn long(n int) {
             ('fn f(x int)->int=>match x{0=>-1,_=>x}\np:=Person{name:"Jo",age:2}',
              'fn f(x int) -> int => match x {\n    0 => -1,\n    _ => x\n}\np := Person { name: "Jo", age: 2 }\n'),
             ("fn f(x int){match x{0=>{g();h()},1=>return\n_=>{for i in 0..x{g()}}}}",
-             "fn f(x int) {\n    match x {\n        0 => {\n            g();\n            h()\n        },\n        1 => return\n"
-             "        _ => {\n            for i in 0..x {\n                g()\n            }\n        }\n    }\n}\n"),
-            ('struct Node{next *Node,items []int}\nenum Flag{On,Off}\ntest "empty"{}',
+             "fn f(x int) {\n    match x {\n        0 => {\n            g()\n            h()\n        },\n        1 => return\n"
+             "        _ => {\n            for i in 0..x { g() }\n        }\n    }\n}\n"),
+            ('struct Node{\nnext *Node,items []int}\nenum Flag{On,Off\n}\ntest "empty"{}',
              'struct Node {\n    next *Node,\n    items []int\n}\nenum Flag {\n    On,\n    Off\n}\ntest "empty" {}\n'),
-            ("enum V[T]{None,Text(s str,items []T,next *V[T]),Add(op Op)}",
+            ("enum V[T]{\nNone,Text(s str,items []T,next *V[T]),Add(op Op)}",
              "enum V[T] {\n    None,\n    Text(s str, items []T, next *V[T]),\n    Add(op Op)\n}\n"),
             ("match v{V.A,V.B=>{f()}\nV.C , V.D=>g(1,2),V.E,\nV.F=>return\nV.G,V.H=>x=1;V.I,V.J=>{}}",
              "match v {\n    V.A, V.B => {\n        f()\n    }\n    V.C, V.D => g(1, 2),\n    V.E,\n    V.F => return\n"
-             "    V.G, V.H => x = 1;\n    V.I, V.J => {}\n}\n"),
+             "    V.G, V.H => x = 1\n    V.I, V.J => {}\n}\n"),
             ("fn f(){let a=g()else return P{x:-1}\nvar b=g()else   break\nb+=g()else continue// c\nlet c=g()else{return}}",
              "fn f() {\n    let a = g() else return P { x: -1 }\n    var b = g() else break\n    b += g() else continue // c\n    let c = g() else {\n        return\n    }\n}\n"),
             ("match v{1=>x=g()else return,2=>x=g()else return -1\n3=>x=g()else break\n_=>{}}",
@@ -3506,8 +3506,28 @@ fn long(n int) {
              "if match true {\n    true => true,\n    false => false\n} {\n    println(1)\n}\n"),
             ("fn f(){own a[]int=g()\nown  b *List[str]=g()else   return\nown c:?str=x else{return}\nown=[1]\nown[0]=2\nif own and xs[a*b]{own(1)}\nx=own\ny[0]=1}",
              "fn f() {\n    own a []int = g()\n    own b *List[str] = g() else return\n    own c: ?str = x else {\n        return\n    }\n"
-             "    own = [1]\n    own[0] = 2\n    if own and xs[a * b] {\n        own(1)\n    }\n    x = own\n    y[0] = 1\n}\n"),
-            ("struct S{own List[int],own2 own}\nfn f(own List[int])->own{}", "struct S {\n    own List[int],\n    own2 own\n}\nfn f(own List[int]) -> own {}\n"),
+             "    own = [1]\n    own[0] = 2\n    if own and xs[a * b] { own(1) }\n    x = own\n    y[0] = 1\n}\n"),
+            ("struct S{own List[int],own2 own}\nfn f(own List[int])->own{}", "struct S { own List[int], own2 own }\nfn f(own List[int]) -> own {}\n"),
+            # A block of one plain statement and a declaration stay on the line they were written on.
+            ("if x==none{return none}\nwhile let q=it.next(){*p=1}\nfor i in 0..3 by 2{(f)(i)}// c",
+             "if x == none { return none }\nwhile let q = it.next() { *p = 1 }\nfor i in 0..3 by 2 { (f)(i) } // c\n"),
+            ("struct R[T]{a T,b []int,}\nenum E{A,B(x int,y str)}\nif x{y=P{x:1,y:[0;4]}}",
+             "struct R[T] { a T, b []int, }\nenum E { A, B(x int, y str) }\nif x { y = P { x: 1, y: [0; 4] } }\n"),
+            ("match v{1=>if x{return},2=>{if x{return}}}",
+             "match v {\n    1 => if x { return },\n    2 => {\n        if x { return }\n    }\n}\n"),
+            # Everything else is spread out: a second statement, a comment, an else, an inner block or a line break.
+            ("if x{f();g()}\nif x{f()/* c */}", "if x {\n    f()\n    g()\n}\nif x {\n    f() /* c */\n}\n"),
+            ("if x{f()}\nelse{g()}\nif x{f()}else if y{g()}",
+             "if x {\n    f()\n}\nelse {\n    g()\n}\nif x {\n    f()\n} else if y {\n    g()\n}\n"),
+            ("if x{while y{z()}}\nif x{let a=f()else{return}}",
+             "if x {\n    while y { z() }\n}\nif x {\n    let a = f() else {\n        return\n    }\n}\n"),
+            ("if x{return match y{true=>1,_=>2}}", "if x {\n    return match y {\n        true => 1,\n        _ => 2\n    }\n}\n"),
+            ("if x{return\n}\nif f(1,\n2){return}\nstruct P{x int\ny int}\nstruct S{a int;b int}",
+             "if x {\n    return\n}\nif f(1,\n    2) {\n    return\n}\nstruct P {\n    x int\n    y int\n}\n"
+             "struct S {\n    a int\n    b int\n}\n"),
+            # The line break stands for the semicolon it replaces. One at the end of a line stays.
+            ("var a=0;var b=0\na=1;;-b;\nb=2;// c\nif x{f();}",
+             "var a = 0\nvar b = 0\na = 1\n-b;\nb = 2; // c\nif x {\n    f()\n}\n"),
         ]
         for source, expected in cases:
             with self.subTest(source=source[:40]):
@@ -3516,6 +3536,21 @@ fn long(n int) {
         for bad, column in (("f(]", 3), ("/*", 1)):
             result = self.invoke("fmt", "-", data=bad.encode(), status=1)
             self.assertIn(f"-:1:{column}: error".encode(), result.stderr)
+
+    def test_formatted_sources_stay_as_they_are(self):
+        root = Path(__file__).resolve().parents[1]
+        files = [path for folder in ("bench", "bootstrap", "compiler", "examples", "std", "tests")
+                 for path in sorted((root / folder).rglob("*.pylos"))]
+        self.assertGreater(len(files), 40)
+        self.invoke("fmt", "--check", *files)
+
+    def test_a_statement_in_a_one_line_block_keeps_its_line(self):
+        self.assertEqual(self.check("let n = 1\nif n == 1 { println(m) }", "unknown name 'm'")["line"], 2)
+        for call, reason in (('panic("no")', "panic: no"), ("println(xs[1])", "out of bounds"), ("println(ys[0])", "use of freed memory")):
+            self.source.write_text(f"let xs = alloc(int, 1)\nlet ys = xs[..]\nfree(xs)\nif len(xs) == 1 {{ {call} }}\nprintln(2)\n")
+            error = self.invoke("main.pylos", status=1).stderr.decode()
+            self.assertTrue(error.startswith("main.pylos:4: "), error)
+            self.assertIn(reason, error)
 
     def test_flags_and_formatting(self):
         for cmd in ("run", "check", "build", "test", "fmt", "emit-c", "guide", "doc"):

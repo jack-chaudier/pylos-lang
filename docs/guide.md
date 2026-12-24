@@ -10,7 +10,7 @@ pylos check --json FILE   # types only
 pylos FILE ARGS...        # run with memory checks, cached when unchanged
 pylos run --leaks FILE    # also fail on memory never freed
 pylos test FILE           # run the test blocks, also those in imports. A leak fails
-pylos fmt FILE            # format in place
+pylos fmt FILE            # format in place. A short block written on one line stays there
 pylos build FILE -o PATH  # optimized executable, without memory checks
 ```
 

@@ -144,7 +144,11 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 ## Editing and running
 
-Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE...` to update files in place. It reports a file that it cannot format, updates the others and exits with status 1. The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
+Use `pylos fmt -` with a buffer on stdin to preview formatting. Only apply its stdout if the buffer version is unchanged. Use `pylos fmt FILE...` to update files in place. It reports a file that it cannot format, updates the others and exits with status 1.
+
+`fmt` keeps the line breaks you wrote and adds the ones that the standard layout needs. An `if` without an `else`, a `while` or a `for` stays on one line when you wrote it on one, as in `if x == none { return none }`, if its block holds a single statement with no block or comment in it. So does a `struct` or `enum` with commas between its fields or cases, as in `struct Rng { state uint }`. Every other block is spread over several lines. `fmt` never joins lines and has no limit on their length. Where it breaks a line at a `;`, it drops the `;`.
+
+The [VS Code extension](../editors/vscode/README.md) does both, and adds highlighting and snippets.
 
 After changing a public function, check each entry point that imports it. The compiler follows imports toward dependencies. It cannot find every caller of a library on disk. Memory checks only see code that runs, so cover pointer code with tests.
 

@@ -29,6 +29,10 @@ struct Frame {
     indent int
     // The line that a call opens on, or -1 for other groups.
     line int
+    // The word that starts the header, or -1 if its braces always expand.
+    word int
+    // Whether the braces stay on the line they were written on.
+    flat bool
 }
 
 struct Previous {
@@ -160,6 +164,62 @@ fn last_argument(src *Source, tokens []Token, calls int) -> int {
     return ended
 }
 
+fn comment_token(tok Token) -> bool => tok.kind == TK.LineComment or tok.kind == TK.BlockComment
+
+// Whether a declaration, or a loop or if with one plain statement, was written
+// on one line. It starts at a word and has its opening brace at open.
+fn one_line(tokens []Token, word int, open int) -> bool {
+    var depth = 0
+    for i in word + 1..len(tokens) {
+        let tok = tokens[i]
+        if tok.kind == TK.Eof or tok.kind == TK.Newline or comment_token(tok) {
+            return false
+        }
+        let s = tok.value
+        if tok.kind == TK.Ident and (s == "if" or s == "while" or s == "for" or s == "match") {
+            return false
+        }
+        if tok.kind != TK.Symbol {
+            continue
+        }
+        if (s == ";" and depth == 1) or (s == "{" and tokens[i - 1].kind == TK.Ident and tokens[i - 1].value == "else") {
+            return false
+        }
+        if i >= open and (s == "(" or s == "[" or s == "{") {
+            depth += 1
+        } else if i > open and (s == ")" or s == "]" or s == "}") {
+            depth -= 1
+            if depth == 0 {
+                return not else_follows(tokens, i + 1)
+            }
+        }
+    }
+    return false
+}
+
+fn else_follows(tokens []Token, from int) -> bool {
+    for tok in tokens[from..] {
+        if tok.kind != TK.Newline and not comment_token(tok) {
+            return tok.kind == TK.Ident and tok.value == "else"
+        }
+    }
+    return false
+}
+
+// Whether only a line break that fmt adds follows a semicolon, which then says
+// nothing. One that ends its line stays, as in every file formatted before.
+fn stray(tokens []Token, i int) -> bool {
+    var next = tokens[i + 1]
+    for at in i + 1..len(tokens) {
+        next = tokens[at]
+        if next.kind != TK.Symbol or next.value != ";" {
+            break
+        }
+    }
+    return next.kind != TK.Eof and next.kind != TK.Newline and not comment_token(next) and
+    not (next.kind == TK.Ident and next.value == "else")
+}
+
 fn format_source(src *Source) -> str {
     let tokens = lex(src)
     var out = buffer(src.mem)
@@ -167,6 +227,7 @@ fn format_source(src *Source) -> str {
     let stack = alloc(Frame, 257)
     defer free(stack)
     stack[0].line = -1
+    stack[0].word = -1
     var depth = 0
     var line = 0
     var prev = Previous { spelling: "", operand: false, prefix: false, ty: false, type_name: false }
@@ -185,9 +246,11 @@ fn format_source(src *Source) -> str {
             continue
         }
         let s = src.text[tok.start..tok.end]
-        let is_comment = tok.kind == TK.LineComment or tok.kind == TK.BlockComment
+        let is_comment = comment_token(tok)
         let closing = s == ")" or s == "]" or s == "}"
         let group = stack[depth].group
+        // Whether each item goes on a line of its own.
+        let breaks = expanded(group) and not stack[depth].flat
         var indent = stack[depth].indent
         if closing {
             indent -= 1
@@ -197,8 +260,9 @@ fn format_source(src *Source) -> str {
             depth -= 1
         }
         let left = prev.spelling
-        let expand = closing and expanded(group) and (left != "{" or comment)
-        if out.size != 0 {
+        let expand = closing and breaks and (left != "{" or comment)
+        let dropped = s == ";" and (group == Group.Root or breaks) and stray(tokens, i)
+        if out.size != 0 and not dropped {
             if lines > 0 or expand or (split and not is_comment and not closing) {
                 line += 1
                 push_byte(&out, '\n')
@@ -214,24 +278,32 @@ fn format_source(src *Source) -> str {
             }
         }
         let fresh = lines > 0
-        lines = 0
-        put(&out, s)
+        if not dropped {
+            lines = 0
+            put(&out, s)
+        }
         comment = is_comment
         if comment {
             continue
         }
 
+        let frame = &stack[depth]
         var pattern = false
         if group == Group.Match and not closing {
             // A line break or a comma ends an arm, but commas join its patterns.
-            let frame = &stack[depth]
             if fresh and (prev.operand or left == "return") {
                 frame.arrow = false
             }
             pattern = s == "," and not frame.arrow
             frame.arrow = s == "=>" or (frame.arrow and s != "," and s != ";")
         }
-        let open = next_group(&stack[depth], left, s, prev.ty, prev.type_name)
+        let open = next_group(frame, left, s, prev.ty, prev.type_name)
+        if s == "if" or s == "while" or s == "for" or s == "struct" or s == "enum" {
+            frame.word = i
+        }
+        if left == "else" or s == "else" or s == "test" or s == "fn" {
+            frame.word = -1
+        }
         if open != Group.Root {
             if depth == 256 {
                 fail(src, tok.start, "brackets nest more than 256 levels deep. Split the expression")
@@ -243,13 +315,16 @@ fn format_source(src *Source) -> str {
             }
             let inside = stack[depth - last_argument(src, tokens[i..], calls)].indent + 1
             depth += 1
-            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, arrow: false, indent: inside, line: -1 }
+            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, arrow: false, indent: inside, line: -1, word: -1, flat: false }
+            if expanded(open) and open != Group.Match and left != "=>" and frame.word >= 0 {
+                stack[depth].flat = one_line(tokens, frame.word, i)
+            }
             if open == Group.Parens and prev.operand {
                 stack[depth].line = line
             }
         }
-        split = expanded(open) or (s == "," and braced_list(group) and not pattern) or
-        (s == ";" and (group == Group.Root or expanded(group)))
+        split = (expanded(open) and not stack[depth].flat) or (s == "," and breaks and braced_list(group) and not pattern) or
+        (s == ";" and (group == Group.Root or breaks))
 
         let name = tok.kind == TK.Ident
         let field = group == Group.Params or group == Group.ExternParams or group == Group.Struct

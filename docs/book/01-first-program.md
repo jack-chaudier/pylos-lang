@@ -68,6 +68,6 @@ pylos build try.pylos
 pylos fmt try.pylos
 ```
 
-`check` finds type errors in a few milliseconds and needs only the Pylos compiler. Running and building also need a C compiler. `build` writes an optimized executable to `build/`. `fmt` rewrites the file in the standard layout.
+`check` finds type errors in a few milliseconds and needs only the Pylos compiler. Running and building also need a C compiler. `build` writes an optimized executable to `build/`. `fmt` rewrites the file in the standard layout. A short block that you wrote on one line, such as `if n == 0 { return }`, stays on one line.
 
 [Book](README.md) · [Next · Loops and types →](02-useful-tools.md)
