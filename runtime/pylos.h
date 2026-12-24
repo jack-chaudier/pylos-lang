@@ -504,8 +504,14 @@ __attribute__((noinline, malloc)) static void *py_clear(size_t bytes) {
 static inline void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_fail(file, line, "invalid allocation size");
+#ifdef PY_SANITIZED
+    // A sanitizer has its own allocator, where the rest gains nothing. On arm64 its
+    // search for leaks did not find a block that came from malloc and memset.
+    void *p = calloc(count ? (size_t)count : 1, size);
+#else
     size_t bytes = size * (count ? (size_t)count : 1);
     void *p = __builtin_constant_p(bytes) && bytes <= PY_SMALL ? py_clear_small(bytes) : py_clear(bytes);
+#endif
     if (!p) py_fail(file, line, "out of memory");
     return p;
 }
