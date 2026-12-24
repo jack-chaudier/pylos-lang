@@ -52,6 +52,7 @@ struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); uint32_t sa_m
 #define INT64_MIN (-INT64_MAX - 1)
 #define SIZE_MAX 18446744073709551615UL
 #define EOF (-1)
+#define ESRCH 3
 #define EINTR 4
 #define _IOFBF 0
 #define CLOCK_MONOTONIC 6
@@ -130,6 +131,7 @@ size_t pthread_get_stacksize_np(pthread_t);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -990,8 +992,15 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *fil
     return t;
 }
 static inline void py_join(py_thread t, const char *file, int line) {
+#if defined(__linux__)
+    // The handle points into the thread's stack, which goes back to the system
+    // after the first join. Looking there again would end the program without a word.
+    uintptr_t page = (uintptr_t)t & -(uintptr_t)sysconf(_SC_PAGESIZE);
+    int error = msync((void *)page, 1, MS_ASYNC) && errno == ENOMEM ? ESRCH : pthread_join(t, NULL);
+#else
     int error = pthread_join(t, NULL);
-    if (error) py_fail(file, line, strerror(error));
+#endif
+    if (error) py_fail(file, line, error == ESRCH ? "the thread was joined before. Join each one once" : strerror(error));
 }
 /* Checks used by generated code. */
 #if defined(__APPLE__)

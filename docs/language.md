@@ -510,7 +510,7 @@ join(t)
 assert(result == 42)
 ```
 
-Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. The program does not wait for a thread that is never joined. See [parallel.pylos](../examples/parallel.pylos).
+Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. A second join stops the program, unless a newer thread has the same handle by then. The program does not wait for a thread that is never joined. See [parallel.pylos](../examples/parallel.pylos).
 
 ```pylos
 extern fn sqrt(x float) -> float

@@ -1875,6 +1875,16 @@ println("done")
                     else:
                         self.assertEqual(result.stdout, b"done\n")
 
+    def test_a_second_join_is_reported(self):
+        self.source.write_text("fn f(n int) { sleep(n as float) }\nlet t = spawn f(0)\njoin(t)\njoin(t)")
+        limits = ["true"] + ["ulimit -v 4000000"] * (sys.platform == "linux")
+        for mode in ((), ("--debug",), ("--release",), ("--sanitize",)):
+            for limit in limits[:1] if "--sanitize" in mode else limits:
+                with self.subTest(mode=mode, limit=limit):
+                    self.invoke("run", *mode, "main.pylos", status=1)
+                    result = self.invoke("-c", limit + ' && exec "$0" "$@"', PYLOS, "run", *mode, "main.pylos", exe="/bin/sh", status=1)
+                    self.assertIn(b"main.pylos:4: runtime error: the thread was joined before", result.stderr)
+
     def test_a_nan_prints_the_same_with_every_c_compiler(self):
         self.source.write_text('let z = 0.0\nprintln(z / z, " ", -(z / z), " ", fixed(z / z, 1), " ", fixed(-(z / z), 1))')
         for compiler in filter(shutil.which, ("cc", "gcc", "clang")):
