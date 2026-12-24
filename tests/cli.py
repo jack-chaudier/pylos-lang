@@ -3012,6 +3012,9 @@ println(stale(&xs))
             ('import "std/map"\nfn f(m Map[int, int]) { for _, v in m { v = 1 } }',
              "'v' is a copy of the value. Name its key, as in for key, v in m. Then change it with set(key, value) or through the pointer at(key)"),
             ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m.view() { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for i, e in m.view() { println(i, e.key) } }',
+             "int has no field 'key'. The two names of a loop over a Map are already the key and the value"),
+            ('import "std/map"\nstruct P { x int }\nfn f(m Map[str, P]) { for i, e in m { println(i.value) } }', "str has no field 'value'. The two names of a loop over a Map"),
             ('import "std/map"\nfn f(m Map[int, int]) { for _, key in m { key = 1 } }', "as in for k, key in m. Then change it with set(k, value)"),
             ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
             ("for (int i = 0; i < 3; i++) {}", "write for i in 0..n"),
@@ -4477,6 +4480,18 @@ match x {
             command = [*os.environ.get("CC", "cc").split(), "-std=gnu11", level, "-Werror=uninitialized", "-Werror=return-type", "-Wall", "-c", "main.c", "-o", "main.o"]
             result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True)
             self.assertNotIn("uninitialized", result.stderr)
+
+    def test_a_record_in_a_header_needs_parentheses(self):
+        text = "struct P { x int, y int }\nstruct Bag[T] { c T }\nlet x = 1\nlet y = 2\nlet p = P { x, y }\n"
+        for code, name in (("for i, e in Bag { c } {\n}", "Bag"), ("if P { x: 1 } == p {\n}", "P"), ("if p == P { x: 1, y: 2 } {}", "P"),
+                           ("if p == P { x, y } {}", "P"), ("if p == P { x, .. } {}", "P"), ("while P { .. } == p {}", "P"), ("if P { x }.x == 1 {}", "P"),
+                           ("match P { x: 1 } { _ => {} }", "P"), ("let z = match P { x, y }.x { _ => 1 }", "P"), ("match P { x }.x { _ => {} }", "P"),
+                           ("if x == 1 {} else if P {\n    x: 1\n} == p {}", "P"), ("for i in 0..P { x: 1 }.x {}", "P"), ("if Bag[int] { c: 1 }.c == 1 {}", "Bag")):
+            with self.subTest(code=code):
+                self.check(text + code, f"a record in the header of if, while, for or match needs parentheses, as in ({name} {{ ... }})")
+        for code, error in (("const N = 1\nif x == N { return } x", "expected a newline"), ("enum K { A }\nif K.A == K.A { x: 1 }", "expected a newline"),
+                            ("if x == y { x: 1 }", "expected a newline")):
+            self.check(text + code, error)
 
     def test_a_program_can_have_its_own_die(self):
         # Every one of these ran in 1.0.

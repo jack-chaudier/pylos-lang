@@ -99,7 +99,7 @@ println(size)
 - `panic(...)` and `die(...)` can stand for any value after `else` and in an arm of a `match`, as in `_ => die("bad ", n)`.
 - `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`. The float `4.0` prints as `4`.
 - A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`. `[]` is an empty slice where the type is known. An array variable is passed as `xs[..]` and must be a `var`, even if it is only read.
-- Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero. `p.x` also works through a pointer.
+- Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero. In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`. `p.x` also works through a pointer.
 - A statement ends at the line break, except inside `(` or `[` and after an operator.
 - Everything runs from left to right, except that an assignment runs its value before its target.
 - `own x = f()` declares a mutable variable that cannot be assigned again and is freed at the end of the block, also after `return`, `break` or an `else` that leaves. See [Memory](#memory). A statement `{ ... }` is a block of its own, which ends them early.

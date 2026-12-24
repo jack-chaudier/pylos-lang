@@ -1660,6 +1660,12 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
     return ""
 }
 
+// Whether a name is one of the two that a loop over a Map gives.
+fn in_pair(b *Body, name str) -> bool {
+    let item = find_binding(b, name)
+    return item != null and item.pair
+}
+
 fn guess_field(b *Body, ty *Type, name str) -> str {
     var g = guess(name)
     var f = ty.fields
@@ -1717,6 +1723,9 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     let field = member(base.ty, n.name)
     if (base.ty.kind != T.Record and base.ty.kind != T.Tagged) or field == null {
         var repair = instead_of(b, n, base.ty, n.name)
+        if (n.name == "key" or n.name == "value") and n.a.kind == K.Name and in_pair(b, n.a.name) {
+            repair = ". The two names of a loop over a Map are already the key and the value"
+        }
         if repair == "" {
             repair = guess_field(b, base.ty, n.name)
         }

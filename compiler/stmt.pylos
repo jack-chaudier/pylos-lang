@@ -663,6 +663,19 @@ fn bind_first(b *Body, n *Node, ty *Type, code str) {
     bind_fixed(b, n.c.name, v, "a loop variable. Copy it into a var")
 }
 
+// Remember that the names of a loop are the key and the value of a Map.
+fn mark_pair(b *Body, n *Node, pair bool) {
+    if not pair {
+        return
+    }
+    for name in [n.c.name, n.name] {
+        let item = local(b.scope, name)
+        if item != null {
+            item.pair = true
+        }
+    }
+}
+
 // Call next before each pass, until it returns none. An iterator in a var moves
 // along with the loop. Any other is copied first.
 fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
@@ -694,7 +707,8 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
     var item = unwrapped(b, v)
     var fixed = "a loop variable. Copy it into a var"
-    if n.c != null and standard(next.method.src) and owner_name(item.ty) == "MapEntry" {
+    let pair = n.c != null and standard(next.method.src) and owner_name(item.ty) == "MapEntry"
+    if pair {
         // The view of a Map gives what a loop over the Map does.
         bind_first(b, n, member(item.ty, "key").ty, cat(b.mem, item.code, ".f_key"))
         item = temp(b, member(item.ty, "value").ty, cat(b.mem, item.code, ".f_value"))
@@ -704,6 +718,7 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     }
     item.storage = Storage.Immutable
     bind_fixed(b, n.name, item, fixed)
+    mark_pair(b, n, pair)
     statements(b, n.b)
     mark(b, n.at)
     leave(b)
@@ -778,7 +793,8 @@ fn each_loop(b *Body, n *Node) {
         check_live(b, cat(m, "&", item), n.at)
     }
     var own = item
-    if gone != "" and n.c != null {
+    let pair = gone != "" and n.c != null
+    if pair {
         // The two names are the fields of an entry.
         bind_first(b, n, member(elem, "key").ty, cat(m, item, ".f_key"))
         elem = member(elem, "value").ty
@@ -789,6 +805,7 @@ fn each_loop(b *Body, n *Node) {
     var v = temp(b, elem, own)
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, fixed)
+    mark_pair(b, n, pair)
     statements(b, n.b)
     mark(b, n.at)
     leave(b)

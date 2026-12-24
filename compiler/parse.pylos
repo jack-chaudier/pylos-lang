@@ -11,6 +11,8 @@ struct Parser {
     i int
     depth int
     height int
+    // The last brace that ended a header, or 0.
+    body int
 }
 
 struct NodeList {
@@ -205,8 +207,39 @@ fn parse_unclosed(p *Parser) {
     }
 }
 
+// The struct whose fields were read as the body of a header, or "".
+fn parse_record_body(p *Parser) -> str {
+    var at = p.body - 1
+    if parse_word_at(p, at) == "]" {
+        while at > 0 and parse_word_at(p, at) != "[" {
+            at -= 1
+        }
+        at -= 1
+    }
+    let name = parse_word_at(p, at)
+    if p.body == 0 or name == "" or name[0] < 'A' or name[0] > 'Z' or parse_word_at(p, at - 1) == "." {
+        return ""
+    }
+    // Only the names of fields stand between the brace and the error.
+    var i = p.body + 1
+    while i < p.i and (p.tokens[i].kind == TK.Newline or p.tokens[i].value == "," or (p.tokens[i].kind == TK.Ident and not parse_keyword(p.tokens[i].value))) {
+        i += 1
+    }
+    let word = parse_word(p)
+    let inside = i == p.i and (word == ":" or word == "," or word == ".." or word == "}")
+    let after = i + 1 == p.i and parse_word_at(p, i) == "}" and (word == "{" or word == "." or word == "==" or word == "!=" or word == "..")
+    if inside or after {
+        return name
+    }
+    return ""
+}
+
 fn parse_error(p *Parser, msg str) {
     let at = p.tokens[p.i].start
+    let record = parse_record_body(p)
+    if record != "" {
+        fail(p.src, p.tokens[p.body].start, cat3(p.src.mem, "a record in the header of if, while, for or match needs parentheses, as in (", record, " { ... }). Without them its brace starts the body"))
+    }
     let name = len(msg) > 22 and msg[..22] == "expected an identifier"
     if parse_word(p) == "else" {
         let next = parse_word_at(p, p.i + 1)
@@ -656,7 +689,7 @@ fn parse_binding(p *Parser, n *Node) {
 }
 
 fn parse(src *Source) -> *Node {
-    var parser = Parser { src: src, tokens: parse_layout(src), i: 0, depth: 0, height: 0 }
+    var parser = Parser { src: src, tokens: parse_layout(src), i: 0, depth: 0, height: 0, body: 0 }
     let p = &parser
     var xs = NodeList { first: null, last: null }
     parse_separators(p)
@@ -959,7 +992,13 @@ fn parse_expr(p *Parser) -> *Node {
 
 // In a header a brace starts the body. Parentheses and calls start a fresh
 // expression context, allowing record literals inside them.
-fn parse_header(p *Parser) -> *Node => pratt(p, 0, false)
+fn parse_header(p *Parser) -> *Node {
+    let n = pratt(p, 0, false)
+    if parse_word(p) == "{" {
+        p.body = p.i
+    }
+    return n
+}
 
 fn parse_precedence(op str) -> int => match op {
     "||" => 1,

@@ -47,6 +47,8 @@ struct Binding {
     holds *Hold
     // Whether a pointer to the variable may exist, through which its contents can change.
     exposed bool
+    // Whether it is one of two names that a loop over a Map gives.
+    pair bool
     next *Binding
 }
 
