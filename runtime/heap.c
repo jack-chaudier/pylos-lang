@@ -35,7 +35,8 @@
  * Afterwards it is the line that freed it. gone is set after that, and next
  * continues the queue or the list of ready slots. */
 typedef struct py_block {
-    uint64_t size;
+    // A write that runs past the block before this one reaches the size first.
+    uint64_t size : 48, check : 16;
     const void *made, *gone;
     uint32_t made_line, note;
     struct py_block *next[];
@@ -175,6 +176,21 @@ static _Noreturn void py_overrun(const py_block *block, const char *file, int li
     py_describe(block);
     py_say(". The write came earlier");
     py_misused(file, line, py_text);
+}
+#define PY_CHECK(size) ((uint64_t)(size) % 65521 ^ 0x5a5a)
+/* A block whose size no longer agrees with its check was written over from the
+ * block before it, and can say nothing about itself. Without a file, the place
+ * of the report is where that block was allocated. */
+static void py_intact(const py_block *block, const char *file, int line) {
+    if (block->check == PY_CHECK(block->size)) return;
+    const py_block *before = (const uint8_t *)block > py_heap.base ? py_find((const uint8_t *)block - 1) : NULL;
+    if (before && before != block && before->check == PY_CHECK(before->size)) {
+        py_place at = py_marked(before->made, before->made_line);
+        py_overrun(before, file ? file : at.file, file ? line : at.line);
+    }
+    py_problem("write past the end of allocated memory");
+    py_say("\n  It reached the header of the next block, so neither can be named. The write came earlier");
+    py_misused(file ? file : "?", line, py_text);
 }
 static const char py_unknown[] = "\n  The pointer is out of bounds, or its memory was freed long ago";
 static _Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
@@ -361,6 +377,7 @@ void *py_alloc(size_t size, int64_t count, const char *file, int line) {
         return p;
     }
     block->size = bytes;
+    block->check = PY_CHECK(bytes);
     if (block->made) memset(block + 1, 0, room);
     block->note = 0;
     block->made_line = py_mark_place(&block->made, file, line);
@@ -406,6 +423,7 @@ void py_free(void *p, const char *file, int line) {
     // Of two threads that free a block at once, one finds it gone.
     if (!py_whole(p) || !(__atomic_exchange_n(&PY_MARK(p), 0, __ATOMIC_ACQ_REL) & PY_FIRST)) py_not_whole(p, file, line);
     py_block *block = (py_block *)p - 1;
+    py_intact(block, file, line);
     if (py_spilled(block)) py_overrun(block, file, line);
     size_t slot = PY_SPAN_OF(p)->slot;
     if (slot < PY_SPAN) {
@@ -427,6 +445,7 @@ void *py_resize(void *old, size_t size, const char *file, int line) {
         return old;
     }
     if (old && !py_whole(old)) py_not_whole(old, file, line);
+    if (old) py_intact((py_block *)old - 1, file, line);
     size_t kept = old ? ((py_block *)old - 1)->size : 0;
     void *fresh = py_alloc(1, (int64_t)size, file, line);
     if (kept) memcpy(fresh, old, kept < size ? kept : size);
@@ -518,6 +537,7 @@ bool py_leaked(py_place *first, const char **text) {
         for (uint32_t i = 0; i < span->top; ++i) {
             const py_block *block = py_slot(span, i);
             if (!py_whole(block + 1)) continue;
+            py_intact(block, NULL, 0);
             if (py_spilled(block)) {
                 py_place at = py_marked(block->made, block->made_line);
                 py_overrun(block, at.file, at.line);

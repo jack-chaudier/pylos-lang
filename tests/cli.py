@@ -1915,6 +1915,13 @@ println(late[0] as int)""")
             ("let s = alloc(byte, 3)\nmemset(data(s), 1, 4)\nrealloc(data(s), 30)", "write past the end of allocated memory", 3, "3 bytes allocated"),
             # Nothing frees this one, so the search for leaks finds it.
             ("let s = alloc(byte, 13)\ndata(s)[13] = 7", "write past the end of allocated memory", 1, "13 bytes allocated at main.pylos:1"),
+            # A block without room to spare is found through the block after it, whatever was written.
+            ("let s = alloc(byte, 16)\nlet t = alloc(byte, 16)\nmemset(data(s), 1, 17)\nfree(t)\nfree(s)",
+             "write past the end of allocated memory", 4, "16 bytes allocated at main.pylos:1. The write came earlier"),
+            ("let s = alloc(byte, 32)\nlet t = alloc(byte, 32)\nmemset(data(s), 0, 33)\nfree(s)\nfree(t)",
+             "write past the end of allocated memory", 5, "32 bytes allocated at main.pylos:1, freed at main.pylos:4. The write came earlier"),
+            ("let s = alloc(byte, 32)\nlet t = alloc(byte, 32)\nmemset(data(s), 9, 48)\nrealloc(data(t), 40)",
+             "write past the end of allocated memory", 4, "32 bytes allocated at main.pylos:1. The write came earlier"),
         ]
         extern = "\nextern fn memset(p *byte, c i32, n uint) -> *byte\nextern fn realloc(p *byte, n uint) -> *byte"
         for code, message, line, detail in cases:
