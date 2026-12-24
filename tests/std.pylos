@@ -1215,6 +1215,108 @@ test "JSON is written compact and indented" {
     assert(p.view() == "{\n  \"a\\\"\\\\\\n\\u0001\": \"\xc3\xa9\xef\xbf\xbd\x7f/\",\n  \"list\": [\n    18446744073709551615,\n    -7,\n    true,\n    null,\n    null,\n    null\n  ],\n  \"none\": [],\n  \"empty\": {}\n}")
 }
 
+test "JSON keys are sorted at every depth" {
+    let doc = json_parse("{\"z\": [{\"b\": 1, \"a\": null}, 2], \"y\": {\"d\": {\"f\": [], \"e\": {}}, \"c\": \"x\"}}")
+    defer doc.free()
+    var w = JsonWriter.new()
+    w.sort_keys()
+    for _ in 0..2 {
+        w.object()
+        w.key("m").object()
+        w.key("2").add(2)
+        w.key("10").add(10)
+        w.end()
+        w.key("k").add(doc.root)
+        w.key("l").array()
+        w.object()
+        w.end()
+        w.end()
+        w.key("").add(true)
+        w.end()
+        // The writer still sorts after take.
+        let s = w.take()
+        defer free(s)
+        assert(s == "{\"\":true,\"k\":{\"y\":{\"c\":\"x\",\"d\":{\"e\":{},\"f\":[]}},\"z\":[{\"a\":null,\"b\":1},2]},\"l\":[{}],\"m\":{\"10\":10,\"2\":2}}")
+    }
+    var p = JsonWriter.pretty()
+    defer p.free()
+    p.sort_keys()
+    p.add(doc.root.get("z"))
+    assert(p.view() == "[\n  {\n    \"a\": null,\n    \"b\": 1\n  },\n  2\n]")
+    p.free()
+    p.add(doc.root.get("y"))
+    assert(p.view() == "{\n  \"c\": \"x\",\n  \"d\": {\n    \"e\": {},\n    \"f\": []\n  }\n}")
+}
+
+test "JSON keys are sorted by their bytes, not by how they are written" {
+    let names = ["a", "", "a\xf0\x9f\x98\x80", "a\xff", "b", "a\\", "a\"", "a\n", "a\x1f", "a\x01", "a!", "a#", "a[", "a]", "a", "a\x0a!", "\n", "a\x7f", "\xc3\xa9", "a\0", "a\x10"]
+    let order = [1, 16, 0, 14, 19, 9, 7, 15, 20, 8, 10, 6, 11, 12, 5, 13, 17, 3, 2, 4, 18]
+    // In the order above, then in every rotation of it.
+    for shift in 0..len(names) {
+        var w = JsonWriter.new()
+        defer w.free()
+        w.sort_keys()
+        w.object()
+        for i in 0..len(names) {
+            let at = (i + shift) % len(names)
+            // Both of the repeated keys stay, in the order they were added.
+            w.key(names[at]).add(at)
+        }
+        w.end()
+        let doc = json_parse(w.view())
+        defer doc.free()
+        let entries = doc.root.to_object() else return
+        assert(len(entries) == len(names))
+        for i in 0..len(entries) {
+            var expected = order[i]
+            if shift > 0 and shift <= 14 and expected % 14 == 0 {
+                expected = 14 - expected
+            }
+            assert(entries[i].value.to_int() == expected, "shift ", shift, " place ", i)
+        }
+    }
+}
+
+test "sorting JSON keys changes nothing else" {
+    var seed = 1 as uint
+    for count in 0..60 {
+        var plain = JsonWriter.pretty()
+        defer plain.free()
+        var w = JsonWriter.pretty()
+        defer w.free()
+        w.sort_keys()
+        let start = seed
+        for writer in [&plain, &w] {
+            seed = start
+            writer.object()
+            for i in 0..count {
+                seed = seed * 6364136223846793005 + 1442695040888963407
+                let name = concat(seed >> 58)
+                defer free(name)
+                writer.key(name).array()
+                for j in 0..(seed >> 40 & 3) as int {
+                    writer.add(i * j)
+                }
+                writer.end()
+            }
+            writer.end()
+        }
+        assert(len(plain.view()) == len(w.view()))
+        let before = json_parse(plain.view())
+        defer before.free()
+        let after = json_parse(w.view())
+        defer after.free()
+        let entries = after.root.to_object() else return
+        assert(len(entries) == count)
+        for i in 1..count {
+            assert(entries[i - 1].key <= entries[i].key)
+        }
+        for e in entries {
+            assert((before.root.get(e.key).at(1).to_int() else -1) == (after.root.get(e.key).at(1).to_int() else -1))
+        }
+    }
+}
+
 test "JSON floats read back as the same value" {
     var w = JsonWriter.new()
     defer w.free()

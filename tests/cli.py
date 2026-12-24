@@ -280,6 +280,38 @@ xs.free()""", b"k5372\n41\n")
         for name in ("strlen(null)", "merge(1)"):
             self.assertNotIn(". ", self.check(f'import "std/io"\nimport "std/sort"\n{name}', "unknown function")["message"])
 
+    def test_names_the_library_gained_after_1_0_give_way(self):
+        imports = 'import "std/json"\nimport "std/list"\n'
+        for code, output in (
+                # A method that the library now has on that type.
+                ("""fn JsonWriter.sort_keys(w *JsonWriter, n int) -> int => n * 2
+var w = JsonWriter.new()
+println(w.sort_keys(4))
+w.object()
+w.key("b").add(1)
+w.key("a").add(2)
+w.end()
+println(w.view())
+w.free()""", b'8\n{"b":1,"a":2}\n'),
+                # The library's own code still means its own names.
+                ("""fn sort_by(x int) -> int => x
+fn memcpy(x int) -> int => x
+var w = JsonWriter.new()
+w.sort_keys()
+w.object()
+w.key("b").add(sort_by(1))
+w.key("a").add(memcpy(2))
+w.end()
+println(w.view())
+w.free()""", b'{"a":2,"b":1}\n')):
+            with self.subTest(code=code):
+                self.script(imports + code, output)
+        self.files(own='import "std/json"\nfn JsonWriter.sort_keys(w *JsonWriter) -> int => 4')
+        # An import of the program comes before the library, whichever is first.
+        use = "var w = JsonWriter.new()\nprintln(w.sort_keys())"
+        self.script('import "own"\n' + imports + use, b"4\n")
+        self.script(imports + 'import "own"\n' + use, b"4\n")
+
     def test_private_helpers_of_one_name_do_not_meet(self):
         self.files(lib="""// Doubles.
 fn _step(n int) -> int => n * 2
@@ -3720,6 +3752,7 @@ println(s, " ", len(join(["x"], "")), " ", doubled(4))
                 ("w.add(1)\nw.add(2)", "the JSON already has its one value"),
                 ("w.array()\nprintln(w.view())", "the JSON is not finished"),
                 ("println(w.view())", "the JSON is not finished"),
+                ("w.array()\nw.sort_keys()", "w.sort_keys() belongs before the first value"),
                 ('let doc = json_parse("[")\nprintln(doc.root == Json.Null)', "JsonDoc.Error has no field 'root'")):
             with self.subTest(calls=calls):
                 self.source.write_text('import "std/json"\nvar w = JsonWriter.new()\n' + calls)

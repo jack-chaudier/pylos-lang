@@ -1,7 +1,10 @@
 // JSON as RFC 8259 defines it. json_parse reads a document and JsonWriter writes one.
 // To add or remove values, write a new document with those that stay.
 import "std/list"
+import "std/sort"
 import "std/text"
+
+extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 
 // What json_parse found: the root value, or where the text is wrong and why.
 // Lines and columns start at 1, and columns count characters. Do not free the message.
@@ -444,12 +447,25 @@ struct JsonWriter {
     _out Builder
     _open List[byte] // the brackets still to write
     _pretty bool
+    _sorted bool
+    _members List[_Member] // with _sorted, those of the objects that are still open
+}
+
+// A key and its value in the text of a writer that sorts keys.
+struct _Member {
+    depth int // how many arrays and objects were open
+    before int // where the comma and line break before it start
+    start int
+    end int // of the key
+    key str // as written, without its quotes. It is set when the object ends.
+    text str // the key and its value, also set then
+    plain bool // whether the key has no escapes
 }
 
 // A writer for the shortest form, without spaces and line breaks.
 // Release it with free.
 fn JsonWriter.new() -> JsonWriter {
-    return JsonWriter { _out: Builder.new(), _open: List.new(), _pretty: false }
+    return JsonWriter { _out: Builder.new(), _open: List.new(), _pretty: false, _sorted: false, _members: List.new() }
 }
 
 // A writer that puts each item and key on a line, indented by two spaces for each level.
@@ -458,6 +474,17 @@ fn JsonWriter.pretty() -> JsonWriter {
     var w = JsonWriter.new()
     w._pretty = true
     return w
+}
+
+// Write the keys of every object in byte order, whatever order they are added in.
+// Call it before writing. It covers objects at every depth, also those in a Json value, and
+// lasts after take and free. A repeated key stays there each time, in the order added. An
+// object whose keys come out of order is rearranged when it ends, which copies its text.
+fn JsonWriter.sort_keys(w *JsonWriter) {
+    if len(w._out) > 0 {
+        panic("w.sort_keys() belongs before the first value")
+    }
+    w._sorted = true
 }
 
 // Start an object. Give each value in it a key first, and close it with w.end().
@@ -481,6 +508,9 @@ fn JsonWriter.end(w *JsonWriter) {
     let close = w._open.pop() else {
         panic("w.end() without an open array or object")
     }
+    if w._sorted and close == '}' {
+        w._arrange(len(w._open) + 1)
+    }
     if last != '[' and last != '{' {
         w._line()
     }
@@ -494,8 +524,12 @@ fn JsonWriter.key(w *JsonWriter, name str) -> *JsonWriter {
     if _last(text(w._open[..])) != '}' or _last(w._out.view()) == ':' {
         panic("w.key() belongs in an object, once before each value")
     }
-    w._item()
-    _quote(&w._out, name)
+    if w._sorted {
+        w._member(name)
+    } else {
+        w._item()
+        _quote(&w._out, name)
+    }
     w._out.add_byte(':')
     return w
 }
@@ -528,6 +562,102 @@ fn JsonWriter.take(w *JsonWriter) -> str {
 fn JsonWriter.free(w *JsonWriter) {
     w._out.free()
     w._open.free()
+    w._members.free()
+}
+
+// Write a key and note where it is.
+fn JsonWriter._member(w *JsonWriter, name str) {
+    let before = len(w._out)
+    w._item()
+    let start = len(w._out)
+    _quote(&w._out, name)
+    let end = len(w._out)
+    // An escape or U+FFFD is always longer than what it replaces.
+    let plain = end - start == len(name) + 2
+    w._members.push(_Member {
+        depth: len(w._open),
+        before: before,
+        start: start,
+        end: end,
+        key: "",
+        text: "",
+        plain: plain
+    })
+}
+
+// Put the members of the object that ends in the order of their keys. What separates two
+// of them is the same everywhere in an object, so the text keeps its length.
+fn JsonWriter._arrange(w *JsonWriter, depth int) {
+    var first = len(w._members)
+    while first > 0 and w._members[first - 1].depth == depth {
+        first -= 1
+    }
+    defer w._members.truncate(first)
+    let members = w._members[first..]
+    let out = w._out.view()
+    var sorted = true
+    for i in 0..len(members) {
+        let m = &members[i]
+        m.key = out[m.start + 1..m.end - 1]
+        sorted = sorted and (i == 0 or not _key_before(*m, members[i - 1]))
+    }
+    if sorted {
+        return
+    }
+    let count = len(members)
+    let start = members[0].start
+    let separator = out[members[1].before..members[1].start]
+    for i in 0..count {
+        var end = len(out)
+        if i + 1 < count {
+            end = members[i + 1].before
+        }
+        members[i].text = out[members[i].start..end]
+    }
+    sort_by(members, _key_before)
+    var moved = Builder.new()
+    defer moved.free()
+    for i in 0..count {
+        if i > 0 {
+            moved.add(separator)
+        }
+        moved.add(members[i].text)
+    }
+    memcpy(data(out[start..]), data(moved.view()), len(moved) as uint)
+}
+
+// Whether a key comes first by the bytes that its text stands for.
+fn _key_before(a _Member, b _Member) -> bool {
+    if a.plain and b.plain {
+        return a.key < b.key
+    }
+    var i = 0
+    var j = 0
+    while i < len(a.key) and j < len(b.key) {
+        let c = _written(a.key, &i)
+        let d = _written(b.key, &j)
+        if c != d {
+            return c < d
+        }
+    }
+    return i == len(a.key) and j < len(b.key)
+}
+
+// The byte at a position in a string that _quote wrote, which may be an escape. Move the
+// position past it.
+fn _written(s str, at *int) -> byte {
+    let i = *at
+    *at = i + 1
+    if s[i] != '\\' {
+        return s[i]
+    }
+    *at = i + 2
+    if let letter = _letters.find(s[i + 1..i + 2]) {
+        return _escaped[letter]
+    }
+    *at = i + 6
+    let low = "0123456789abcdef".find(s[i + 5..i + 6]) else 0
+    return (s[i + 4] - '0') * 16 + low as byte
 }
 
 // The last byte of s, or 0.
