@@ -1303,3 +1303,39 @@ test "a field without a value takes the variable of its name" {
     let c = Shorthand { value, count: value.count + 1 }
     assert(c.value.value and c.count == 3 and Shorthand { value: 1.5, count }.count == 2)
 }
+
+struct Zeroed {
+    name str
+    size int
+    ratio float
+    on bool
+    next *Zeroed
+    found ?int
+    shape Shorthand[int]
+    items []int
+    grid [2]int
+    list List[int]
+}
+
+const all_zero = Shorthand { value: 1, .. }
+
+fn zeroed_as[T](value T) -> Shorthand[T] => Shorthand { value, .. }
+
+test "a record that ends with .. makes the other fields zero" {
+    var z = Zeroed { size: 3, name: "a", .. }
+    assert(z.size == 3 and z.name == "a" and z.ratio == 0.0 and not z.on and z.next == null and z.found == none)
+    assert(z.shape.count == 0 and len(z.items) == 0 and z.grid[1] == 0)
+    z.list.push(4)
+    defer z.list.free()
+    assert(z.list[0] == 4)
+    let none_named = Zeroed { .. }
+    assert(none_named.name == "" and none_named.size == 0)
+    let expected Shorthand[str] = Shorthand {
+        count: 2
+        ..
+    }
+    assert(expected.value == "" and expected.count == 2)
+    assert(all_zero.value == 1 and all_zero.count == 0 and zeroed_as("b").count == 0)
+    // Every field may be named too.
+    assert(Shorthand { value: 1, count: 2, .. }.count == 2)
+}

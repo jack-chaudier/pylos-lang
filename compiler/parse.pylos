@@ -585,6 +585,9 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
         if p.tokens[p.i].kind == TK.Eof {
             parse_error(p, cat3(p.src.mem, "expected '", end, "'"))
         }
+        if kind == K.Init and parse_word(p) == ".." {
+            break
+        }
         append_node(&xs, parse_item(p, kind))
         if kind == K.Variant and end == "}" {
             parse_case(p, xs.last)
@@ -599,6 +602,18 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
         }
     }
     return xs.first
+}
+
+// The .. at the end of a record: the fields that it does not name are zero.
+fn parse_rest(p *Parser) {
+    expect(p, "..")
+    parse_lines(p)
+    if p.tokens[p.i].kind == TK.Eof {
+        expect(p, "}")
+    }
+    if not eat(p, "}") {
+        parse_error(p, ".. stands alone at the end of a record, as in Point { x: 1, .. }, and makes the other fields zero")
+    }
 }
 
 // var xs List[int] asks for an empty one.
@@ -1115,6 +1130,10 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         } else if records and eat(p, "{") {
             n.kind = K.Record
             n.a = parse_list(p, "}", K.Init)
+            if p.tokens[p.i - 1].value != "}" {
+                parse_rest(p)
+                n.flag = true
+            }
         }
     }
     n.end = p.tokens[p.i - 1].end

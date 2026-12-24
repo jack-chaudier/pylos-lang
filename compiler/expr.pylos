@@ -2155,8 +2155,9 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     }
     var f = d.ty.fields
     while f != null {
-        if seen[f.index] == 0 {
-            reject(b.src, n.at, cat4(m, "missing field '", f.name, "' for ", n.name))
+        if seen[f.index] == 0 and not n.flag {
+            let repair = cat3(m, ". Write ", f.name, ": and its value, or end with .. to make every field that is not named zero")
+            reject(b.src, n.at, cat5(m, "missing field '", f.name, "' for ", n.name, repair))
         }
         f = f.next
     }

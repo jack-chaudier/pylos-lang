@@ -65,7 +65,7 @@ The first `match` produces a value, so its arms must agree on a type. The second
 
 `first_reached` returns `?str`. Return a plain value when you find one and `none` when you do not. `week` is a `var` because `week[..]` takes a slice of it.
 
-A field that takes a variable of its own name needs no colon. With `let day = "Mon"`, `Reading { day, steps: 5000 }` means `Reading { day: day, steps: 5000 }`.
+A field that takes a variable of its own name needs no colon. With `let day = "Mon"`, `Reading { day, steps: 5000 }` means `Reading { day: day, steps: 5000 }`. End a record with `..` when the other fields start at zero, as in `Reading { day, .. }`.
 
 ## Give a case its own data
 

@@ -66,6 +66,10 @@ fn needs_space(prev Previous, s str) -> bool {
     if s == "}" {
         return left != "{"
     }
+    if s == ".." and (left == "," or left == "{") {
+        // The rest of a record, as in Point { x: 1, .. }.
+        return true
+    }
     if dot_operator(left) or dot_operator(s) {
         // Keep separate tokens from turning into a range or a float.
         return (left[len(left) - 1] == '.' and s[0] == '.') or
