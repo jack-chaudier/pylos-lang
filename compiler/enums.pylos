@@ -406,9 +406,6 @@ fn case_pattern(b *Body, n *Node, tag Value, cases *Cases) -> str {
             variant = find_variant(ty.variants, n.name)
         }
         if variant == null {
-            if n.kind == K.Binary and (n.name == "|" or n.name == "||") {
-                reject(b.src, n.at, "write a comma between patterns")
-            }
             reject(b.src, n.at, cat5(m, "expected a case of ", ty.name, ", such as ", owner, cat3(m, ".", ty.variants.name, ", or _ for the rest")))
         }
         var repair = cat5(m, "a pattern is only the name of a case. Write ", owner, ".", variant.name, " =>")
