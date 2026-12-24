@@ -81,6 +81,9 @@ s == "as" or s == "alloc" or s == "sizeof" or s == "true" or
 s == "false" or s == "null" or s == "none" or s == "and" or s == "or" or s == "not" or
 s == "try" or s == "yield"
 
+const no_tuples = "there are no tuples. Use a struct"
+const closures = "functions are not values. Name one for sort_by, as in sort_by(users, older). Elsewhere, match on an enum, or pass a record with a method to a generic function"
+
 // What to write instead of another language's syntax, at a place that is
 // already an error. Callers choose the words that make sense where they are.
 fn foreign(word str) -> str => match word {
@@ -93,7 +96,10 @@ fn foreign(word str) -> str => match word {
     "try" => "there are no exceptions. Failure is an optional: let x = f() else return none",
     "raise", "throw" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
     "pub" => "remove pub. Importers see every name that does not start with _",
-    "async" => "there is no async. Use spawn and join",
+    "async", "await" => "there is no async. Use spawn and join",
+    "lambda" => closures,
+    "mut" => "there is no mut. Write &x, with x declared by var",
+    "new" => "there is no new. Write Point { x: 1, y: 2 }, or List.new() for a type with that function",
     "loop" => "write while true { }",
     "do" => "write while true { }, with a break at the end",
     "use" => "write import with the path in quotes, as in import \"std/text\"",
@@ -240,8 +246,69 @@ fn parse_foreign(p *Parser, msg str) -> str {
     if word == "." and msg == "expected an expression" and (p.tokens[p.i + 1].kind == TK.Int or p.tokens[p.i + 1].kind == TK.Float) {
         return "a float needs a digit before the point, as in 0.5"
     }
-    return ""
+    if word == "=" and msg == "expected an expression" and (before == "==" or before == "!=") {
+        return cat3(p.src.mem, "write ", before, " to compare")
+    }
+    if word == "is" and msg == "expected '{'" {
+        return "write == to compare"
+    }
+    let kind = p.tokens[p.i].kind
+    let bare = before == ")" and kind != TK.Eof and kind != TK.Symbol and not parse_keyword(word)
+    if msg == "expected '{'" and (word == ":" or bare) {
+        return "a body needs { }, as in if x > 0 { ... }"
+    }
+    if parse_closure(p, msg) {
+        return closures
+    }
+    if msg != "expected a newline or ';'" and msg != "expected ',' or ')'" {
+        return ""
+    }
+    if word == "!" and parse_word_at(p, p.i + 1) == "(" {
+        return cat3(p.src.mem, "there are no macros. Write ", before, "(...)")
+    }
+    if before == "]" and parse_word_at(p, p.i - 2) == "[" and p.tokens[p.i].kind == TK.Ident {
+        return "write only the items of an array, as in [1, 2]"
+    }
+    return match before {
+        "switch", "lambda", "mut", "new", "await" => foreign(before),
+        _ => ""
+    }
 }
+
+// Whether an error is inside a function without a name, as other languages write it:
+// fn(x int), func(x int), |x|, x => or (x, y) =>.
+fn parse_closure(p *Parser, msg str) -> bool {
+    let word = parse_word(p)
+    let before = parse_word_at(p, p.i - 1)
+    if word == "fn" {
+        return len(msg) > 8 and msg[..8] == "expected" and parse_word_at(p, p.i + 1) == "("
+    }
+    if msg == "expected an expression" {
+        return takes_value(before) and (word == "|" or word == "||" or (word == ")" and parse_word_at(p, p.i + 1) == "=>"))
+    }
+    if msg != "expected a newline or ';'" and msg != "expected ',' or ')'" and msg != "expected ')'" and msg != no_tuples {
+        return false
+    }
+    if word == "=>" and before != ")" {
+        return takes_value(parse_word_at(p, p.i - 2))
+    }
+    var open = p.i - 1
+    while open > 0 and parse_word_at(p, open) != "(" and p.tokens[open].kind != TK.Newline {
+        open -= 1
+    }
+    let head = parse_word_at(p, open - 1)
+    if parse_word_at(p, open) == "(" and (head == "func" or head == "function") {
+        return true
+    }
+    // The names and types up to the closing parenthesis and the arrow.
+    var i = p.i - (word == "=>") as int
+    while p.tokens[i].kind == TK.Ident or parse_word_at(p, i) == "," or parse_word_at(p, i) == ":" {
+        i += 1
+    }
+    return takes_value(head) and parse_word_at(p, i) == ")" and parse_word_at(p, i + 1) == "=>"
+}
+
+fn takes_value(before str) -> bool => before == "=" or before == "(" or before == ","
 
 // Whether a statement that leaves the block starts at a token.
 fn leaving(p *Parser, i int) -> bool => p.tokens[i].kind == TK.Ident and match p.tokens[i].value {
@@ -365,7 +432,7 @@ fn parse_type(p *Parser) -> *Node {
         n.a = parse_type(p)
     } else {
         if parse_word(p) == "(" {
-            parse_error(p, "there are no tuples. Use a struct")
+            parse_error(p, no_tuples)
         }
         if p.tokens[p.i].kind != TK.Ident {
             parse_error(p, "expected a type")
@@ -928,7 +995,7 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
     if eat(p, "(") {
         let inner = parse_expr(p)
         if parse_word(p) == "," {
-            parse_error(p, "there are no tuples. Use a struct")
+            parse_error(p, no_tuples)
         }
         expect(p, ")")
         return inner

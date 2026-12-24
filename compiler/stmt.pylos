@@ -605,6 +605,10 @@ fn statements(b *Body, first *Node) -> bool {
             assign(b, n)
         } else if k == K.Expr {
             if not call_like(n.a) {
+                let inner = n.a.a
+                if n.a.kind == K.Unary and inner.kind == K.Unary and inner.name == n.a.name and inner.at == n.a.at + 1 and (inner.name == "+" or inner.name == "-") {
+                    reject(b.src, n.a.at, cat4(b.mem, "there is no ", inner.name, inner.name, cat5(b.mem, ". Write ", written(b, inner.a), " ", inner.name, "= 1")))
+                }
                 if n.next == null and b.ret != b.p.void_ty {
                     reject(b.src, n.a.at, "expected a call or assignment. Write return before a result")
                 }

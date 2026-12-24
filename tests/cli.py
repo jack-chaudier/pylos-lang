@@ -2736,6 +2736,60 @@ println(stale(&xs))
         error = self.invoke("fmt", "-", data=b"(" * 300, status=1).stderr
         self.assertIn(b"-:1:257: error: brackets nest more than 256 levels deep. Split the expression", error)
 
+    def test_habits_from_other_languages_name_the_repair(self):
+        values = ("functions are not values. Name one for sort_by, as in sort_by(users, older). "
+                  "Elsewhere, match on an enum, or pass a record with a method to a generic function")
+        places = [(code, 1, column, values) for code, column in (
+            ("let f = |x| x + 1", 9), ("let f = || 1", 9), ("f(1, |x| x + 1)", 6), ("let f = fn(x int) -> int => x", 9),
+            ("sort_by(xs, fn(a int, b int) -> bool => a > b)", 13), ("fn f(g fn(int) -> int) {}", 8),
+            ("let f = func(x int) int { return x }", 16), ("let f = function(x) { return x }", 21), ("let f = lambda x: x + 1", 16),
+            ("let f = x => x + 1", 11), ("let f = (x) => x + 1", 13), ("let f = () => 1", 10), ("let f = (a, b) => a", 11),
+            ("let f = (a int, b int) => a", 12), ("xs.map(x => x + 1)", 10), ("xs.map((a, b) => a)", 10))]
+        text = "str has no method "
+        self.check_places((
+            *places,
+            # What looks similar keeps its own message.
+            ("let t = (1, 2)", 1, 11, "there are no tuples"),
+            ("fn f(x int => x", 1, 5, "this '(' is never closed"),
+            ("match v { Value.Text(text str) => 1 }", 1, 27, "expected ',' or ')'"),
+            ("x => 3", 1, 3, "expected a newline or ';'"),
+            ("let x = 2 ** 8", 1, 11, 'there is no **. Multiply in a loop, or write x.pow(y) for a float, with import "std/math"'),
+            ("let n = 3\nlet x = n**n", 2, 10, "there is no **"),
+            ("var x = 1\n++x", 2, 1, "there is no ++. Write x += 1"),
+            ("var x = 1\n--x", 2, 1, "there is no --. Write x -= 1"),
+            ("let x = 1\nif x > 0:\n    println(x)", 2, 9, "a body needs { }, as in if x > 0 { ... }"),
+            ("let x = 1\nif (x > 0) println(x)", 2, 12, "a body needs { }, as in if x > 0 { ... }"),
+            ("let x = 1\nif (x) = 1 {}", 2, 8, "write == to compare"),
+            ('println!("a")', 1, 8, "there are no macros. Write println(...)"),
+            ("var x = 1\nlet p = &mut x", 2, 14, "there is no mut. Write &x, with x declared by var"),
+            ("switch 1 { }", 1, 8, "there is no switch. Use match"),
+            ("let p = new P", 1, 13, "there is no new. Write Point { x: 1, y: 2 }, or List.new() for a type with that function"),
+            ("let r = await f()", 1, 15, "there is no async. Use spawn and join"),
+            ("let b = 1 === 1", 1, 13, "write == to compare"),
+            ("let b = 1 !== 1", 1, 13, "write != to compare"),
+            ("let x ?int = 1\nif x is none {}", 2, 6, "write == to compare"),
+            ("var xs []int = []int{1, 2}", 1, 18, "write only the items of an array, as in [1, 2]"),
+            ("let s = input()", 1, 9, "unknown function 'input'. Write let line = io_read_line() else { ... } with import \"std/io\""),
+            ('let n = parseInt("1")', 1, 9, "unknown function 'parseInt'. Write let n = s.to_int() else { ... } with import \"std/text\""),
+            ('let n = parseFloat("1")', 1, 9, "unknown function 'parseFloat'. Write let x = s.to_float() else { ... } with import \"std/text\""),
+            ("let x = float64(1)", 1, 9, "unknown function 'float64'. Write x as int or x as float"),
+            ("let s = String(1)", 1, 9, "unknown function 'String'. print and concat take numbers as they are"),
+            ('let s = "a".strip()', 1, 9, text + "'strip'. Use trim"),
+            ('let b = "a".startsWith("a")', 1, 9, text + "'startsWith'. Use starts_with"),
+            ('let b = "a".endswith("a")', 1, 9, text + "'endswith'. Use ends_with"),
+            ('let b = "a".includes("a")', 1, 9, text + "'includes'. Use contains"),
+            ('let i = "a".indexOf("a")', 1, 9, text + "'indexOf'. Use find"),
+            ('let c = "a".charAt(0)', 1, 9, text + "'charAt'. Write s[i], which is a byte"),
+            ('let n = "a".length()', 1, 9, text + "'length'. Write len(s)"),
+            ('let s = "a".toUpperCase()', 1, 9, text + "'toUpperCase'. A byte has to_upper and to_lower"),
+            ('import "std/list"\nlet xs List[int] = List.new()\nprintln(xs.size())', 3, 9, "has no method 'size'. Write len(xs)"),
+            ('import "std/map"\nlet m Map[int, int] = Map.new()\nprintln(m.containsKey(1))', 3, 9, "has no method 'containsKey'. Use has"),
+            ('import "std/map"\nvar m Map[int, int] = Map.new()\nm.put(1, 2)', 3, 1, "has no method 'put'. Use set"),
+            ('import "std/map"\nvar m Map[int, int] = Map.new()\nprintln(m.size())', 3, 9, "has no method 'size'. Write len(m)"),
+        ))
+        # Two signs and two stars are operators here.
+        self.check("var n = 3\nvar p = &n\nlet x = 2 **p\nlet y = ++n\nlet z = --n")
+
     def test_a_bool_match_takes_any_condition(self):
         self.check('let x = 7\nprintln(match true { x > 5 or x < 1 => "out", _ => "in" })')
 

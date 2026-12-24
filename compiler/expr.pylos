@@ -252,6 +252,9 @@ fn check_numbers(b *Body, n *Node, want *Type) {
         // Converting the other side to a str would only lead to this error.
         expr_unsupported(b, n.at, n.name, b.p.str_ty)
     }
+    if n.name == "*" and n.b.kind == K.Unary and n.b.name == "*" and b.src.text[n.b.at - 1] == '*' and numeric(probe(b, n.b.a).ty) {
+        reject(b.src, n.b.at - 1, "there is no **. Multiply in a loop, or write x.pow(y) for a float, with import \"std/math\"")
+    }
     // A literal keeps its kind, but a generic call can still become either.
     if not (x.firm or only_literals(n.a)) or not (y.firm or only_literals(n.b)) {
         return

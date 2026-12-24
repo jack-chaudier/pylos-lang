@@ -69,16 +69,18 @@ fn advice(name str) -> str => match name {
     "add_float" => "Write b.add(fixed(x, places))",
     "format_int" => "Write concat(n), which returns an owned str",
     "format_float" => "Write concat(fixed(x, places)), which returns an owned str",
+    "input", "readline", "readLine", "read_line" => "Write let line = io_read_line() else { ... } with import \"std/io\"",
     "read_file" => "Write let s = io_read(path) else { ... } with import \"std/io\"",
     "write_file" => "Write if not io_write(path, s) { ... } with import \"std/io\"",
     "printf" => "Write print(\"n = \", n), which takes the values in order and no placeholders",
     "format", "sprintf" => "Write concat(\"n = \", n), which returns an owned str",
-    "str" => "print and concat take numbers as they are. For an owned str, write concat(x)",
-    "int", "float" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str, with import \"std/text\"",
+    "str", "string", "String" => "print and concat take numbers as they are. For an owned str, write concat(x)",
+    "int", "float", "int64", "float64" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str, with import \"std/text\"",
     "range" => "Write for i in 0..n",
     "rename", "remove", "exists" => "std/io has io_rename, io_remove and io_exists",
     "mkdir", "makedirs", "listdir", "read_dir" => "std/io has io_make_dir and io_list",
-    "parse_int" => "Write let n = s.to_int() else { ... } with import \"std/text\"",
+    "parse_int", "parseInt" => "Write let n = s.to_int() else { ... } with import \"std/text\"",
+    "parse_float", "parseFloat" => "Write let x = s.to_float() else { ... } with import \"std/text\"",
     _ => ""
 }
 

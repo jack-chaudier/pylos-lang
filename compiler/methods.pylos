@@ -176,12 +176,25 @@ fn method_habit(owner str, name str) -> str => match owner {
     "List" => match name {
         "append", "add" => "Use push",
         "get" => "Write xs[i]",
+        "length", "size" => "Write len(xs)",
+        _ => ""
+    },
+    "Map" => match name {
+        "contains", "contains_key", "containsKey", "includes" => "Use has",
+        "insert", "put", "add" => "Use set",
+        "length", "size" => "Write len(m)",
         _ => ""
     },
     "str" => match name {
-        "index_of" => "Use find",
+        "index_of", "indexOf", "index" => "Use find",
+        "includes" => "Use contains",
+        "strip" => "Use trim",
+        "startsWith", "startswith", "hasPrefix" => "Use starts_with",
+        "endsWith", "endswith", "hasSuffix" => "Use ends_with",
+        "charAt", "char_at", "at" => "Write s[i], which is a byte",
+        "length", "size" => "Write len(s)",
         "substring", "slice" => "Write s[start..end]",
-        "upper", "lower", "to_upper", "to_lower" => "A byte has to_upper and to_lower. Write each to a Builder",
+        "upper", "lower", "to_upper", "to_lower", "toUpperCase", "toLowerCase" => "A byte has to_upper and to_lower. Write each to a Builder",
         _ => ""
     },
     _ => ""
