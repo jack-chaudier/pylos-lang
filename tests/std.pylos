@@ -1286,6 +1286,19 @@ test "insert and remove move records at both ends" {
     assert(len(xs) == 18 and xs[8].value == 10 and xs[9].value == 8 and xs[17].value == 0)
 }
 
+test "reserving a little more each time seldom moves the items" {
+    var xs List[int] = List.new()
+    defer xs.free()
+    var moves = 0
+    for i in 0..5000 {
+        let before = data(xs.view())
+        xs.reserve(len(xs) + 1)
+        moves += (data(xs.view()) != before) as int
+        xs.push(i)
+    }
+    assert(moves < 20 and len(xs) == 5000 and xs[0] == 0 and xs[4999] == 4999)
+}
+
 test "split takes a separator of any length" {
     var out = Builder.new()
     defer out.free()

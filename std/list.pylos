@@ -17,8 +17,20 @@ fn List.new[T]() -> List[T] {
 }
 
 // Make room for capacity items without changing len.
-// It never shrinks. Growing moves the items, so earlier views and pointers into them die.
+// It never shrinks. A list that has storage at least doubles it, so this can also come
+// before every batch. Growing moves the items, so earlier views and pointers into them die.
 fn List.reserve[T](xs *List[T], capacity int) {
+    let size = len(xs._items)
+    if capacity > size and capacity < 2 * size {
+        // Asking for a little more each time must not copy the items each time.
+        _grow(xs, 2 * size)
+    } else {
+        _grow(xs, capacity)
+    }
+}
+
+// Move the items to storage of this size unless there is room already.
+fn _grow[T](xs *List[T], capacity int) {
     if capacity <= len(xs._items) {
         return
     }
@@ -35,7 +47,7 @@ fn List.reserve[T](xs *List[T], capacity int) {
 // slice in it still borrows its bytes.
 fn List.push[T](xs *List[T], item T) {
     if xs._count == len(xs._items) {
-        xs.reserve(2 * xs._count + 8)
+        _grow(xs, 2 * xs._count + 8)
     }
     _renew(&xs._items)
     xs._items[xs._count] = item
