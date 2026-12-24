@@ -6,7 +6,7 @@
 </h1>
 
 [![Release](https://img.shields.io/github/v/release/jack-chaudier/pylos-lang?label=release&color=a4431f)](https://github.com/jack-chaudier/pylos-lang/releases/latest)
-[![CI](https://github.com/jack-chaudier/pylos-lang/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jack-chaudier/pylos-lang/actions/workflows/ci.yml)
+[![Nightly](https://github.com/jack-chaudier/pylos-lang/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/jack-chaudier/pylos-lang/actions/workflows/release.yml)
 [![License](https://img.shields.io/badge/license-MIT-a4431f)](LICENSE)
 
 Pylos is a small, statically typed language that runs like a script and compiles to native code. It is easy for a coding agent to learn: `pylos guide` prints the whole language on one page.

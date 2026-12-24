@@ -1,9 +1,11 @@
 name: CI
 
+# Main takes only squashed pull requests that are up to date with it and passed
+# this workflow, so a commit on main has already been tested. The nightly build
+# tests main again.
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
   workflow_call:
     inputs:
       os: { type: string, required: true }
@@ -12,9 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Every commit on main gets its own run, so none is skipped.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -41,3 +42,15 @@ jobs:
           fi
       - run: make -j4 check
       - run: make sanitize
+
+  # The one check that a pull request needs, whatever the list of systems is.
+  gate:
+    if: ${{ !inputs.os && !cancelled() }}
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULT: ${{ needs.check.result }}
+        run: test "$RESULT" = success

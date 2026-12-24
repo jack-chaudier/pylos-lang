@@ -29,6 +29,6 @@ shasum -a 256 *.tar.gz > SHA256SUMS
 gh release create TAG --verify-tag --title "Pylos VERSION" --notes-file FILE *.tar.gz SHA256SUMS
 ```
 
-The workflow also publishes `main` as the `nightly` prerelease once a day, if it changed. A nightly goes out without macOS when there is no Mac, and the next day's run tries again.
+The workflow also publishes `main` as the `nightly` prerelease once a day, if it changed. It goes out with the Linux builds first, and later runs that day add the macOS build once GitHub has a Mac. A macOS run without a Mac ends as cancelled. A red one is a failed test.
 
 A new last number only fixes things. A new middle number can add to the language and the library. Neither breaks a program, as [the README](README.md#what-10-promises) says.
