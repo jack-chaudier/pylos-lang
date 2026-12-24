@@ -222,11 +222,11 @@ fn run_call(b *Body, n *Node, deferred bool) {
 fn leave_by_die(b *Body, n *Node) {
     var outer *Node = null
     var last = n.b
-    while last.kind == K.Default and last.b.kind == K.Default {
+    while last.kind == K.Default and last.number == 0 and last.b.kind == K.Default {
         outer = last
         last = last.b
     }
-    if last.kind != K.Default or not is_die(b, last.b) {
+    if last.kind != K.Default or last.number != 0 or last.b.number != 0 or not is_die(b, last.b) {
         return
     }
     n.flag = true
@@ -867,6 +867,9 @@ fn statements(b *Body, first *Node) -> bool {
         } else if k == K.Assign {
             assign(b, n)
         } else if k == K.Expr {
+            if n.a.kind == K.Default and is_die(b, n.a.b) {
+                misplaced_die(b, n.a.b)
+            }
             if not call_like(n.a) {
                 let inner = n.a.a
                 if n.a.kind == K.Unary and inner.kind == K.Unary and inner.name == n.a.name and inner.at == n.a.at + 1 and (inner.name == "+" or inner.name == "-") {

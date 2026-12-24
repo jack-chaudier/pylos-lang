@@ -4195,8 +4195,14 @@ fn main() {
         text = 'import "std/text"\n'
         rule = "else die(...) ends a let, var or assignment and stays on its line, as in let x = value else die(...)"
         for code in ('println("1".to_int() else die("no"))', 'fn f() -> int {\n    return "1".to_int() else die("no")\n}',
-                     'if ("1".to_int() else die("no")) == 1 {}'):
-            self.check(text + code, rule)
+                     'if ("1".to_int() else die("no")) == 1 {}', 'let x = "1".to_int()\nelse die("no")',
+                     'if let x = "1".to_int() else die("no") {}', 'for i in "1".to_int() else die("no") {}',
+                     'let x = "1".to_int() else (die("no"))', 'let x = ("1".to_int() else die("no"))',
+                     'let x = "1".to_int() else ("2".to_int() else die("no"))', '"1".to_int() else die("no")'):
+            with self.subTest(code=code):
+                self.assertTrue(self.check(text + code, rule)["message"].endswith(rule))
+                if "(die" not in code:
+                    self.check(text + code.replace("die", "panic"), rule.replace("die", "panic"))
         for leave in ('panic("no")', 'die("no")'):
             self.check(text + f'let x = "1".to_int() else "2".to_int() else {leave}', "expected int, found ?int")
         self.check('die("no")\nprintln(1)', "unreachable statement")
@@ -4221,8 +4227,14 @@ println(roll(die), g.die, g.die())
         self.check(own + "fn f() -> int {\n    die(1)\n}", "return")
         for code, out in (("struct die { n int }\nlet d = die { n: 2 }\nprintln(d.n)", b"2\n"),
                           ("enum die { One, Two }\nprintln(die.Two)", b"Two\n"), ("const die = 6\nprintln(die)", b"6\n"),
+                          ("fn die() -> int => 4\nlet a ?int = none\nlet x = (a else die())\nlet y = a else (a else die())\n"
+                           "if (a else (die())) == 4 { println(x, y) }", b"44\n"),
                           ("fn die[T](x T) -> T => x\nprintln(die(8))", b"8\n")):
             self.script(code, out)
+        # Its result is a default, so the advice for one holds in a header.
+        for code in ("fn die() -> int => 4\n", 'import "dice"\n'):
+            (self.root / "dice.pylos").write_text("fn die() -> int => 4\n")
+            self.check(code + "let a ?int = none\nif a else die() == 4 {}", "parentheses")
         # An imported one comes first too, and a file that does not import it has the built-in.
         (self.root / "dice.pylos").write_text("fn die() -> int => 4\n")
         (self.root / "stop.pylos").write_text('fn stop() {\n    die("stopped")\n}\n')
