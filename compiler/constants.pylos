@@ -81,7 +81,7 @@ fn constants(p *Program, globals *Buf, init *Buf) {
         let n = d.n
         var hint *Type = null
         if n.a != null {
-            hint = resolve_at(p, d.src, n.a, n.at)
+            hint = resolve(p, d.src, n.a)
         }
         let b = new_body(&mem, p, d.src, p.void_ty)
         b.constant = true

@@ -119,14 +119,14 @@ fn enum_members(p *Program, d *Decl) -> *Member {
             if f == null {
                 f = take(p.mem, sizeof(Member)) as *Member
                 f.name = field.name
-                f.ty = resolve_at(p, d.src, field.a, field.at)
+                f.ty = resolve(p, d.src, field.a)
                 if last == null {
                     first = f
                 } else {
                     last.next = f
                 }
                 last = f
-            } else if resolve_at(p, d.src, field.a, field.at) != f.ty {
+            } else if resolve(p, d.src, field.a) != f.ty {
                 reject(d.src, field.at, cat3(p.mem, "field '", field.name, "' has two types. Cases that share a field name must give it the same type"))
             }
             f.index += 1

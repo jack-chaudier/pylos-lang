@@ -143,7 +143,7 @@ fn binding(b *Body, n *Node) {
     }
     var hint *Type = null
     if n.a != null {
-        hint = resolve_at(b.p, b.src, n.a, n.at)
+        hint = resolve(b.p, b.src, n.a)
     }
     var v = plain(null, "")
     if n.flag {

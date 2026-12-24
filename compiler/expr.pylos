@@ -434,7 +434,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
         if d.n.b != null {
             let saved = p.args
             p.args = found.args
-            ty = result_type(p, null, d.n.b, n.at)
+            ty = result_type(p, null, d.n.b)
             p.args = saved
         }
         return Probe { ty: ty, firm: found.firm }
@@ -840,7 +840,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         return expr_cast(b, n)
     }
     if k == K.SizeOf or k == K.Alloc {
-        let t = resolve_at(p, b.src, n.a, n.at)
+        let t = resolve(p, b.src, n.a)
         if k == K.SizeOf {
             return plain(p.int_ty, cat3(m, "((int64_t)sizeof(", t.c, "))"))
         }
@@ -1035,7 +1035,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
 
 fn expr_cast(b *Body, n *Node) -> Value {
     let m = b.mem
-    let t = resolve_at(b.p, b.src, n.b, n.at)
+    let t = resolve(b.p, b.src, n.b)
     var context *Type = null
     if n.a.kind == K.Null {
         context = t
@@ -1456,9 +1456,9 @@ fn accessor(b *Body, ty *Type, name str) -> Accessor {
     // A method can be declared for one instance, such as Wrap[int], only.
     let saved = p.args
     p.args = found.args
-    let taken = resolve_at(p, null, d.n.a.a, d.n.at)
+    let taken = resolve(p, null, d.n.a.a)
     if taken != null and pointee(taken) == owner {
-        found.result = result_type(p, null, d.n.b, d.n.at)
+        found.result = result_type(p, null, d.n.b)
     }
     p.args = saved
     if found.result != null {

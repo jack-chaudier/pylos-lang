@@ -617,14 +617,14 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     return item
 }
 
-fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
+fn generic_type(p *Program, src *Source, n *Node) -> *Type {
     let d = global(p, n)
     if d == null and src != null {
-        unknown_type(p, src, n, at)
+        unknown_type(p, src, n, n.at)
     }
     if d == null or (d.n.kind != K.Struct and d.n.kind != K.Enum) or d.n.d == null {
         if src != null {
-            reject(src, at, cat3(p.mem, "'", n.name, "' is not a generic struct or enum"))
+            reject(src, n.at, cat3(p.mem, "'", n.name, "' is not a generic struct or enum"))
         }
         return null
     }
@@ -632,7 +632,7 @@ fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
     var param = d.n.d
     var item = n.a
     while param != null and item != null {
-        let t = resolve_at(p, src, item, at)
+        let t = resolve(p, src, item)
         if t == null {
             return null
         }
@@ -642,7 +642,7 @@ fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
     }
     if param != null or item != null {
         if src != null {
-            reject(src, at, cat3(p.mem, "wrong number of type arguments for '", n.name, "'"))
+            reject(src, n.at, cat3(p.mem, "wrong number of type arguments for '", n.name, "'"))
         }
         return null
     }
@@ -690,40 +690,40 @@ fn intern_array(p *Program, src *Source, at int, count uint, inner *Type) -> *Ty
 
 // A null source denotes a type probe. Return null for an ill-formed type so
 // the ordinary left-to-right check can diagnose the first real error.
-fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
+fn resolve(p *Program, src *Source, n *Node) -> *Type {
     if n.kind == K.Named {
         let bound = type_argument(p.args, n.name)
         if bound != null and n.a == null {
             return bound.ty
         }
         if n.a != null {
-            return generic_type(p, src, n, at)
+            return generic_type(p, src, n)
         }
         var t = builtin_type(p, n.name)
         if t == null {
             let d = global(p, n)
             if d != null and d.n.kind != K.Fn and d.n.d != null {
                 if src != null {
-                    reject(src, at, cat5(p.mem, "'", n.name, "' needs type arguments, such as ", n.name, "[int]"))
+                    reject(src, n.at, cat5(p.mem, "'", n.name, "' needs type arguments, such as ", n.name, "[int]"))
                 }
             } else if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
                 t = d.ty
             } else if src != null {
-                unknown_type(p, src, n, at)
+                unknown_type(p, src, n, n.at)
             }
         }
         if t == p.void_ty {
             if src != null {
-                reject(src, at, "expected a value type, found void")
+                reject(src, n.at, "expected a value type, found void")
             }
             return null
         }
         return t
     }
-    if n.kind == K.ArrayType and not valid_length(src, at, n.number) {
+    if n.kind == K.ArrayType and not valid_length(src, n.at, n.number) {
         return null
     }
-    let inner = resolve_at(p, src, n.a, at)
+    let inner = resolve(p, src, n.a)
     if inner == null {
         return null
     }
@@ -736,29 +736,29 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
     if n.kind == K.OptionType {
         if inner.kind == T.Option {
             if src != null {
-                reject(src, at, "an optional cannot hold another optional")
+                reject(src, n.at, "an optional cannot hold another optional")
             }
             return null
         }
         let t = option_type(p, inner)
         if t.src == null {
             t.src = src
-            t.at = at
+            t.at = n.at
         }
         return t
     }
-    return intern_array(p, src, at, n.number, inner)
+    return intern_array(p, src, n.at, n.number, inner)
 }
 
-fn try_resolve(p *Program, n *Node) -> *Type => resolve_at(p, null, n, n.at)
+fn try_resolve(p *Program, n *Node) -> *Type => resolve(p, null, n)
 
 // Only a function result can be void. The inner type of a pointer,
 // slice or array is always a value, including inside a result type.
-fn result_type(p *Program, src *Source, n *Node, at int) -> *Type {
+fn result_type(p *Program, src *Source, n *Node) -> *Type {
     if n == null or (n.kind == K.Named and n.name == "void") {
         return p.void_ty
     }
-    return resolve_at(p, src, n, at)
+    return resolve(p, src, n)
 }
 
 // Whether to holds every value of from, give or take the precision of a float.
@@ -973,7 +973,7 @@ test "only a function result may be void and failed length probes intern nothing
     let p = new_program(&mem, 2, false, true)
     let src = source(&mem, "example", "fn f() -> void {}\nlet x [0][7]int = 1", false)
     let root = parse(src)
-    assert(result_type(p, src, root.b, root.at) == p.void_ty)
+    assert(result_type(p, src, root.b) == p.void_ty)
     assert(try_resolve(p, root.b) == null)
     assert(try_resolve(p, root.next.a) == null)
     assert(p.aggregates == null)

@@ -2892,6 +2892,22 @@ fn long(n int) {
                 error, = json.loads(result.stdout)["diagnostics"]
                 self.assertEqual([error["line"], error["column"], error["message"]], expected)
 
+    def test_type_errors_point_at_the_type(self):
+        cases = [
+            ('fn f(\n    a int,\n    b int\n) -> Foo {\n    return 1\n}', 4, 6, "unknown type 'Foo'"),
+            ('fn f(p Foo) {}', 1, 8, "unknown type 'Foo'"),
+            ('let x ??int = none', 1, 7, 'an optional cannot hold another optional'),
+            ('struct S {\n    a []*Foo\n}', 2, 10, "unknown type 'Foo'"),
+            ('struct Box[T] { a T }\nlet x *Box[Foo] = null', 2, 12, "unknown type 'Foo'"),
+            ('enum E {\n    A(x Foo)\n}', 2, 9, "unknown type 'Foo'"),
+            ('println(1 as Foo)', 1, 14, "unknown type 'Foo'"),
+            ('let x *[0]int = null', 1, 8, 'array length must be in 1..=2147483647'),
+        ]
+        for code, *expected in cases:
+            with self.subTest(code=code):
+                error = self.check(code, "")
+                self.assertEqual([error["line"], error["column"], error["message"]], expected)
+
     def test_a_stale_view_names_the_add_of_one_integer(self):
         self.source.write_text('import "std/text"\nvar b = Builder.new()\nb.add("hello")\nlet v = b.view()\nb.add(5)\nprintln(v)\n')
         error = self.invoke("main.pylos", status=1).stderr.decode()

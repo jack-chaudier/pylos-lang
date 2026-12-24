@@ -203,7 +203,7 @@ fn members(p *Program, d *Decl) -> *Member {
         if k == K.Enum {
             f.ty = d.ty
         } else {
-            f.ty = resolve_at(p, d.src, item.a, item.at)
+            f.ty = resolve(p, d.src, item.a)
         }
         if last == null {
             first = f
@@ -266,7 +266,7 @@ const variadic = ["printf", "fprintf", "dprintf", "sprintf", "snprintf", "scanf"
 fn signature(p *Program, d *Decl, prototypes *Buf) {
     let n = d.n
     d.params = members(p, d)
-    d.ty = result_type(p, d.src, n.b, n.at)
+    d.ty = result_type(p, d.src, n.b)
     if n.name == "main" and (d.params != null or (d.ty != p.void_ty and d.ty != p.int_ty and d.ty.name != "i32")) {
         reject(d.src, n.at, "main takes no parameters and returns void, i32 or int")
     }
