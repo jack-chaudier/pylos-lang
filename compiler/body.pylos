@@ -379,6 +379,9 @@ fn unknown_name(b *Body, n *Node) {
         }
         item = item.next
     }
+    if n.flag {
+        reject(b.src, n.at, cat5(m, prefix, ". A field without a value takes the variable of its name. Write ", n.name, ": and the value", ""))
+    }
     var file = b.src.imports
     while file != null and n.end < len(b.src.text) and b.src.text[n.end] == '.' {
         let path = cat(m, "/", import_name(b.p, b.src, file.file))

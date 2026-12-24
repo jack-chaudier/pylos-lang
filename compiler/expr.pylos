@@ -2100,6 +2100,22 @@ fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     return temporary(ty, name)
 }
 
+// How to give a variable to a field of another name.
+fn short_field(b *Body, n *Node, ty *Type, item *Node) -> str {
+    var field = ty.fields
+    while field != null {
+        var given = n.a
+        while given != null and given.name != field.name {
+            given = given.next
+        }
+        if given == null {
+            return cat5(b.mem, ". For a variable of another name, write the field too, as in ", field.name, ": ", item.name, "")
+        }
+        field = field.next
+    }
+    return ""
+}
+
 fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     var d = global(b.p, n)
@@ -2122,7 +2138,11 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     while item != null {
         let field = member(d.ty, item.name)
         if field == null {
-            reject(b.src, item.at, cat5(m, n.name, " has no field '", item.name, "'", guess_field(b, d.ty, item.name)))
+            var repair = guess_field(b, d.ty, item.name)
+            if item.a.flag and item.a.kind == K.Name {
+                repair = short_field(b, n, d.ty, item)
+            }
+            reject(b.src, item.at, cat5(m, n.name, " has no field '", item.name, "'", repair))
         }
         if seen[field.index] != 0 {
             reject(b.src, item.at, cat3(m, "duplicate field '", item.name, "'"))

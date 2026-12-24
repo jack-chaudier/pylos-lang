@@ -525,7 +525,14 @@ fn parse_item(p *Parser, kind K) -> *Node {
             parse_error(p, "expected a name and then a type, as in count int")
         }
         if kind == K.Init and p.tokens[p.i + 1].value != ":" {
-            parse_error(p, "name every field, as in Point { x: 1, y: 2 }")
+            if not parse_alone(p) {
+                parse_error(p, "name every field, as in Point { x: 1, y: 2 }. Point { x, y } takes the variables x and y")
+            }
+            // The flag lets an unknown name say what to write here.
+            item.a = parse_expr(p)
+            item.a.flag = true
+            item.name = item.a.name
+            return item
         }
         item.name = parse_name(p)
         if kind == K.Param {
@@ -537,6 +544,14 @@ fn parse_item(p *Parser, kind K) -> *Node {
         }
     }
     return item
+}
+
+// Whether a name is all there is of a field, as in Point { x, y }.
+fn parse_alone(p *Parser) -> bool {
+    let t = p.tokens[p.i]
+    let next = p.tokens[p.i + 1]
+    return t.kind == TK.Ident and not parse_keyword(t.value) and
+    (next.kind == TK.Eof or next.kind == TK.Newline or next.value == "," or next.value == ";" or next.value == "}")
 }
 
 // Whether a type stands where a parameter or field should begin with its name.

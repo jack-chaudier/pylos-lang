@@ -1280,3 +1280,26 @@ test "own frees every kind of owned value" {
     assert(*map.at("b") == 2 and optional != none and absent == none)
     assert(owned_size(concat("text")) == sizeof(str) and owned_size(alloc(int, 1)) == sizeof([]int))
 }
+
+struct Shorthand[T] {
+    value T,
+    count int
+}
+
+const shorthand = 7
+
+fn short_pair[T](value T, count int) -> Shorthand[T] => Shorthand { value, count }
+
+test "a field without a value takes the variable of its name" {
+    let count = 2
+    let a = Shorthand { value: "a", count }
+    assert(a.value == "a" and a.count == 2)
+    let b = short_pair([shorthand, 8], 3)
+    assert(b.value[1] == 8 and b.count == 3)
+    let value = Shorthand {
+        value: true
+        count
+    }
+    let c = Shorthand { value, count: value.count + 1 }
+    assert(c.value.value and c.count == 3 and Shorthand { value: 1.5, count }.count == 2)
+}
