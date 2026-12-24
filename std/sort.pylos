@@ -44,7 +44,7 @@ fn sort_by[T, F](xs []T, before F) {
         limit += 2
         size /= 2
     }
-    _quick(data(xs) as *_Slot[T], data(spare) as *_Slot[T], count, limit, before)
+    _quick(data(xs) as *_Slot[T], data(spare) as *_Slot[T], count, limit, false, before)
 }
 
 // Reverse a slice in place, which turns ascending order into descending.
@@ -67,23 +67,28 @@ struct _Slot[T] {
 }
 
 // Partition around a pivot until a span is short. Repeated bad pivots use up
-// the limit and hand the span to a merge sort, which has no bad case.
-fn _quick[T, F](start *_Slot[T], spare *_Slot[T], total int, depth int, before F) {
+// the limit and hand the span to a merge sort, which has no bad case. The spans of a
+// lopsided split keep the pattern that caused it, so vary goes to them too.
+fn _quick[T, F](start *_Slot[T], spare *_Slot[T], total int, depth int, varied bool, before F) {
     var xs = start
     var count = total
     var limit = depth
+    var vary = varied
     while count > 20 {
         if limit == 0 {
             _merge(xs, spare, count, before)
             return
         }
         limit -= 1
-        let pivot = _pivot(xs, count, before)
+        let pivot = _pivot(xs, count, vary, before)
         var left = _partition(xs, spare, count, pivot, before)
-        if left == 0 {
+        let equal = left == 0
+        if equal {
             left = _partition_equal(xs, spare, count, pivot, before)
-        } else {
-            _quick(xs, spare, left, limit, before)
+        }
+        vary = vary or left < count / 8 or left > count - count / 8
+        if not equal {
+            _quick(xs, spare, left, limit, vary, before)
         }
         xs = &xs[left]
         count -= left
@@ -112,15 +117,25 @@ fn _middle[T, F](a T, b T, c T, before F) -> T {
 }
 
 // An item near the middle of the span.
-fn _pivot[T, F](xs *_Slot[T], count int, before F) -> T {
-    let step = count / 8
+fn _pivot[T, F](xs *_Slot[T], count int, vary bool, before F) -> T {
     if count < 200 {
-        return _middle(xs[step].item, xs[4 * step].item, xs[7 * step].item, before)
+        return _middle(_sample(xs, count, 1, vary), _sample(xs, count, 4, vary), _sample(xs, count, 7, vary), before)
     }
-    let low = _middle(xs[0].item, xs[step].item, xs[2 * step].item, before)
-    let middle = _middle(xs[3 * step].item, xs[4 * step].item, xs[5 * step].item, before)
-    let high = _middle(xs[6 * step].item, xs[7 * step].item, xs[count - 1].item, before)
+    let low = _middle(_sample(xs, count, 0, vary), _sample(xs, count, 1, vary), _sample(xs, count, 2, vary), before)
+    let middle = _middle(_sample(xs, count, 3, vary), _sample(xs, count, 4, vary), _sample(xs, count, 5, vary), before)
+    let high = _middle(_sample(xs, count, 6, vary), _sample(xs, count, 7, vary), xs[count - 1].item, before)
     return _middle(low, middle, high, before)
+}
+
+// The first item of an eighth of the span, or with vary some other item of that eighth.
+// In sorted runs put end to end, each first item can be the smallest of its run.
+fn _sample[T](xs *_Slot[T], count int, eighth int, vary bool) -> T {
+    let step = count / 8
+    var at = eighth * step
+    if vary {
+        at += (hash_of(count + eighth) % step as uint) as int
+    }
+    return xs[at].item
 }
 
 // Move the items before the pivot to the front, in order, and return their

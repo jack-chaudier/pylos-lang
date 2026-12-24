@@ -537,6 +537,72 @@ test "sorting survives bad pivots" {
     }
 }
 
+struct Counted {
+    key int
+    place int
+    calls *int
+}
+
+fn counted(a Counted, b Counted) -> bool {
+    *a.calls += 1
+    return a.key < b.key
+}
+
+// Orders that a simple choice of pivots does badly on. The first four repeat themselves.
+const shapes = 14
+
+fn shaped(shape int, i int, n int) -> int => match shape {
+    0 => i % (n / 8), // eight sorted runs
+    1 => i % (n / 16),
+    2 => i % 64,
+    3 => n - i % (n / 8),
+    4 => i,
+    5 => n - i,
+    6 => 5,
+    7 => i * 7 % 13 % 2,
+    8 => min(i, n - i), // an organ pipe
+    9 => max(i, n - i),
+    10 => i / 2 * (i % 2 * 2 - 1),
+    11 => i + (i % (n / 5) == 7) as int * n, // sorted but for a few
+    12 => i / 2 + i % 2 * (n / 2), // against a median of three
+    _ => (hash_of(i) >> 1) as int % n
+}
+
+// Sort n items of a shape and return the number of comparisons for each.
+fn sort_shape(shape int, n int) -> int {
+    var calls = 0
+    let xs = alloc(Counted, n)
+    defer free(xs)
+    let keys = alloc(int, n)
+    defer free(keys)
+    for i in 0..n {
+        keys[i] = shaped(shape, i, n)
+        xs[i] = Counted { key: keys[i], place: i, calls: &calls }
+    }
+    sort_by(xs, counted)
+    sort(keys)
+    for i in 0..n {
+        assert(xs[i].key == keys[i] and keys[i] == shaped(shape, xs[i].place, n))
+        assert(i == 0 or keys[i - 1] < keys[i] or (keys[i - 1] == keys[i] and xs[i - 1].place < xs[i].place))
+    }
+    return calls / n
+}
+
+test "sorting copes with every shape" {
+    for shape in 0..shapes {
+        for n in [16, 64, 150, 1000, 1024, 4000] {
+            sort_shape(shape, n)
+        }
+    }
+}
+
+test "sorted runs put end to end sort as fast as shuffled items" {
+    // Pivots that are no better than the smallest item take 50 and more.
+    for shape in 0..shapes {
+        assert(sort_shape(shape, 16000) < 25)
+    }
+}
+
 test "sort puts NaN at the end" {
     let zero = 0.0
     for count in 0..80 {
