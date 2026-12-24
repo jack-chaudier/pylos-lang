@@ -1840,6 +1840,33 @@ println(pair.left, pair.right, text)
 """, b"one\n3\nnodes 5\n5\nlrx\n")
         self.invoke("run", "--leaks", "main.pylos")
 
+    def test_a_number_from_an_owned_value_may_be_returned(self):
+        self.script("""import "std/map"
+struct Size { count int, wide bool }
+struct Shelf { size Size, items []int }
+fn Shelf.free(s Shelf) { free(s.items) }
+fn Shelf.view(s Shelf) -> []int => s.items
+fn distinct(xs []int) -> int {
+    own seen Map[int, bool] = Map.new()
+    for x in xs { seen.set(x, true) }
+    return len(seen)
+}
+fn parity(xs []int) -> int {
+    own seen Map[int, bool] = Map.new()
+    for x in xs { seen.set(x % 2, true) }
+    let n = len(seen)
+    if n > 1 { return n }
+    return match n { 0 => 0, _ => len(seen) }
+}
+fn shelf() -> Size {
+    own s = Shelf { size: Size { count: 2, wide: true }, items: alloc(int, 2) }
+    s[1] = s.size.count
+    let size = s.size
+    return size
+}
+println(distinct([1, 2, 2]), parity([1, 3]), shelf().count)
+""", b"212\n")
+
     def test_own_stays_an_ordinary_name(self):
         self.script("""import "std/list"
 struct own {

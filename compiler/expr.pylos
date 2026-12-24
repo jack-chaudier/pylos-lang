@@ -80,6 +80,9 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
         }
         wrong_type(b, n, hint, v)
     }
+    if v.origin != Origin.Unknown and not refers(v.ty) {
+        v.origin = Origin.Unknown
+    }
     return v
 }
 

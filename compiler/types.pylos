@@ -59,6 +59,24 @@ struct Type {
     at int
 }
 
+// Whether a value of this type can refer to storage outside it.
+fn refers(ty *Type) -> bool {
+    if ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Ptr {
+        return true
+    }
+    if ty.kind == T.Option or ty.kind == T.Array {
+        return refers(ty.inner)
+    }
+    if ty.kind != T.Record and ty.kind != T.Tagged {
+        return false
+    }
+    var field = ty.fields
+    while field != null and not refers(field.ty) {
+        field = field.next
+    }
+    return field != null
+}
+
 // The types bound to a generic declaration's parameters, in order.
 struct TypeArg {
     name str
