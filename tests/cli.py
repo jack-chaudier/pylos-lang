@@ -1759,6 +1759,10 @@ fn keep[T](x T) { own y = make(x) }
             ("var m Map[int, str] = Map.new()\ndefer m.free()\nfor i in 0..2 { " + make + "m.set(i, s) }", "and m lasts longer", 4),
             ("own xs List[str] = List.new()\n" + make + "xs.push(s)", "and xs lasts longer", 3),
             ("own xs List[?str] = List.new()\n" + make + "List.push(&xs, s)", "and xs lasts longer", 3),
+            # A view of a local variable is not one of the owned value beside it.
+            ("fn second(s str, t []int) -> []int => t\nfn f() -> []int { " + make + "var local = [1, 2]\nreturn second(s, local[..]) }", "cannot return a reference to local storage", 4),
+            ("fn second(s str, t []int) -> []int => t\nfn f() -> []int { " + make + "var local = [1, 2]\nlet t = second(s, local[..])\nreturn t }", "cannot return a reference to local storage", 5),
+            ('fn f() -> str { own s ?str = concat("a")\nif let t = s { return t }\nreturn "" }', "freed here. Return a copy, or declare s with let", 2),
             # A pointer to something that has its own free.
             (tree + "own t = data(alloc(Tree, 1))\nt.free()", "own already frees 't' at the end of its block. Remove this call, or declare t with let", 4),
             (tree + "own t = data(alloc(Tree, 1))\ndefer Tree.free(t)", "own already frees 't'", 4),

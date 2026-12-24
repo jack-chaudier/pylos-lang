@@ -283,7 +283,7 @@ fn bind_unwrapped(b *Body, n *Node, v Value) {
 fn bind_kept(b *Body, name str, v Value, advice str, from *Node) {
     var keeper *Binding = null
     if v.origin == Origin.Local {
-        keeper = keeper_in(b, from)
+        keeper = refers_to(b, from)
     }
     bind_fixed(b, name, v, advice)
     local(b.scope, name).keeper = keeper
@@ -464,6 +464,15 @@ fn check_status(b *Body, n *Node, v Value) {
     }
 }
 
+fn reject_return(b *Body, n *Node, item *Binding) {
+    let m = b.mem
+    var instead = "a copy"
+    if item.v.ty == b.ret or (b.ret.kind == T.Option and b.ret.inner == item.v.ty) {
+        instead = cat(m, item.name, " itself or a copy")
+    }
+    reject(b.src, n.a.at, cat5(m, "this refers to '", item.name, "', which is freed here. Return ", instead, cat3(m, ", or declare ", item.name, " with let")))
+}
+
 fn return_value(b *Body, n *Node) {
     var code = "return;"
     if b.ret.kind == T.Void {
@@ -479,9 +488,9 @@ fn return_value(b *Body, n *Node) {
         }
         let v = value(b, n.a, b.ret)
         if v.origin == Origin.Local and owned(b, n.a) == null {
-            let keeper = keeper_in(b, n.a)
+            let keeper = refers_to(b, n.a)
             if keeper != null {
-                reject(b.src, n.a.at, cat5(b.mem, "this refers to '", keeper.name, "', which is freed here. Return ", keeper.name, cat3(b.mem, " itself or a copy, or declare ", keeper.name, " with let")))
+                reject_return(b, n, keeper)
             }
             reject(b.src, n.a.at, "cannot return a reference to local storage")
         }

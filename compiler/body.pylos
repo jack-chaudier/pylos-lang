@@ -230,7 +230,7 @@ fn owned(b *Body, n *Node) -> *Binding {
     return null
 }
 
-// The owned name that an expression refers to, directly or through a let, or null.
+// Any owned name in an expression, directly or through a let, or null.
 fn keeper_in(b *Body, first *Node) -> *Binding {
     var n = first
     while n != null {

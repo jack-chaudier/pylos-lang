@@ -263,6 +263,107 @@ fn reaches_into(b *Body, d *Decl, n *Node) -> bool {
     }
 }
 
+// The variable that surely contains a place, or null. A pointer or slice in between
+// can lead elsewhere.
+fn root_of(b *Body, place *Node) -> *Binding {
+    var x = place
+    while x.kind == K.Field or x.kind == K.Index {
+        let ty = probe(b, x.a).ty
+        if ty == null or (x.a.kind != K.Name and (ty.kind == T.Ptr or ty.kind == T.Slice)) {
+            return null
+        }
+        if x.kind == K.Index and ty.kind == T.Record and not standard(type_decl(ty).src) {
+            return null
+        }
+        x = x.a
+    }
+    if x.kind != K.Name {
+        return null
+    }
+    return find_binding(b, x.name)
+}
+
+// The C names of parameters start with an a and all others with a v.
+fn is_parameter(item *Binding) -> bool => item.v.code[0] == 'a'
+
+fn is_reference(item *Binding) -> bool => item.v.ty.kind == T.Ptr or item.v.ty.kind == T.Slice
+
+// The owned name that an expression refers to, directly or through a let. Null also
+// when it may refer to a local variable instead, such as an array.
+fn refers_to(b *Body, n *Node) -> *Binding {
+    var found *Binding = null
+    if not only_owned(b, n, &found) {
+        return null
+    }
+    if found == null {
+        return keeper_in(b, n)
+    }
+    return found
+}
+
+// Follow the parts of an expression that its result can refer to. False means that
+// one of them is local storage which nothing owns.
+fn only_owned(b *Body, n *Node, found **Binding) -> bool {
+    let k = n.kind
+    if k == K.Name {
+        let item = find_binding(b, n.name)
+        if item == null {
+            return true
+        }
+        if item.keeper != null {
+            *found = item.keeper
+            return true
+        }
+        return item.v.origin != Origin.Local and item.v.ty.kind != T.Array
+    }
+    if k == K.Array or k == K.Repeat {
+        return false
+    }
+    if k == K.Unary and n.name == "&" {
+        let root = root_of(b, n.a)
+        if root != null and root.keeper == null and not is_reference(root) {
+            return false
+        }
+    }
+    if k == K.Slice or k == K.Index or k == K.Field or k == K.Unary or k == K.Cast {
+        return only_owned(b, n.a, found)
+    }
+    if k == K.Default {
+        return only_owned(b, n.a, found) and only_owned(b, n.b, found)
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null and only_owned(b, arm.b, found) {
+            arm = arm.next
+        }
+        return arm == null
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return true
+    }
+    if call.name == "view" or call.name == "text" or call.name == "data" {
+        return call.a == null or only_owned(b, call.a, found)
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return true
+    }
+    var item = call.a
+    var index = 0
+    while item != null {
+        if (returns_parameter(b.p, d, index) or reaches_into(b, d, item)) and not only_owned(b, item, found) {
+            return false
+        }
+        item = item.next
+        index += 1
+    }
+    return true
+}
+
 // Reject keeping an owned value in a collection that lasts longer.
 fn check_store(b *Body, n *Node, d *Decl) {
     let keeps = standard(d.src) and match d.n.name {
@@ -292,27 +393,8 @@ fn outlives(b *Body, place *Node, item *Binding) -> bool {
     if place.kind != K.Name and (whole == null or whole.kind == T.Ptr) {
         return false
     }
-    var x = place
-    while x.kind == K.Field or x.kind == K.Index {
-        let ty = probe(b, x.a).ty
-        if ty == null or (x.a.kind != K.Name and (ty.kind == T.Ptr or ty.kind == T.Slice)) {
-            return false
-        }
-        if x.kind == K.Index and ty.kind == T.Record and not standard(type_decl(ty).src) {
-            return false
-        }
-        x = x.a
-    }
-    if x.kind != K.Name {
-        return false
-    }
-    let root = find_binding(b, x.name)
-    if root == null {
-        return false
-    }
-    // The C names of parameters start with an a and all others with a v.
-    let parameter = root.v.code[0] == 'a'
-    return parameter or (root.order < item.order and root.v.ty.kind != T.Ptr and root.v.ty.kind != T.Slice)
+    let root = root_of(b, place)
+    return root != null and (is_parameter(root) or (root.order < item.order and not is_reference(root)))
 }
 
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
