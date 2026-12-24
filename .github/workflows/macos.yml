@@ -1,9 +1,9 @@
 name: macOS
 
-# The same checks as CI. They are apart because GitHub does not always have a Mac.
-# The run is then cancelled, and only a failed test makes it red.
+# The same checks as CI, on a Mac. Start it by hand, under Actions: GitHub does not
+# always have a Mac, and a pull request should not wait for one. When none comes the
+# run is cancelled, and only a failed test makes it red. A release runs these checks too.
 on:
-  pull_request:
   workflow_dispatch:
 
 permissions:
