@@ -513,8 +513,7 @@ static inline void *py_alloc(size_t size, int64_t count, const char *file, int l
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_fail(file, line, "invalid allocation size");
 #ifdef PY_SANITIZED
-    // A sanitizer has its own allocator, where the rest gains nothing. On arm64 its
-    // search for leaks did not find a block that came from malloc and memset.
+    // A sanitizer has its own allocator, where the rest gains nothing.
     void *p = calloc(count ? (size_t)count : 1, size);
 #else
     size_t bytes = size * (count ? (size_t)count : 1);
@@ -892,9 +891,22 @@ PY_COLD _Noreturn void py_claim_fail(py_out *out, const char *file, int line) {
     py_failure f = {.kind = "runtime error: ", .message = py_out_text(out)};
     py_stop(&f, file, line);
 }
+#ifdef PY_SANITIZED
+// The sanitizer's search for leaks takes any word on the stack that points to a
+// block for a use of it. It also reads what finished calls left below the ones
+// still running, as far down as its own calls go, and a pointer left there hid
+// the leak. Nothing below this call is in use, so it can be cleared.
+__attribute__((noinline, no_sanitize("address"))) static void py_forget_calls(void) {
+    volatile uintptr_t left[1 << 13];
+    for (size_t i = 0; i < sizeof(left) / sizeof(*left); ++i) left[i] = 0;
+}
+#endif
 // A short fwrite can set the error flag before the final flush. A small
 // buffered write can instead fail only at exit. Check both before success.
 static inline int py_finish(int status) {
+#ifdef PY_SANITIZED
+    py_forget_calls();
+#endif
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fputs("cannot write standard output\n", stderr);
         return status ? status : 1;

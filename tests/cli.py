@@ -4136,6 +4136,11 @@ fn wait() { sleep(9.0) }
         self.assertTrue(out.startswith("failed: leaks\n"), out)
         self.assertIn("Direct leak of 800 byte(s) in 1 object(s) allocated from:", out)
         self.assertTrue(out.endswith("1 passed, 1 failed\n"))
+        # Calls that have returned leave the pointer on the stack, where the search took it for a use.
+        self.source.write_text("fn keep(p []int, depth int) -> int {\n    if depth > 0 { return keep(p, depth - 1) + 1 }\n    return len(p)\n}\n"
+                               "fn lose() {\n    let p = alloc(int, 100)\n    keep(p, 300)\n}\n" 'test "leaks" { lose() }\ntest "fine" {}')
+        out = self.invoke("test", "--sanitize", "main.pylos", status=1, ASAN_OPTIONS="detect_leaks=1").stdout.decode()
+        self.assertIn("Direct leak of 800 byte(s) in 1 object(s) allocated from:", out)
 
 
 class Parallel(unittest.TestSuite):
