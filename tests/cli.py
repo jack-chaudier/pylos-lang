@@ -1885,6 +1885,22 @@ println("done")
                     result = self.invoke("-c", limit + ' && exec "$0" "$@"', PYLOS, "run", *mode, "main.pylos", exe="/bin/sh", status=1)
                     self.assertIn(b"main.pylos:4: runtime error: the thread was joined before", result.stderr)
 
+    @unittest.skipUnless(sys.platform == "linux", "only the Linux linkers name the program's bounds")
+    def test_checked_runs_name_a_free_of_static_text(self):
+        self.source.write_text("""extern fn realloc(p *byte, n uint) -> *byte
+struct Bad { message str }
+fn bad() -> Bad => Bad { message: "odd" }
+let b = bad()
+if arg(0) == "free" {
+    free(b.message)
+} else {
+    realloc(data(b.message), 9)
+}""")
+        for op, line in (("free", 6), ("realloc", 8)):
+            with self.subTest(op=op):
+                error = self.invoke("main.pylos", op, status=1).stderr.decode()
+                self.assertIn(f"main.pylos:{line}: runtime error: free of memory that was not allocated, such as a string literal", error)
+
     def test_a_nan_prints_the_same_with_every_c_compiler(self):
         self.source.write_text('let z = 0.0\nprintln(z / z, " ", -(z / z), " ", fixed(z / z, 1), " ", fixed(-(z / z), 1))')
         for compiler in filter(shutil.which, ("cc", "gcc", "clang")):

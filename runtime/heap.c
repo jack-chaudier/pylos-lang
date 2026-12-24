@@ -385,9 +385,21 @@ static _Noreturn void py_not_whole(const void *p, const char *file, int line) {
     }
     py_misused(file, line, py_text);
 }
+/* Memory from C can be freed here, but nothing inside the program itself. Only
+ * the linkers on Linux are known to name where a program starts and ends. */
+#ifdef __linux__
+extern const uint8_t py_image[] __asm__("__executable_start"), py_image_end[] __asm__("_end");
+static void py_not_static(const void *p, const char *file, int line) {
+    if ((uintptr_t)p >= (uintptr_t)py_image && (uintptr_t)p < (uintptr_t)py_image_end)
+        py_misused(file, line, "free of memory that was not allocated, such as a string literal\n  Make the text with concat if a caller frees it");
+}
+#else
+#define py_not_static(p, file, line) ((void)0)
+#endif
 void py_free(void *p, const char *file, int line) {
     if (!p) return;
     if (!PY_INSIDE(p)) {
+        py_not_static(p, file, line);
         free(p);
         return;
     }
@@ -409,6 +421,7 @@ void py_free(void *p, const char *file, int line) {
 }
 void *py_resize(void *old, size_t size, const char *file, int line) {
     if (old && !PY_INSIDE(old)) {
+        py_not_static(old, file, line);
         old = realloc(old, size + !size);
         if (!old) py_misused(file, line, "out of memory");
         return old;

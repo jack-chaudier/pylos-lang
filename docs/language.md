@@ -259,7 +259,7 @@ if port == Result.Error {
 let _ = io_write("/none/log.txt", "done")
 ```
 
-- Make every message with `concat`, even a fixed one, so that whoever handles the failure can free it. Nothing checks this.
+- Make every message with `concat`, even a fixed one, so that whoever handles the failure can free it. Only a script or test on Linux reports the free of a literal, when it runs.
 - `return port` hands on both the value and the message, but only from a function with the same result type. Otherwise write `return Result.Error(port.message)`, and do not free the message.
 - A call that returns an optional, an enum or, from the standard library, a `bool` cannot be a statement or follow `defer`. This makes a failed `io_read` or `io_write` hard to overlook. The rule holds for your own functions too, whatever their enum means. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. A generic function that returns `T` or `?T` hands back an item, so `xs.pop()` and `m.remove(k)` can stand alone, and so can a method named `next`. Other ignored results are not reported.
 
