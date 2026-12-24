@@ -2892,6 +2892,11 @@ fn long(n int) {
                 error, = json.loads(result.stdout)["diagnostics"]
                 self.assertEqual([error["line"], error["column"], error["message"]], expected)
 
+    def test_a_stale_view_names_the_add_of_one_integer(self):
+        self.source.write_text('import "std/text"\nvar b = Builder.new()\nb.add("hello")\nlet v = b.view()\nb.add(5)\nprintln(v)\n')
+        error = self.invoke("main.pylos", status=1).stderr.decode()
+        self.assertIn("main.pylos:6: runtime error: stale view\n  the collection changed at main.pylos:5 by Builder.add,", error)
+
     def test_formatting_keeps_meaning_and_layout(self):
         cases = [
             ("fn main(){var x=add(1,2);if x>0{x+=1}else{x=0}}",

@@ -546,6 +546,7 @@ fn call_add(b *Body, n *Node, d *Decl) -> Value {
     let items = pieces(b, n.a.next)
     if len(items) == 1 and plain_int(items[0]) {
         put(&b.out, content(&late))
+        enter_library(b, n, d)
         let digits = fresh(b)
         b.writes += 1
         line(b, cat3(b.mem, "{\nchar ", digits, "[24];"))
