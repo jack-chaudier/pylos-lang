@@ -52,6 +52,12 @@ fn native_write(mem *Arena, path str, contents str) -> bool {
     return ok
 }
 
+// GCC writes the path of its source beside inline assembly without escaping it,
+// so a quote in the path of the stage would break the build. Name the code instead.
+fn native_write_code(mem *Arena, path str, code str) -> bool {
+    return native_write(mem, path, cat(mem, "#line 1 \"program.c\"\n", code))
+}
+
 // Answer a question about a file with the shell's test command. The layout of
 // struct stat differs between platforms.
 fn native_test(mem *Arena, question str, path str) -> bool {
@@ -507,7 +513,7 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> bool {
         }
     }
     let c = join_path(mem, dir, "heap.c")
-    if not native_write(mem, c, code) or not native_compile(mem, job, c, object) {
+    if not native_write_code(mem, c, code) or not native_compile(mem, job, c, object) {
         return false
     }
     unlink(cstr(mem, c))
@@ -556,7 +562,7 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str) 
     let dir = from_c(stage)
     let c = join_path(mem, dir, "program.c")
     let exe = join_path(mem, dir, "program")
-    if not native_write(mem, c, code) {
+    if not native_write_code(mem, c, code) {
         native_cleanup(mem, dir, c, exe)
         return -1
     }
@@ -640,7 +646,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         }
     } else {
         let tmp = getenv(cstr(mem, "TMPDIR"))
-        if tmp != null {
+        if tmp != null and from_c(tmp) != "" {
             parent = from_c(tmp)
         }
     }
@@ -661,10 +667,14 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
     let c = join_path(mem, dir, "program.c")
     let exe = join_path(mem, dir, "program")
     defer native_cleanup(mem, dir, c, exe)
-    if not native_write(mem, c, code) {
-        return 1
-    }
-    if not emit_c {
+    if emit_c {
+        if not native_write(mem, c, code) {
+            return 1
+        }
+    } else {
+        if not native_write_code(mem, c, code) {
+            return 1
+        }
         var compiler = native_compiler(mem, release, sanitize, true)
         let heap = heap_code(mem, code)
         if heap != "" {

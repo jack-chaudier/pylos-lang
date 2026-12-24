@@ -609,6 +609,15 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
                 result = subprocess.run([PYLOS, "main.pylos"], cwd=self.root, capture_output=True, env={**env, **more}, timeout=45)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"1\n", b""))
 
+    def test_odd_environment_values_do_not_break_a_build(self):
+        self.source.write_text("println(1)")
+        odd = self.root / 'a "b'
+        odd.mkdir()
+        for more in ({"PYLOS_CACHE": "off", "TMPDIR": ""}, {"PYLOS_CACHE": "off", "TMPDIR": str(odd)}, {"PYLOS_CACHE": str(odd)}):
+            with self.subTest(more=more):
+                self.assertEqual(self.invoke("main.pylos", **more).stdout, b"1\n")
+        self.assertEqual([path.name for path in odd.glob(".pylos-*")], [])
+
     def test_concurrent_first_runs_share_one_entry(self):
         self.source.write_text("println(arg(0))")
         env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}
