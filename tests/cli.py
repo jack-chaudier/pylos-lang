@@ -3602,6 +3602,7 @@ fn long(n int) {
              "if x {\n    return\n}\nif f(1,\n    2) {\n    return\n}\nstruct P {\n    x int\n    y int\n}\n"
              "struct S {\n    a int\n    b int\n}\n"),
             # The line break stands for the semicolon it replaces. One at the end of a line stays.
+            ("a=1 ;;; // d\nb=2;;\nif x{;;f()}\n;;c()\n;\n;", "a = 1; // d\nb = 2;\nif x {\n    f()\n}\nc()\n;\n;\n"),
             ("var a=0;var b=0\na=1;;-b;\nb=2;// c\nif x{f();}",
              "var a = 0\nvar b = 0\na = 1\n-b;\nb = 2; // c\nif x {\n    f()\n}\n"),
         ]

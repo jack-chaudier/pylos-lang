@@ -213,13 +213,7 @@ fn else_follows(tokens []Token, from int) -> bool {
 // Whether only a line break that fmt adds follows a semicolon, which then says
 // nothing. One that ends its line stays, as in every file formatted before.
 fn stray(tokens []Token, i int) -> bool {
-    var next = tokens[i + 1]
-    for at in i + 1..len(tokens) {
-        next = tokens[at]
-        if next.kind != TK.Symbol or next.value != ";" {
-            break
-        }
-    }
+    let next = tokens[i + 1]
     return next.kind != TK.Eof and next.kind != TK.Newline and not comment_token(next) and
     not (next.kind == TK.Ident and next.value == "else")
 }
@@ -256,6 +250,10 @@ fn format_source(src *Source) -> str {
         // Whether each item goes on a line of its own.
         let breaks = expanded(group) and not stack[depth].flat
         var indent = stack[depth].indent
+        if s == ";" and (group == Group.Root or breaks) and tokens[i + 1].value == ";" and tokens[i + 1].kind == TK.Symbol {
+            // The next one says the same.
+            continue
+        }
         if closing {
             indent -= 1
             if delimiter(group) != s {
