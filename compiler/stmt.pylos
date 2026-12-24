@@ -733,6 +733,7 @@ fn each_loop(b *Body, n *Node) {
     var size = cat3(m, "(", seq.code, ").len")
     if ty.kind == T.Str {
         elem = b.p.byte_ty
+        fixed = "a copy of a byte, and a str is read-only. Copy it into bytes from alloc, or build a new one with Builder from std/text"
     } else if ty.kind == T.Array {
         size = number(m, ty.count)
     } else if ty.kind != T.Slice {
