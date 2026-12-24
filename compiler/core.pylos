@@ -265,6 +265,10 @@ fn utf8_width(s str, i int) -> int {
 fn valid_utf8(s str) -> bool {
     var i = 0
     while i < len(s) {
+        if s[i] < 0x80 {
+            i += 1
+            continue
+        }
         let width = utf8_width(s, i)
         if width < 0 {
             return false
