@@ -742,6 +742,11 @@ static inline void py_out_float(py_out *out, double x, bool narrow) {
         py_out_str(out, (py_str){(const uint8_t *)start, buf + sizeof(buf) - start});
         return;
     }
+    // The sign of a NaN depends on the C compiler.
+    if (x != x) {
+        py_out_str(out, (py_str){(const uint8_t *)"nan", 3});
+        return;
+    }
     for (; digits <= last; ++digits) {
         size = snprintf(buf, sizeof(buf), "%.*g", digits, x);
         if (narrow ? strtof(buf, NULL) == (float)x : strtod(buf, NULL) == x) break;
@@ -866,6 +871,7 @@ static inline py_str py_fixed(char *buf, double x, int64_t places, const char *f
         char *start = py_decimal(end, py_scale(parts.m, parts.e, (int)places), (int)places, parts.neg);
         return (py_str){(const uint8_t *)start, end - start};
     }
+    if (x != x) return (py_str){(const uint8_t *)"nan", 3};
     return (py_str){(const uint8_t *)buf, snprintf(buf, PY_FIXED, "%.*f", (int)places, x)};
 }
 static inline void py_out_fixed(py_out *out, double x, int64_t places, const char *file, int line) {

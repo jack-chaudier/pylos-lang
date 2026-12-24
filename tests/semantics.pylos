@@ -669,6 +669,17 @@ test "text takes mixed values, places and widths" {
     free(twice)
 }
 
+test "a NaN has no sign as text" {
+    let zero = 0.0
+    let x = zero / zero
+    let s = concat(x, " ", -x, " ", x as f32, " ", fixed(x, 2), " ", fixed(-x, 90), pad(-x, 5))
+    assert(s == "nan nan nan nan nan  nan")
+    free(s)
+    let t = concat(1.0 / zero, " ", -1.0 / zero, " ", fixed(-1.0 / zero, 1), " ", -zero, " ", fixed(-zero, 1))
+    assert(t == "inf -inf -inf -0 -0.0")
+    free(t)
+}
+
 enum Leaf {
     Blank,
     Count(value int),

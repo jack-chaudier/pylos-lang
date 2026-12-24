@@ -7,6 +7,7 @@ from pathlib import Path
 from random import Random
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -1812,6 +1813,13 @@ println(late[0] as int)""")
         # Linux counts what a program may write, also after it is given back.
         limited = self.invoke("-c", 'ulimit -d 1000000; exec "$0" main.pylos', PYLOS, exe="/bin/sh", status=1)
         self.assertIn(b"main.pylos:4: runtime error: use of freed memory", limited.stderr)
+
+    def test_a_nan_prints_the_same_with_every_c_compiler(self):
+        self.source.write_text('let z = 0.0\nprintln(z / z, " ", -(z / z), " ", fixed(z / z, 1), " ", fixed(-(z / z), 1))')
+        for compiler in filter(shutil.which, ("cc", "gcc", "clang")):
+            for mode in ("--debug", "--release"):
+                with self.subTest(compiler=compiler, mode=mode):
+                    self.assertEqual(self.invoke("run", mode, "main.pylos", CC=compiler).stdout, b"nan nan nan nan\n")
 
     def test_checked_memory_is_shared_by_threads(self):
         self.source.write_text("""struct Job {
