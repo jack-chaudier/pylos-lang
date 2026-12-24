@@ -1310,7 +1310,12 @@ fn narrowed(x int, ty *Type) -> int {
 }
 
 // What follows the operation in the error for a signed overflow, here or at run time.
-fn overflows(m *Arena, op str, ty *Type) -> str {
+fn overflows(b *Body, op str, ty *Type) -> str {
+    let m = b.mem
+    // The program cannot change how the library computes.
+    if standard(b.src) {
+        return cat(m, " overflows ", ty.name)
+    }
     let wide = match ty.bits {
         8 => "byte",
         64 => "uint",
@@ -1357,7 +1362,7 @@ fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
     let result = narrowed(r, ty)
     if signed and not shifts(op) and (over or result != r) {
         let m = b.mem
-        reject(b.src, at, cat5(m, number(m, x), cat3(m, " ", op, " "), number(m, y), overflows(m, op, ty), ""))
+        reject(b.src, at, cat5(m, number(m, x), cat3(m, " ", op, " "), number(m, y), overflows(b, op, ty), ""))
     }
     return result
 }
@@ -1412,7 +1417,7 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
         }
         line(b, cat5(m, ty.c, " ", result, ";", ""))
         line(b, cat5(m, cat5(m, "if (__builtin_", name, "_overflow(", a, ", "), c, ", &", result, "))"))
-        line(b, cat5(m, cat5(m, "py_overflow(", a, ", \"", op, "\", "), c, cat3(m, ", \"", overflows(m, op, ty), "\", "), loc(b, at), ");"))
+        line(b, cat5(m, cat5(m, "py_overflow(", a, ", \"", op, "\", "), c, cat3(m, ", \"", overflows(b, op, ty), "\", "), loc(b, at), ");"))
         return temporary(ty, result)
     }
     // Avoid signed overflow and C's narrow-width promotions. Every integer

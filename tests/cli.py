@@ -3741,6 +3741,14 @@ println(positive(3))''', b"3\n")
                 self.assertEqual(result.stderr.decode(), f"main.pylos:{line}: runtime error: {message}\n" if stops else "")
         self.check("const a uint = 18446744073709551615\nconst b = (a + 1) as int - 9223372036854775807 - 1\nprintln(b, 1 << 63)")
 
+    def test_an_overflow_in_the_library_does_not_say_to_change_it(self):
+        for call, reason in (("sum([127 as i8, 1])", "127 + 1 overflows i8, in sum (<std/math>:"),
+                             ("(-9223372036854775807 - 1).abs()", "0 - -9223372036854775808 overflows int, in int.abs (<std/math>:")):
+            with self.subTest(call=call):
+                self.source.write_text(f'import "std/math"\nprintln({call})')
+                error = self.invoke("main.pylos", status=1).stderr.decode()
+                self.assertTrue(error.startswith(f"main.pylos:2: runtime error: {reason}"), error)
+
     def test_unused_functions_are_not_compiled(self):
         self.source.write_text('fn idle() { println("from idle") }\nfn busy() { println("from busy") }\nbusy()')
         for mode in ("--debug", "--release"):
