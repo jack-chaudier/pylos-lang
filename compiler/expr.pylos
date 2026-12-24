@@ -1725,6 +1725,96 @@ fn expr_index_check(b *Body, at int, idx str, length str) -> str {
     return check
 }
 
+// Whether an expression has one value during a whole loop. It is made of literals
+// and of names from before the loop that nothing can assign to, and calculating it
+// early cannot fail, because optimized arithmetic wraps.
+fn steady(b *Body, loop *Scope, n *Node) -> bool {
+    if n.kind == K.Binary and (n.name == "+" or n.name == "-" or n.name == "*") {
+        return steady(b, loop, n.a) and steady(b, loop, n.b)
+    }
+    if n.kind != K.Name {
+        return n.kind == K.Int
+    }
+    var s = b.scope
+    while s != loop.prev {
+        if local(s, n.name) != null {
+            return false
+        }
+        s = s.prev
+    }
+    return lookup(b, n).storage == Storage.Immutable
+}
+
+// Whether an int is the variable of a loop plus an offset that is steady.
+fn advancing(b *Body, loop *Scope, n *Node) -> bool {
+    if n.kind == K.Binary and n.name == "+" and steady(b, loop, n.a) {
+        return advancing(b, loop, n.b)
+    }
+    if n.kind == K.Binary and (n.name == "+" or n.name == "-") {
+        return steady(b, loop, n.b) and advancing(b, loop, n.a)
+    }
+    return n.kind == K.Name and n.name == loop.ahead.name and lookup(b, n).code == loop.ahead.index
+}
+
+// Some C compilers keep the check of an index such as i * n + j in a loop over j,
+// and then the loop cannot use vectors. So the loop is written twice, with and
+// without its checks, and one test before it picks a copy.
+//
+// The test says that offset + low and offset + high do not overflow, and that the
+// indexes from the first up to the second are inside the sequence. The offset is
+// steady and so is the sequence, a slice or string in a name that nothing can
+// assign to, which also fixes its length. The loop variable only takes values from
+// low up to high. So if the test holds, no check can fail on any pass, whether or
+// not a pass reaches it. If not, as for some empty ranges, the copy with every
+// check runs and stops where it always did.
+//
+// Mark the index and its check for range_loop, which writes the copies.
+fn foresee(b *Body, n *Node, idx str, length str, check str) -> str {
+    let m = b.mem
+    var loop = b.scope
+    while loop != null and not loop.loop {
+        loop = loop.prev
+    }
+    if loop == null or loop.ahead == null or n.a.kind != K.Name or not steady(b, loop, n.a) or not advancing(b, loop, n.b) {
+        return check
+    }
+    // The offset is what the index would be on a pass where the variable is 0.
+    let ahead = loop.ahead
+    let saved = b.scope
+    b.scope = loop.prev
+    enter(b, false)
+    bind(b, ahead.name, plain(b.p.int_ty, "INT64_C(0)"))
+    let offset = lower_late(b, n.b, b.p.int_ty, &ahead.steps)
+    b.scope = saved
+    if ahead.fits.size > 0 {
+        put(&ahead.fits, " && ")
+    }
+    put(&ahead.fits, cat5(m, "py_fits(", ahead.low, ", ", ahead.high, cat5(m, ", ", offset.code, ", ", length, ")")))
+    return cat5(m, "\x01", idx, "\x02", check, "\x03")
+}
+
+// The code of a loop with or without the checks that foresee marked. No other code
+// has these bytes, because c_quote escapes them.
+fn loop_code(mem *Arena, code str, checked bool) -> str {
+    var out = buffer(mem)
+    reserve(&out, len(code))
+    var start = 0
+    var skip = false
+    for i in 0..len(code) {
+        let c = code[i]
+        if c > 3 {
+            continue
+        }
+        if not skip {
+            put(&out, code[start..i])
+        }
+        start = i + 1
+        skip = (c == 1 and checked) or (c == 2 and not checked)
+    }
+    put(&out, code[start..])
+    return content(&out)
+}
+
 // Lower a place in two steps, so that nothing can move it once it is found. This
 // is the first. It runs each index and bound, and the call or other value that
 // the chain starts with instead of a variable, and reads each pointer that the chain follows, once and
@@ -1854,7 +1944,11 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         low = value(b, n.b, int_ty)
     }
     if n.kind == K.Index {
-        let checked = temp(b, int_ty, expr_index_check(b, n.at, low.code, length))
+        var check = expr_index_check(b, n.at, low.code, length)
+        if ty.kind != T.Array and found.method == null {
+            check = foresee(b, n, low.code, length, check)
+        }
+        let checked = temp(b, int_ty, check)
         let code = cat5(m, "(", seq.code, ").data[", checked.code, "]")
         b.borrowed = borrowed
         if ty.kind != T.Array {

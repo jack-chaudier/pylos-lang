@@ -1059,6 +1059,11 @@ static inline int64_t py_index(int64_t i, int64_t len, const char *file, int lin
     if ((uint64_t)i >= (uint64_t)len) py_bad_index("index", i, len, file, line);
     return i;
 }
+/* Whether i + offset is an index for each i from low up to high. */
+static inline bool py_fits(int64_t low, int64_t high, int64_t offset, int64_t len) {
+    int64_t first, end;
+    return !__builtin_add_overflow(low, offset, &first) && !__builtin_add_overflow(high, offset, &end) && first >= 0 && end <= len;
+}
 static inline void py_bounds(int64_t start, int64_t end, int64_t len, const char *file, int line) {
     if (start < 0 || end < start || end > len) py_bad_slice(start, end, len, file, line);
 }

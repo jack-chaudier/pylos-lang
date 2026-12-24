@@ -63,6 +63,19 @@ struct Scope {
     start str
     stop str
     forward str
+    ahead *Ahead
+}
+
+// A loop over a range that can check its indexes before it starts. See foresee in
+// expr.pylos.
+struct Ahead {
+    name str
+    index str
+    low str
+    high str
+    // The code that calculates the offsets, and the condition that every index fits.
+    steps Buf
+    fits Buf
 }
 
 struct Body {

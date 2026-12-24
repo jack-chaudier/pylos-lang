@@ -1,4 +1,5 @@
 """Black-box language, diagnostic, and native driver tests. No Python packages required."""
+import itertools
 import json
 import math
 import multiprocessing
@@ -3302,6 +3303,72 @@ High High 5 -1.5 true Low 3
             self.assertEqual((result.stdout, result.stderr), (b"", b"main.pylos:2: runtime error: division by zero\n"))
         self.source.write_text("const modulus = 1000000007\nprintln(modulus)")
         self.assertIn(b"static const int64_t pyc_modulus = 1000000007;", self.invoke("emit-c", "main.pylos").stdout)
+
+    def test_indexes_checked_before_a_loop_stop_at_the_same_pass(self):
+        # An optimized loop that only stores values tests its indexes before it starts. An if keeps
+        # each check inside, so the second copy of every loop shows what has to happen.
+        loops = ["xs[i + k] += 1", "xs[2 * k + i - k] += ys[i - k]", "sum += s[i + k] as int + xs[k + 1 + i - 1]",
+                 "let y = ys[i + k]\n        xs[i] = y"]
+        code = ['import "std/text"']
+        for number, body in enumerate(loops):
+            for name, guard in (("f", ""), ("g", "\n        if sum == -1 { break }")):
+                code.append(f"fn {name}{number}(xs []int, ys []int, s str, low int, high int, k int) -> int {{\n    var sum = 0\n"
+                            f"    for i in low..high {{\n        {body}{guard}\n    }}\n    return sum\n}}")
+        code.append('fn number(i int) -> int => arg(i).to_int() else 0\nlet xs = alloc(int, 20)\nlet ys = alloc(int, 18)\n'
+                    'ys[3] = 7\nvar sum = 0\nlet s = "abcdefghijklmnopqrst"')
+        code += [f'if arg(0) == "{name}{n}" {{ sum = {name}{n}(xs, ys, s, number(1), number(2), number(3)) }}'
+                 for n in range(len(loops)) for name in "fg"]
+        code.append('for x in xs { print(x, " ") }\nprintln(sum)')
+        self.source.write_text("\n".join(code))
+        self.assertEqual(self.invoke("emit-c", "main.pylos").stdout.count(b"if (py_fits("), len(loops))
+        self.invoke("build", "main.pylos", "-o", "app")
+        least, most = -2**63, 2**63 - 1
+        stops = 0
+        for number in range(len(loops)):
+            for bounds in itertools.product((least, -1, 0, 3, 19, most), (least, 0, 1, 20, 21, most), (least, -3, 0, 2, most)):
+                with self.subTest(loop=number, bounds=bounds):
+                    before, inside = [self.invoke(f"{name}{number}", *map(str, bounds), exe=self.root / "app", status={0: "", 1: ""}) for name in "fg"]
+                    self.assertEqual((before.returncode, before.stdout), (inside.returncode, inside.stdout))
+                    self.assertEqual(before.stderr.partition(b" ")[2], inside.stderr.partition(b" ")[2])
+                    stops += before.returncode
+        self.assertGreater(stops, 100)
+
+    def test_loops_that_keep_their_checks(self):
+        cases = [
+            ("for i in 0..9 { if i == 4 { break }\n sum += xs[i] }", None),
+            ("for i in 0..9 { if i >= 4 { continue }\n sum += xs[i] }", None),
+            ("for i in 0..9 { sum += xs[i]\n if i == 3 { break } }", None),
+            ("for i in 0..9 { sum += xs[i]\n if i == 4 { break } }", "index 4 is out of bounds for length 4"),
+            ("for i in 0..9 { sum += 6 / (2 - i)\n sum += xs[i] }", "division by zero"),
+            ("for i in 0..9 { let j = xs[i]\n sum += j / (j - 40) }", "division by zero"),
+            ("for i in 0..4 { if true { let i = i + 4\n sum += xs[i - 4] } }", None),
+            ("for i in 0..4 { let k = i + 1\n sum += xs[i + k] }", "index 5 is out of bounds for length 4"),
+            ("for i in 0..4 { let xs = xs[..2]\n sum += xs[i] }", "index 2 is out of bounds for length 2"),
+            ("var ys = xs[..]\nfor i in 0..4 { ys = ys[..3]\n sum += ys[i] }", "index 3 is out of bounds for length 3"),
+            ("var ys = xs[..]\nfor i in 0..len(ys) { ys = ys[..4 - i]\n sum += ys[0] }", None),
+            ("var k = 0\nfor i in 0..4 { sum += xs[i + k]\n k += 1 }", "index 4 is out of bounds for length 4"),
+            ("for i in 0..2 { for j in 0..3 { sum += xs[i * 2 + j] } }", "index 4 is out of bounds for length 4"),
+            ("for i in 0..2 { for i in 0..4 { sum += xs[i] } }", None),
+            ("for i in 0..5 { let q = xs[i]\n for j in 0..2 { sum += xs[j] + q } }", "index 4 is out of bounds for length 4"),
+            ("for i in 0..9 { let n = first(i) else break\n sum += xs[i] + n }", None),
+            ("for i in 0..5 { sum += match i { 4 => 0, _ => xs[i] } }", None),
+            ("for i in 0..5 { let ok = i < 4 and xs[i] > 0\n sum += ok as int }", None),
+            ("for i in 4..0 { sum += xs[i] }\nfor i in 9..9 { sum += xs[i] }", None),
+            ("for i in 0..=3 { sum += xs[i] }", None),
+            ("for i in 0..=4 { sum += xs[i] }", "index 4 is out of bounds for length 4"),
+        ]
+        code = ['import "std/text"\nfn first(i int) -> ?int {\n    if i < 4 { return i }\n    return none\n}',
+                "let xs = alloc(int, 4)\nfor i in 0..4 { xs[i] = 10 * (i + 1) }\nlet which = arg(0).to_int() else 0\nvar sum = 0"]
+        code += [f"if which == {n} {{\n{body}\n}}" for n, (body, _) in enumerate(cases)]
+        self.source.write_text("\n".join(code) + '\nprintln("sum ", sum)')
+        for mode in ("--debug", "--release"):
+            self.invoke("build", mode, "main.pylos", "-o", mode[2:])
+        for number, (body, error) in enumerate(cases):
+            with self.subTest(body=body):
+                slow, fast = [self.invoke(str(number), exe=self.root / name, status=int(error is not None)) for name in ("debug", "release")]
+                self.assertEqual(slow.stdout, fast.stdout)
+                self.assertEqual(slow.stderr.splitlines()[:1], fast.stderr.splitlines()[:1])
+                self.assertIn((error or "").encode(), fast.stderr)
 
     def test_stepped_ranges_and_live_slice_bounds(self):
         self.script('''var step = 3

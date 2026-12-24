@@ -360,6 +360,41 @@ fn stepped(b *Body, n *Node, index str, lo Value, hi Value, step Value) -> str {
     return dir
 }
 
+// Whether a block only calculates and stores values.
+fn plain_block(first *Node) -> bool {
+    var n = first
+    while n != null and (n.kind == K.Let or n.kind == K.Var or n.kind == K.Assign) {
+        n = n.next
+    }
+    return n == null
+}
+
+fn holds(s str, part str) -> bool {
+    for i in 0..=len(s) - len(part) {
+        if s[i..i + len(part)] == part {
+            return true
+        }
+    }
+    return false
+}
+
+// Write a loop twice if foresee could move all of its checks out. What is left must
+// not branch or call the runtime. The loop could not use vectors then, and GCC
+// makes slower code for a branch that counts once the check beside it is gone.
+fn write_loop(b *Body, start int, ahead *Ahead) {
+    let m = b.mem
+    let code = content(&b.out)[start..]
+    b.out.size = start
+    let bare = loop_code(m, code, false)
+    let checked = loop_code(m, code, true)
+    if holds(bare, "if (") or holds(bare, "py_") {
+        put(&b.out, checked)
+        return
+    }
+    put(&b.out, cat4(m, content(&ahead.steps), "if (", content(&ahead.fits), ") {\n"))
+    put(&b.out, cat4(m, bare, "} else {\n", checked, "}\n"))
+}
+
 fn range_loop(b *Body, n *Node) {
     let m = b.mem
     var hint *Type = null
@@ -375,6 +410,7 @@ fn range_loop(b *Body, n *Node) {
     }
     let hi = freeze(b, value(b, n.b, lo.ty))
     let i = fresh(b)
+    let start = b.out.size
     var dir = ""
     if n.c != null {
         // A step has a type of its own, so one down through bytes can be negative.
@@ -406,12 +442,21 @@ fn range_loop(b *Body, n *Node) {
         b.scope.stop = hi.code
         b.scope.forward = dir
     }
+    var ahead *Ahead = null
+    if b.emit and not b.p.traced and not b.p.checked and n.c == null and not n.flag and lo.ty == b.p.int_ty and plain_block(n.d) {
+        ahead = take(m, sizeof(Ahead)) as *Ahead
+        *ahead = Ahead { name: n.name, index: i, low: lo.code, high: hi.code, steps: buffer(m), fits: buffer(m) }
+        b.scope.ahead = ahead
+    }
     var index = plain(lo.ty, i)
     index.storage = Storage.Immutable
     bind_fixed(b, n.name, index, "a loop variable. Copy it into a var, or use while")
     statements(b, n.d)
     mark(b, n.at)
     leave(b)
+    if ahead != null and ahead.fits.size > 0 {
+        write_loop(b, start, ahead)
+    }
 }
 
 // Call next before each pass, until it returns none. An iterator in a var moves
