@@ -119,7 +119,7 @@ Use `if condition { ... } else if condition { ... } else { ... }`, `while condit
 
 - `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right. The bounds have the same integer type, and the step can have any. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
 - `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
-- `for i, item in items` also counts the items from 0 in `i`, an `int`. Over a [`Map`](#imports-and-the-standard-library) the two names are the key and the value, as in `for word, count in counts`. A `continue` counts too. A range takes one name. Name what you do not need `_`. Neither name can be assigned to.
+- `for i, item in items` also counts the items from 0 in `i`, an `int`. Over a [`Map`](#imports-and-the-standard-library) or its `view()` the two names are the key and the value, as in `for word, count in counts`. A `continue` counts too. A range takes one name. Name what you do not need `_`. Neither name can be assigned to.
 - `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind. To free one value, [`own`](#owned-bindings) is shorter.
 
 ## Enums with fields
@@ -358,7 +358,7 @@ A record whose `next` method takes a pointer to it and returns an optional is an
 
 The `next` of a linked list returns another node, not the next value of the same iterator, so `for` rejects a `next` that returns a pointer to its own type. Write a `while` loop.
 
-A `view` can also return an iterator, as that of `Map` does. Then `for item in x` loops over it, and there is no index or slice. A second name counts what it gives, except over a `Map`. If a record has a `len` method that takes only the record and returns `int`, `len(x)` calls it, whatever its `view` returns. Inside that method, `len` of its own parameter counts the view.
+A `view` can also return an iterator, as that of `Map` does. Then `for item in x` loops over it, and there is no index or slice. With two names, the first counts what it gives, unless that comes from a `Map`. If a record has a `len` method that takes only the record and returns `int`, `len(x)` calls it, whatever its `view` returns. Inside that method, `len` of its own parameter counts the view.
 
 ## Storage and ownership
 

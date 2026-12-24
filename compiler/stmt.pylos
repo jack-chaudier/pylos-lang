@@ -693,9 +693,17 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     let v = call_accessor(b, n.a, next, it)
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
     var item = unwrapped(b, v)
+    var fixed = "a loop variable. Copy it into a var"
+    if n.c != null and standard(next.method.src) and owner_name(item.ty) == "MapEntry" {
+        // The view of a Map gives what a loop over the Map does.
+        bind_first(b, n, member(item.ty, "key").ty, cat(b.mem, item.code, ".f_key"))
+        item = temp(b, member(item.ty, "value").ty, cat(b.mem, item.code, ".f_value"))
+        fixed = value_advice(b, n)
+    } else {
+        bind_first(b, n, b.p.int_ty, first)
+    }
     item.storage = Storage.Immutable
-    bind_first(b, n, b.p.int_ty, first)
-    bind_fixed(b, n.name, item, "a loop variable. Copy it into a var")
+    bind_fixed(b, n.name, item, fixed)
     statements(b, n.b)
     mark(b, n.at)
     leave(b)

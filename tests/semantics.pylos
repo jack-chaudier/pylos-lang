@@ -1435,11 +1435,21 @@ test "a loop with two names over a map gives keys and values" {
         let _ = m.remove(word)
     }
     assert(keys == 2 and len(m) == 0)
-    // The view of a map is an iterator, whose entries are counted.
+    // The view of a map gives the same.
+    m.at("d").push(3)
     m.at("e").push(4)
-    for i, entry in m.view() {
-        assert(i == 0 and entry.key == "e" and entry.value[0] == 4)
+    var it = m.view()
+    let oldest = it.next() else return
+    assert(oldest.key == "d")
+    for word, xs in it {
+        assert(word == "e" and xs[0] == 4)
     }
+    keys = 0
+    for word, xs in m.view() {
+        assert(xs[0] == (word[0] - 'a') as int)
+        keys += 1
+    }
+    assert(keys == 2)
     for _, xs in m {
         var own = xs
         own.free()

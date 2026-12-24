@@ -2800,6 +2800,7 @@ println(stale(&xs))
             ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value) or through the pointer at(k)"),
             ('import "std/map"\nfn f(m Map[int, int]) { for _, v in m { v = 1 } }',
              "'v' is a copy of the value. Name its key, as in for key, v in m. Then change it with set(key, value) or through the pointer at(key)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m.view() { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value)"),
             ('import "std/map"\nfn f(m Map[int, int]) { for _, key in m { key = 1 } }', "as in for k, key in m. Then change it with set(k, value)"),
             ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
             ("for (int i = 0; i < 3; i++) {}", "write for i in 0..n"),
