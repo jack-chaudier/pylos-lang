@@ -1,10 +1,16 @@
 {
   "name": "pylos-language-support",
   "displayName": "Pylos Language Support",
-  "description": "Offline syntax highlighting, snippets, and lightweight diagnostics for the Pylos programming language.",
+  "description": "Highlighting, snippets, errors on save and formatting for Pylos.",
   "version": "1.0.1",
   "publisher": "pylos-lang",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jack-chaudier/pylos-lang.git",
+    "directory": "editors/vscode"
+  },
+  "homepage": "https://jack-chaudier.github.io/pylos-lang/",
   "engines": {
     "vscode": "^1.85.0"
   },
