@@ -1,12 +1,12 @@
 # Pylos for editors and coding agents
 
-A source file and a compiler are enough for a local feedback loop. Use `./pylos` from the repository root after `make`, or `pylos` from PATH after installation.
+A source file and a compiler are enough for a local feedback loop. This page writes `pylos`, for an [installed](#install-update-and-remove) compiler. In a checkout built with `make`, write `./pylos`. The `examples` paths are in a checkout.
 
 ```sh
-./pylos check --json examples/words.pylos
-./pylos fmt --check examples/words.pylos
-./pylos test examples/words.pylos
-printf 'a b\nc\n' | ./pylos examples/words.pylos
+pylos check --json examples/words.pylos
+pylos fmt --check examples/words.pylos
+pylos test examples/words.pylos
+printf 'a b\nc\n' | pylos examples/words.pylos
 ```
 
 The final command prints `3`. Passing tests show only what they check, so run a representative input too.
@@ -56,7 +56,7 @@ A successful check exits with status 0. With `--json` it writes one JSON object 
 {"ok":true,"diagnostics":[]}
 ```
 
-Try `echo 'let x = name' | ./pylos check --json -`. The process exits with status 1. Read stdout on failures too. If writing stdout fails, the driver exits unsuccessfully and reports the output error on stderr. Discard partial data in that case.
+Try `echo 'let x = name' | pylos check --json -`. The process exits with status 1. Read stdout on failures too. If writing stdout fails, the driver exits unsuccessfully and reports the output error on stderr. Discard partial data in that case.
 
 ```json
 {"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}]}

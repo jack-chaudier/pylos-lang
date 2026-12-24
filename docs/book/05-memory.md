@@ -86,8 +86,8 @@ let buffer = alloc(int, 2)
 free(buffer)
 println(buffer[0])
 END
-./pylos check try.pylos
-./pylos try.pylos
+pylos check try.pylos
+pylos try.pylos
 ```
 
 `check` passes. The run stops and names all three lines.
@@ -97,7 +97,7 @@ try.pylos:3: runtime error: use of freed memory
   16 bytes allocated at try.pylos:1, freed at try.pylos:2
 ```
 
-It also catches a second `free` and a view of a list, map or builder that has changed since. A test that leaves memory behind fails. For a script, use `./pylos run --leaks try.pylos`.
+It also catches a second `free` and a view of a list, map or builder that has changed since. A test that leaves memory behind fails. For a script, use `pylos run --leaks try.pylos`.
 
 Only code that runs is checked, and never in an optimized build. Some mistakes get through, such as a buffer that your own code fills again. The [tooling guide](../tooling.md#memory-checks) lists them.
 

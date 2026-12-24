@@ -10,7 +10,7 @@ println("Hello, Pylos!")
 Hello, Pylos!
 ```
 
-Run `./pylos try.pylos` from the repository root. You can also run `echo 'println(6 * 7)' | ./pylos -` without saving a file.
+Run `pylos try.pylos` in the folder that holds it. You can also run `echo 'println(6 * 7)' | pylos -` without saving a file.
 
 ## Name a calculation
 
@@ -57,15 +57,15 @@ fn main() -> int {
 Hello, world!
 ```
 
-`argc()` is the number of arguments and `arg(0)` is the first one. The program name is not included. `var` declares `name` because its value can change. Try `./pylos try.pylos Jack`, then give it two names and inspect the status with `echo $?`.
+`argc()` is the number of arguments and `arg(0)` is the first one. The program name is not included. `var` declares `name` because its value can change. Try `pylos try.pylos Jack`, then give it two names and inspect the status with `echo $?`.
 
 ## Keep a native executable
 
 ```sh
-./pylos check try.pylos
-./pylos build try.pylos
+pylos check try.pylos
+pylos build try.pylos
 ./build/try Jack
-./pylos fmt try.pylos
+pylos fmt try.pylos
 ```
 
 `check` finds type errors in a few milliseconds and needs only the Pylos compiler. Running and building also need a C compiler. `build` writes an optimized executable to `build/`. `fmt` rewrites the file in the standard layout.

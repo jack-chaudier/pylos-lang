@@ -146,9 +146,9 @@ println(week.average())
 Go back to the first listing. Move `Reading`, `Goal`, `classify` and the test into a new file beside `try.pylos` called `goals.pylos`. Put `import "goals"` at the top of `try.pylos`.
 
 ```sh
-./pylos check try.pylos
-./pylos test try.pylos
-./pylos try.pylos
+pylos check try.pylos
+pylos test try.pylos
+pylos try.pylos
 ```
 
 The checker follows imports, and `test` runs imported tests too. An imported file holds declarations and tests, not statements. A file sees the names of the files it imports, but not what those import. Start a name with `_` to keep it in its file.

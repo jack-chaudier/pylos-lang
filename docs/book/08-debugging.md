@@ -3,15 +3,15 @@
 Work from the cheapest check to the most thorough.
 
 ```sh
-./pylos check try.pylos           # types and imports, no C compiler
-./pylos test try.pylos            # run the test blocks and look for leaks
-./pylos try.pylos                 # run it
-./pylos build try.pylos           # optimized executable, without memory checks
+pylos check try.pylos           # types and imports, no C compiler
+pylos test try.pylos            # run the test blocks and look for leaks
+pylos try.pylos                 # run it
+pylos build try.pylos           # optimized executable, without memory checks
 ```
 
 ## Read a diagnostic
 
-Try `echo 'let n byte = 256' | ./pylos check -`. The message says that the literal is out of range for `byte`. The caret points to the literal. Decide whether the number is wrong or the type should hold more.
+Try `echo 'let n byte = 256' | pylos check -`. The message says that the literal is out of range for `byte`. The caret points to the literal. Decide whether the number is wrong or the type should hold more.
 
 ```pylos
 let n u16 = 256
@@ -27,7 +27,7 @@ A check reports one error for each broken function, up to 20, so fix them all an
 Editors and agents can ask for JSON.
 
 ```sh
-echo 'let x = name' | ./pylos check --json -
+echo 'let x = name' | pylos check --json -
 ```
 
 ```json
@@ -89,7 +89,7 @@ println(initials("grace hopper"))
 gh
 ```
 
-`./pylos test try.pylos` prints `1 passed`. Change `"al"` to `"AL"`, and it prints this instead.
+`pylos test try.pylos` prints `1 passed`. Change `"al"` to `"AL"`, and it prints this instead.
 
 ```text
 failed: takes the first letter of each word

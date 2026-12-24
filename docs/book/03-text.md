@@ -101,10 +101,10 @@ Run it on this repository's `README.md`, then on a file that does not exist. `ep
 
 ## Read a pipe
 
-`stdin()` reads all of standard input into a string that you release. The repository's [word counter](../../examples/words.pylos) takes a path or reads a pipe.
+`stdin()` reads all of standard input into a string that you release. The repository's [word counter](../../examples/words.pylos) takes a path or reads a pipe. From the root of a checkout, run it like this.
 
 ```sh
-printf 'one two\nthree\n' | ./pylos examples/words.pylos
+printf 'one two\nthree\n' | pylos examples/words.pylos
 ```
 
 It prints `3`. To see what counts as a space, read `is_space` in [std/text](../../std/text.pylos).
