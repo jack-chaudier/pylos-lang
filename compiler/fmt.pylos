@@ -25,6 +25,10 @@ struct Frame {
     matches int
     // Whether an arm of a match is past its patterns.
     arrow bool
+    // How far the lines inside are indented.
+    indent int
+    // The line that a call opens on, or -1 for other groups.
+    line int
 }
 
 struct Previous {
@@ -155,18 +159,43 @@ fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
     return Group.Root
 }
 
+// How many of the calls around a block have it in their last argument.
+fn last_argument(src *Source, tokens []Token, calls int) -> int {
+    var ended = 0
+    var level = 0
+    for tok in tokens {
+        if ended == calls {
+            break
+        }
+        let s = src.text[tok.start..tok.end]
+        if s == "(" or s == "[" or s == "{" {
+            level += 1
+        } else if level == 0 and s == "," {
+            break
+        } else if level == 0 and s == ")" {
+            ended += 1
+        } else if s == ")" or s == "]" or s == "}" {
+            level -= 1
+        }
+    }
+    return ended
+}
+
 fn format_source(src *Source) -> str {
     let tokens = lex(src)
     var out = buffer(src.mem)
     reserve(&out, len(src.text))
     let stack = alloc(Frame, 257)
     defer free(stack)
+    stack[0].line = -1
     var depth = 0
+    var line = 0
     var prev = Previous { spelling: "", operand: false, prefix: false, ty: false, type_name: false }
     var lines = 0
     var split = false
     var comment = false
-    for tok in tokens {
+    for i in 0..len(tokens) {
+        let tok = tokens[i]
         if tok.kind == TK.Eof {
             break
         }
@@ -180,7 +209,9 @@ fn format_source(src *Source) -> str {
         let is_comment = tok.kind == TK.LineComment or tok.kind == TK.BlockComment
         let closing = s == ")" or s == "]" or s == "}"
         let group = stack[depth].group
+        var indent = stack[depth].indent
         if closing {
+            indent -= 1
             if delimiter(group) != s {
                 fail(src, tok.start, cat3(src.mem, "unexpected '", s, "'"))
             }
@@ -190,11 +221,12 @@ fn format_source(src *Source) -> str {
         let expand = closing and expanded(group) and (left != "{" or comment)
         if out.size != 0 {
             if lines > 0 or expand or (split and not is_comment and not closing) {
+                line += 1
                 push_byte(&out, '\n')
                 if lines == 2 {
                     push_byte(&out, '\n')
                 }
-                for i in 0..depth {
+                for j in 0..indent {
                     put(&out, "    ")
                 }
             } else if is_comment or (comment and s != "," and s != ";" and s != ")" and s != "]") or
@@ -225,8 +257,17 @@ fn format_source(src *Source) -> str {
             if depth == 256 {
                 fail(src, tok.start, "nesting too deep")
             }
+            // A block that starts on the line of its call is indented once.
+            var calls = 0
+            while s == "{" and stack[depth - calls].line == line {
+                calls += 1
+            }
+            let inside = stack[depth - last_argument(src, tokens[i..], calls)].indent + 1
             depth += 1
-            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, arrow: false }
+            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, arrow: false, indent: inside, line: -1 }
+            if open == Group.Parens and prev.operand {
+                stack[depth].line = line
+            }
         }
         split = expanded(open) or (s == "," and braced_list(group) and not pattern) or
         (s == ";" and (group == Group.Root or expanded(group)))

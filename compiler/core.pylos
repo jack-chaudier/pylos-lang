@@ -22,9 +22,9 @@ fn take(mem *Arena, size int) -> *byte {
         page = data(alloc(Page, 1))
         page.previous = mem.head
         page.bytes = alloc(byte, match rounded > 65536 {
-                true => rounded,
-                false => 65536,
-            })
+            true => rounded,
+            false => 65536,
+        })
         mem.head = page
     }
     let offset = page.used

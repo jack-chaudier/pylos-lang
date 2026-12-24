@@ -324,9 +324,9 @@ fn _Reader._escape(r *_Reader) -> int {
             r.at = start
         }
         r._fail(match code {
-                -1 => "invalid escape in a string",
-                _ => "the escape is half of a surrogate pair"
-            })
+            -1 => "invalid escape in a string",
+            _ => "the escape is half of a surrogate pair"
+        })
         return 0
     }
     return code

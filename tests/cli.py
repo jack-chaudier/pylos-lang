@@ -2931,6 +2931,21 @@ fn long(n int) {
                 self.assertIn(reason, error["message"])
                 self.assertEqual((error["line"], error["column"]), (line, column))
 
+    def test_formatting_indents_a_block_in_a_call_once(self):
+        cases = [
+            ("fn f() -> P {\nreturn wrap(P {\na: 1\n})\n}", "fn f() -> P {\n    return wrap(P {\n        a: 1\n    })\n}\n"),
+            ("f(1, g(P {\na: h(match x {1=>2\n_=>3})\n}))",
+             "f(1, g(P {\n    a: h(match x {\n        1 => 2\n        _ => 3\n    })\n}))\n"),
+            ("assert(match x {1=>2\n_=>3} == 3\nand y)", "assert(match x {\n    1 => 2\n    _ => 3\n} == 3\n    and y)\n"),
+            # Other blocks keep the indent of the brackets around them.
+            ("f(P {\na: 1\n}, 3)", "f(P {\n        a: 1\n    }, 3)\n"),
+            ("f(1,\nP {\na: 1\n})", "f(1,\n    P {\n        a: 1\n    })\n"),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.assertEqual(self.invoke("fmt", "-", data=source.encode()).stdout.decode(), expected)
+                self.assertEqual(self.invoke("fmt", "-", data=expected.encode()).stdout.decode(), expected)
+
     def test_a_stale_view_names_the_add_of_one_integer(self):
         self.source.write_text('import "std/text"\nvar b = Builder.new()\nb.add("hello")\nlet v = b.view()\nb.add(5)\nprintln(v)\n')
         error = self.invoke("main.pylos", status=1).stderr.decode()

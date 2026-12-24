@@ -17,10 +17,10 @@ test "left-to-right evaluation and lazy branches" {
     assert(not (false and next(&n) > 0))
     assert(true or next(&n) > 0)
     assert(match n {
-            3 => true,
-            next(&n) => false,
-            _ => false
-        })
+        3 => true,
+        next(&n) => false,
+        _ => false
+    })
     assert(n == 3)
 }
 
@@ -52,9 +52,9 @@ test "a variable is read in its turn, whatever a later operand does to it" {
     }
     assert(total == 147 and n == 6)
     assert(match n {
-            next(&n) - 1 => n,
-            _ => 0
-        } == 7)
+        next(&n) - 1 => n,
+        _ => 0
+    } == 7)
     let ys = [n, next(&n), next(&n)]
     assert(ys[0] == 7 and ys[1] == 8 and ys[2] == 9)
 }
@@ -629,10 +629,10 @@ test "a character is a byte unless another integer is expected" {
     }
     assert(text(text_bytes[..]) == "xyz")
     assert(match s[2] {
-            'a' => 1,
-            'z' => 2,
-            _ => 3
-        } == 2)
+        'a' => 1,
+        'z' => 2,
+        _ => 3
+    } == 2)
 }
 
 test "a shift count is any integer and the result has the type of the left side" {
@@ -940,14 +940,14 @@ test "cases of any match can share an arm" {
     assert(log == 121210)
     let side = Side.Right
     assert(match side {
-            Side.Left, Side.Right => true
-        })
+        Side.Left, Side.Right => true
+    })
     let word = "no"
     assert(match word {
-            "yes", "y" => 1,
-            "no", "n" => 2,
-            _ => 3
-        } == 2)
+        "yes", "y" => 1,
+        "no", "n" => 2,
+        _ => 3
+    } == 2)
 }
 
 struct Counter {
