@@ -890,6 +890,25 @@ println(len(s))''')
                                      "-fsyntax-only", "-x", "c", "-"], input=code.encode(), capture_output=True)
             self.assertEqual((result.returncode, result.stderr), (0, b""))
 
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("clang"), "clang on Linux")
+    def test_the_runtime_declares_what_it_calls_on_macos(self):
+        # Apple's compiler reads the runtime's own declarations and not the headers.
+        # Clang reads the same text here when it is told that the system is Apple's.
+        flags = "-D__APPLE__ -D__MACH__ -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -U__GLIBC__ -U__ELF__"
+        cc = self.root / "apple-cc"
+        cc.write_text('#!/bin/sh\nfor f in "$@"; do case "$f" in *.c)\n'
+                      f'    clang -std=c11 -fsyntax-only -Wno-everything -Werror=implicit-function-declaration {flags} "$f" || exit 1;;\n'
+                      'esac; done\nexec cc "$@"\n')
+        cc.chmod(0o755)
+        self.source.write_text('import "std/io"\nimport "std/json"\nimport "std/list"\nimport "std/map"\nimport "std/sort"\nimport "std/text"\n'
+                               "fn work(out *int) { *out = 1 }\nfn got() -> int {\n    var n = 0\n    join(spawn work(&n))\n"
+                               "    let xs = alloc(int, 3)\n    free(xs)\n    return n\n}\n"
+                               'println(got())\ntest "one" { assert(got() == 1) }')
+        for command in (["run"], ["run", "--release"], ["run", "--leaks"], ["test"], ["build"]):
+            with self.subTest(command=command):
+                result = self.invoke(*command, "main.pylos", CC=str(cc), PYLOS_CACHE="off")
+                self.assertEqual(result.stderr, b"")
+
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing
 fn b[T](x T) -> T => other
