@@ -3083,6 +3083,11 @@ fn long(n int) {
             error = self.check("struct Rec { n int, m int }\nfn pick(c bool, r *Rec) -> *int { if c { " + first + " }; " + last + " }\n"
                                "fn bad() -> *int { var r = Rec { n: 1, m: 2 }; return pick(true, &r) }", "local storage")
             self.assertEqual(error["line"], 3)
+        arms = ["true => &view(r as *int, 2)[1]", "false => &r.n"]
+        for first, last in (arms, arms[::-1]):
+            error = self.check("struct Rec { n int, m int }\nfn pick(c bool, r *Rec) -> *int => match c { " + first + ", " + last + " }\n"
+                               "fn bad() -> *int { var r = Rec { n: 1, m: 2 }; return pick(true, &r) }", "local storage")
+            self.assertEqual(error["line"], 3)
 
     def test_formatting_keeps_meaning_and_layout(self):
         cases = [

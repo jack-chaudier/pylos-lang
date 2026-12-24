@@ -198,12 +198,19 @@ fn trace_value(t *Trace, at *Statement, n *Node) -> bool {
         t.indexed = t.indexed or place.kind == K.Index
         return (place.kind == K.Index or place.kind == K.Field) and trace_value(t, at, place.a)
     }
+    // Each side of else and each arm of a match is a result of its own.
+    let indexed = t.indexed
     if k == K.Default {
-        return trace_value(t, at, n.a) and trace_value(t, at, n.b)
+        if not trace_value(t, at, n.a) {
+            return false
+        }
+        t.indexed = indexed
+        return trace_value(t, at, n.b)
     }
     if k == K.Match {
         var arm = n.b
         while arm != null and trace_value(t, at, arm.b) {
+            t.indexed = indexed
             arm = arm.next
         }
         return arm == null
