@@ -17,7 +17,7 @@
      "rebuild_ms": 534,
      "binary_kb": 35,
      "stripped_kb": 30,
-     "loc": 260
+     "loc": 216
     },
     "go": {
      "cold_build_ms": 195,
@@ -38,7 +38,7 @@
      "rebuild_ms": 583,
      "binary_kb": 35,
      "stripped_kb": 30,
-     "loc": 260
+     "loc": 216
     }
    },
    "run": {
@@ -91,7 +91,7 @@
      "rebuild_ms": 1755,
      "binary_kb": 87,
      "stripped_kb": 78,
-     "loc": 200
+     "loc": 185
     },
     "go": {
      "cold_build_ms": 240,
@@ -112,7 +112,7 @@
      "rebuild_ms": 1965,
      "binary_kb": 83,
      "stripped_kb": 74,
-     "loc": 200
+     "loc": 185
     }
    },
    "run": {
@@ -165,7 +165,7 @@
      "rebuild_ms": 1141,
      "binary_kb": 61,
      "stripped_kb": 54,
-     "loc": 142
+     "loc": 124
     },
     "go": {
      "cold_build_ms": 229,
@@ -186,7 +186,7 @@
      "rebuild_ms": 1175,
      "binary_kb": 61,
      "stripped_kb": 54,
-     "loc": 142
+     "loc": 124
     }
    },
    "run": {
@@ -239,7 +239,7 @@
      "rebuild_ms": 396,
      "binary_kb": 27,
      "stripped_kb": 22,
-     "loc": 187
+     "loc": 176
     },
     "go": {
      "cold_build_ms": 206,
@@ -260,7 +260,7 @@
      "rebuild_ms": 388,
      "binary_kb": 27,
      "stripped_kb": 22,
-     "loc": 187
+     "loc": 176
     }
    },
    "run": {

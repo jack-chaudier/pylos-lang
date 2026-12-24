@@ -68,14 +68,24 @@ def sources(wdir, lang):
 
 
 def loc(paths):
-    """Non-blank, non-comment lines, and the same without test code."""
+    """Lines of code: not blank, not a comment and not a test.
+
+    Tests are a top-level `test` block in Pylos, a `_test.go` file in Go and
+    whatever follows `#[cfg(test)]` up to the brace that closes it in Rust."""
     total = 0
     for path in paths:
+        if path.endswith("_test.go"):
+            continue
+        test = False
         with open(path, encoding="utf-8") as f:
             for line in f:
                 s = line.strip()
-                if s and not s.startswith("//") and not s.startswith("#"):
+                if line.startswith(('test "', "#[cfg(test)]")):
+                    test = True
+                if not test and s and not s.startswith("//") and not s.startswith("#"):
                     total += 1
+                if test and line.startswith("}"):
+                    test = False
     return total
 
 
