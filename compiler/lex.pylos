@@ -113,8 +113,10 @@ fn lex_next(l *Lexer) -> Token {
         t.kind = TK.Ident
     } else if start == 0 and len(s) > 2 and s[..3] == "\xef\xbb\xbf" {
         fail(l.src, start, "the file starts with a byte order mark. Save it as UTF-8 without one")
+    } else if c == 0xe2 and next == 0x80 and lex_peek(l, 1) >= 0x98 and lex_peek(l, 1) <= 0x9f {
+        fail(l.src, start, "quotes are straight, as in \"text\" or 'a'")
     } else if c >= 128 {
-        fail(l.src, start, "identifiers currently use ASCII letters, digits, and '_'")
+        fail(l.src, start, "names use ASCII letters, digits and '_'")
     } else {
         lex_symbol(l, start, c, next)
         t.kind = TK.Symbol

@@ -234,7 +234,7 @@ fn format_source(src *Source) -> str {
         let open = next_group(&stack[depth], left, s, prev.ty, prev.type_name)
         if open != Group.Root {
             if depth == 256 {
-                fail(src, tok.start, "nesting too deep")
+                fail(src, tok.start, "brackets nest more than 256 levels deep. Split the expression")
             }
             // A block that starts on the line of its call is indented once.
             var calls = 0

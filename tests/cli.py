@@ -2713,6 +2713,29 @@ println(stale(&xs))
             ("enum E { }", 1, 1, "an enum needs at least one case"),
         ))
 
+    def test_syntax_errors_say_what_to_write(self):
+        types = "types go in [ ], as in fn f[T](x T) and List[int]"
+        name = "expected an identifier, found keyword 'in'. Choose another name"
+        self.check_places((
+            ("let x = 1.", 1, 10, "a float needs a digit after the point. Write 1.0"),
+            ("let x = 1.\nlet y = 2", 1, 10, "a float needs a digit after the point. Write 1.0"),
+            ("let x = (1. + 2.0)", 1, 11, "a float needs a digit after the point. Write 1.0"),
+            ("let x = .5", 1, 9, "a float needs a digit before the point, as in 0.5"),
+            ("struct S {\n    in int\n}", 2, 5, name),
+            ("let in = 1", 1, 5, name),
+            ("if 1 in [1] {}", 1, 6, "in belongs to for"),
+            ("let x = \u201chi\u201d", 1, 9, "quotes are straight, as in \"text\" or 'a'"),
+            ("let caf\u00e9 = 1", 1, 8, "names use ASCII letters, digits and '_'"),
+            ("fn f<T>(x T) -> T => x", 1, 5, types),
+            ("struct P<T> { x T }", 1, 9, types),
+            ("fn f(x List<int>) {}", 1, 12, types),
+            ("var xs List<int> = 1", 1, 12, types),
+        ))
+        # A method can follow the point on the next line.
+        self.check("fn int.half(n int) -> int => n / 2\nlet x = 8.\n    half()")
+        error = self.invoke("fmt", "-", data=b"(" * 300, status=1).stderr
+        self.assertIn(b"-:1:257: error: brackets nest more than 256 levels deep. Split the expression", error)
+
     def test_a_bool_match_takes_any_condition(self):
         self.check('let x = 7\nprintln(match true { x > 5 or x < 1 => "out", _ => "in" })')
 
@@ -2905,14 +2928,14 @@ fn long(n int) {
             ('1__2', 1, 2, 'numeric separators must be between digits'),
             ('1e_3', 1, 3, 'numeric separators must be between digits'),
             ('1.2__0', 1, 4, 'numeric separators must be between digits'),
-            ('f(' * 1000, 1, 127, 'syntax nesting is too deep'),
-            ('if true {' * 1000, 1, 571, 'syntax nesting is too deep'),
-            ('if true {} else { ' * 1000, 1, 1138, 'syntax nesting is too deep'),
-            ('let a ?int = 1\nlet x = ' + 'a else ' * 40000 + '0', 2, 450, 'syntax nesting is too deep'),
-            ('match 1 { 1 => ' * 1000, 1, 952, 'syntax nesting is too deep'),
-            ('Q { x: ' * 1000, 1, 442, 'syntax nesting is too deep'),
-            ('!' * 1000, 1, 64, 'syntax nesting is too deep'),
-            ('1+' * 1000 + '0', 1, 130, 'expression is too deeply nested'),
+            ('f(' * 1000, 1, 127, 'this nests more than 64 levels deep. Split the expression, or move a block to a function'),
+            ('if true {' * 1000, 1, 571, 'this nests more than 64 levels deep. Split the expression, or move a block to a function'),
+            ('if true {} else { ' * 1000, 1, 1138, 'this nests more than 64 levels deep. Split the expression, or move a block to a function'),
+            ('let a ?int = 1\nlet x = ' + 'a else ' * 40000 + '0', 2, 450, 'this nests more than 64 levels deep. Split the expression, or move a block to a function'),
+            ('match 1 { 1 => ' * 1000, 1, 952, 'this nests more than 64 levels deep. Split the expression, or move a block to a function'),
+            ('Q { x: ' * 1000, 1, 442, 'this nests more than 64 levels deep. Split the expression, or move a block to a function'),
+            ('!' * 1000, 1, 64, 'this nests more than 64 levels deep. Split the expression, or move a block to a function'),
+            ('1+' * 1000 + '0', 1, 130, 'this expression nests more than 64 levels deep. Split the expression, or add to a var'),
         ]
         for code, *expected in cases:
             with self.subTest(code=code[:40]):

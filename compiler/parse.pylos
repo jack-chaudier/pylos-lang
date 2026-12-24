@@ -201,6 +201,7 @@ fn parse_unclosed(p *Parser) {
 
 fn parse_error(p *Parser, msg str) {
     let at = p.tokens[p.i].start
+    let name = len(msg) > 22 and msg[..22] == "expected an identifier"
     if parse_word(p) == "else" and leaving(p, p.i + 1) {
         let word = match p.tokens[p.i + 1].value {
             "panic" => "panic(...)",
@@ -209,12 +210,15 @@ fn parse_error(p *Parser, msg str) {
         fail(p.src, at, cat4(p.src.mem, "else ", word, " ends a let, var or assignment and stays on its line, as in let x = value else ", word))
     }
     var text = msg
-    if parse_word(p) == "?" {
+    let habit = parse_foreign(p, msg)
+    if habit != "" {
+        text = habit
+    } else if parse_word(p) == "?" {
         // A ternary, ??, a postfix ? or a type written int? all end up here.
         text = "? only marks an optional type, as in ?int. Write (value else other) for a default, let x = value else return none to pass none on, or match cond { true => a, false => b } for a choice"
     } else if parse_word(p) == "elif" {
         text = foreign("elif")
-    } else if parse_word(p) == "in" {
+    } else if parse_word(p) == "in" and not name {
         text = "in belongs to for. To search, use m.has(key) on a Map, s.contains(part) on a str or a loop"
     } else if parse_word(p) == "else" and msg == "expected '{'" {
         text = "a default in a header needs parentheses, as in for x in (xs else [])"
@@ -226,6 +230,19 @@ fn parse_error(p *Parser, msg str) {
     fail(p.src, at, text)
 }
 
+// What to write instead of another language's syntax that no statement starts with, or "".
+fn parse_foreign(p *Parser, msg str) -> str {
+    let word = parse_word(p)
+    let before = parse_word_at(p, p.i - 1)
+    if word == "<" and len(msg) > 10 and msg[..10] == "expected '" and p.tokens[p.i - 1].kind == TK.Ident and not parse_keyword(before) {
+        return "types go in [ ], as in fn f[T](x T) and List[int]"
+    }
+    if word == "." and msg == "expected an expression" and (p.tokens[p.i + 1].kind == TK.Int or p.tokens[p.i + 1].kind == TK.Float) {
+        return "a float needs a digit before the point, as in 0.5"
+    }
+    return ""
+}
+
 // Whether a statement that leaves the block starts at a token.
 fn leaving(p *Parser, i int) -> bool => p.tokens[i].kind == TK.Ident and match p.tokens[i].value {
     "return", "break", "continue" => true,
@@ -235,13 +252,18 @@ fn leaving(p *Parser, i int) -> bool => p.tokens[i].kind == TK.Ident and match p
 
 fn parse_enter(p *Parser) {
     if p.depth >= 64 {
-        parse_error(p, "syntax nesting is too deep")
+        parse_error(p, "this nests more than 64 levels deep. Split the expression, or move a block to a function")
     }
     p.depth += 1
 }
 
-fn parse_word(p *Parser) -> str {
-    let t = p.tokens[p.i]
+fn parse_word(p *Parser) -> str => parse_word_at(p, p.i)
+
+fn parse_word_at(p *Parser, i int) -> str {
+    if i < 0 {
+        return ""
+    }
+    let t = p.tokens[i]
     if t.kind == TK.Symbol or t.kind == TK.Ident {
         return t.value
     }
@@ -814,7 +836,7 @@ fn parse_precedence(op str) -> int => match op {
 fn parse_grow(p *Parser) {
     p.height += 1
     if p.height > 64 {
-        parse_error(p, "expression is too deeply nested")
+        parse_error(p, "this expression nests more than 64 levels deep. Split the expression, or add to a var")
     }
 }
 
@@ -830,7 +852,11 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
         var op = parse_word(p)
         var n *Node = null
         if eat(p, ".") {
+            let point = p.i - 1
             parse_lines(p)
+            if whole_number(p, point - 1) and (p.tokens[p.i].kind != TK.Ident or parse_keyword(parse_word(p))) {
+                fail(p.src, p.tokens[point].start, cat3(p.src.mem, "a float needs a digit after the point. Write ", p.tokens[point - 1].value, ".0"))
+            }
             n = node(p.src, K.Field, at)
             n.name = parse_name(p)
             if eat(p, "(") {
@@ -886,6 +912,15 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
     }
     p.depth -= 1
     return lhs
+}
+
+fn whole_number(p *Parser, i int) -> bool {
+    for c in p.tokens[i].value {
+        if not lex_decimal(c) and c != '_' {
+            return false
+        }
+    }
+    return p.tokens[i].kind == TK.Int
 }
 
 fn parse_prefix(p *Parser, records bool) -> *Node {
