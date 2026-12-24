@@ -898,17 +898,25 @@ fn parse_statement(p *Parser) -> *Node {
             }
         }
         expect(p, "in")
+        let start = p.tokens[p.i].start
         n.a = parse_header(p)
         if parse_word(p) == ".." or parse_word(p) == "..=" {
-            if n.c != null {
-                fail(p.src, second, cat3(p.src.mem, "a range gives one number at a time, so it has one name. Write for ", first.name, " in and the range"))
-            }
+            let pair = n.c != null
+            n.c = null
             n.kind = K.Range
             n.flag = parse_word(p) == "..="
             p.i += 1
             n.b = parse_header(p)
             if eat(p, "by") {
                 n.c = parse_header(p)
+            }
+            if pair {
+                let name = match first.name {
+                    "_" => n.name,
+                    _ => first.name
+                }
+                let range = p.src.text[start..p.tokens[p.i - 1].end]
+                fail(p.src, second, cat4(p.src.mem, "a range gives one number at a time, so it has one name. Write for ", name, " in ", range))
             }
             n.d = parse_block(p)
         } else {
