@@ -803,7 +803,8 @@ op == "=" or op == "+=" or op == "-=" or op == "*=" or op == "/=" or op == "%=" 
 op == "&=" or op == "|=" or op == "^=" or op == "<<=" or op == ">>="
 
 fn parse_unwrap(p *Parser, n *Node) {
-    if eat(p, "let") {
+    n.number = eat_own(p) as uint
+    if n.number == 1 or eat(p, "let") {
         n.name = parse_name(p)
         if parse_word(p) == "." or parse_word(p) == "(" {
             parse_error(p, "let here unwraps an optional and has no patterns. Test a case with if v == Value.Text, then read v.text")

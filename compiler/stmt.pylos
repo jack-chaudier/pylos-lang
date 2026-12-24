@@ -436,6 +436,12 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
 
 fn bind_unwrapped(b *Body, n *Node, v Value) {
     var item = unwrapped(b, v)
+    if n.number == 1 {
+        check_owned(b, n, n.a, v)
+        item.storage = Storage.Local
+        bind_owned(b, n, item)
+        return
+    }
     item.storage = Storage.Immutable
     bind_kept(b, n.name, item, found_advice(b, n.a), n.a)
 }
@@ -448,6 +454,21 @@ fn bind_kept(b *Body, name str, v Value, advice str, from *Node) {
     }
     bind_fixed(b, name, v, advice)
     local(b.scope, name).keeper = keeper
+}
+
+// Bind a name whose value is freed when its block is left.
+fn bind_owned(b *Body, n *Node, v Value) {
+    let release = release(b, n, v)
+    var place = v
+    if v.ty.kind == T.Option or allocation(v.ty) or standard(type_decl(v.ty).src) {
+        // A view of it dies with the block, like one of local storage. A copy of
+        // a record that the program declares may still be good for something.
+        place.origin = Origin.Local
+    }
+    bind(b, n.name, place)
+    let item = local(b.scope, n.name)
+    item.release = release
+    item.keeper = item
 }
 
 // The name _ drops the value, so a block can use it again.
@@ -494,20 +515,10 @@ fn binding(b *Body, n *Node) {
     } else if n.kind == K.Let {
         bind_kept(b, n.name, place, found_advice(b, n.b), n.b)
     } else {
-        let release = match owning(n) {
-            true => release(b, n, place),
-            false => null
-        }
-        if release != null and (place.ty.kind == T.Option or allocation(place.ty) or standard(type_decl(place.ty).src)) {
-            // A view of it dies with the block, like one of local storage. A copy of
-            // a record that the program declares may still be good for something.
-            place.origin = Origin.Local
-        }
-        bind(b, n.name, place)
-        let item = local(b.scope, n.name)
-        item.release = release
-        if release != null {
-            item.keeper = item
+        if owning(n) {
+            bind_owned(b, n, place)
+        } else {
+            bind(b, n.name, place)
         }
     }
     let kept = local(b.scope, n.name)
@@ -652,7 +663,71 @@ fn reject_return(b *Body, n *Node, item *Binding) {
     reject(b.src, n.a.at, cat5(m, "this refers to '", item.name, "', which is freed here. Return ", instead, cat3(m, ", or declare ", item.name, " with let")))
 }
 
+// Whether a value can be an owned name or a record with one, by a path of its own.
+fn may_hand_over(b *Body, n *Node) -> bool {
+    if n.kind == K.Default {
+        return may_hand_over(b, n.a) or may_hand_over(b, n.b)
+    }
+    if n.kind == K.Match {
+        var arm = n.b
+        while arm != null and not may_hand_over(b, arm.b) {
+            arm = arm.next
+        }
+        return arm != null
+    }
+    var part = first_part(b, n)
+    while part != null and not may_hand_over(b, part_value(n, part)) {
+        part = part.next
+    }
+    return part != null or owned(b, n) != null
+}
+
+// A statement that returns a value, or calls what never does.
+fn return_of(b *Body, n *Node) -> *Node {
+    let item = node(b.src, K.Return, n.at)
+    if n.kind == K.Call and (n.name == "panic" or is_die(b, n)) {
+        item.kind = K.Expr
+    }
+    item.a = n
+    return item
+}
+
+// Return each arm of a match, or each side of an else, on its own. So each path hands
+// over its own value and frees the others.
+fn return_each(b *Body, n *Node) {
+    if n.a.kind == K.Default {
+        let first = node(b.src, K.If, n.a.at)
+        first.name = " "
+        first.a = n.a.a
+        let item = node(b.src, K.Name, n.a.a.at)
+        item.name = first.name
+        first.b = return_of(b, item)
+        branches(b, first)
+        return_value(b, return_of(b, n.a.b))
+        return
+    }
+    let all = node(b.src, K.Switch, n.a.at)
+    all.a = n.a.a
+    all.end = n.a.end
+    var last = &all.b
+    var arm = n.a.b
+    while arm != null {
+        let item = node(b.src, K.Case, arm.at)
+        item.a = arm.a
+        item.b = return_of(b, arm.b)
+        *last = item
+        last = &item.next
+        arm = arm.next
+    }
+    match_statement(b, all)
+}
+
 fn return_value(b *Body, n *Node) {
+    let paths = n.a != null and (n.a.kind == K.Match or (n.a.kind == K.Default and not is_die(b, n.a.b)))
+    if paths and may_hand_over(b, n.a) {
+        return_each(b, n)
+        return
+    }
     var code = "return;"
     if b.ret.kind == T.Void {
         if n.a != null {

@@ -185,7 +185,7 @@
         },
         {
           "name": "storage.type.variable.pylos",
-          "match": "(?:^|(?<=[{;]))\\s*own(?=[ \\t]+(?!(?:and|or|as|else|in|by)\\b)[A-Za-z_][^=\\n]*=(?!=))"
+          "match": "(?:(?:^|(?<=[{;]))\\s*|(?<=\\bif )|(?<=\\bwhile ))own(?=[ \\t]+(?!(?:and|or|as|else|in|by)\\b)[A-Za-z_][^=\\n]*=(?!=))"
         },
         {
           "name": "keyword.operator.logical.pylos",

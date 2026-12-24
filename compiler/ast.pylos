@@ -85,7 +85,8 @@ enum K {
 // in d. A named type keeps its arguments in a. Let, var and assignments use c
 // for an else block, marked by flag. An else if is an If alone in c. If and
 // while with a name unwrap an optional into it. Missing children and empty
-// lists are null. A Block has its statements in b. An own declaration is a var, marked by number.
+// lists are null. A Block has its statements in b. An own declaration is a var, marked by number,
+// and so are if own and while own.
 struct Node {
     kind K
     src *Source

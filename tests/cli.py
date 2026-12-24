@@ -1772,7 +1772,15 @@ fn keep[T](x T) { own y = make(x) }
             ("fn f() -> str { " + make + "return s.trim() }", None, 2),
             ("fn f() -> str { " + make + "return same(s) }", "this refers to 's'", 2),
             ("fn f() -> ?str { " + make + "let t = first(s)\nreturn t }", "this refers to 's'", 3),
-            ("fn f() -> str { " + make + 'return match len(s) { 0 => "", _ => s } }', "this refers to 's'", 2),
+            ("fn f() -> str { " + make + 'return match len(s) { 0 => "", _ => s[1..] } }', "this refers to 's'", 2),
+            (maybe + "struct Name { s str }\nfn g() -> Name { " + make + "return match 1 { 1 => Name { s: f(1) else s }, _ => Name { s } } }", "this refers to 's', which is freed here", 4),
+            # An optional may hold it, too.
+            (maybe + "if own s = f(1) { free(s) }", "own already frees 's' at the end of its block", 2),
+            (maybe + "while own s = f(1) { s = concat(1) }", "'s' keeps its first value", 2),
+            ('import "std/io"\nif own s = io_env("HOME") {}', "this one is borrowed. Write let s", 2),
+            ('if own n = "1".to_int() {}', "int has nothing to free. Write let n", 1),
+            (maybe + kept + "while own s = f(1) { kept.push(s) }", "'s' is freed at the end of its block, and kept lasts longer", 3),
+            (maybe + "if own _ = f(1) {}", "own needs a name", 2),
             ('fn f() -> str { own s ?str = concat("a")\nif let t = s { return t }\nreturn "" }', "this refers to 's'", 2),
             ("fn f() -> str { own b = alloc(byte, 1)\nreturn text(b) }", "this refers to 'b'", 2),
             ("fn f() -> []int { own xs List[int] = List.new()\nreturn xs.view() }", "this refers to 'xs'", 2),
@@ -2011,6 +2019,107 @@ names.free()
 free(with_view().all)
 """, b"a1b12 xmoreitem9last\n")
         self.invoke("run", "--leaks", "main.pylos")
+
+    def test_own_unwraps_an_optional_and_each_path_of_a_return_hands_over_its_value(self):
+        self.source.write_text("""import "std/list"
+import "std/map"
+import "std/io"
+struct P { s str, n int }
+enum R { Ok(s str), Bad(p P), No }
+fn mk(n int) -> ?str {
+    if n % 2 == 0 { return concat("mk", n) }
+    return none
+}
+fn a(b bool) -> str {
+    own x = concat("x")
+    own y = concat("y")
+    return match b {
+        true => x,
+        _ => y
+    }
+}
+fn b(n int) -> str {
+    own x = concat("x", n)
+    return mk(n) else x
+}
+fn c(n int) -> ?str {
+    own x = concat("x", n)
+    own z = concat("z", n)
+    if n < 3 {
+        return mk(n) else match n {
+            1 => z,
+            _ => x
+        }
+    }
+    return match n {
+        3 => none,
+        4 => mk(1) else x,
+        5 => concat(x, z),
+        _ => z
+    }
+}
+fn d(n int) -> R {
+    own x = concat("x", n)
+    own z = concat("z", n)
+    return match n {
+        0 => R.Ok(x),
+        1 => R.Bad(P { s: z, n }),
+        2 => R.No,
+        _ => R.Bad(P { s: x, n })
+    }
+}
+fn e(n int) -> str {
+    var words List[str] = List.new()
+    defer words.free()
+    words.push(concat("b"))
+    words.push(concat("a"))
+    own out = concat(n)
+    while own w = words.pop() {
+        if w == "b" and n == 0 { continue }
+        own old = concat(out)
+        if n == 2 and w == "b" { return w }
+        println(w, old)
+    }
+    if own x = mk(n) {
+        println(x)
+        if n == 4 { return x }
+    } else if own y = mk(n + 1) {
+        println("next ", y)
+    } else {
+        println("never")
+    }
+    return out
+}
+for i in 0..6 {
+    own p = a(i % 2 == 0)
+    own q = b(i)
+    own r = c(i)
+    println(p, q, r else "none")
+}
+for i in 0..3 {
+    let r = d(i)
+    match r {
+        R.Ok => {
+            own s = r.s
+            println(s)
+        }
+        R.Bad => {
+            own s = r.p.s
+            println(s)
+        }
+        _ => println("no")
+    }
+}
+for i in 0..6 {
+    own s = e(i)
+    println("= ", s)
+}
+while own line = io_read_line() { println(line) }
+""")
+        want = (b"xmk0mk0\nyx1z1\nxmk2mk2\nyx3none\nxmk4x4\nyx5x5z5\nx0\nz1\nno\na0\nmk0\n= 0\na1\nb1\nnext mk2\n= 1\n"
+                b"a2\n= b\na3\nb3\nnext mk4\n= 3\na4\nb4\nmk4\n= mk4\na5\nb5\nnext mk6\n= 5\nq\nw\n")
+        for mode in ("--leaks", "--release", "--sanitize"):
+            self.assertEqual(self.invoke("run", mode, "main.pylos", data=b"q\nw").stdout, want)
 
     def test_a_thread_may_use_an_owned_value_until_its_join(self):
         self.script("""import "std/list"
