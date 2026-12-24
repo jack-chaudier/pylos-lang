@@ -122,6 +122,34 @@ test "lists grow, shrink and hold any type" {
     assert(len(names) == 0)
 }
 
+struct Entry {
+    at int,
+    name str,
+    next *Entry,
+    room [3]int
+}
+
+test "a list keeps its items when it grows" {
+    // Large enough that the storage comes straight from the system.
+    var xs List[Entry] = List.new()
+    defer xs.free()
+    var other List[Entry] = List.new()
+    defer other.free()
+    var last Entry = Entry { at: -1, name: "last", next: null, room: [0; 3] }
+    for i in 0..10000 {
+        xs.push(Entry { at: i, name: "entry"[..i % 6], next: &last, room: [i; 3] })
+        other.push(xs[i / 2])
+    }
+    xs.reserve(30000)
+    xs.push(xs[0])
+    assert(len(xs) == 10001 and xs[10000].at == 0)
+    for i in 0..10000 {
+        let e = xs[i]
+        assert(e.at == i and len(e.name) == i % 6 and e.next.name == "last" and e.room[2] == i)
+        assert(other[i].at == i / 2)
+    }
+}
+
 struct Town {
     name str,
     people List[int]

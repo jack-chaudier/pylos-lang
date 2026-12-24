@@ -1,6 +1,7 @@
 // Growable arrays.
 
 extern fn memmove(dst *byte, src *byte, n uint) -> *byte
+extern fn py_grow(old int, count int, size int) -> *byte
 
 // A growable array that owns its storage, so release it with free.
 // xs[i], xs[a..b], len(xs) and for x in xs work on it. A copy of the value shares its items.
@@ -32,6 +33,12 @@ fn List.reserve[T](xs *List[T], capacity int) {
 // Move the items to storage of this size unless there is room already.
 fn _grow[T](xs *List[T], capacity int) {
     if capacity <= len(xs._items) {
+        return
+    }
+    // The room after the last item is not cleared, because nothing can read it.
+    let grown = py_grow(data(xs._items) as int, capacity, sizeof(T))
+    if grown != null {
+        xs._items = view(grown as *T, capacity)
         return
     }
     let bigger = alloc(T, capacity)

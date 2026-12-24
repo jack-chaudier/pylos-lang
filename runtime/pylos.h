@@ -511,6 +511,15 @@ static inline void *py_alloc_text(int64_t size, const char *file, int line) {
     return p;
 }
 #endif
+/* List.reserve calls this to grow its storage in place. Null means that it has to
+ * move the items itself: always in a checked run, which has to notice old views. */
+void *py_grow(int64_t old, int64_t count, int64_t size) {
+#ifndef PY_CHECKED
+    if (size && count <= INT64_MAX / size) return realloc((void *)old, (size_t)(count * size));
+#endif
+    (void)old, (void)count, (void)size;
+    return NULL;
+}
 static inline uint64_t py_load64(const uint8_t *p) {
     uint64_t x;
     memcpy(&x, p, 8);
