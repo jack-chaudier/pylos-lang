@@ -1695,6 +1695,7 @@ fn keep[T](x T) { own y = make(x) }
 """
         make = 'own s = concat("a")\n'
         tree = "struct Tree { left *Tree }\nfn Tree.free(t *Tree) { free(t) }\n"
+        maybe = "fn f(n int) -> ?str => none\n"
         kept = 'own kept List[str] = List.new()\n'
         names = "fn f() -> List[str] { " + make + "var out List[str] = List.new()\nout.push(s)\n"
         cases = [
@@ -1716,6 +1717,16 @@ fn keep[T](x T) { own y = make(x) }
             ('own s = "literal"', "own frees a value at the end of its block, and this one is borrowed. "
              'Write let s, or own a copy, as in own s = concat("literal")', 1),
             ("own s = arg(0)", "own a copy, as in own s = concat(arg(0))", 1),
+            # Every fallback and arm counts.
+            (maybe + 'own s = f(1) else "lit"', "own frees a value at the end of its block, and this one is borrowed. "
+             'Write concat("lit"), or leave there, as in else return', 2),
+            (maybe + 'let other = "x"\nown s = f(1) else other', "Write concat(other), or leave there", 3),
+            (maybe + 'own s = f(1) else f(2) else "d"', 'Write concat("d"), or leave there', 2),
+            ('import "std/io"\nown s = io_env("HOME") else ""', "Write let s, or own a copy, as in own s = concat(io_env(\"HOME\") else \"\")", 2),
+            ("fn f() -> ?[]int => none\nlet a = alloc(int, 1)\nown b = f() else a", "Write let b, or leave there, as in else return", 3),
+            ('own s = match argc() {\n    0 => "zero",\n    _ => concat(1)\n}', 'Write concat("zero"), or let s', 2),
+            ('own s = match argc() {\n    0 => concat(1),\n    1 => match argc() { 0 => "", _ => "b" },\n    _ => "c"\n}', 'Write concat("b"), or let s', 3),
+            (maybe + 'own s = match argc() { 0 => f(1) else "x", _ => "" }', 'Write concat("x"), or let s', 2),
             (make + "own t = s", "this one is borrowed", 2),
             (make + "own t = s.trim()", "this one is borrowed", 2),
             ("own xs List[int] = List.new()\nown ys = xs", "this one is borrowed. Write let ys", 2),
@@ -1872,6 +1883,24 @@ own text = e("x")
 println(pair.left, pair.right, text)
 """, b"one\n3\nnodes 5\n5\nlrx\n")
         self.invoke("run", "--leaks", "main.pylos")
+
+    def test_own_may_free_an_empty_value(self):
+        self.source.write_text("""fn none_there() -> ?str => none
+fn f(n int) {
+    own s = none_there() else ""
+    own t = match n { 0 => "", _ => concat(n) }
+    own xs []int = match n { 0 => [], _ => alloc(int, n) }
+    own p *int = match n { 0 => null, _ => data(alloc(int, 1)) }
+    own maybe ?str = match n { 0 => none, _ => concat(n) }
+    println(s, t, len(xs), p == null, maybe else "none")
+}
+f(0)
+f(2)
+""")
+        for mode in ("--leaks", "--release", "--sanitize"):
+            self.assertEqual(self.invoke("run", mode, "main.pylos").stdout, b"0truenone\n22false2\n")
+        self.invoke("build", "main.pylos", "-o", "main")
+        self.assertEqual(self.invoke(exe=self.root / "main").stdout, b"0truenone\n22false2\n")
 
     def test_a_collection_may_drop_an_owned_value(self):
         self.script("""import "std/list"

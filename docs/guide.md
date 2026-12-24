@@ -102,7 +102,7 @@ println(size)
 - Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero. In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`. `p.x` also works through a pointer.
 - A statement ends at the line break, except inside `(` or `[` and after an operator.
 - Everything runs from left to right, except that an assignment runs its value before its target.
-- `own x = f()` declares a mutable variable that cannot be assigned again and is freed at the end of the block, also after `return`, `break` or an `else` that leaves. See [Memory](#memory). A statement `{ ... }` is a block of its own, which ends them early.
+- `own x = f()` declares a mutable variable that cannot be assigned again and is freed at the end of the block, also after `return`, `break` or an `else` that leaves. See [Memory](#memory). A fallback must be owned too, as in `else concat("none")`, or empty, as in `else ""`. A statement `{ ... }` is a block of its own, which ends them early.
 - `defer call(...)` runs at the end of the block, the last one first and in turn with `own`. It evaluates its arguments then, after the return value.
 
 ## Enums with fields

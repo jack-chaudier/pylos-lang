@@ -1281,6 +1281,34 @@ test "own frees every kind of owned value" {
     assert(owned_size(concat("text")) == sizeof(str) and owned_size(alloc(int, 1)) == sizeof([]int))
 }
 
+fn picked(n int) -> str {
+    own s = match n {
+        0 => "",
+        1 => maybe_owned(true) else "",
+        _ => concat("n", n)
+    }
+    own none_there = no_text() else ""
+    own last = no_text() else no_text() else concat(none_there, s)
+    own numbers []int = match n {
+        0 => [],
+        _ => alloc(int, n)
+    }
+    own twig *Twig = match n {
+        0 => null,
+        _ => data(alloc(Twig, 1))
+    }
+    return concat(last, len(numbers))
+}
+
+fn no_text() -> ?str => none
+
+test "own takes a value that is safe to free on every path" {
+    for n, want in ["0", "given1", "n22"] {
+        own got = picked(n)
+        assert(got == want)
+    }
+}
+
 struct Shorthand[T] {
     value T,
     count int

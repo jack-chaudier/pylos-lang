@@ -7,6 +7,7 @@ import "enums"
 import "expr"
 import "methods"
 import "program"
+import "trace"
 import "types"
 
 fn leave(b *Body) {
@@ -103,20 +104,204 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
     return item
 }
 
-// Reject an own whose value the block must not free.
-fn check_owned(b *Body, n *Node, v Value) {
+// The functions of the library whose result, or what it holds, belongs to the caller.
+fn gives_owned(name str) -> bool => match name {
+    "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace" => true,
+    "List.new", "List.pop", "List.remove", "Map.new", "Map.remove", "Map.entries" => true,
+    "Builder.new", "Builder.take", "JsonWriter.new", "JsonWriter.pretty", "JsonWriter.take" => true,
+    _ => false
+}
+
+// The part of a value that own may not free, or null. An empty string or slice, null and
+// none are harmless to free.
+fn borrowed_part(b *Body, n *Node) -> *Node {
+    let k = n.kind
+    if k == K.Default {
+        let found = borrowed_part(b, n.a)
+        if found != null {
+            return found
+        }
+        return borrowed_part(b, n.b)
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null {
+            let found = borrowed_part(b, arm.b)
+            if found != null {
+                return found
+            }
+            arm = arm.next
+        }
+        return null
+    }
+    let empty = (k == K.Str and n.name == "") or (k == K.Array and n.a == null) or k == K.Null or k == K.None
+    if empty or k == K.Record or k == K.Alloc or k == K.Held {
+        return null
+    }
+    if k == K.Cast {
+        return borrowed_part(b, n.a)
+    }
+    if k == K.Field and leaves_field(b, n) {
+        return null
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call or not gives_away(b, call) {
+        return n
+    }
+    return null
+}
+
+// Whether own may free the result of a call.
+fn gives_away(b *Body, call *Node) -> bool {
+    let name = call.name
+    if built_in(b, name) {
+        if name == "text" or name == "data" or name == "view" {
+            return borrowed_part(b, call.a) == null
+        }
+        return name == "concat" or name == "stdin" or name == "panic" or name == "die"
+    }
+    let d = global(b.p, call)
+    if d == null or constructed(d.n) != null {
+        return true
+    }
+    if standard(d.src) and not standard(b.src) {
+        return gives_owned(d.n.name)
+    }
+    if returns_borrowed(b.p, d) {
+        return false
+    }
+    var item = call.a
+    var index = 0
+    while item != null {
+        if returns_parameter(b.p, d, index) and borrowed_part(b, item) != null {
+            return false
+        }
+        item = item.next
+        index += 1
+    }
+    return true
+}
+
+// Whether a field is one that own may take out of a record of the program. The case of
+// an enum that takes no values is written like a field.
+fn leaves_field(b *Body, n *Node) -> bool {
+    var x = n.a
+    while true {
+        let ty = probe(b, x).ty
+        if ty == null {
+            return x.kind == K.Name and named_type(b, x) != null
+        }
+        let owner = pointee(ty)
+        if (owner.kind != T.Record and owner.kind != T.Tagged) or standard(type_decl(owner).src) {
+            return false
+        }
+        if x.kind != K.Field {
+            break
+        }
+        x = x.a
+    }
+    if x.kind != K.Name {
+        return borrowed_part(b, x) == null
+    }
+    let item = find_binding(b, x.name)
+    // The method that frees an owned record may free the field too.
+    return item != null and (item.keeper == null or free_method(b, pointee(item.v.ty)) == null)
+}
+
+// Reject an own whose value the block must not free. from is that value as written.
+fn check_owned(b *Body, n *Node, from *Node, v Value) {
     let m = b.mem
     if n.name == "_" {
         reject(b.src, n.at, "own needs a name, as in own x = value. To drop a value that needs no free, write let _ = value")
     }
-    if v.origin == Origin.Unknown {
+    var ty = v.ty
+    if ty.kind == T.Option {
+        ty = ty.inner
+    }
+    if not allocation(ty) and method(b, ty, "free") == null {
         return
     }
-    var repair = cat(m, ". Write let ", n.name)
-    if v.ty.kind == T.Str and not n.flag {
-        repair = cat5(m, repair, ", or own a copy, as in own ", n.name, cat3(m, " = concat(", source_of(b, n.b), ")"), "")
+    var part *Node = null
+    if from.kind == K.Default or from.kind == K.Match {
+        part = borrowed_part(b, from)
     }
-    reject(b.src, n.b.at, cat(m, "own frees a value at the end of its block, and this one is borrowed", repair))
+    if part == null {
+        if v.origin == Origin.Unknown {
+            return
+        }
+        part = from
+    }
+    // The value before an else is an optional, which only the whole can copy.
+    var last = from
+    var whole = part == from
+    while last.kind == K.Default {
+        whole = whole or last.a == part
+        last = last.b
+    }
+    let repair = match whole {
+        true => borrowed_repair(b, n, from, part, v.ty.kind == T.Str),
+        false => part_repair(b, n, part, last == part and from != last, ty.kind == T.Str)
+    }
+    reject(b.src, part.at, cat(m, "own frees a value at the end of its block, and this one is borrowed. ", repair))
+}
+
+// What to write for a fallback or an arm that own cannot free.
+fn part_repair(b *Body, n *Node, part *Node, fallback bool, copied bool) -> str {
+    let m = b.mem
+    var repair = cat(m, "Write let ", n.name)
+    if copied {
+        repair = cat3(m, "Write concat(", source_of(b, part), ")")
+    }
+    if fallback {
+        return cat(m, repair, ", or leave there, as in else return")
+    }
+    if copied {
+        return cat3(m, repair, ", or let ", n.name)
+    }
+    return repair
+}
+
+// What to write for a value that own cannot free.
+fn borrowed_repair(b *Body, n *Node, from *Node, part *Node, copied bool) -> str {
+    let m = b.mem
+    let keep = cat(m, "Write let ", n.name)
+    if part.kind == K.Index or (part.kind == K.Method and part.name == "get") {
+        let place = probe(b, part.a).ty
+        var key = part.b
+        if part.kind == K.Method {
+            key = part.a.next
+        }
+        let owner = match place == null {
+            true => "",
+            false => owner_name(pointee(place))
+        }
+        let removes = (owner == "List" and part.kind == K.Index) or owner == "Map"
+        if key != null and removes and standard(type_decl(pointee(place)).src) {
+            return cat5(m, keep, ", or take the item out with ", source_of(b, part.a), cat3(m, ".remove(", source_of(b, key), ")"), "")
+        }
+    }
+    if part.kind == K.Name {
+        let item = find_binding(b, part.name)
+        if item != null and item.keeper == null {
+            if is_parameter(item) {
+                var call = cat3(m, "free(", part.name, ")")
+                if free_method(b, pointee(item.v.ty)) != null {
+                    call = cat(m, part.name, ".free()")
+                }
+                return cat5(m, keep, ". If the function is to free its parameter, write defer ", call, "", "")
+            }
+            if item.advice == "" {
+                return cat5(m, keep, ", or declare ", part.name, " with own", "")
+            }
+        }
+    }
+    if copied {
+        return cat5(m, keep, ", or own a copy, as in own ", n.name, cat3(m, " = concat(", source_of(b, from), ")"), "")
+    }
+    return keep
 }
 
 // A returned value that is an owned name, or that a record or an enum case takes one
@@ -276,7 +461,7 @@ fn binding(b *Body, n *Node) {
         v = value(b, n.b, hint)
     }
     if owning(n) {
-        check_owned(b, n, v)
+        check_owned(b, n, n.b, v)
     }
     var place = v
     if v.storage != Storage.Temporary {
