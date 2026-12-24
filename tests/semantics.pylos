@@ -797,6 +797,25 @@ enum Code {
     Add(op Op, line int, left *Code, right *Code)
 }
 
+test "alloc clears memory of every size that was used before" {
+    for size in 1..1200 {
+        for round in 0..2 {
+            let bytes = alloc(byte, size)
+            for i in 0..size {
+                assert(bytes[i] == 0)
+                bytes[i] = 255
+            }
+            free(bytes)
+        }
+    }
+    for round in 0..2 {
+        let words = alloc([4]int, 1)
+        assert(words[0][0] == 0 and words[0][1] == 0 and words[0][2] == 0 and words[0][3] == 0)
+        words[0] = [-1, -1, -1, -1]
+        free(words)
+    }
+}
+
 test "zeroed storage holds the first case with zeroed fields" {
     let slots = alloc(Slot, 4)
     defer free(slots)

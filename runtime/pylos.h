@@ -479,10 +479,28 @@ void py_free(void *p, const char *file, int line);
 #else
 #define py_free(p, file, line) free(p)
 #define py_resize(old, size, file, line) realloc(old, size)
+/* Up to this size, malloc and memset are faster than glibc's calloc, which does not
+ * reuse the blocks that a thread has just freed. A larger block can come from the
+ * system, already zeroed. */
+#ifdef __GLIBC__
+#define PY_SMALL 1024
+#else
+#define PY_SMALL 0
+#endif
+static inline void *py_clear_small(size_t bytes) {
+    void *p = malloc(bytes);
+    __asm__("" : "+r"(p)); // Without this, cc makes a calloc of the pair.
+    return p ? memset(p, 0, bytes) : p;
+}
+/* A call of its own keeps programs small, and cc knows that nothing else points there. */
+__attribute__((noinline, malloc)) static void *py_clear(size_t bytes) {
+    return bytes <= PY_SMALL ? py_clear_small(bytes) : calloc(1, bytes);
+}
 static inline void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_fail(file, line, "invalid allocation size");
-    void *p = calloc(count ? (size_t)count : 1, size);
+    size_t bytes = size * (count ? (size_t)count : 1);
+    void *p = __builtin_constant_p(bytes) && bytes <= PY_SMALL ? py_clear_small(bytes) : py_clear(bytes);
     if (!p) py_fail(file, line, "out of memory");
     return p;
 }
