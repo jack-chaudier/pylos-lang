@@ -416,8 +416,11 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
         put(out, "py_threads(-1);\n")
     }
     put(out, cat3(m, "py_leave(spare);\nreturn NULL;\n}\nstatic py_thread pyspawn_", name, "("))
-    parameter_list(out, d.params, false)
-    put(out, cat3(m, ") {\n", packet, " *v = py_alloc(sizeof(*v), 1, \"spawn\", 0);\n"))
+    if d.params != null {
+        parameter_list(out, d.params, false)
+        put(out, ", ")
+    }
+    put(out, cat3(m, "const char *file, int line) {\n", packet, " *v = py_alloc(sizeof(*v), 1, \"spawn\", 0);\n"))
     f = d.params
     while f != null {
         let i = number(m, f.index)
@@ -427,5 +430,5 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
     if p.checked {
         put(out, "py_threads(1);\n")
     }
-    put(out, cat3(m, "return py_spawn(pyentry_", name, ", v);\n}\n"))
+    put(out, cat3(m, "return py_spawn(pyentry_", name, ", v, file, line);\n}\n"))
 }

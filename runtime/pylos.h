@@ -143,6 +143,7 @@ static char **py_argv;
 /* How much stack each thread may use. It takes memory only once a program needs
  * it. On macOS native.pylos also tells the linker, for the main thread. */
 #define PY_STACK_SIZE ((size_t)1 << 28)
+#define PY_SMALL_STACK ((size_t)1 << 23)
 static size_t py_thread_stack = PY_STACK_SIZE;
 
 /* Using up the stack raises SIGSEGV or SIGBUS with no room to handle it, so
@@ -382,6 +383,8 @@ static inline void py_catch_overflow(void *top) {
         getrlimit(RLIMIT_STACK, &limit);
     }
     py_use_spare(&spare, top, limit.rlim_cur);
+    // A limit on addresses would run out after a few large stacks.
+    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur != RLIM_INFINITY) py_thread_stack = PY_SMALL_STACK;
 #endif
     action.sa_sigaction = py_fault;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
@@ -964,7 +967,7 @@ static inline void py_sleep(double seconds, const char *file, int line) {
     struct timespec t = {whole, (long)((seconds - (double)whole) * 1e9)};
     while (nanosleep(&t, &t)) if (errno != EINTR) py_fail(file, line, "sleep failed");
 }
-static inline py_thread py_spawn(void *(*fn)(void *), void *arg) {
+static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *file, int line) {
     pthread_t t;
     pthread_attr_t attributes;
     int error = pthread_attr_init(&attributes);
@@ -973,13 +976,17 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg) {
         error = pthread_create(&t, &attributes, fn, arg);
         if (error) {
             // A limit on address space can leave room for smaller stacks only.
-            __atomic_store_n(&py_thread_stack, (size_t)1 << 23, __ATOMIC_RELAXED);
-            pthread_attr_setstacksize(&attributes, (size_t)1 << 23);
+            __atomic_store_n(&py_thread_stack, PY_SMALL_STACK, __ATOMIC_RELAXED);
+            pthread_attr_setstacksize(&attributes, PY_SMALL_STACK);
             error = pthread_create(&t, &attributes, fn, arg);
         }
         pthread_attr_destroy(&attributes);
     }
-    if (error) py_fail("spawn", 0, strerror(error));
+    if (error) {
+        char text[160];
+        snprintf(text, sizeof(text), "cannot start a thread: %s", strerror(error));
+        py_fail(file, line, text);
+    }
     return t;
 }
 static inline void py_join(py_thread t, const char *file, int line) {

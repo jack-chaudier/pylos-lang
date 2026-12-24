@@ -1844,6 +1844,37 @@ println(late[0] as int)""")
         self.source.write_text('test "past" {\n    let s = alloc(byte, 13)\n    data(s)[13] = 7\n}')
         self.assertIn(b"main.pylos:2: write past the end of allocated memory", self.invoke("test", "main.pylos", status=1).stdout)
 
+    @unittest.skipUnless(sys.platform == "linux", "macOS does not limit the address space")
+    def test_threads_start_under_a_limit_on_addresses(self):
+        import resource
+        self.source.write_text("""fn wait_here(n int) { sleep(n as float) }
+fn nothing() {}
+fn begin(n int) -> thread {
+    return spawn wait_here(n)
+}
+var count = 60
+var seconds = 0
+if arg(0) == "many" { count = 100000; seconds = 30 }
+join(spawn nothing())
+let threads = alloc(thread, count)
+for i in 0..count {
+    threads[i] = begin(seconds)
+}
+for t in threads { join(t) }
+println("done")
+""")
+        limit = lambda: resource.setrlimit(resource.RLIMIT_AS, (2_000_000_000, 2_000_000_000))
+        for mode in ("--debug", "--release"):
+            self.invoke("build", mode, "main.pylos")
+            for kind, status in (("few", 0), ("many", 1)):
+                with self.subTest(mode=mode, kind=kind):
+                    result = subprocess.run([self.root / "build/main", kind], capture_output=True, preexec_fn=limit, timeout=45)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if status:
+                        self.assertRegex(result.stderr, b"^main.pylos:4: runtime error: cannot start a thread: ")
+                    else:
+                        self.assertEqual(result.stdout, b"done\n")
+
     def test_a_nan_prints_the_same_with_every_c_compiler(self):
         self.source.write_text('let z = 0.0\nprintln(z / z, " ", -(z / z), " ", fixed(z / z, 1), " ", fixed(-(z / z), 1))')
         for compiler in filter(shutil.which, ("cc", "gcc", "clang")):

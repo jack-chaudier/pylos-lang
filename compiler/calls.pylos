@@ -271,6 +271,12 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         arg_node = arg_node.next
         declared = declared.next
     }
+    if n.kind == K.Spawn {
+        if d.params != null {
+            put(&out, ", ")
+        }
+        put(&out, loc(b, n.at))
+    }
     put(&out, ")")
     put(&b.out, content(&late))
     enter_library(b, n, d)
