@@ -1310,10 +1310,7 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
         reject(b.src, at, cat(b.mem, msg, ". Compare the items in a loop"))
     }
     if (op == "==" or op == "!=") and ty.kind == T.Record {
-        let reason = incomparable(b, ty, "")
-        if reason != "." {
-            reject(b.src, at, cat3(b.mem, msg, reason, ". Compare the fields that matter"))
-        }
+        reject(b.src, at, cat3(b.mem, msg, ". ", incomparable(b, ty, "")))
     }
     if expr_compare(op) and ty.kind == T.Record and ty.src == b.src {
         reject(b.src, at, cat(b.mem, msg, ". Compare its fields"))
@@ -1388,18 +1385,19 @@ fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
     return result
 }
 
-// Why two records cannot be compared, starting with what to say after their type,
-// or "" if every field can be. The path leads to the record from the operands.
+// Why two records cannot be compared, or "" if every field can be. The path leads to
+// the record from the operands.
 fn incomparable(b *Body, ty *Type, path str) -> str {
     let m = b.mem
     var f = ty.fields
     while f != null {
         if hidden(b, ty.src, f.name) {
             // What the other file keeps to itself may not be part of the value.
-            return match path {
-                "" => ".",
-                _ => cat5(m, ". Its field '", path[1..], "' is a ", ty.name, ", which has none")
+            let place = match path {
+                "" => "It",
+                _ => cat5(m, "Its field '", path[1..], "' has type ", ty.name, ", which")
             }
+            return cat5(m, place, " has fields that only ", file_name(b.p, ty.src), " can see, because they start with _", "")
         }
         f = f.next
     }
@@ -1412,7 +1410,7 @@ fn incomparable(b *Body, ty *Type, path str) -> str {
                 return inner
             }
         } else if not equatable(f.ty) {
-            return cat5(m, ". Its field '", place[1..], "' is a ", f.ty.name, ", which has none")
+            return cat5(m, "Its field '", place[1..], "' has type ", f.ty.name, ", which has none. Compare the fields that matter")
         }
         f = f.next
     }
