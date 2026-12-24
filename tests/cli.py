@@ -1639,6 +1639,257 @@ free(maybe(false))
 free(copy(same([1])))
 if let home = io_env("HOME") { free(concat(home, "")) }""")
 
+    def test_own_rejects_what_would_free_twice_or_too_early(self):
+        pre = """import "std/json"
+import "std/list"
+import "std/map"
+import "std/text"
+struct Plain { n int }
+struct Timer { n int }
+fn Timer.free(t *Timer) -> bool => t.n > 0
+struct Loud { n int }
+fn Loud.free(t Loud) -> ?str => none
+struct Odd { n int }
+fn Odd.free(t Odd, how int) {}
+struct Row { names List[str], next *List[str] }
+struct Text { s str }
+enum Result { Ok(text str), Error(message str) }
+fn first(s str) -> str => s[..1]
+fn same(s str) -> str { let t = first(s); return t }
+fn make[T](x T) -> T => x
+fn keep[T](x T) { own y = make(x) }
+"""
+        make = 'own s = concat("a")\n'
+        cases = [
+            # Freed a second time.
+            (make + "free(s)", "own already frees 's' at the end of its block. Remove this call, or declare s with let", 2),
+            (make + "defer free(s)", "own already frees 's'", 2),
+            (make + "if len(s) > 0 { free(s) }", "own already frees 's'", 2),
+            ("own xs List[int] = List.new()\nxs.free()", "own already frees 'xs'", 2),
+            ("own xs List[int] = List.new()\ndefer xs.free()", "own already frees 'xs'", 2),
+            ("own xs List[int] = List.new()\nList.free(&xs)", "own already frees 'xs'", 2),
+            ('own doc = json_parse("1")\ndoc.free()', "own already frees 'doc'", 2),
+            (make + "let t = s\nfree(t)", "cannot free borrowed storage", 3),
+            # Assigned as a whole.
+            (make + 's = concat("b")', "'s' keeps its first value, which is freed at the end of its block. "
+             "Write another own, or declare s with var and free each value", 2),
+            ('own s ?str = none\ns = concat("b")', "'s' keeps its first value", 2),
+            ("fn f() -> ?str => none\n" + make + "s = f() else return", "'s' keeps its first value", 3),
+            # Not the block's to free.
+            ('own s = "literal"', "own frees a value at the end of its block, and this one is borrowed. "
+             'Write let s, or own a copy, as in own s = concat("literal")', 1),
+            ("own s = arg(0)", "own a copy, as in own s = concat(arg(0))", 1),
+            (make + "own t = s", "this one is borrowed", 2),
+            (make + "own t = s.trim()", "this one is borrowed", 2),
+            ("own xs List[int] = List.new()\nown ys = xs", "this one is borrowed. Write let ys", 2),
+            ("var a = [1, 2]\nown b = a[..]", "this one is borrowed. Write let b", 2),
+            ("let a = alloc(int, 2)\nown b = a[1..]", "this one is borrowed", 2),
+            ("var n = 1\nown p = &n", "this one is borrowed", 2),
+            ('import "std/io"\nown home = io_env("HOME") else return', "this one is borrowed. Write let home", 2),
+            # Nothing to free.
+            ("own n = 1", "own frees a value at the end of its block, and int has nothing to free. Write let n", 1),
+            ("own n = \"1\".to_int()", "?int has nothing to free. Write let n", 1),
+            ("own p = Plain { n: 1 }", "Plain has nothing to free. Write let p, or declare fn Plain.free", 1),
+            ("own o = Odd { n: 1 }", "Odd has nothing to free", 1),
+            ("own a = [1, 2]", "[2]int has nothing to free. Write let a", 1),
+            ("keep(1)", "int has nothing to free. Write let y, in keep[int]", None),
+            ("own l = Loud { n: 1 }", "nothing would use the ?str that Loud.free returns. Write let l, and defer a function of your own that tests it", 1),
+            ("own _ = concat(1)", "own needs a name, as in own x = value", 1),
+            ("own xs List[int]", "Write own xs List[int] = List.new()", 1),
+            # A returned view of what the return frees.
+            ("fn f() -> str { " + make + "return s[1..] }", "this refers to 's', which is freed here. "
+             "Return s itself or a copy, or declare s with let", 2),
+            ("fn f() -> *int { own xs = alloc(int, 1)\nreturn &xs[0] }", "this refers to 'xs'", 2),
+            ("fn f() -> str { " + make + "return s.trim() }", None, 2),
+            ("fn f() -> str { " + make + "return same(s) }", "this refers to 's'", 2),
+            ("fn f() -> ?str { " + make + "let t = first(s)\nreturn t }", "this refers to 's'", 3),
+            ("fn f() -> str { " + make + 'return match len(s) { 0 => "", _ => s } }', "this refers to 's'", 2),
+            ('fn f() -> str { own s ?str = concat("a")\nif let t = s { return t }\nreturn "" }', "this refers to 's'", 2),
+            ("fn f() -> str { own b = alloc(byte, 1)\nreturn text(b) }", "this refers to 'b'", 2),
+            ("fn f() -> []int { own xs List[int] = List.new()\nreturn xs.view() }", "this refers to 'xs'", 2),
+            ("fn f() -> []int { own xs List[int] = List.new()\nreturn xs[..] }", "this refers to 'xs'", 2),
+            ("fn f() -> *int { own xs List[int] = List.new()\nreturn &xs[0] }", "this refers to 'xs'", 2),
+            ("fn f() -> List[int] { own xs List[int] = List.new()\nlet ys = xs\nreturn ys }", "this refers to 'xs'", 3),
+            ("fn f() -> str { own b = Builder.new()\nreturn b.view() }", "this refers to 'b'", 2),
+            ("fn f() -> str { own w = JsonWriter.new()\nreturn w.view() }", "this refers to 'w'", 2),
+            ("fn f() -> *int { own m Map[str, int] = Map.new()\nreturn m.at(\"a\") }", "this refers to 'm'", 2),
+            ("fn f() -> *int { own t = Text { s: \"\" }\nreturn null }\nfn Text.free(t Text) {}\nfn g() -> *str { own t = Text { s: \"\" }\nreturn &t.s }", "this refers to 't'", 5),
+            # Kept in a collection that lasts longer.
+            ("fn f(xs *List[str]) { " + make + "xs.push(s) }", "'s' is freed at the end of its block, and xs lasts longer. "
+             "Declare s with let and free it with xs, or store a copy", 2),
+            ("fn f(r *Row) { " + make + "r.names.insert(0, s) }", "and r.names lasts longer", 2),
+            ("fn f(rows List[List[str]]) { " + make + "rows[0].push(s) }", "and rows[0] lasts longer", 2),
+            ("var m Map[str, int] = Map.new()\ndefer m.free()\n" + make + "m.set(s, 1)", "and m lasts longer", 4),
+            ("var m Map[int, str] = Map.new()\ndefer m.free()\nfor i in 0..2 { " + make + "m.set(i, s) }", "and m lasts longer", 4),
+            ("own xs List[str] = List.new()\n" + make + "xs.push(s)", "and xs lasts longer", 3),
+            ("own xs List[?str] = List.new()\n" + make + "List.push(&xs, s)", "and xs lasts longer", 3),
+        ]
+        for code, message, line in cases:
+            with self.subTest(code=code):
+                found = self.check(pre + code, message if message else "this refers to 's'")
+                if line:
+                    self.assertEqual(found["line"], pre.count("\n") + line)
+
+    def test_own_accepts_what_may_be_right(self):
+        self.script("""import "std/list"
+import "std/map"
+import "std/text"
+struct Row { names List[str], next *List[str] }
+struct Node { next *Node, n int }
+fn Node.free(n *Node) { println("nodes ", n.n) }
+struct Pair { left str, right str }
+fn Pair.free(p Pair) { free(p.left); free(p.right) }
+fn count(xs List[str]) -> int => len(xs)
+fn a() -> str {
+    // A name that is an item, a number or a copy is no view of the owned value.
+    own words List[str] = List.new()
+    words.push("one")
+    own grid = alloc([]int, 1)
+    grid[0] = alloc(int, 2)
+    defer free(grid[0])
+    if grid[0][1] > 0 {
+        return concat(grid[0][1])
+    }
+    return words[0]
+}
+fn b(rows *Row) -> int {
+    own s = concat("abc")
+    var inner List[str] = List.new()
+    defer inner.free()
+    inner.push(s)
+    if true {
+        var deeper Map[str, str] = Map.new()
+        defer deeper.free()
+        deeper.set(s, s)
+    }
+    // This points to a collection that dies first, which the compiler cannot know.
+    rows.next = &inner
+    rows.next.push(s)
+    var p = &rows.names
+    p = &inner
+    p.push(s)
+    // A copy may be stored.
+    rows.names.push(concat(s))
+    return count(inner)
+}
+fn c() -> int {
+    own p = data(alloc(Node, 1))
+    p.n = 5
+    // free(p) releases the node, and its method something else.
+    defer p.free()
+    return p.n
+}
+fn d() -> Pair {
+    own whole = Pair { left: concat("l"), right: concat("r") }
+    own p ?Pair = Pair { left: concat(whole.left), right: concat(whole.right) }
+    let q = p else return whole
+    return Pair { left: concat(q.left), right: concat(q.right) }
+}
+fn e(first str) -> str {
+    let pending = concat(first)
+    own s = pending
+    own t = concat(s)
+    own none_yet ?[]int = none
+    own empty []int = []
+    return t
+}
+println(a())
+var rows = Row { names: List.new(), next: null }
+defer rows.names.free()
+println(b(&rows))
+free(rows.names[0])
+println(c())
+own pair = d()
+own text = e("x")
+println(pair.left, pair.right, text)
+""", b"one\n3\nnodes 5\n5\nlrx\n")
+        self.invoke("run", "--leaks", "main.pylos")
+
+    def test_own_stays_an_ordinary_name(self):
+        self.script("""import "std/list"
+struct own {
+    own int
+    own2 []int
+}
+enum Kind { own, other }
+enum Held { own(own int), None }
+fn f(own int, xs []int) -> int => own + len(xs)
+fn own.own(own own) -> int => own.own
+struct Two { a own, own own }
+fn g() -> own {
+    return own { own: 1, own2: [] }
+}
+fn use() {
+    let own = 1
+    println(own)
+}
+use()
+var own = 3
+own = 4
+own += 1
+(own) = own as int
+println(own, f(own, []))
+if own > 2 and own < 9 or own == 0 {
+    println(match own { 1 => 2, _ => own })
+}
+for own in 0..2 { print(own) }
+println()
+own -= 1
+var x = own
+own = x
+let k = Kind.own
+match k {
+    Kind.own => own = 9
+    Kind.other => {}
+}
+println(own, " ", g().own(), " ", k)
+let two = Two { a: g(), own: g() }
+println(two.own.own + (Held.own(2) == Held.own) as int)
+""", b"1\n55\n5\n01\n9 1 own\n2\n")
+        # A function, an array and a record of that name start statements too.
+        self.script("""fn own(x int) -> int {
+    println("own ", x)
+    return x
+}
+own(1)
+own (2)
+""", b"own 1\nown 2\n")
+        self.script("""struct Box { x int }
+fn Box.show(b *Box) { println(b.x) }
+var own = [1, 2]
+own[0] = 3
+own [1] = 4
+println(own[0] + own[1])
+if true {
+    var own = Box { x: 1 }
+    own.x = 2
+    own.show()
+}
+""", b"7\n2\n")
+        # A keyword or a line break after it does not start a declaration.
+        self.check("var own = 1\nown and true", "expected a call or assignment")
+        self.check("var own = 1\nvar x = 2\nown\nx = 3", "expected a call or assignment")
+
+    def test_checked_runs_catch_a_misused_owned_value(self):
+        pre = """import "std/list"
+fn drop(s str) { free(s) }
+fn put(xs *List[str], s str) { xs.push(s) }
+"""
+        for body, line, message in (
+            ('own s = concat("a")\nlet n = 1\ndrop(s)', 4, "second free of the same memory"),
+            ('var xs List[str] = List.new()\nif true {\n    own s = concat("a")\n    put(&xs, s)\n}\nprintln(xs[0])', 9, "use of freed memory"),
+            ('own xs List[int] = List.new()\nxs.push(1)\nvar ys = xs\nys.free()', 4, "second free of the same memory, in List.free"),
+        ):
+            with self.subTest(body=body):
+                self.source.write_text(pre + body)
+                err = self.invoke("main.pylos", status=1).stderr.decode()
+                self.assertIn(message, err)
+                self.assertIn(f"main.pylos:{line}", err.split("\n")[0])
+        self.assertIn("freed at main.pylos:", err)
+        # What an owned list holds is not freed with it.
+        self.source.write_text(pre + 'own xs List[str] = List.new()\nput(&xs, concat("a"))\n')
+        self.assertIn(b"main.pylos:5: leak: ", self.invoke("run", "--leaks", "main.pylos", status=1).stderr)
+
     def test_elements_of_a_collection_are_not_in_its_record(self):
         source = """import "std/list"
 struct Box { xs List[int] }
@@ -2408,7 +2659,7 @@ println(stale(&xs))
 
     def test_doc_reports_unknown_names_and_bad_input(self):
         self.source.write_text("struct Point { x int }\nfn Point.norm(p Point) {}\n")
-        for name in ("match", "defer", "let", "i32", "none"):
+        for name in ("match", "defer", "let", "own", "i32", "none"):
             self.assertEqual(self.doc(name), f"{name} is part of the language, not the library. Run pylos guide.\n")
         for alias, name in (("u8", "byte"), ("f64", "float")):
             self.assertEqual(self.doc(alias), self.doc(name))
@@ -3253,6 +3504,10 @@ fn long(n int) {
              "match v {\n    1 => x = g() else return,\n    2 => x = g() else return -1\n    3 => x = g() else break\n    _ => {}\n}\n"),
             ("if match true {true=>true,false=>false}{println(1)}",
              "if match true {\n    true => true,\n    false => false\n} {\n    println(1)\n}\n"),
+            ("fn f(){own a[]int=g()\nown  b *List[str]=g()else   return\nown c:?str=x else{return}\nown=[1]\nown[0]=2\nif own and xs[a*b]{own(1)}\nx=own\ny[0]=1}",
+             "fn f() {\n    own a []int = g()\n    own b *List[str] = g() else return\n    own c: ?str = x else {\n        return\n    }\n"
+             "    own = [1]\n    own[0] = 2\n    if own and xs[a * b] {\n        own(1)\n    }\n    x = own\n    y[0] = 1\n}\n"),
+            ("struct S{own List[int],own2 own}\nfn f(own List[int])->own{}", "struct S {\n    own List[int],\n    own2 own\n}\nfn f(own List[int]) -> own {}\n"),
         ]
         for source, expected in cases:
             with self.subTest(source=source[:40]):

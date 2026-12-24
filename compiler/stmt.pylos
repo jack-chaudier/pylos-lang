@@ -26,11 +26,123 @@ fn defer_call(b *Body, n *Node) {
     mark(b, n.at)
     run_call(b, n.a, true)
     line(b, "}")
+    add_cleanup(b, content(&b.out))
+    b.out = saved
+}
+
+fn add_cleanup(b *Body, code str) -> *Cleanup {
     let item = take(b.mem, sizeof(Cleanup)) as *Cleanup
-    item.code = content(&b.out)
+    item.code = code
     item.next = b.scope.defers
     b.scope.defers = item
+    return item
+}
+
+// The method that frees a value, or null.
+fn free_method(b *Body, ty *Type) -> *Decl {
+    let d = method(b, ty, "free")
+    if d == null or d.n.kind != K.Fn or expr_count(d.n.a) != 1 or not takes_owner(d.n, owner_name(ty)) {
+        return null
+    }
+    return d
+}
+
+// Whether free releases a value of this type, and not a method of the type.
+fn allocation(ty *Type) -> bool => ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Ptr
+
+// own x = value frees x as defer free(x) or defer x.free() on the same line would.
+fn release(b *Body, n *Node, v Value) -> *Cleanup {
+    let m = b.mem
+    var ty = v.ty
+    var code = v.code
+    if ty.kind == T.Option {
+        ty = ty.inner
+        code = cat3(m, "(", code, ").f_value")
+    }
+    let place = take(m, sizeof(Value)) as *Value
+    *place = plain(ty, code)
+    place.storage = Storage.Local
+    let held = node(b.src, K.Held, n.at)
+    held.call = place as *Node
+    let call = node(b.src, K.Call, n.at)
+    call.name = "free"
+    call.a = held
+    if not allocation(ty) {
+        call.kind = K.Method
+        if free_method(b, ty) == null {
+            var repair = cat(m, ". Write let ", n.name)
+            if (ty.kind == T.Record or ty.kind == T.Tagged) and not standard(type_decl(ty).src) {
+                repair = cat4(m, repair, ", or declare fn ", owner_name(ty), ".free")
+            }
+            reject(b.src, n.at, cat4(m, "own frees a value at the end of its block, and ", v.ty.name, " has nothing to free", repair))
+        }
+    }
+    let saved = b.out
+    b.out = buffer(m)
+    line(b, "{")
+    mark(b, n.at)
+    if v.ty.kind == T.Option {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+    }
+    let result = expr(b, call, null).ty
+    if result.kind == T.Option or result.kind == T.Enum or result.kind == T.Tagged {
+        reject(b.src, n.at, cat5(m, "nothing would use the ", result.name, " that ", owner_name(ty), cat3(m, ".free returns. Write let ", n.name, ", and defer a function of your own that tests it")))
+    }
+    if v.ty.kind == T.Option {
+        line(b, "}")
+    }
+    line(b, "}")
+    let item = add_cleanup(b, content(&b.out))
     b.out = saved
+    return item
+}
+
+// Reject an own whose value the block must not free.
+fn check_owned(b *Body, n *Node, v Value) {
+    let m = b.mem
+    if n.name == "_" {
+        reject(b.src, n.at, "own needs a name, as in own x = value. To drop a value that needs no free, write let _ = value")
+    }
+    if v.origin == Origin.Unknown {
+        return
+    }
+    var repair = cat(m, ". Write let ", n.name)
+    if v.ty.kind == T.Str and not n.flag {
+        repair = cat5(m, repair, ", or own a copy, as in own ", n.name, cat3(m, " = concat(", source_of(b, n.b), ")"), "")
+    }
+    reject(b.src, n.b.at, cat(m, "own frees a value at the end of its block, and this one is borrowed", repair))
+}
+
+// A returned value that is an owned name, or that a record or an enum case takes one
+// into, belongs to the caller. Its release is skipped while this return is lowered.
+fn hand_over(b *Body, n *Node, skip bool) {
+    let item = owned(b, n)
+    if item != null {
+        item.release.skip = skip
+    }
+    var part *Node = null
+    if n.kind == K.Record {
+        part = n.a
+        while part != null {
+            hand_over(b, part.a, skip)
+            part = part.next
+        }
+        return
+    }
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    if call != null and call.kind == K.Call {
+        let d = global(b.p, call)
+        if d != null and constructed(d.n) != null {
+            part = call.a
+        }
+    }
+    while part != null {
+        hand_over(b, part, skip)
+        part = part.next
+    }
 }
 
 fn cleanup(b *Body, stop *Scope) {
@@ -38,7 +150,9 @@ fn cleanup(b *Body, stop *Scope) {
     while s != stop {
         var item = s.defers
         while item != null {
-            put(&b.out, item.code)
+            if not item.skip {
+                put(&b.out, item.code)
+            }
             item = item.next
         }
         s = s.prev
@@ -133,7 +247,17 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
 fn bind_unwrapped(b *Body, n *Node, v Value) {
     var item = unwrapped(b, v)
     item.storage = Storage.Immutable
-    bind_fixed(b, n.name, item, found_advice(b, n.a))
+    bind_kept(b, n.name, item, found_advice(b, n.a), n.a)
+}
+
+// Bind a name that cannot change. If its value refers to an owned one, remember which.
+fn bind_kept(b *Body, name str, v Value, advice str, from *Node) {
+    var keeper *Binding = null
+    if v.origin == Origin.Local {
+        keeper = keeper_in(b, from)
+    }
+    bind_fixed(b, name, v, advice)
+    local(b.scope, name).keeper = keeper
 }
 
 // The name _ drops the value, so a block can use it again.
@@ -150,6 +274,9 @@ fn binding(b *Body, n *Node) {
         v = unwrap_or_leave(b, n, hint)
     } else {
         v = value(b, n.b, hint)
+    }
+    if owning(n) {
+        check_owned(b, n, v)
     }
     var place = v
     if v.storage != Storage.Temporary {
@@ -171,9 +298,23 @@ fn binding(b *Body, n *Node) {
     if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
         bind_fixed(b, n.name, place, copy_advice(b, n, place.ty.kind))
     } else if n.kind == K.Let {
-        bind_fixed(b, n.name, place, found_advice(b, n.b))
+        bind_kept(b, n.name, place, found_advice(b, n.b), n.b)
     } else {
+        let release = match owning(n) {
+            true => release(b, n, place),
+            false => null
+        }
+        if release != null and (place.ty.kind == T.Option or allocation(place.ty) or standard(type_decl(place.ty).src)) {
+            // A view of it dies with the block, like one of local storage. A copy of
+            // a record that the program declares may still be good for something.
+            place.origin = Origin.Local
+        }
         bind(b, n.name, place)
+        let item = local(b.scope, n.name)
+        item.release = release
+        if release != null {
+            item.keeper = item
+        }
     }
 }
 
@@ -241,6 +382,9 @@ fn inert(b *Body, n *Node) -> bool {
 // names. Lower the place first, because the value needs its type, and hold its
 // code back until the value is complete.
 fn assign(b *Body, n *Node) {
+    if owned(b, n.a) != null {
+        reject(b.src, n.a.at, cat5(b.mem, "'", n.a.name, "' keeps its first value, which is freed at the end of its block. Write another own, or declare ", n.a.name, " with var and free each value"))
+    }
     var steps = buffer(b.mem)
     let place = lower_late(b, n.a, null, &steps)
     if not writable(place) {
@@ -305,7 +449,11 @@ fn return_value(b *Body, n *Node) {
             reject(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
         }
         let v = value(b, n.a, b.ret)
-        if v.origin == Origin.Local {
+        if v.origin == Origin.Local and owned(b, n.a) == null {
+            let keeper = keeper_in(b, n.a)
+            if keeper != null {
+                reject(b.src, n.a.at, cat5(b.mem, "this refers to '", keeper.name, "', which is freed here. Return ", keeper.name, cat3(b.mem, " itself or a copy, or declare ", keeper.name, " with let")))
+            }
             reject(b.src, n.a.at, "cannot return a reference to local storage")
         }
         let result = freeze(b, v)
@@ -314,7 +462,13 @@ fn return_value(b *Body, n *Node) {
         }
         code = cat3(b.mem, "return ", result.code, ";")
     }
+    if n.a != null {
+        hand_over(b, n.a, true)
+    }
     cleanup(b, null)
+    if n.a != null {
+        hand_over(b, n.a, false)
+    }
     mark(b, n.at)
     line(b, code)
 }
@@ -363,7 +517,7 @@ fn stepped(b *Body, n *Node, index str, lo Value, hi Value, step Value) -> str {
 // Whether a block only calculates and stores values.
 fn plain_block(first *Node) -> bool {
     var n = first
-    while n != null and (n.kind == K.Let or n.kind == K.Var or n.kind == K.Assign) {
+    while n != null and (n.kind == K.Let or n.kind == K.Var or n.kind == K.Assign) and not owning(n) {
         n = n.next
     }
     return n == null

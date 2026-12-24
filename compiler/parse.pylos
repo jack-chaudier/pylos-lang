@@ -587,11 +587,11 @@ fn parse_list(p *Parser, end str, kind K) -> *Node {
 }
 
 // var xs List[int] asks for an empty one.
-fn parse_empty(p *Parser, name str, from int) {
+fn parse_empty(p *Parser, word str, name str, from int) {
     let head = p.tokens[from].value
     if head == "List" or head == "Map" or head == "Builder" {
         let ty = p.src.text[p.tokens[from].start..p.tokens[p.i - 1].end]
-        parse_error(p, cat5(p.src.mem, "a variable needs a value. Write var ", name, " ", ty, cat3(p.src.mem, " = ", head, ".new()")))
+        parse_error(p, cat5(p.src.mem, "a variable needs a value. Write ", word, cat3(p.src.mem, " ", name, " "), ty, cat3(p.src.mem, " = ", head, ".new()")))
     }
 }
 
@@ -610,7 +610,10 @@ fn parse_binding(p *Parser, n *Node) {
     }
     if statement_end(p) {
         if n.a != null {
-            parse_empty(p, n.name, typed)
+            parse_empty(p, match owning(n) {
+                    true => "own",
+                    false => "var"
+                }, n.name, typed)
         }
         parse_error(p, "a variable needs a value. Add = and the value")
     }
@@ -766,14 +769,22 @@ fn parse_branches(p *Parser, first *Node) {
     }
 }
 
+// own is a word of the language only before a name at the start of a statement.
+// Two names side by side mean nothing else, so a program can use it as a name.
+fn eat_own(p *Parser) -> bool {
+    let next = p.tokens[p.i + (p.tokens[p.i].kind != TK.Eof) as int]
+    return next.kind == TK.Ident and not parse_keyword(next.value) and eat(p, "own")
+}
+
 fn parse_statement(p *Parser) -> *Node {
     parse_enter(p)
     let t = p.tokens[p.i]
     let n = node(p.src, K.Expr, t.start)
-    if eat(p, "let") or eat(p, "var") {
+    if eat(p, "let") or eat(p, "var") or eat_own(p) {
         n.kind = K.Let
-        if t.value == "var" {
+        if t.value != "let" {
             n.kind = K.Var
+            n.number = (t.value == "own") as uint
         }
         parse_binding(p, n)
         if eat(p, "else") {

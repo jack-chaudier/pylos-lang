@@ -184,6 +184,10 @@
           "match": "\\b(?:let|var)\\b|:="
         },
         {
+          "name": "storage.type.variable.pylos",
+          "match": "(?:^|(?<=[{;]))\\s*own(?=[ \\t]+(?!(?:and|or|as|else|in|by)\\b)[A-Za-z_])"
+        },
+        {
           "name": "keyword.operator.logical.pylos",
           "match": "\\b(?:and|or|not)\\b"
         }

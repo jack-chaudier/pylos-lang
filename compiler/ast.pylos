@@ -84,7 +84,7 @@ enum K {
 // in d. A named type keeps its arguments in a. Let, var and assignments use c
 // for an else block, marked by flag. An else if is an If alone in c. If and
 // while with a name unwrap an optional into it. Missing children and empty
-// lists are null.
+// lists are null. An own declaration is a var, marked by number.
 struct Node {
     kind K
     src *Source
@@ -129,6 +129,8 @@ struct Source {
     program *byte
     next *Source
 }
+
+fn owning(n *Node) -> bool => n.kind == K.Var and n.number == 1
 
 fn node(src *Source, kind K, at int) -> *Node {
     let n = take(src.mem, sizeof(Node)) as *Node

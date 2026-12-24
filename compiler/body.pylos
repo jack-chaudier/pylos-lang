@@ -37,6 +37,12 @@ struct Binding {
     v Value
     // What to do instead of changing a name that var cannot make mutable.
     advice str
+    // Counts the names of a function, so that a name declared earlier has less.
+    order int
+    // For a name that own declared, the call that frees it.
+    release *Cleanup
+    // The owned name whose storage this one is known to refer to. An owned name has itself.
+    keeper *Binding
     next *Binding
 }
 
@@ -49,6 +55,8 @@ struct Witness {
 
 struct Cleanup {
     code str
+    // Whether the return being lowered hands the value to the caller instead.
+    skip bool
     next *Cleanup
 }
 
@@ -93,6 +101,8 @@ struct Body {
     constant bool
     script bool
     serial int
+    // How many names this function has bound.
+    bound int
     // How many times this function has started a print, concat or Builder.add.
     writes int
     id int
@@ -179,6 +189,8 @@ fn bind_fixed(b *Body, name str, v Value, advice str) {
     item.name = name
     item.v = v
     item.advice = advice
+    b.bound += 1
+    item.order = b.bound
     link_binding(s.bindings, item)
     s.count += 1
 }
@@ -192,6 +204,51 @@ fn local(s *Scope, name str) -> *Binding {
         item = item.next
     }
     return item
+}
+
+fn find_binding(b *Body, name str) -> *Binding {
+    var s = b.scope
+    while s != null {
+        let item = local(s, name)
+        if item != null {
+            return item
+        }
+        s = s.prev
+    }
+    return null
+}
+
+// The binding of an expression that is only a name that own declared, or null.
+fn owned(b *Body, n *Node) -> *Binding {
+    if n.kind != K.Name {
+        return null
+    }
+    let item = find_binding(b, n.name)
+    if item != null and item.release != null {
+        return item
+    }
+    return null
+}
+
+// The owned name that an expression refers to, directly or through a let, or null.
+fn keeper_in(b *Body, first *Node) -> *Binding {
+    var n = first
+    while n != null {
+        if n.kind == K.Name {
+            let item = find_binding(b, n.name)
+            if item != null and item.keeper != null {
+                return item.keeper
+            }
+        }
+        for inner in [n.a, n.b, n.c, n.d] {
+            let found = keeper_in(b, inner)
+            if found != null {
+                return found
+            }
+        }
+        n = n.next
+    }
+    return null
 }
 
 // Explain how to change the place an expression names. The advice follows the
@@ -229,13 +286,9 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
 }
 
 fn lookup(b *Body, n *Node) -> Value {
-    var s = b.scope
-    while s != null {
-        let item = local(s, n.name)
-        if item != null {
-            return item.v
-        }
-        s = s.prev
+    let item = find_binding(b, n.name)
+    if item != null {
+        return item.v
     }
     let d = global(b.p, n)
     if d != null and d.n.kind == K.Const and d.ty != null {

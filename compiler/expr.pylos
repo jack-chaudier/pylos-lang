@@ -1559,6 +1559,10 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
     if result.ty.kind != T.Option {
         result.origin = Origin.View
     }
+    if v.origin == Origin.Local and v.ty.kind != T.Ptr {
+        // The elements of an owned collection are freed with it.
+        result.origin = Origin.Local
+    }
     return result
 }
 

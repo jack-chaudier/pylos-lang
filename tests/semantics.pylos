@@ -1093,3 +1093,190 @@ test "brackets with nothing inside are an empty slice" {
     free(owned)
     assert(sum_of([]) == 0)
 }
+
+// Adds its number to a log when it is freed.
+struct Ticket {
+    number int,
+    log *List[int]
+}
+
+fn Ticket.free(t *Ticket) {
+    t.log.push(t.number)
+}
+
+fn log_number(log *List[int], number int) {
+    log.push(number)
+}
+
+// The numbers in a log, which it clears, as the digits of one number.
+fn drain(log *List[int]) -> int {
+    var all = 0
+    for number in log {
+        all = all * 10 + number
+    }
+    log.clear()
+    return all
+}
+
+enum Leave {
+    End,
+    Break,
+    Continue,
+    Return,
+    Else,
+    Match
+}
+
+fn leave_blocks(log *List[int], how Leave) -> int {
+    own first = Ticket { number: 1, log: log }
+    defer log_number(log, 2)
+    own second ?Ticket = Ticket { number: 3, log: log }
+    own absent ?Ticket = none
+    for i in 0..2 {
+        own outer = Ticket { number: 4, log: log }
+        if how != Leave.End {
+            own inner = Ticket { number: 5, log: log }
+            defer log_number(log, 6)
+            match how {
+                Leave.Break => break
+                Leave.Continue => continue
+                Leave.Return => return first.number + inner.number
+                Leave.Match => {
+                    own arm = Ticket { number: 7, log: log }
+                    arm.number += i
+                }
+                _ => {}
+            }
+            let missing ?int = none
+            let n = missing else return 9
+            log.push(n)
+        }
+        outer.number = 8
+    }
+    own last = Ticket { number: 9, log: log }
+    return last.number - 9
+}
+
+test "own frees its value on each way out of the block" {
+    own log List[int] = List.new()
+    assert(leave_blocks(&log, Leave.End) == 0 and drain(&log) == 889321)
+    assert(leave_blocks(&log, Leave.Break) == 0 and drain(&log) == 6549321)
+    assert(leave_blocks(&log, Leave.Continue) == 0 and drain(&log) == 6546549321)
+    assert(leave_blocks(&log, Leave.Return) == 6 and drain(&log) == 654321)
+    assert(leave_blocks(&log, Leave.Else) == 9 and drain(&log) == 654321)
+    assert(leave_blocks(&log, Leave.Match) == 9 and drain(&log) == 7654321)
+}
+
+struct Halves {
+    left str,
+    right ?str
+}
+
+struct Nested {
+    halves Halves,
+    size int
+}
+
+enum Outcome[T] {
+    Done(value T),
+    Nothing,
+    Failed(message str)
+}
+
+fn hand_over(how int) -> Outcome[Nested] {
+    own a = concat("a", how)
+    own b ?str = concat("b", how)
+    own c = concat("c", how)
+    if how == 0 {
+        return Outcome.Failed(a)
+    } else if how == 1 {
+        return Outcome.Done(Nested { halves: Halves { left: a, right: c }, size: len(c) })
+    } else if how == 2 {
+        own a = concat("inner")
+        return Outcome.Done(Nested { halves: Halves { left: a, right: b }, size: len(a) })
+    } else if how == 3 {
+        return Outcome.Failed(concat(a, c[1..]))
+    }
+    return Outcome.Nothing
+}
+
+fn maybe_owned(give bool) -> ?str {
+    own s = concat("given")
+    own t ?str = concat("optional")
+    if give {
+        return s
+    }
+    return t
+}
+
+test "a return hands an owned value to the caller" {
+    let texts = ["a0", "a1c1", "innerb2", "a33", ""]
+    for how in 0..5 {
+        let got = hand_over(how)
+        own all = Builder.new()
+        match got {
+            Outcome.Failed => {
+                all.add(got.message)
+                free(got.message)
+            }
+            Outcome.Done => {
+                own left = got.value.halves.left
+                own right = got.value.halves.right else ""
+                all.add(left, right)
+                assert(got.value.size == len(left))
+            }
+            Outcome.Nothing => {}
+        }
+        assert(all.view() == texts[how])
+    }
+    own s = maybe_owned(true) else return
+    own t = maybe_owned(false)
+    assert(s == "given" and t == "optional")
+}
+
+struct Twig {
+    next *Twig,
+    items [2]int
+}
+
+fn owned_copy[T](x T, count int) -> List[T] {
+    own xs List[T] = List.new()
+    own spare []T = alloc(T, 1)
+    own missing ?List[T] = none
+    spare[0] = x
+    for i in 0..count {
+        xs.push(spare[0])
+    }
+    return xs
+}
+
+fn owned_size[T](x T) -> int {
+    own copy = x
+    return sizeof(T)
+}
+
+test "own frees every kind of owned value" {
+    own bytes = alloc(byte, 3)
+    own twig = data(alloc(Twig, 1))
+    own spare *Twig = null
+    own empty []int = []
+    own list = owned_copy("x", 3)
+    own numbers = owned_copy(4, 2)
+    own map Map[str, int] = Map.new()
+    own optional ?List[int] = owned_copy(1, 1)
+    own absent ?[]int = none
+    bytes[0] = 'b'
+    twig.items[1] = 5
+    let middle = twig.items[..]
+    middle[0] = 6
+    map.set("a", 1)
+    *map.at("b") += 2
+    list[0] = "y"
+    list.push("z")
+    let last = &numbers[1]
+    *last = 7
+    assert(text(bytes[..1]) == "b" and twig.items[0] + twig.items[1] == 11 and spare == null)
+    assert(len(empty) == 0 and list[0] == "y" and len(list) == 4 and numbers[1] == 7)
+    assert(*map.at("b") == 2 and optional != none and absent == none)
+    assert(owned_size(concat("text")) == sizeof(str) and owned_size(alloc(int, 1)) == sizeof([]int))
+}

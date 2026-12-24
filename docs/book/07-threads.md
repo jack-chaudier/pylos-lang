@@ -44,13 +44,11 @@ fn add(values []int, out *int) {
     *out = sum
 }
 
-let numbers = alloc(int, 1000)
-defer free(numbers)
+own numbers = alloc(int, 1000)
 for i in 0..len(numbers) {
     numbers[i] = i + 1
 }
-let workers = alloc(thread, 4)
-defer free(workers)
+own workers = alloc(thread, 4)
 var parts = [0; 4]
 let size = len(numbers) / len(parts)
 for i in 0..len(parts) {

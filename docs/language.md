@@ -51,7 +51,7 @@ count *= fixed
 let ratio = (count as float) / 4.0
 ```
 
-- `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. `let _ = value` evaluates the value and drops it. `try` and `yield` are reserved for later and cannot be names. Parameters and loop variables are immutable. Each block has a scope.
+- `let` binds an immutable value. `var` is mutable. `name := value` is shorthand for a new mutable binding. `let _ = value` evaluates the value and drops it. `own` binds a value that is [freed at the end of the block](#owned-bindings). `try` and `yield` are reserved for later and cannot be names. Parameters and loop variables are immutable. Each block has a scope.
 - `const` is a file-level, read-only value initialized before the entry point. Constants may refer to other constants, including later ones. They are built from literals, operators, casts, `sizeof`, arrays, records, enum cases and fields. They cannot call functions, allocate heap storage, index, slice, use `match` or `else`, or dereference a pointer, including through field access.
 - Write an explicit type after the name, as in `let n i32 = 1`. A colon before a type is optional. Numeric literals take a compatible expected width when available. Otherwise integers default to `int` and floating literals to `float`. An integer literal is never a float, so write `1.0`. Mixed widths require an explicit cast.
 - Integer types are `i8 i16 i32 i64 u8 u16 u32 u64`. Aliases are `int = i64`, `uint = u64` and `byte = u8`. Floats are `f32` and `f64`, with `float = f64`. Other built-ins are `bool`, `str`, `thread` and `void`.
@@ -119,7 +119,7 @@ Use `if condition { ... } else if condition { ... } else { ... }`, `while condit
 
 - `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right. The bounds have the same integer type, and the step can have any. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
 - `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
-- `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind.
+- `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind. To free one value, [`own`](#owned-bindings) is shorter.
 
 ## Enums with fields
 
@@ -235,8 +235,7 @@ fn parse_port(s str) -> Result[int] {
 }
 
 fn load_port(path str) -> Result[int] {
-    let s = io_read(path) else return Result.Error(concat("cannot read ", path))
-    defer free(s)
+    own s = io_read(path) else return Result.Error(concat("cannot read ", path))
     let port = parse_port(s)
     if port == Result.Error {
         defer free(port.message)
@@ -379,8 +378,7 @@ let middle = a[1..3]
 middle[0] = 7
 assert(a[1] == 7)
 
-let buf = alloc(int, 1024)
-defer free(buf)
+own buf = alloc(int, 1024)
 buf[0] = p.x
 ```
 
@@ -403,6 +401,59 @@ Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice 
 
 The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions whose every result it can trace to one parameter or to storage nobody may free. A script or `pylos test` finds most other mistakes when the code runs. An optimized build does not look. [Memory checks](tooling.md#memory-checks) lists what they cover.
 
+### Owned bindings
+
+```pylos
+import "std/list"
+import "std/text"
+
+enum Names {
+    Ok(all List[str]),
+    Error(message str)
+}
+
+fn free_all(xs List[str]) {
+    for x in xs {
+        free(x)
+    }
+}
+
+// A copy of each word. The caller frees them and the list.
+fn copy_words(s str) -> Names {
+    own all List[str] = List.new()
+    own note = concat("no words in ", len(s), " bytes")
+    for word in s.words() {
+        all.push(concat(word))
+    }
+    if len(all) == 0 {
+        return Names.Error(note) // frees all, and hands over note
+    }
+    return Names.Ok(all) // frees note, and hands over all
+}
+
+let names = copy_words("red green")
+if names == Names.Error {
+    own message = names.message
+    println(message)
+    return
+}
+own all = names.all
+defer free_all(all) // runs before all is freed
+assert(len(all) == 2 and all[1] == "green")
+```
+
+`own x = value` declares a variable and frees its value when the block ends. It takes a type and an `else` like `let`. After an `else` that leaves, there is nothing to free.
+
+- A slice, `str` or pointer is released as by `free(x)`, and a value whose type has a `free` method, such as a `List` or your own record, as by `x.free()`. An optional of one of these is released only when it holds a value. Any other type is an error.
+- It happens wherever the block is left, also by `break`, `continue`, `return` or the `else` of a later statement, and at the end of a script. The order is that of a `defer` on the next line, so the last value is freed first.
+- `return x` gives the value to the caller and does not free it. So does a return with `x` as the field of a record or enum case, as in `return Names.Ok(x)` or `return Pair { left: x, right: y }`. Other owned values are still freed. To return something that depends on `x`, such as `x[1..]`, return a copy.
+- The variable is mutable like a `var`, so `x.push(1)`, `x[0] = 1` and `&x` work. Only `x = other` is an error, because the first value would be lost.
+- Freeing a list does not free what its items own. That needs a loop, as in `free_all`.
+
+The compiler rejects a second `free` of the variable, a value that is known to be borrowed, a returned view of the variable, and `xs.push(x)`, `xs.insert(i, x)` or `m.set(k, x)` into a `List` or `Map` that is known to last longer. It does not follow the value through your own functions and records. A script or `pylos test` finds those mistakes when the code runs. For a value that several places share or that is freed early, use `let` and `free`.
+
+`own` is a keyword only at the start of a statement, with a name after it on the same line. It can still name a variable, function, field or type.
+
 ## Scripts and standard library
 
 | Function | Contract |
@@ -411,7 +462,7 @@ The compiler rejects obvious invalid frees such as `free("literal")` and returni
 | `fixed(x, places)`, `pad(value, width)`, `pad(value, width, fill)` | How `print`, `concat` and `Builder.add` write one argument. They have no value of their own. `fixed` takes a float and 0 to 100 places, rounded from the exact value. `pad` fills up to `width` characters before the value, or after it for a negative width, with spaces or the byte `fill`. Zeros go after a minus sign. The value can be a `fixed`. A program that declares its own function with one of these names gets that one. |
 | `join(thread)` | Wait for a thread, as [below](#threads-c-and-tests). A program that declares its own function `join` gets that one. |
 | `argc()`, `arg(i)` | Number of user arguments and borrowed argument at zero-based index i. An index out of range fails. |
-| `stdin()` | Read all of standard input into an owned string. Use `defer free(s)` with the original result. |
+| `stdin()` | Read all of standard input into an owned string. Bind it with `own`, or free the original result. |
 | `concat(...)` | New owned string of everything `print` would write. A lone byte is rejected, as in `print`. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum without fields. It may change between versions. |
 | `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
@@ -476,8 +527,7 @@ import "std/json"
 
 // The orders with a new status, and the total of their prices, or none if one has no price.
 fn close_orders(orders []Json) -> ?str {
-    var w = JsonWriter.new()
-    defer w.free()
+    own w = JsonWriter.new()
     var total = 0.0
     w.object()
     w.key("orders").array()
@@ -499,12 +549,10 @@ fn close_orders(orders []Json) -> ?str {
     return w.take()
 }
 
-let doc = json_parse("[{\"id\": 7, \"price\": 2.50}, {\"price\": 1, \"status\": null}]")
-defer doc.free()
+own doc = json_parse("[{\"id\": 7, \"price\": 2.50}, {\"price\": 1, \"status\": null}]")
 assert(doc == JsonDoc.Ok)
 let orders = doc.root.to_array() else return
-let closed = close_orders(orders) else return
-defer free(closed)
+own closed = close_orders(orders) else return
 assert(closed == "{\"orders\":[{\"id\":7,\"price\":2.50,\"status\":\"closed\"},{\"price\":1,\"status\":\"closed\"}],\"total\":3.5}")
 
 let bad = json_parse("{\n  \"a\": 01\n}")

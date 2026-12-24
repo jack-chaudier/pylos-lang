@@ -212,6 +212,99 @@ fn check_key(b *Body, n *Node, d *Decl) {
 
 fn hashable(ty *Type) -> bool => ty.kind == T.Str or integer(ty) or ty.kind == T.Bool or ty.kind == T.Enum
 
+fn reject_free(b *Body, at int, name str) {
+    reject(b.src, at, cat5(b.mem, "own already frees '", name, "' at the end of its block. Remove this call, or declare ", name, " with let"))
+}
+
+// The place whose address or value an argument is.
+fn argument_place(n *Node) -> *Node {
+    if n != null and n.kind == K.Unary and n.name == "&" {
+        return n.a
+    }
+    return n
+}
+
+// Reject x.free() for a name that own frees by the same call.
+fn check_free(b *Body, n *Node, d *Decl) {
+    let place = argument_place(n.a)
+    if place == null {
+        return
+    }
+    let item = owned(b, place)
+    if item == null or item.v.ty.kind == T.Option or allocation(item.v.ty) {
+        return
+    }
+    if d == free_method(b, item.v.ty) {
+        reject_free(b, n.at, place.name)
+    }
+}
+
+// Whether a library function gives a view of the collection it is called on, and that
+// is a name that own declared or a let of one.
+fn reaches_into(b *Body, d *Decl, n *Node) -> bool {
+    let place = argument_place(n)
+    let item = match place.kind {
+        K.Name => find_binding(b, place.name),
+        _ => null
+    }
+    return item != null and item.keeper != null and standard(d.src) and match d.n.name {
+        "List.view", "Builder.view", "JsonWriter.view", "Map.at" => true,
+        _ => false
+    }
+}
+
+// Reject keeping an owned value in a collection that lasts longer.
+fn check_store(b *Body, n *Node, d *Decl) {
+    let keeps = standard(d.src) and match d.n.name {
+        "List.push", "List.insert", "Map.set" => true,
+        _ => false
+    }
+    if not keeps {
+        return
+    }
+    let place = argument_place(n.a)
+    var x = n.a.next
+    while x != null {
+        let item = owned(b, x)
+        if item != null and outlives(b, place, item) {
+            let m = b.mem
+            let kept = source_of(b, place)
+            reject(b.src, x.at, cat5(m, "'", x.name, "' is freed at the end of its block, and ", kept, cat5(m, " lasts longer. Declare ", x.name, " with let and free it with ", kept, ", or store a copy")))
+        }
+        x = x.next
+    }
+}
+
+// Whether a place surely lasts longer than an owned name. That is one inside a
+// parameter or an earlier variable. A pointer or slice in between can lead elsewhere.
+fn outlives(b *Body, place *Node, item *Binding) -> bool {
+    let whole = probe(b, place).ty
+    if place.kind != K.Name and (whole == null or whole.kind == T.Ptr) {
+        return false
+    }
+    var x = place
+    while x.kind == K.Field or x.kind == K.Index {
+        let ty = probe(b, x.a).ty
+        if ty == null or (x.a.kind != K.Name and (ty.kind == T.Ptr or ty.kind == T.Slice)) {
+            return false
+        }
+        if x.kind == K.Index and ty.kind == T.Record and not standard(type_decl(ty).src) {
+            return false
+        }
+        x = x.a
+    }
+    if x.kind != K.Name {
+        return false
+    }
+    let root = find_binding(b, x.name)
+    if root == null {
+        return false
+    }
+    // The C names of parameters start with an a and all others with a v.
+    let parameter = root.v.code[0] == 'a'
+    return parameter or (root.order < item.order and root.v.ty.kind != T.Ptr and root.v.ty.kind != T.Slice)
+}
+
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
     let brief = b.brief
     b.brief = false
@@ -232,6 +325,8 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     if d.src.id == "<std/map>" {
         check_key(b, n, d)
     }
+    check_free(b, n, d)
+    check_store(b, n, d)
     if d.n.name == "sort_by" and standard(d.src) {
         d = pass_order(b, n, d)
     } else {
@@ -274,7 +369,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         if b.p.checked and d.n.flag and not replaced(b.p, d) and param.ty.kind == T.Ptr {
             put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", loc(b, arg_node.at), ");\n"))
         }
-        if refers and v.origin == Origin.Local and returns_parameter(b.p, d, param.index) {
+        if refers and v.origin == Origin.Local and (returns_parameter(b.p, d, param.index) or reaches_into(b, d, arg_node)) {
             origin = Origin.Local
         }
         if param != d.params {
@@ -664,6 +759,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     if name == "len" {
         use_once(b, n.a)
+    }
+    if name == "free" and owned(b, n.a) != null {
+        reject_free(b, n.at, n.a.name)
     }
     var input = value(b, n.a, first)
     if name == "len" {

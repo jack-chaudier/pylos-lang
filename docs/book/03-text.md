@@ -60,7 +60,7 @@ green starts at byte 5
 
 ## Count the words in a file
 
-`words()` yields the runs of bytes between spaces, so counting them takes one loop. `io_read` returns `?str`, which makes a missing file your decision. The text it returns is yours to release, and `defer free(input)` does that when the function ends.
+`words()` yields the runs of bytes between spaces, so counting them takes one loop. `io_read` returns `?str`, which makes a missing file your decision. The text it returns is yours to release. `own` instead of `let` does that when the function ends.
 
 ```pylos
 import "std/io"
@@ -79,11 +79,10 @@ fn main() -> int {
         println(count_words("  blue\tgreen  red\n"))
         return 0
     }
-    let input = io_read(arg(0)) else {
+    own input = io_read(arg(0)) else {
         eprintln("cannot read ", arg(0))
         return 2
     }
-    defer free(input)
     println(count_words(input))
     return 0
 }

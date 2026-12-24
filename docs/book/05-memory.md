@@ -18,7 +18,7 @@ println(values[1], " ", copy[1], " ", middle[0])
 
 ## Allocate and release
 
-`alloc` makes a zeroed buffer whose size can be decided while the program runs. Register its cleanup on the next line.
+`alloc` makes a zeroed buffer whose size can be decided while the program runs. Declare it with `own`, and its block releases it.
 
 ```pylos
 fn sum(values []int) -> int {
@@ -29,8 +29,7 @@ fn sum(values []int) -> int {
     return total
 }
 
-let buffer = alloc(int, 4)
-defer free(buffer)
+own buffer = alloc(int, 4)
 buffer[0] = 12
 buffer[1] = 8
 buffer[2] = 5
@@ -45,9 +44,61 @@ println(sum([1, 2, 3]))
 6
 ```
 
-`defer` runs its call when the enclosing block ends, in reverse order of registration. A panic or runtime error stops the process without running it.
+`own` frees the value when the enclosing block ends, also when a `return` or `break` leaves it early. A panic or runtime error stops the process without that. An `own` variable can be changed like a `var`, but not replaced by another value.
 
 The literal in `sum([1, 2, 3])` needs no `free`, but it lasts only until the block ends. A function that keeps its argument for longer needs a buffer from `alloc`.
+
+## Hand it to the caller
+
+A `return` of the variable itself passes the value on, and nothing is freed. The caller then owns it.
+
+```pylos
+fn squares(count int) -> []int {
+    own result = alloc(int, count)
+    own scratch = alloc(int, count)
+    for i in 0..count {
+        scratch[i] = i + 1
+        result[i] = scratch[i] * scratch[i]
+    }
+    return result
+}
+
+own first = squares(3)
+println(first[0], " ", first[1], " ", first[2])
+```
+
+```text
+1 4 9
+```
+
+`scratch` is freed when `squares` returns, and `first` at the end of the script. `return result[1..]` would be an error, because the slice points into a buffer that is freed.
+
+## Run something at the end
+
+`defer` runs any call when the block ends. Use it for work other than one `free`, such as freeing what a list of slices holds.
+
+```pylos
+fn free_rows(rows [][]int) {
+    println("freeing ", len(rows), " rows")
+    for row in rows {
+        free(row)
+    }
+}
+
+own rows = alloc([]int, 2)
+defer free_rows(rows)
+for i in 0..len(rows) {
+    rows[i] = alloc(int, i + 1)
+}
+println(len(rows[1]))
+```
+
+```text
+2
+freeing 2 rows
+```
+
+`own` and `defer` run in reverse order, the last one first. So `free_rows` still finds the rows, and then `rows` itself is freed.
 
 ## Pass an address
 
@@ -72,13 +123,13 @@ println(count)
 | If you have | Who releases it? |
 | --- | --- |
 | A fixed array or a record | The language. Heap data that its fields refer to still needs an owner. |
-| The result of `alloc`, `concat`, `stdin`, `io_read`, `io_read_line`, `Map.entries` or `Builder.take` | The owner calls `free` once on the original result. |
-| A `List`, `Map` or `Builder` | The owner calls its `free` method, as in `defer xs.free()`. |
+| The result of `alloc`, `concat`, `stdin`, `io_read`, `io_read_line`, `Map.entries` or `Builder.take` | `own` frees it at the end of the block. After `let`, call `free` once on the original result. |
+| A `List`, `Map` or `Builder` | `own`, or a call of its `free` method, as in `xs.free()`. What its items own needs a loop first. |
 | A literal, argument, subslice, `text` or `trim` result | Keep the original storage alive. Never free the view. |
 
 ## What the compiler cannot see
 
-It rejects the obvious mistakes, such as `free("text")` or returning a view of a local array. It does not track every alias. This program frees a buffer and then reads it.
+It rejects the obvious mistakes, such as `free("text")`, a second `free` of an `own` variable, or returning a view of a local array. It does not track every alias. This program frees a buffer and then reads it.
 
 ```sh
 cat > try.pylos <<'END'

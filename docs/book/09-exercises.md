@@ -116,8 +116,7 @@ import "std/map"
 import "std/text"
 
 fn first_repeat(s str) -> ?str {
-    var seen Map[str, bool] = Map.new()
-    defer seen.free()
+    own seen Map[str, bool] = Map.new()
     for word in s.words() {
         if seen.has(word) {
             return word
@@ -162,8 +161,7 @@ fn join_numbers(out *Builder, values []int) {
     }
 }
 
-var out = Builder.new()
-defer out.free()
+own out = Builder.new()
 join_numbers(&out, [1, 2, 3])
 println(out.view())
 join_numbers(&out, [40])

@@ -1,6 +1,6 @@
 # 6. Lists, maps and generics
 
-A buffer from `alloc` has a fixed length. `List` grows as you add to it. `Map` looks values up by key. Both own their storage, so each needs `free`.
+A buffer from `alloc` has a fixed length. `List` grows as you add to it. `Map` looks values up by key. Both own their storage, so declare them with `own`.
 
 ## Grow a list
 
@@ -9,8 +9,7 @@ The type in brackets says what the list holds. `List.new()` takes it from the de
 ```pylos
 import "std/list"
 
-var best List[int] = List.new()
-defer best.free()
+own best List[int] = List.new()
 for n in [3200, 5400, 2800, 7300] {
     if n >= 5000 {
         best.push(n)
@@ -56,11 +55,9 @@ fn count_words(s str, counts *Map[str, int]) {
 fn more_frequent(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.value > b.value
 
 fn report(s str) {
-    var counts Map[str, int] = Map.new()
-    defer counts.free()
+    own counts Map[str, int] = Map.new()
     count_words(s, &counts)
-    let entries = counts.entries()
-    defer free(entries)
+    own entries = counts.entries()
     sort_by(entries, more_frequent)
     for entry in entries {
         println(pad(entry.key, -5), pad(entry.value, 3))
@@ -72,18 +69,16 @@ fn main() -> int {
         report("to be or not to be\n")
         return 0
     }
-    let input = io_read(arg(0)) else {
+    own input = io_read(arg(0)) else {
         eprintln("cannot read ", arg(0))
         return 2
     }
-    defer free(input)
     report(input)
     return 0
 }
 
 test "repeated words add up" {
-    var counts Map[str, int] = Map.new()
-    defer counts.free()
+    own counts Map[str, int] = Map.new()
     count_words("a b a", &counts)
     assert(counts.get("a") == 2 and counts.get("c") == none)
 }
@@ -100,7 +95,7 @@ not    1
 
 `sort_by` takes the name of a function that says whether its first argument comes before its second. Here a word comes first when it has the larger count. Sorting is stable, so words with equal counts keep their order. For plain numbers or strings in ascending order, `sort(xs)` needs no function.
 
-The keys are views into `input`. The map does not copy them, so `input` must live at least as long as the map. Here `report` frees the map before `main` frees the text.
+The keys are views into `input`. The map does not copy them, so `input` must live at least as long as the map. Here the map is freed when `report` ends, before `main` frees the text.
 
 ## Build a string
 
@@ -109,8 +104,7 @@ The keys are views into `input`. The map does not copy them, so `input` must liv
 ```pylos
 import "std/text"
 
-var line = Builder.new()
-defer line.free()
+own line = Builder.new()
 for word in ["blue", "green", "red"] {
     if len(line) > 0 {
         line.add(", ")

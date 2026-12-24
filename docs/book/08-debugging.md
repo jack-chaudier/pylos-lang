@@ -76,8 +76,7 @@ fn initials(name str) -> str {
 
 test "takes the first letter of each word" {
     for name in ["ada lovelace", "  ada   lovelace "] {
-        let got = initials(name)
-        defer free(got)
+        own got = initials(name)
         assert(got == "al", "for the name ", name)
     }
 }
@@ -149,6 +148,6 @@ A run or a test stops at the first one it finds and names the lines. An optimize
 - `use of freed memory`: free later, or keep a copy from `concat(s, "")`.
 - `stale view`: take the view again after the change, or keep an index.
 - `second free of the same memory`: choose one owner. Copies of a `List` share its items.
-- `leak`: add `defer free(...)` after the line it names.
+- `leak`: declare the value on the line it names with `own`, or free it.
 
 [← Threads](07-threads.md) · [Book](README.md) · [Next · Exercises →](09-exercises.md)

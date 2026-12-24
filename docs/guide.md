@@ -39,16 +39,13 @@ fn main() -> int {
         eprintln("usage: words FILE")
         return 2
     }
-    let s = io_read(arg(0)) else {
+    own s = io_read(arg(0)) else { // freed last, because the keys of counts are slices of s
         eprintln("cannot read ", arg(0))
         return 2
     }
-    defer free(s) // runs last, because the keys of counts are slices of s
-    var counts Map[str, int] = Map.new()
-    defer counts.free()
+    own counts Map[str, int] = Map.new()
     count_words(s, &counts)
-    let entries = counts.entries()
-    defer free(entries)
+    own entries = counts.entries()
     sort_by(entries, more)
     for entry in entries {
         println(pad(entry.key, -12), pad(entry.value, 6))
@@ -101,7 +98,8 @@ println(size)
 - Records name every field: `Point { x: 1, y: 2 }`. `p.x` also works through a pointer.
 - A statement ends at the line break, except inside `(` or `[` and after an operator.
 - Everything runs from left to right, except that an assignment runs its value before its target.
-- `defer call(...)` runs at the end of the block, the last one first. It evaluates its arguments then, after the return value.
+- `own x = f()` is a `var` that is freed at the end of the block, also after `return`, `break` or an `else` that leaves. See [Memory](#memory).
+- `defer call(...)` runs at the end of the block, the last one first and in turn with `own`. It evaluates its arguments then, after the return value.
 
 ## Enums with fields
 
@@ -165,8 +163,7 @@ enum Result[T] {
 }
 
 fn load_port(path str) -> Result[int] {
-    let s = io_read(path) else return Result.Error(concat("cannot read ", path))
-    defer free(s)
+    own s = io_read(path) else return Result.Error(concat("cannot read ", path))
     let port = s.trim().to_int() else return Result.Error(concat("not a port: ", s))
     return Result.Ok(port)
 }
@@ -177,8 +174,7 @@ fn save_next(path str) -> ?str {
         defer free(port.message)
         return concat("no port: ", port.message)
     }
-    let s = concat(port.value + 1)
-    defer free(s)
+    own s = concat(port.value + 1)
     if not io_write(path, s) {
         return concat("cannot write ", path)
     }
@@ -191,11 +187,12 @@ if let reason = save_next("/none/port") {
 }
 ```
 
-To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring an optional, an enum or a `bool` of the library is an error, unless you write `let _ = f()`. A plain `xs.pop()` or `m.remove(k)` is fine. When a failure would leave a half-built `List` behind, let the caller own it with `defer xs.free()` and pass `&xs`.
+To pass a failure on as another `Result`, write `return Result.Error(port.message)`. Ignoring an optional, an enum or a `bool` of the library is an error, unless you write `let _ = f()`. A plain `xs.pop()` or `m.remove(k)` is fine. When a failure would leave a half-built `List` behind, let the caller own it with `own xs List[T] = List.new()` and pass `&xs`.
 
 ## Memory
 
-- Free each result marked **owned** below once. Call `free()` on each `List`, `Map` and `Builder`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
+- Free each result marked **owned** below, and each `List`, `Map` and `Builder`, once. Declare it with `own` and the block does that, with `free(x)` or `x.free()`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
+- `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it. Never free or assign it yourself. Do not store it in something that lasts longer. For that, use `let` and free it with the collection. Freeing a list does not free its items: loop over them first, as in `defer free_all(xs)` after `own xs`.
 - A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. Only a `Map` lets its loop remove keys, and `m.at(k)` lasts while others are removed. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
 - A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. To add or remove, take a `*List[T]`, where `xs[i]` works too.
@@ -260,8 +257,7 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 ```pylos
 import "std/json"
 
-let doc = json_parse("{\"user\": {\"name\": \"Ada\"}, \"scores\": [3, 4]}")
-defer doc.free()
+own doc = json_parse("{\"user\": {\"name\": \"Ada\"}, \"scores\": [3, 4]}")
 if doc == JsonDoc.Error {
     eprintln(doc.line, ":", doc.column, ": ", doc.message)
     return
@@ -269,8 +265,7 @@ if doc == JsonDoc.Error {
 let user = doc.root.get("user")
 let level = user.get("level").to_int() else 1 // missing, or not an integer
 let scores = doc.root.get("scores").to_array() else return
-var w = JsonWriter.new()
-defer w.free()
+own w = JsonWriter.new()
 w.object()
 w.key("name").add(user.get("name"))
 w.key("points").array()
