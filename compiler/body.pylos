@@ -380,6 +380,10 @@ fn unknown_name(b *Body, n *Node) {
         item = item.next
     }
     if n.flag {
+        let named = global(b.p, n)
+        if named != null and named.n.kind == K.Fn {
+            reject(b.src, n.at, cat5(m, prefix, ", functions are not values. Write ", n.name, ": and the value", ""))
+        }
         reject(b.src, n.at, cat5(m, prefix, ". A field without a value takes the variable of its name. Write ", n.name, ": and the value", ""))
     }
     var file = b.src.imports

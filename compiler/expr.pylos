@@ -2118,13 +2118,21 @@ fn expr_array(b *Body, n *Node, hint *Type) -> Value {
     return temporary(ty, name)
 }
 
-// How to give a variable to a field of another name.
+fn named_value(b *Body, n *Node) -> bool {
+    let d = global(b.p, n)
+    return lookup(b, n).ty != null or (d != null and d.n.kind == K.Const)
+}
+
+// How to fill a field when a name alone is not one.
 fn short_field(b *Body, n *Node, ty *Type, item *Node) -> str {
     var field = ty.fields
     while field != null {
         var given = n.a
         while given != null and given.name != field.name {
             given = given.next
+        }
+        if given == null and not named_value(b, item.a) {
+            return cat5(b.mem, ", and no variable has that name. A field without a value takes the variable of its name. For ", field.name, ", write ", field.name, ": and the value")
         }
         if given == null {
             return cat5(b.mem, ". For a variable of another name, write the field too, as in ", field.name, ": ", item.name, "")
@@ -2157,7 +2165,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
         let field = member(d.ty, item.name)
         if field == null {
             var repair = guess_field(b, d.ty, item.name)
-            if item.a.flag and item.a.kind == K.Name {
+            if item.a.flag and item.a.kind == K.Name and (repair == "" or named_value(b, item.a)) {
                 repair = short_field(b, n, d.ty, item)
             }
             reject(b.src, item.at, cat5(m, n.name, " has no field '", item.name, "'", repair))
