@@ -158,7 +158,12 @@ typedef struct { uintptr_t top; uint64_t size; _Alignas(16) char stack[1 << 15];
  * without optimization also knows the calls that led to it, from
  * runtime/trace.h. When the library stops, the error names the program's line
  * that called it. */
+#ifdef PY_TRACED
+// GCC without optimization compiles unused static functions, but not inline ones.
+#define PY_COLD static inline __attribute__((noinline, cold))
+#else
 #define PY_COLD static __attribute__((noinline, cold))
+#endif
 typedef struct { const char *function, *file; int line; } py_place;
 enum { PY_CALLERS = 8 };
 typedef struct {

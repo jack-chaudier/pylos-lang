@@ -3254,6 +3254,17 @@ println(positive(3))''', b"3\n")
                 self.assertEqual(result.stderr.decode(), f"main.pylos:{line}: runtime error: {message}\n" if stops else "")
         self.check("const a uint = 18446744073709551615\nconst b = (a + 1) as int - 9223372036854775807 - 1\nprintln(b, 1 << 63)")
 
+    def test_unused_functions_are_not_compiled(self):
+        self.source.write_text('fn idle() { println("from idle") }\nfn busy() { println("from busy") }\nbusy()')
+        for mode in ("--debug", "--release"):
+            self.invoke("build", mode, "main.pylos", "-o", "app")
+            code = (self.root / "app").read_bytes()
+            self.assertEqual(self.invoke(exe=self.root / "app").stdout, b"from busy\n")
+            if mode == "--debug":
+                # An optimizer may write a short text into the instructions in pieces.
+                self.assertIn(b"from busy", code)
+            self.assertNotIn(b"from idle", code)
+
     def test_stepped_ranges_and_live_slice_bounds(self):
         self.script('''var step = 3
 for i in -4..6 by step {

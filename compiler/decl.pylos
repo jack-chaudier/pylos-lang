@@ -308,6 +308,10 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     var out = buffer(p.mem)
     if n.flag {
         put(&out, "extern ")
+    } else if p.traced {
+        // GCC without optimization compiles a static function that nothing calls,
+        // such as most of an imported module, unless it is also inline.
+        put(&out, "static inline ")
     } else {
         put(&out, "static ")
     }
