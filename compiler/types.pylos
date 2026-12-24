@@ -115,6 +115,8 @@ struct Decl {
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl
+    // The declaration whose body or members first needed this instance.
+    within *Decl
     site *Source
     site_at int
 }
@@ -530,10 +532,57 @@ fn add_instance(p *Program, item *Decl) {
     p.instance_count += 1
 }
 
+// Errors in an instance name the place outside generic code that needs it.
+fn needed_at(p *Program, src *Source, at int) {
+    if p.making != null {
+        return
+    }
+    if p.scripting or p.current == null or p.current.args == null {
+        p.site = src
+        p.site_at = at
+    } else {
+        p.site = p.current.site
+        p.site_at = p.current.site_at
+    }
+}
+
+// Whether d needs itself with ever larger types. A type written out in the
+// program can be as large, but no other instance of d leads to it.
+fn runaway(d *Decl, within *Decl, args *TypeArg) -> bool {
+    var first *Decl = null
+    var item = within
+    while item != null {
+        if item.n == d.n {
+            first = item
+        }
+        item = item.within
+    }
+    if first == null {
+        return false
+    }
+    var depth = 32
+    var size = 2000
+    var a = first.args
+    while a != null {
+        depth += a.ty.depth
+        size += len(a.ty.name)
+        a = a.next
+    }
+    a = args
+    while a != null {
+        size -= len(a.ty.name)
+        if a.ty.depth > depth or size < 0 {
+            return true
+        }
+        a = a.next
+    }
+    return false
+}
+
 // Each distinct argument list has one instance. Register it before resolving
 // its members, so a record can point to itself. Functions join the program's
 // declaration list, where the lowering loop reaches them.
-fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
+fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl {
     var item *Decl = null
     if p.instance_count > 0 {
         item = p.instances[instance_bucket(d.n, args, len(p.instances))]
@@ -554,11 +603,19 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
         }
         item = item.sibling
     }
+    var within = p.making
+    if within == null and not p.scripting {
+        within = p.current
+    }
+    if runaway(d, within, args) {
+        reject(src, at, cat3(p.mem, "'", d.n.name, "' keeps creating larger generic types"))
+    }
     var label = buffer(p.mem)
     var a = args
     while a != null {
-        if a.ty.depth > 32 or label.size + len(a.ty.name) > 2000 {
-            reject(d.src, d.n.at, cat3(p.mem, "'", d.n.name, "' keeps creating larger generic types"))
+        // A name that appears twice doubles at every level.
+        if label.size + len(a.ty.name) > 100000 {
+            reject(src, at, cat3(p.mem, "the type arguments of '", d.n.name, "' are too long. Put a part of them in a struct of its own"))
         }
         if a != args {
             put(&label, ", ")
@@ -569,8 +626,12 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     // A body that makes two larger types doubles them at every level, so it
     // would take ages to reach the limit on depth.
     d.copies += 1
+    if d.copies > 10001 {
+        // Another call already reported this.
+        resume(p)
+    }
     if d.copies > 10000 {
-        reject(d.src, d.n.at, cat3(p.mem, "'", d.n.name, "' is needed for more than 10000 sets of types. It probably calls itself with larger types each time"))
+        reject(src, at, cat3(p.mem, "'", d.n.name, "' is needed for more than 10000 sets of types. It probably calls itself with larger types each time"))
     }
     item = take(p.mem, sizeof(Decl)) as *Decl
     item.src = d.src
@@ -578,6 +639,7 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     item.args = args
     item.pending = true
     item.creator = p.current
+    item.within = within
     item.site = p.site
     item.site_at = p.site_at
     add_instance(p, item)
@@ -646,7 +708,11 @@ fn generic_type(p *Program, src *Source, n *Node) -> *Type {
         }
         return null
     }
-    return instantiate(p, d, args).ty
+    if src == null {
+        return instantiate(p, p.site, p.site_at, d, args).ty
+    }
+    needed_at(p, src, n.at)
+    return instantiate(p, src, n.at, d, args).ty
 }
 
 fn valid_length(src *Source, at int, count uint) -> bool {

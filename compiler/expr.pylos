@@ -396,9 +396,11 @@ fn probe_node(b *Body, n *Node) -> Probe {
         return Probe { ty: p.float_ty, firm: false }
     }
     if k == K.Cast {
+        needed_at(p, b.src, n.at)
         return firm(try_resolve(p, n.b))
     }
     if k == K.Alloc {
+        needed_at(p, b.src, n.at)
         let inner = try_resolve(p, n.a)
         if inner == null {
             return unknown
@@ -427,13 +429,14 @@ fn probe_node(b *Body, n *Node) -> Probe {
             return unknown
         }
         if k == K.Record {
-            return Probe { ty: instantiate(p, d, found.args).ty, firm: found.firm }
+            return Probe { ty: instantiate_at(b, n.at, d, found.args).ty, firm: found.firm }
         }
         // Resolve only the result. Probing must not add a function.
         var ty = p.void_ty
         if d.n.b != null {
             let saved = p.args
             p.args = found.args
+            needed_at(p, b.src, n.at)
             ty = result_type(p, null, d.n.b)
             p.args = saved
         }
@@ -668,17 +671,9 @@ fn type_arguments(b *Body, d *Decl, args *TypeArg) -> *TypeArg {
     return ordered
 }
 
-// Errors in the instance name the call outside generic code.
 fn instantiate_at(b *Body, at int, d *Decl, args *TypeArg) -> *Decl {
-    let p = b.p
-    if p.scripting or p.current == null or p.current.args == null {
-        p.site = b.src
-        p.site_at = at
-    } else {
-        p.site = p.current.site
-        p.site_at = p.current.site_at
-    }
-    return instantiate(p, d, args)
+    needed_at(b.p, b.src, at)
+    return instantiate(b.p, b.src, at, d, args)
 }
 
 fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {

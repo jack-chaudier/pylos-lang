@@ -1413,7 +1413,7 @@ fn change(k *Kind) -> int {
         result = "enum Result[T] { Ok(value T), Error(line int, message str), Empty }\n"
         for code, message in (
             ("enum E { A(x int), B(x str) }", "field 'x' has two types. Cases that share a field name must give it the same type"),
-            ("enum E[T] { A(x T), B(x int) }\nlet e E[str] = E.A(\"a\")", "field 'x' has two types. Cases that share a field name must give it the same type"),
+            ("enum E[T] { A(x T), B(x int) }\nlet e E[str] = E.A(\"a\")", "field 'x' has two types. Cases that share a field name must give it the same type, in E[str] needed at main.pylos:2"),
             ("enum E { A(x int, x int) }", "duplicate field 'x'"),
             ("enum E { A(x int), A }", "duplicate variant 'A'"),
             ("enum E { A(), B }", "a case without fields has no parentheses"),
@@ -2907,6 +2907,29 @@ fn long(n int) {
             with self.subTest(code=code):
                 error = self.check(code, "")
                 self.assertEqual([error["line"], error["column"], error["message"]], expected)
+
+    def test_deep_generic_types_are_not_endless(self):
+        head = "struct Box[T] { a T }\nstruct P[A, B] { a A, b B }\n"
+        rows = [f"let x{i + 1} = P {{ a: x{i}, b: x{i} }}" for i in range(40)]
+        self.script(head + "let x0 = 7\n" + "\n".join(rows[:9]) + "\nlet y ?" + "Box[" * 40 + "int" + "]" * 40 + " = none\n"
+                    "println(x9.a.b.a.b.a.b.a.b.a, y == none)", b"7true\n")
+        self.check(head + "fn f[T](x0 T) {\n" + "\n".join(rows[:9]) + "\n}\nf(1)")
+        error = self.check(head + "let x0 = 7\n" + "\n".join(rows), "the type arguments of 'P' are too long")
+        self.assertEqual((error["line"], error["column"]), (17, 11))
+
+    def test_endless_generic_types_are_reported_where_they_grow(self):
+        head = "struct Box[T] { a T }\nstruct P[A, B] { a A, b B }\n"
+        cases = [
+            ("fn f[T](x T) { f(Box { a: x }) }\nf(1)", 3, 16, "needed at main.pylos:4"),
+            ("fn f[T](x T) { f(P { a: x, b: x }) }\nf(1)", 3, 16, "needed at main.pylos:4"),
+            ("fn f[T](x T) { g([x]) }\nfn g[T](x T) { f(Box { a: x }) }\nf(1)", 4, 16, "needed at main.pylos:5"),
+            ("struct S[T] { a *S[[2]T], b *S[[3]T] }\nvar s ?S[int] = none", 3, 18, "needed at main.pylos:4"),
+        ]
+        for code, line, column, reason in cases:
+            with self.subTest(code=code):
+                error = self.check(head + code, "keeps creating larger generic types")
+                self.assertIn(reason, error["message"])
+                self.assertEqual((error["line"], error["column"]), (line, column))
 
     def test_a_stale_view_names_the_add_of_one_integer(self):
         self.source.write_text('import "std/text"\nvar b = Builder.new()\nb.add("hello")\nlet v = b.view()\nb.add(5)\nprintln(v)\n')
