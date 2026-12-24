@@ -2,7 +2,8 @@
 
 // Sort a slice ascending in place, keeping equal items in their order.
 // Works on numbers and str, which sorts by bytes, so "Z" comes before "a". bool and enum
-// have no order. Pass a List or array as xs[..]. Every float NaN goes to the end.
+// have no order. Pass a List or array as xs[..]. Every float NaN goes to the end. While it
+// runs, it takes memory for as many items again.
 fn sort[T](xs []T) {
     // Only a NaN is not <= itself.
     var count = 0
@@ -23,7 +24,8 @@ fn _less[T](a T, b T) -> bool => a < b
 // before is the name of a function such as fn older(a User, b User) -> bool, which says
 // whether a comes before b. It must be false for equal items, so compare with < or > and
 // not with <=. If its answers contradict each other, as for NaN, the order is unspecified,
-// but every item is still there once.
+// but every item is still there once. While it runs, it takes memory for as many items
+// again.
 fn sort_by[T, F](xs []T, before F) {
     let count = len(xs)
     var sorted = true

@@ -80,7 +80,8 @@ fn Map._grow[K, V](m *Map[K, V]) {
 
 // A pointer to the value for a key, adding a zeroed value when the key is new.
 // It borrows the map. Adding a key can move the value, so the pointer is only good until
-// then or until its key is removed. Updating through it never moves anything.
+// then or until its key is removed. Updating through it never moves anything. The map
+// borrows a new str key, and keeps the key it has when an equal one is there.
 fn Map.at[K, V](m *Map[K, V], key K) -> *V {
     if len(m._entries) == 0 {
         m._grow()
@@ -102,7 +103,8 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
 }
 
 // Set the value for a key, adding the key if it is new.
-// A replaced key keeps its place in the order, and its old value is not freed.
+// The map borrows a new str key, so its bytes must stay alive and unchanged. When an equal
+// key is there, the map keeps that one in its place, and the old value is not freed.
 fn Map.set[K, V](m *Map[K, V], key K, value V) {
     *m.at(key) = value
 }
@@ -230,7 +232,7 @@ fn Map.clear[K, V](m *Map[K, V]) {
 }
 
 // Release the storage and leave an empty map that can be used again.
-// It does not free keys or values.
+// It does not free keys or values, so do that first, as in for e in m { free(e.key) }.
 fn Map.free[K, V](m *Map[K, V]) {
     free(m._entries)
     free(m._slots)

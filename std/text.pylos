@@ -377,8 +377,9 @@ fn Builder.new() -> Builder {
 }
 
 // Append text, taking what print takes, including several values, fixed and pad.
-// A lone byte is rejected, so use add_byte for a character. Adding a view of the builder
-// itself is safe. Growing moves the text, so earlier views die.
+// The text is copied, so it can be freed or change afterwards. A lone byte is rejected, so
+// use add_byte for a character. Adding a view of the builder itself is safe. Growing moves
+// the text, so earlier views die.
 fn Builder.add(b *Builder, s str) {
     if len(s) == 0 {
         return

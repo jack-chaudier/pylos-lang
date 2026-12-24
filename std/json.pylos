@@ -109,7 +109,7 @@ fn JsonDoc.free(doc JsonDoc) {
 // The value of a key, or Json.Null when the key is missing or v is not an object.
 // So lookups chain, as in root.get("server").get("port").to_int(). When a key is repeated,
 // the last one counts. Each call looks through the keys, so fill a Map for thousands of
-// lookups in one large object.
+// lookups in one large object. The value borrows the document.
 fn Json.get(v Json, key str) -> Json => v._find(key) else Json.Null
 
 // Whether v is an object with this key, also when its value is null.
@@ -127,6 +127,7 @@ fn Json._find(v Json, key str) -> ?Json {
 }
 
 // The item at a position, or Json.Null when there is none or v is not an array.
+// It borrows the document.
 fn Json.at(v Json, i int) -> Json {
     if v == Json.Array and i >= 0 and i < len(v._items) {
         return v._items[i]
@@ -486,7 +487,8 @@ fn JsonWriter.end(w *JsonWriter) {
 }
 
 // Write a key and return w for its value, as in w.key("name").add(name).
-// Also w.key("rows").array(). It borrows w. It does not notice a repeated key.
+// Also w.key("rows").array(). It borrows w and copies the name. It does not notice a
+// repeated key.
 fn JsonWriter.key(w *JsonWriter, name str) -> *JsonWriter {
     if _last(text(w._open[..])) != '}' or _last(w._out.view()) == ':' {
         panic("w.key() belongs in an object, once before each value")
@@ -498,8 +500,9 @@ fn JsonWriter.key(w *JsonWriter, name str) -> *JsonWriter {
 }
 
 // Write a str, number, bool or Json value, but not a byte. Json.Null writes null.
-// Numbers keep every digit, also those that were read, and a float reads back as the same
-// value. NaN and infinity become null, and bytes that are not UTF-8 become U+FFFD.
+// The value is copied, so it can be freed or change afterwards. Numbers keep every digit,
+// also those that were read, and a float reads back as the same value. NaN and infinity
+// become null, and bytes that are not UTF-8 become U+FFFD.
 fn JsonWriter.add[T](w *JsonWriter, x T) => x._write(w)
 
 // The finished text, borrowed from the writer.

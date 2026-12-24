@@ -435,16 +435,38 @@ A name stands for what the file itself declares, or else for what a file it impo
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [json](../std/json.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions, and `pylos doc` says what each one does and who owns its result.
 
 - Free the results of `io_read`, `io_read_line`, `io_list`, `Map.entries`, `Builder.take` and `replace`. Call `free` on a `List`, `Map` or `Builder` when done with it.
-- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys.
+- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys. When an equal key is there, `set` and `at` keep that one and not the new one.
+- `List.free` and `Map.free` release the storage and not what the items, keys and values own. Free those first, as below.
 - A `Map` keeps its keys in the order they were added. Setting a key again leaves it in its place, and removing it and adding it again moves it to the end. `for e in m` gives copies. Its body may remove any key, which the loop then no longer visits, and change a value with `m.set(e.key, v)` or `*m.at(e.key) = v`. It must not add a key, which can move the entries, or clear the map. `m.view()` is the same iterator, a `MapView[K, V]`, so `var it = m.view()` and `it.next()` give the oldest entry. To sort, use the copy from `Map.entries`.
 - Removing a key takes the same time in a map of any size. Its entry keeps its memory until the map next grows, which leaves removed entries out.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
 - `io_write` empties the file first, so a crash can leave a part of the new text. To replace a file safely, call `io_write` with another name in the same folder and, if it gives `true`, `io_rename` that onto the old name. Readers then see the old file or the new one. Neither call waits for the disk, so a power loss can still lose the new text. Against that, declare C's `fsync` and call it on the new file and on its folder.
-- `b.add(...)` takes what `concat` takes. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
-- `List.reserve` at least doubles a list that has storage, so it can come before every batch.
+- `b.add(...)` takes what `concat` takes and copies it. All of it is written before the builder changes, so `b.add(b.view(), 1)` is safe.
+- `List.push` and `List.pop` take the same time in a list of any size, on average. `List.insert` and `List.remove` move all later items, so many of them at the front of a long list are slow. `List.reserve` at least doubles a list that has storage, so it can come before every batch.
 - `List.insert`, `List.remove` and `List.truncate` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `b.add_date` for a negative year, and `split` and `replace` for an empty text to look for. An optimized program names the line in the module, any other the line that called it.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order. `sort` puts every NaN at the end.
+- `sort` and `sort_by` need time in proportion to at most n log n for n items, whatever their order. While they run, they take memory for as many items again.
 - `sort_by(rows, busier)` sorts by a function `fn busier(a Row, b Row) -> bool` that says whether `a` comes before `b`. Only the name of a function can stand there, also of a method or a generic one, as in `Row.busier`. The function must be false for equal items, so compare with `<` or `>`. A function that contradicts itself, as `<` does for NaN or `<=` for equal items, leaves an unspecified order, but every item is still there once and nothing is read outside the slice. The compiler makes a copy of the sort for each function, so a small one costs no call in an optimized program.
+
+```pylos
+import "std/list"
+import "std/map"
+
+var names List[str] = List.new()
+names.push(concat("user", 1))
+names.push(concat("user", 2))
+var ages Map[str, int] = Map.new()
+ages.set(concat("user", 3), 36)
+
+for name in names {
+    free(name)
+}
+names.free()
+for e in ages {
+    free(e.key)
+}
+ages.free()
+```
 
 ### JSON
 
