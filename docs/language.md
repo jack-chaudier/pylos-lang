@@ -452,7 +452,11 @@ assert(len(all) == 2 and all[1] == "green")
 - The variable is mutable like a `var`, so `x.push(1)`, `x[0] = 1` and `&x` work. Only `x = other` is an error, because the first value would be lost.
 - Freeing a list does not free what its items own. That needs a loop, as in `free_all`.
 
-The compiler rejects a second `free` of the variable, a value that is known to be borrowed, a returned view of the variable, and `xs.push(x)`, `xs.insert(i, x)` or `m.set(k, x)` into a `List` or `Map` that is known to last longer. It does not follow the value through your own functions and records. A script or `pylos test` finds those mistakes when the code runs. For a value that several places share or that is freed early, use `let` and `free`.
+The compiler rejects a second `free` of the variable, a value that is known to be borrowed and a returned view of the variable. It also rejects keeping `x`, or a `let` name for it, in a `List` or `Map` that is known to last longer, by `xs.push(x)`, `xs.insert(i, x)`, `xs[i] = x` or `m.set(k, x)`. A collection that is declared after `x` may take it. The collection then refers to `x`, so it cannot be returned or stored in something that lasts longer, unless it was cleared or changed in another way that may have dropped the value.
+
+The compiler goes by where the names are declared. It also rejects a collection that is emptied in time, or that ends in the same block as `x` but was declared before it. There, store a copy, or declare `x` with `let` and free it yourself.
+
+The compiler does not follow the value through your own functions, pointers to the collection or fields of your records. A script or `pylos test` finds those mistakes when the code runs. For a value that several places share or that is freed early, use `let` and `free`.
 
 `own` is a keyword only at the start of a statement, with a name after it on the same line. It can still name a variable, function, field or type.
 

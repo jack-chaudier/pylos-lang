@@ -43,7 +43,25 @@ struct Binding {
     release *Cleanup
     // The owned name whose storage this one is known to refer to. An owned name has itself.
     keeper *Binding
+    // An owned value that this variable is known to have stored, or null.
+    holds *Hold
+    // Whether a pointer to the variable may exist, through which its contents can change.
+    exposed bool
     next *Binding
+}
+
+struct Hold {
+    of *Binding
+    // Whether it is a key of a Map, which stays when the value of that key changes.
+    keyed bool
+}
+
+// What a variable held before and after a statement, the latest change first.
+struct Change {
+    item *Binding
+    before *Hold
+    after *Hold
+    next *Change
 }
 
 // An argument as written and its value.
@@ -117,6 +135,7 @@ struct Body {
     borrowed str
     brief bool
     kept *Node
+    changes *Change
 }
 
 fn enter(b *Body, loop bool) {
@@ -228,6 +247,57 @@ fn owned(b *Body, n *Node) -> *Binding {
         return item
     }
     return null
+}
+
+fn set_hold(b *Body, item *Binding, now *Hold) {
+    if item.holds == now or (now != null and item.exposed) {
+        return
+    }
+    let change = take(b.mem, sizeof(Change)) as *Change
+    change.item = item
+    change.before = item.holds
+    change.after = now
+    change.next = b.changes
+    b.changes = change
+    item.holds = now
+}
+
+// A variable may have lost what it held. So may a copy, which shares its storage.
+fn forget(b *Body, item *Binding) {
+    if item == null or item.holds == null {
+        return
+    }
+    let lost = item.holds.of
+    var change = b.changes
+    while change != null {
+        let other = change.item
+        if other.holds != null and other.holds.of == lost {
+            set_hold(b, other, null)
+        }
+        change = change.next
+    }
+}
+
+// Go back to what the variables held at an earlier point. Give the changes since
+// then in the order in which they were made.
+fn take_changes(b *Body, start *Change) -> *Change {
+    var list *Change = null
+    while b.changes != start {
+        let change = b.changes
+        b.changes = change.next
+        change.item.holds = change.before
+        change.next = list
+        list = change
+    }
+    return list
+}
+
+fn repeat_changes(b *Body, list *Change) {
+    var change = list
+    while change != null {
+        set_hold(b, change.item, change.after)
+        change = change.next
+    }
 }
 
 // Any owned name in an expression, directly or through a let, or null.

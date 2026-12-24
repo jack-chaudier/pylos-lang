@@ -1030,6 +1030,11 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
         if not writable(v) {
             need_mutable(b, n.at, n.a, "taking an address")
         }
+        let root = root_of(b, n.a)
+        if root != null {
+            forget(b, root)
+            root.exposed = true
+        }
         var result = plain(pointer(b.p, ty), cat3(b.mem, "(&(", v.code, "))"))
         if v.storage == Storage.Local {
             result.origin = Origin.Local

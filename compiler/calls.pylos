@@ -288,6 +288,34 @@ fn is_parameter(item *Binding) -> bool => item.v.code[0] == 'a'
 
 fn is_reference(item *Binding) -> bool => item.v.ty.kind == T.Ptr or item.v.ty.kind == T.Slice
 
+// Whether a variable surely lasts longer than an owned name.
+fn outlives(root *Binding, item *Binding) -> bool => is_parameter(root) or (root.order < item.order and not is_reference(root))
+
+// The next value that a record or an enum case takes, or null.
+fn first_part(b *Body, n *Node) -> *Node {
+    if n.kind == K.Record {
+        return n.a
+    }
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    if call != null and call.kind == K.Call {
+        let d = global(b.p, call)
+        if d != null and constructed(d.n) != null {
+            return call.a
+        }
+    }
+    return null
+}
+
+fn part_value(n *Node, part *Node) -> *Node {
+    if n.kind == K.Record {
+        return part.a
+    }
+    return part
+}
+
 // The owned name that an expression refers to, directly or through a let. Null also
 // when it may refer to a local variable instead, such as an array.
 fn refers_to(b *Body, n *Node) -> *Binding {
@@ -364,37 +392,145 @@ fn only_owned(b *Body, n *Node, found **Binding) -> bool {
     return true
 }
 
-// Reject keeping an owned value in a collection that lasts longer.
-fn check_store(b *Body, n *Node, d *Decl) {
-    let keeps = standard(d.src) and match d.n.name {
-        "List.push", "List.insert", "Map.set" => true,
-        _ => false
+// What an expression takes along from a variable that has stored an owned value. A
+// return that hands the value to the caller too is right.
+fn carried(b *Body, n *Node) -> *Hold {
+    if n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        if item != null and item.holds != null and not item.holds.of.release.skip {
+            return item.holds
+        }
+        return null
     }
-    if not keeps {
+    var part = first_part(b, n)
+    while part != null {
+        let value = part_value(n, part)
+        if value != null {
+            let found = carried(b, value)
+            if found != null {
+                return found
+            }
+        }
+        part = part.next
+    }
+    return null
+}
+
+// The owned value that a collection keeps when it stores an expression, or null.
+fn stored(b *Body, n *Node) -> *Binding {
+    if n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        if item != null and item.keeper != null {
+            return item.keeper
+        }
+    }
+    let found = carried(b, n)
+    if found != null {
+        return found.of
+    }
+    return null
+}
+
+// Reject keeping an owned value in a place that lasts longer.
+fn reject_store(b *Body, n *Node, item *Binding, place *Node, root *Binding) {
+    let m = b.mem
+    var what = cat3(m, "'", item.name, "' is freed")
+    if n.kind != K.Name or n.name != item.name {
+        what = cat3(m, "this refers to '", item.name, "', which is freed")
+    }
+    var repair = " lasts longer. Store a copy"
+    if not is_parameter(root) {
+        repair = cat5(m, repair, ", declare ", root.name, " after ", item.name)
+    }
+    repair = cat4(m, repair, ", or declare ", item.name, " with let and free it yourself")
+    reject(b.src, n.at, cat4(m, what, " at the end of its block, and ", source_of(b, place), repair))
+}
+
+// Whether a library function leaves alone what its receiver holds.
+fn only_adds(d *Decl) -> bool => standard(d.src) and match d.n.name {
+    "List.push", "List.insert", "List.reserve", "Map.set" => true,
+    _ => false
+}
+
+// Record what a call stores in its receiver.
+fn check_store(b *Body, n *Node, d *Decl) {
+    if not only_adds(d) {
         return
     }
     let place = argument_place(n.a)
+    let root = root_of(b, place)
+    let ty = probe(b, place).ty
+    if root == null or (place.kind != K.Name and (ty == null or ty.kind == T.Ptr)) {
+        return
+    }
+    var found = false
     var x = n.a.next
     while x != null {
-        let item = owned(b, x)
-        if item != null and outlives(b, place, item) {
-            let m = b.mem
-            let kept = source_of(b, place)
-            reject(b.src, x.at, cat5(m, "'", x.name, "' is freed at the end of its block, and ", kept, cat5(m, " lasts longer. Declare ", x.name, " with let and free it with ", kept, ", or store a copy")))
+        let item = stored(b, x)
+        if item != null {
+            if outlives(root, item) {
+                reject_store(b, x, item, place, root)
+            }
+            if not is_reference(root) {
+                hold_value(b, root, item, d.n.name == "Map.set" and x == n.a.next)
+            }
+            found = true
         }
         x = x.next
     }
+    // The same key may lose the value it had.
+    if not found and d.n.name == "Map.set" and root.holds != null and not root.holds.keyed {
+        forget(b, root)
+    }
 }
 
-// Whether a place surely lasts longer than an owned name. That is one inside a
-// parameter or an earlier variable. A pointer or slice in between can lead elsewhere.
-fn outlives(b *Body, place *Node, item *Binding) -> bool {
-    let whole = probe(b, place).ty
-    if place.kind != K.Name and (whole == null or whole.kind == T.Ptr) {
+fn hold_value(b *Body, root *Binding, item *Binding, keyed bool) {
+    let now = take(b.mem, sizeof(Hold)) as *Hold
+    now.of = item
+    now.keyed = keyed
+    set_hold(b, root, now)
+}
+
+// Whether a place is an item of a library collection, or inside one.
+fn in_collection(b *Body, place *Node) -> bool {
+    var x = place
+    while x.kind == K.Field {
+        x = x.a
+    }
+    if x.kind != K.Index {
         return false
     }
+    let ty = probe(b, x.a).ty
+    return ty != null and pointee(ty).kind == T.Record and standard(type_decl(pointee(ty)).src)
+}
+
+// Record what an assignment stores. from is null for a value that cannot be told.
+fn store(b *Body, place *Node, ty *Type, from *Node) {
     let root = root_of(b, place)
-    return root != null and (is_parameter(root) or (root.order < item.order and not is_reference(root)))
+    if root == null or not refers(ty) {
+        return
+    }
+    var item *Binding = null
+    if from != null {
+        let found = carried(b, from)
+        if found != null {
+            item = found.of
+        }
+        if in_collection(b, place) {
+            item = stored(b, from)
+        }
+    }
+    if item != null and outlives(root, item) {
+        reject_store(b, from, item, place, root)
+    }
+    if place.kind == K.Name {
+        set_hold(b, root, null)
+    } else {
+        forget(b, root)
+    }
+    if item != null and not is_reference(root) {
+        hold_value(b, root, item, false)
+    }
 }
 
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
@@ -418,7 +554,6 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         check_key(b, n, d)
     }
     check_free(b, n, d)
-    check_store(b, n, d)
     if d.n.name == "sort_by" and standard(d.src) {
         d = pass_order(b, n, d)
     } else {
@@ -447,17 +582,37 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     b.witness = null
     while param != null {
         var v = plain(null, "")
+        let place = argument_place(arg_node)
+        var held *Hold = null
+        var exposed = false
+        let root = root_of(b, place)
+        if root != null {
+            held = root.holds
+            exposed = root.exposed
+        }
         // The library does not keep the address of a receiver.
         let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and standard(d.src)
         if moved(b, n, arg_node) {
-            let place = settle(b, arg_node)
+            let steady = settle(b, arg_node)
             b.brief = receiver
-            v = lower_late(b, place, param.ty, &late)
+            v = lower_late(b, steady, param.ty, &late)
+            if arg_node.kind == K.Unary and arg_node.name == "&" {
+                forget(b, root)
+            }
         } else {
             b.brief = receiver
             v = argument(b, n, arg_node, declared.a, param.ty)
         }
         b.brief = false
+        if arg_node.kind == K.Unary and arg_node.name == "&" {
+            // A function rarely keeps the address of an argument, but it may change it.
+            if root != null {
+                root.exposed = exposed
+                if only_adds(d) {
+                    set_hold(b, root, held)
+                }
+            }
+        }
         if b.p.checked and d.n.flag and not replaced(b.p, d) and param.ty.kind == T.Ptr {
             put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", loc(b, arg_node.at), ");\n"))
         }
@@ -477,6 +632,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         arg_node = arg_node.next
         declared = declared.next
     }
+    check_store(b, n, d)
     if n.kind == K.Spawn {
         if d.params != null {
             put(&out, ", ")

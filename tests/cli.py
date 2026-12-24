@@ -1696,6 +1696,8 @@ fn keep[T](x T) { own y = make(x) }
 """
         make = 'own s = concat("a")\n'
         tree = "struct Tree { left *Tree }\nfn Tree.free(t *Tree) { free(t) }\n"
+        kept = 'own kept List[str] = List.new()\n'
+        names = "fn f() -> List[str] { " + make + "var out List[str] = List.new()\nout.push(s)\n"
         cases = [
             # Freed a second time.
             (make + "free(s)", "own already frees 's' at the end of its block. Remove this call, or declare s with let", 2),
@@ -1752,13 +1754,33 @@ fn keep[T](x T) { own y = make(x) }
             ("fn f() -> *int { own t = Text { s: \"\" }\nreturn null }\nfn Text.free(t Text) {}\nfn g() -> *str { own t = Text { s: \"\" }\nreturn &t.s }", "this refers to 't'", 5),
             # Kept in a collection that lasts longer.
             ("fn f(xs *List[str]) { " + make + "xs.push(s) }", "'s' is freed at the end of its block, and xs lasts longer. "
-             "Declare s with let and free it with xs, or store a copy", 2),
+             "Store a copy, or declare s with let and free it yourself", 2),
             ("fn f(r *Row) { " + make + "r.names.insert(0, s) }", "and r.names lasts longer", 2),
             ("fn f(rows List[List[str]]) { " + make + "rows[0].push(s) }", "and rows[0] lasts longer", 2),
             ("var m Map[str, int] = Map.new()\ndefer m.free()\n" + make + "m.set(s, 1)", "and m lasts longer", 4),
             ("var m Map[int, str] = Map.new()\ndefer m.free()\nfor i in 0..2 { " + make + "m.set(i, s) }", "and m lasts longer", 4),
             ("own xs List[str] = List.new()\n" + make + "xs.push(s)", "and xs lasts longer", 3),
             ("own xs List[?str] = List.new()\n" + make + "List.push(&xs, s)", "and xs lasts longer", 3),
+            (kept + "if true { " + make + "kept[0] = s }", "'s' is freed at the end of its block, and kept[0] lasts longer. "
+             "Store a copy, declare kept after s, or declare s with let and free it yourself", 3),
+            ("fn f(xs *List[str]) { " + make + "xs[0] = s }", "and xs[0] lasts longer. Store a copy, or declare s with let", 2),
+            (kept + "if true { " + make + "let t = s\nkept.push(t) }", "this refers to 's', which is freed at the end of its block, and kept lasts longer", 4),
+            # A collection that has stored an owned value refers to it.
+            (names + "return out }", "this refers to 's', which is freed here. Store a copy of s instead, or declare s with let", 4),
+            (names + "let more = out\nreturn more }", "this refers to 's'", 5),
+            (names + "out.push(\"b\")\nout.reserve(9)\nif len(out) > 1 { println(1) } else { out.push(\"c\") }\nreturn out }", "this refers to 's'", 7),
+            ("fn f() -> List[str] { " + make + "own out List[str] = List.new()\nout.insert(0, s)\nreturn out }", "this refers to 's'", 4),
+            ("fn f() -> List[str] { " + make + "let t = s\nvar out List[str] = List.new()\nout.push(t)\nreturn out }", "this refers to 's'", 5),
+            ("fn f() -> List[str] { " + make + 'var out List[str] = List.new()\nout.push("")\nout[0] = s\nreturn out }', "this refers to 's'", 5),
+            ("fn f() -> Row { " + make + "var out = Row { names: List.new(), next: null }\nout.names.push(s)\nreturn out }", "this refers to 's'", 4),
+            ("fn f() -> ?Row { " + make + "var out List[str] = List.new()\nout.push(s)\nreturn Row { names: out, next: null } }", "this refers to 's'", 4),
+            ("enum Got { All(names List[str]), No }\nfn f(c bool) -> Got { " + make + "var out List[str] = List.new()\n"
+             "if c { out.push(s) } else { out.clear()\nreturn Got.No }\nreturn Got.All(out) }", "this refers to 's'", 6),
+            ("fn f() -> Map[int, str] { " + make + "own m Map[int, str] = Map.new()\nm.set(1, s)\nreturn m }", "this refers to 's'", 4),
+            ("fn f() -> Map[str, int] { " + make + "own m Map[str, int] = Map.new()\nm.set(s, 1)\nm.set(\"b\", 2)\nreturn m }", "this refers to 's'", 5),
+            ("var kept List[str] = List.new()\nif true { " + make + "var out List[str] = List.new()\nout.push(s)\nkept = out }", "this refers to 's', which is freed at the end of its block, and kept lasts longer", 5),
+            ("own all List[List[str]] = List.new()\n" + make + "var out List[str] = List.new()\nout.push(s)\nall.push(out)",
+             "this refers to 's', which is freed at the end of its block, and all lasts longer", 5),
             # A view of a local variable is not one of the owned value beside it.
             ("fn second(s str, t []int) -> []int => t\nfn f() -> []int { " + make + "var local = [1, 2]\nreturn second(s, local[..]) }", "cannot return a reference to local storage", 4),
             ("fn second(s str, t []int) -> []int => t\nfn f() -> []int { " + make + "var local = [1, 2]\nlet t = second(s, local[..])\nreturn t }", "cannot return a reference to local storage", 5),
@@ -1850,6 +1872,95 @@ own pair = d()
 own text = e("x")
 println(pair.left, pair.right, text)
 """, b"one\n3\nnodes 5\n5\nlrx\n")
+        self.invoke("run", "--leaks", "main.pylos")
+
+    def test_a_collection_may_drop_an_owned_value(self):
+        self.script("""import "std/list"
+import "std/map"
+import "std/text"
+struct Both { name str, all List[str] }
+fn emptied(how int) -> List[str] {
+    own s = concat("s", how)
+    var out List[str] = List.new()
+    out.push(s)
+    if how == 0 {
+        out.clear()
+        return out
+    } else if how == 1 {
+        let _ = out.pop()
+        out.push("one")
+        return out
+    } else if how == 2 {
+        out[0] = "two"
+        return out
+    } else if how == 3 {
+        out.free()
+        out = List.new()
+        out.push("three")
+        return out
+    }
+    replace_all(&out)
+    return out
+}
+fn replace_all(xs *List[str]) { for i in 0..len(xs) { xs[i] = "all" } }
+fn sometimes(how int) -> List[str] {
+    own s = concat("s", how)
+    var out List[str] = List.new()
+    if how == 0 {
+        out.push(s)
+        println(out[0])
+        out.free()
+        return List.new()
+    }
+    match how {
+        1 => {
+            out.push(s)
+            out.clear()
+        }
+        _ => {}
+    }
+    for i in 0..3 {
+        if i == how {
+            out.push(s)
+            out.clear()
+            break
+        }
+    }
+    if how == 9 { out.push(s) } else { return out }
+    let p = &out
+    p.clear()
+    return out
+}
+fn both() -> Both {
+    own s = concat("name")
+    var all List[str] = List.new()
+    all.push(s)
+    // The caller gets the string that the list refers to.
+    return Both { name: s, all: all }
+}
+fn overwritten() -> Map[int, str] {
+    own s = concat("a")
+    own m Map[int, str] = Map.new()
+    m.set(1, s)
+    m.set(1, "b")
+    return m
+}
+for how in 0..5 {
+    own got = emptied(how)
+    print(len(got), " ")
+    if len(got) > 0 { print(got[0], " ") }
+}
+println()
+for how in [0, 1, 2, 9] {
+    own got = sometimes(how)
+    print(len(got), " ")
+}
+own pair = both().all
+println(pair[0])
+free(pair[0])
+own m = overwritten()
+println(m.get(1) else "")
+""", b"0 1 one 1 two 1 three 1 all \ns0\n0 0 0 0 name\nb\n")
         self.invoke("run", "--leaks", "main.pylos")
 
     def test_a_number_from_an_owned_value_may_be_returned(self):

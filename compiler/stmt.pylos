@@ -126,27 +126,9 @@ fn hand_over(b *Body, n *Node, skip bool) {
     if item != null {
         item.release.skip = skip
     }
-    var part *Node = null
-    if n.kind == K.Record {
-        part = n.a
-        while part != null {
-            hand_over(b, part.a, skip)
-            part = part.next
-        }
-        return
-    }
-    var call = n
-    if n.kind == K.Method {
-        call = method_call(b, n)
-    }
-    if call != null and call.kind == K.Call {
-        let d = global(b.p, call)
-        if d != null and constructed(d.n) != null {
-            part = call.a
-        }
-    }
+    var part = first_part(b, n)
     while part != null {
-        hand_over(b, part, skip)
+        hand_over(b, part_value(n, part), skip)
         part = part.next
     }
 }
@@ -345,6 +327,10 @@ fn binding(b *Body, n *Node) {
             item.keeper = item
         }
     }
+    let from_other = carried(b, n.b)
+    if from_other != null and not n.flag {
+        set_hold(b, local(b.scope, n.name), from_other)
+    }
 }
 
 // A struct, enum or array read from a place is a copy. Which was meant cannot be told,
@@ -450,6 +436,11 @@ fn assign(b *Body, n *Node) {
         rhs = binary(b, n.at, n.name[..len(n.name) - 1], freeze(b, place), rhs)
     }
     line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
+    let stays = n.flag or n.name != "="
+    store(b, n.a, place.ty, match stays {
+        true => null,
+        false => n.b
+    })
 }
 
 // A caller sees only eight bits of a status, so 256 would look like success.
@@ -502,6 +493,11 @@ fn return_value(b *Body, n *Node) {
     }
     if n.a != null {
         hand_over(b, n.a, true)
+        let found = carried(b, n.a)
+        if found != null {
+            let name = found.of.name
+            reject(b.src, n.a.at, cat5(b.mem, "this refers to '", name, "', which is freed here. Store a copy of ", name, cat3(b.mem, " instead, or declare ", name, " with let")))
+        }
     }
     cleanup(b, null)
     if n.a != null {
@@ -816,6 +812,8 @@ fn branches(b *Body, first *Node) -> bool {
     var n = first
     var exits = true
     var jumps = false
+    // Each block starts from what the variables held before the first.
+    var changes *Change = null
     while true {
         if n.name == "" {
             let cond = value(b, n.a, b.p.bool_ty)
@@ -827,7 +825,9 @@ fn branches(b *Body, first *Node) -> bool {
             enter(b, false)
             bind_unwrapped(b, n, v)
         }
+        let start = b.changes
         let left = statements(b, n.b)
+        add_changes(&changes, take_changes(b, start))
         let chained = n.c != null and n.c.kind == K.If and n.c.next == null
         if chained and not left {
             jumps = true
@@ -846,10 +846,13 @@ fn branches(b *Body, first *Node) -> bool {
     } else {
         line(b, "else {")
         enter(b, false)
+        let start = b.changes
         let right = statements(b, n.c)
+        add_changes(&changes, take_changes(b, start))
         leave(b)
         exits = exits and right
     }
+    repeat_changes(b, changes)
     if jumps {
         line(b, cat(b.mem, done, ":;"))
     }
@@ -863,26 +866,51 @@ fn match_statement(b *Body, n *Node) -> bool {
     let subject = match_subject(b, n.a, cases)
     let done = fresh(b)
     var exits = true
+    var changes *Change = null
     var arm = n.b
     while arm != null {
         match_arm(b, subject, arm, cases)
         enter(b, false)
+        let start = b.changes
         if not statements(b, arm.b) {
             exits = false
             line(b, cat3(b.mem, "goto ", done, ";"))
         }
+        add_changes(&changes, take_changes(b, start))
         leave(b)
         arm = arm.next
     }
     match_end(b, n, cases)
+    repeat_changes(b, changes)
     if not exits {
         line(b, cat(b.mem, done, ":;"))
     }
     return exits
 }
 
+// Whether a break or continue can leave a block, to code that runs after its changes.
+fn jumps(first *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Break or n.kind == K.Continue or jumps(n.b) or jumps(n.c) or jumps(n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn add_changes(all **Change, more *Change) {
+    var last = all
+    while *last != null {
+        last = &(*last).next
+    }
+    *last = more
+}
+
 // True means every path leaves this block.
 fn statements(b *Body, first *Node) -> bool {
+    let changes = b.changes
     var n = first
     var exits = false
     // Code after an endless loop is allowed, but a result is not required.
@@ -973,6 +1001,13 @@ fn statements(b *Body, first *Node) -> bool {
     }
     if not exits {
         cleanup(b, b.scope.prev)
+    } else {
+        // What follows runs only when this block did not.
+        var change = take_changes(b, changes)
+        while change != null and jumps(first) {
+            set_hold(b, change.item, null)
+            change = change.next
+        }
     }
     return exits or endless
 }
