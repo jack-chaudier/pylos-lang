@@ -1034,6 +1034,7 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *fil
     return t;
 }
 static inline void py_join(py_thread t, const char *file, int line) {
+    if (!t) py_fail(file, line, "this thread was never started. Join what spawn returned");
 #if defined(__linux__)
     // The handle points into the thread's stack, which goes back to the system
     // after the first join. Looking there again would end the program without a word.

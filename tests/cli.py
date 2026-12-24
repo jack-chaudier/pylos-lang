@@ -1978,6 +1978,13 @@ println("done")
                     result = self.invoke("-c", limit + ' && exec "$0" "$@"', PYLOS, "run", *mode, "main.pylos", exe="/bin/sh", status=1)
                     self.assertIn(b"main.pylos:4: runtime error: the thread was joined before", result.stderr)
 
+    def test_a_join_of_an_empty_handle_is_reported(self):
+        self.source.write_text("fn f() {}\nlet ts = alloc(thread, 2)\nts[0] = spawn f()\njoin(ts[0])\njoin(ts[1])")
+        for mode in ("--debug", "--release"):
+            with self.subTest(mode=mode):
+                error = self.invoke("run", mode, "main.pylos", status=1).stderr
+                self.assertIn(b"main.pylos:5: runtime error: this thread was never started. Join what spawn returned", error)
+
     @unittest.skipUnless(sys.platform == "linux", "only the Linux linkers name the program's bounds")
     def test_checked_runs_name_a_free_of_static_text(self):
         self.source.write_text("""extern fn realloc(p *byte, n uint) -> *byte
