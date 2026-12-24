@@ -4107,6 +4107,86 @@ println(s, " ", len(join(["x"], "")), " ", doubled(4))
         self.check('import "strings"\nvar xs = ["a"]\nlet s = xs.join("")', "Call the function as join(xs, ...)")
         self.check("const join = 3", "'join' is a built-in name")
 
+    def test_die_writes_to_stderr_and_ends_the_program(self):
+        self.source.write_text("""import "std/text"
+
+fn port(s str) -> int {
+    let n = s.to_int() else die("not a port: ", s, " ", 1.5, true)
+    if n > 0 {
+        return n
+    }
+    die()
+}
+
+fn first(s str) -> ?int => match s {
+    "one" => 1,
+    _ => none
+}
+
+fn main() {
+    defer println("deferred")
+    println("held")
+    var n = first(arg(0)) else die("no default")
+    n += port(arg(1))
+    if n == 2 { die("two") }
+    match n {
+        3 => n = arg(2).to_int() else die("not a number")
+        _ => {}
+    }
+    println(n)
+}
+""")
+        for args, out, error, status in (
+                ("one x", "held\n", "not a port: x 1.5true\n", 1), ("one 0", "held\n", "\n", 1), ("x 1", "held\n", "no default\n", 1),
+                ("one 1", "held\n", "two\n", 1), ("one 2 x", "held\n", "not a number\n", 1), ("one 2 7", "held\n7\ndeferred\n", "", 0)):
+            for mode in ([], ["run", "--release"]):
+                with self.subTest(args=args, mode=mode):
+                    result = self.invoke(*mode, "main.pylos", *args.split(), status=status)
+                    self.assertEqual((result.stdout.decode(), result.stderr.decode()), (out, error))
+        self.source.write_text('test "dies" { die("bad ", 1) }\ntest "lives" {}')
+        result = self.invoke("test", "main.pylos", status=1)
+        out = (result.stdout + result.stderr).decode()
+        self.assertIn("the test ended the program with status 1", out)
+        self.assertIn("bad 1\n", out)
+        self.assertIn("1 passed, 1 failed", out)
+        text = 'import "std/text"\n'
+        rule = "else die(...) ends a let, var or assignment and stays on its line, as in let x = value else die(...)"
+        for code in ('println("1".to_int() else die("no"))', 'fn f() -> int {\n    return "1".to_int() else die("no")\n}',
+                     'if ("1".to_int() else die("no")) == 1 {}'):
+            self.check(text + code, rule)
+        for leave in ('panic("no")', 'die("no")'):
+            self.check(text + f'let x = "1".to_int() else "2".to_int() else {leave}', "expected int, found ?int")
+        self.check('die("no")\nprintln(1)', "unreachable statement")
+        self.check('let x = 1 else die("no")', "Only optionals need unwrapping")
+        self.check("die('a')", "Write pad(")
+        self.check('spawn die("no")', "spawn expects a named function")
+
+    def test_a_program_can_have_its_own_die(self):
+        # Every one of these ran in 1.0.
+        self.script("""import "std/text"
+struct Game { die int }
+fn Game.die(g Game) -> int => g.die + 1
+fn roll(die int) -> int => die * 2
+let die = 3
+let g = Game { die: 4 }
+for die in 0..1 { print(die) }
+println(roll(die), g.die, g.die())
+""", b"0645\n")
+        own = 'import "std/text"\nfn die(sides int) -> int => sides + 1\n'
+        self.script(own + 'let n = "x".to_int() else die(5)\nvar m = 0\nm = "x".to_int() else die(n)\n'
+                    'die(1)\nprintln(n, m, "x".to_int() else die(1))', b"672\n")
+        self.check(own + "fn f() -> int {\n    die(1)\n}", "return")
+        for code, out in (("struct die { n int }\nlet d = die { n: 2 }\nprintln(d.n)", b"2\n"),
+                          ("enum die { One, Two }\nprintln(die.Two)", b"Two\n"), ("const die = 6\nprintln(die)", b"6\n"),
+                          ("fn die[T](x T) -> T => x\nprintln(die(8))", b"8\n")):
+            self.script(code, out)
+        # An imported one comes first too, and a file that does not import it has the built-in.
+        (self.root / "dice.pylos").write_text("fn die() -> int => 4\n")
+        (self.root / "stop.pylos").write_text('fn stop() {\n    die("stopped")\n}\n')
+        self.source.write_text('import "dice"\nimport "stop"\nprintln(die())\nstop()')
+        result = self.invoke("main.pylos", status=1)
+        self.assertEqual((result.stdout, result.stderr), (b"4\n", b"stopped\n"))
+
     def test_split_and_replace_need_a_text_to_look_for(self):
         for call, reason in (('for x in "ab".split("") {}', "panic: split needs a separator that is not empty"),
                              ('free("ab".replace("", "-"))', "panic: replace needs a text to look for that is not empty")):

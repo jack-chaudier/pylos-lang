@@ -216,6 +216,29 @@ fn run_call(b *Body, n *Node, deferred bool) {
     reject(b.src, n.at, cat5(m, msg, advice, ignore, source_text, " to ignore it"))
 }
 
+// The parser cannot tell whether a program has a die of its own, whose result is
+// a default. It reads else die(...) as one, and this makes it leave as else
+// panic(...) does.
+fn leave_by_die(b *Body, n *Node) {
+    var outer *Node = null
+    var last = n.b
+    while last.kind == K.Default and last.b.kind == K.Default {
+        outer = last
+        last = last.b
+    }
+    if last.kind != K.Default or not is_die(b, last.b) {
+        return
+    }
+    n.flag = true
+    n.c = node(b.src, K.Expr, last.b.at)
+    n.c.a = last.b
+    if outer == null {
+        n.b = last.a
+    } else {
+        outer.b = last.a
+    }
+}
+
 // let x = value else { leave }
 fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
     if hint != null and hint.kind == T.Option {
@@ -836,6 +859,9 @@ fn statements(b *Body, first *Node) -> bool {
         let start = b.out.size
         let outer = b.storage
         b.storage = buffer(b.mem)
+        if (k == K.Let or k == K.Var or k == K.Assign) and not n.flag {
+            leave_by_die(b, n)
+        }
         if k == K.Let or k == K.Var {
             binding(b, n)
         } else if k == K.Assign {
@@ -852,7 +878,7 @@ fn statements(b *Body, first *Node) -> bool {
                 reject(b.src, n.a.at, "expected a call or assignment")
             }
             run_call(b, n.a, false)
-            exits = n.a.kind == K.Call and n.a.name == "panic"
+            exits = (n.a.kind == K.Call and n.a.name == "panic") or is_die(b, n.a)
         } else if k == K.Defer {
             defer_call(b, n)
         } else if k == K.Return {

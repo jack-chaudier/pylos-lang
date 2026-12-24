@@ -737,6 +737,9 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
 // value else other, where other is evaluated only for none.
 fn expr_default(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
+    if is_die(b, n.b) {
+        reject(b.src, n.b.at, "else die(...) ends a let, var or assignment and stays on its line, as in let x = value else die(...)")
+    }
     let v = optional(b, n.a, hint)
     var result = unwrapped(b, v)
     line(b, cat3(m, "if (!(", v.code, ").f_some) {"))

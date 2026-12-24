@@ -53,7 +53,7 @@ green starts at byte 5
 
 `split`, `lines` and `words` give their pieces to a `for` loop one at a time. There are four ways to unwrap an optional.
 
-- `let x = value else { ... }` keeps the value. The block must leave, with `return`, `break`, `continue` or `panic`. A single `return`, `break` or `continue` needs no block, as in `let x = value else return 1`.
+- `let x = value else { ... }` keeps the value. The block must leave, with `return`, `break`, `continue` or `panic`. A single `return`, `break` or `continue` needs no block, as in `let x = value else return 1`. Neither does `else die("cannot read ", path)`, which prints its values on stderr and ends the program with status 1.
 - `if let x = value { ... }` runs the block only when there is a value.
 - `while let x = value { ... }` repeats until `none`.
 - `value else other` supplies a default.

@@ -99,7 +99,7 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
     }
     p.last = d
     if n.kind != K.Test {
-        if builtin_type(p, n.name) != null or (intrinsic(n.name) and (n.name != "join" or n.kind != K.Fn)) {
+        if builtin_type(p, n.name) != null or (intrinsic(n.name) and not gives_way(n.name) and (n.name != "join" or n.kind != K.Fn)) {
             reject(src, n.at, cat3(p.mem, "'", n.name, "' is a built-in name. Choose another"))
         }
         let slot = bucket(n.name, len(p.names))

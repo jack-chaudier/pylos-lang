@@ -24,7 +24,7 @@ fn main() -> int {
 
 Newlines separate statements. A semicolon also works. A statement continues onto the next line inside `(` or `[` and after an operator, `.` or `=`, so break a long line after the operator, not before it. Arguments, parameters and array elements use commas. Braced lists accept commas or newlines. Comments start with `//` or use nested `/* ... */`, and a first line starting with `#!` is ignored. Identifiers use ASCII letters, digits and underscores and cannot start with a digit.
 
-Functions declare parameter types and use `->` for the result type. Omitting the result means `void`. Use `=>` for a single expression. Functions may refer to later declarations. A direct `panic(message)` statement ends a control-flow path, so a function that panics on failure needs no dummy return after it.
+Functions declare parameter types and use `->` for the result type. Omitting the result means `void`. Use `=>` for a single expression. Functions may refer to later declarations. A direct `panic(message)` or `die(...)` statement ends a control-flow path, so a function that panics on failure needs no dummy return after it.
 
 ```pylos
 fn twice(n int) -> int => n * 2
@@ -211,8 +211,8 @@ assert(n == 0 and quarter(6) == none)
 
 `?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` needs a known optional type.
 
-- `let x = value else { ... }` binds the value. Its block must return, break, continue or panic. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
-- `else return`, `else return result`, `else break`, `else continue` and `else panic(...)` stand for a block with that one statement. They end a `let`, `var` or assignment and stay on its line, so they cannot be used inside brackets, in a header or after an expression that is a statement or a `return` value. The result can have a default of its own: `let x = a else return b else 0` returns `b else 0`. `fmt` keeps the form that was written.
+- `let x = value else { ... }` binds the value. Its block must return, break, continue, panic or die. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
+- `else return`, `else return result`, `else break`, `else continue`, `else panic(...)` and `else die(...)` stand for a block with that one statement. They end a `let`, `var` or assignment and stay on its line, so they cannot be used inside brackets, in a header or after an expression that is a statement or a `return` value. The result can have a default of its own: `let x = a else return b else 0` returns `b else 0`. `fmt` keeps the form that was written.
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`.
 - `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
@@ -469,6 +469,7 @@ The compiler rejects a second `free` of the variable, a value that is known to b
 | `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
 | `assert(condition)`, `assert(condition, ...)`, `panic(message)` | Stop on a failed assertion or an explicit panic. The values after a condition are what `print` takes. They are evaluated and shown only when it is false. |
+| `die(...)` | Write the arguments to stderr as `eprintln` does, then end the program with status 1, as C's `exit(1)` does. Held output is written. `defer` and any memory still to be freed are skipped. It names no source line, because it is for a failure of the input and not of the program, as in `let log = io_read(path) else die("cannot read ", path)`. A test that calls it fails. A program that declares its own `die` gets that one. |
 
 A failure prints the file, line and a message on stderr and exits with status 1. In a program built without optimization, a second line lists the calls that led there, each place once and at most eight. If the failure is inside the library, the error names your line that called it and then the library's. An optimized program names only the line that failed, and no line for a stack overflow. A crash inside a C library can hide your line, and then the error has only the callers. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
 
@@ -626,7 +627,7 @@ test "halves" {
 
 Every part is evaluated once. Strings are quoted, and long ones are cut around the first difference. An argument is shown as it is after the call.
 
-`pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. Running the program normally skips the tests. Each test runs in a new process, after the others are done, and sees no arguments and an empty standard input. It passes when its block ends. A test that calls the C function `exit` fails, even with status 0. Threads that still run when the block ends are stopped. The [tooling page](tooling.md#the-test-protocol) has the options, limits and JSON format.
+`pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. Running the program normally skips the tests. Each test runs in a new process, after the others are done, and sees no arguments and an empty standard input. It passes when its block ends. A test that calls `die` fails, and so does one that calls the C function `exit`, even with status 0. Threads that still run when the block ends are stopped. The [tooling page](tooling.md#the-test-protocol) has the options, limits and JSON format.
 
 ## Limits
 

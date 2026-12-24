@@ -15,12 +15,18 @@ import "stmt"
 import "trace"
 import "types"
 
-const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
+const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die"]
+
+// Built-in functions that are newer than 1.0 give way to any declaration of the
+// same name, so that they do not break a program that has one.
+fn gives_way(name str) -> bool => name == "die"
 
 // Whether a call means a built-in function. A program may have its own join.
 fn built_in(b *Body, name str) -> bool {
-    return intrinsic(name) and (name != "join" or find(b.p, b.src, name, null, -1) == null)
+    return intrinsic(name) and ((name != "join" and not gives_way(name)) or find(b.p, b.src, name, null, -1) == null)
 }
+
+fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and n.name == "die" and built_in(b, "die")
 
 fn intrinsic(name str) -> bool {
     for item in intrinsics {
@@ -615,7 +621,7 @@ fn call_print(b *Body, n *Node) -> Value {
     let m = b.mem
     let args = pieces(b, n.a)
     var file = "stdout"
-    if n.name[0] == 'e' {
+    if n.name != "print" and n.name != "println" {
         file = "stderr"
     }
     // The braces end the buffer's life, so the next print can use its stack.
@@ -624,7 +630,7 @@ fn call_print(b *Body, n *Node) -> Value {
     for item in args {
         write_piece(b, out, item, n.at)
     }
-    if n.name == "println" or n.name == "eprintln" {
+    if n.name == "println" or n.name == "eprintln" or n.name == "die" {
         write_line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
     }
     write_line(b, cat3(m, "py_out_end(&", out, ");"))
@@ -696,6 +702,11 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     if name == "print" or name == "println" or name == "eprint" or name == "eprintln" {
         return call_print(b, n)
+    }
+    if name == "die" {
+        let done = call_print(b, n)
+        line(b, "exit(1);")
+        return done
     }
     if name == "concat" {
         if n.a == null {

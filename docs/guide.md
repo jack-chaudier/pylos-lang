@@ -136,7 +136,7 @@ A pattern is the name of a case and binds nothing. Read the fields on the value,
 import "std/text"
 
 fn half(s str) -> ?int {
-    let n = s.to_int() else return none // or break, continue, panic(...), { ... }
+    let n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }
     return n / 2
 }
 
@@ -218,6 +218,7 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
 | `assert(cond)`, `assert(cond, ...)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed `assert(a == b)` shows both values. `assert(ok, "row ", i)` adds a note. |
+| `die(...)` | `eprintln(...)`, then stop with status 1, for bad input: `let s = io_read(path) else die("cannot read ", path)`. It skips `defer`. |
 | `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. There are no locks. |
 | `time()`, `sleep(s)` | Seconds as `float`, only for elapsed time |
 

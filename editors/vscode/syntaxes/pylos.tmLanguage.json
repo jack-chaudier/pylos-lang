@@ -205,7 +205,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.pylos",
-          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|join|free|arg|argc|stdin|concat|fixed|pad|time|sleep|data|view|text)\\b(?=\\s*\\()"
+          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|die|join|free|arg|argc|stdin|concat|fixed|pad|time|sleep|data|view|text)\\b(?=\\s*\\()"
         }
       ]
     },

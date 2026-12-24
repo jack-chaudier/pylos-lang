@@ -21,6 +21,7 @@ const builtin_docs = [
     "// Only inside print, concat and Builder.add: spaces, or the fill byte, before value up to width\n// characters, or after it for a negative width. Longer values are not cut.\n// pad(-7, 4, '0') writes -007.\npad(value, width, fill)",
     "// Stop with status 1 and the source line on stderr when cond is false, in every build.\n// A failed comparison such as a == b also shows both values when they can be printed.\nassert(cond)",
     "// Write the source line and msg to stderr and stop with status 1. Deferred calls do not run.\npanic(msg)",
+    "// The same as eprintln, then stop with status 1, for a failure that is not a mistake in the program.\n// It writes held output but no source line, and deferred calls do not run.\n// let s = io_read(path) else die(\"cannot read \", path) needs no block. A program's own die comes first.\ndie(...)",
     "// The number of elements of an array, slice or type with a view method, such as List or Map.\n// For str it counts bytes, so len(\"π\") is 2.\nlen(x) -> int",
     "// The number of arguments after the program name.\nargc() -> int",
     "// Argument i, counting from 0 after the program name. Another i stops the program.\n// The result is borrowed, so do not free it.\narg(i) -> str",
