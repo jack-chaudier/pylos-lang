@@ -61,6 +61,33 @@ fn dependencies(p *Program, d *Decl, n *Node) {
     }
 }
 
+// A number, bool or enum case as a C constant expression, so that the C compiler
+// can fold it into the code that uses it. "" leaves the value to the program's
+// startup.
+fn initializer(b *Body, n *Node, v Value) -> str {
+    let m = b.mem
+    let k = v.ty.kind
+    if k == T.Signed or k == T.Unsigned {
+        let x = v.exact else {
+            return ""
+        }
+        if (x < 0 and k == T.Unsigned) or x == -9223372036854775808 {
+            return cat5(m, "(", v.ty.c, ")UINT64_C(", decimal(m, x as uint), ")")
+        }
+        return number(m, x)
+    }
+    if v.storage == Storage.Discriminant and (k == T.Bool or k == T.Enum) {
+        return v.code
+    }
+    if k == T.Float and n.kind == K.Float {
+        return v.code
+    }
+    if k == T.Float and n.kind == K.Unary and n.name == "-" and n.a.kind == K.Float {
+        return cat(m, "-", value(b, n.a, v.ty).code)
+    }
+    return ""
+}
+
 fn constants(p *Program, globals *Buf, init *Buf) {
     var queue = Ready { head: null, tail: null }
     var d = p.first
@@ -89,10 +116,15 @@ fn constants(p *Program, globals *Buf, init *Buf) {
         d.ty = v.ty
         d.exact = v.exact
         if not p.checking {
-            put(globals, cat5(&mem, "static ", v.ty.c, " pyc_", d.symbol, ";\n"))
-            put(init, "{\n")
-            put(init, content(&b.out))
-            put(init, cat5(&mem, "pyc_", d.symbol, " = ", v.code, ";\n}\n"))
+            let fixed = initializer(b, n.b, v)
+            if fixed != "" {
+                put(globals, cat5(&mem, "static const ", v.ty.c, " pyc_", d.symbol, cat3(&mem, " = ", fixed, ";\n")))
+            } else {
+                put(globals, cat5(&mem, "static ", v.ty.c, " pyc_", d.symbol, ";\n"))
+                put(init, "{\n")
+                put(init, content(&b.out))
+                put(init, cat5(&mem, "pyc_", d.symbol, " = ", v.code, ";\n}\n"))
+            }
         }
         var edge = d.users
         while edge != null {

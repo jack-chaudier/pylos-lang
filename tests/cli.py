@@ -3265,6 +3265,44 @@ println(positive(3))''', b"3\n")
                 self.assertIn(b"from busy", code)
             self.assertNotIn(b"from idle", code)
 
+    def test_constants_in_every_form(self):
+        (self.root / "lib.pylos").write_text("enum Tone { Low, High }\nconst shared = 12\nconst tone = Tone.High\nconst scale = -2.5")
+        self.script('''import "lib"
+const late = early + 1
+const early = shared * 3
+const low = -9223372036854775808
+const top uint = 18446744073709551615
+const small i8 = -128
+const wide u8 = 255
+const inverse = ~wide
+const minus = -1.5
+const plus = +scale
+const zero = -0.0
+const tenth f32 = -0.1
+const half = minus / 3.0
+const cut = 3.99 as int
+const yes = true
+const no = not yes
+const same = tone
+const maybe ?int = 5
+const perhaps ?float = -1.5
+const sure ?bool = true
+const heard ?Tone = Tone.Low
+const list = [early, late, cut]
+println(late, " ", early, " ", low, " ", low / shared, " ", top, " ", top % 1000, " ", small, " ", wide as int, " ", inverse as int)
+println(minus, " ", plus, " ", 1.0 / zero, " ", tenth, " ", half, " ", cut, " ", yes, " ", no)
+println(same, " ", tone, " ", maybe else 0, " ", perhaps else 0.0, " ", sure else false, " ", heard else Tone.High, " ", list[2])''',
+                    b"""37 36 -9223372036854775808 -768614336404564650 18446744073709551615 615 -128 255 0
+-1.5 -2.5 -inf -0.1 -0.5 3 true false
+High High 5 -1.5 true Low 3
+""")
+        self.source.write_text('const none_of_it = 0\nconst bad = 7 / none_of_it\nconst fine = 2\nprintln("not reached", fine)')
+        for mode in ("--debug", "--release"):
+            result = self.invoke("run", mode, "main.pylos", status=1)
+            self.assertEqual((result.stdout, result.stderr), (b"", b"main.pylos:2: runtime error: division by zero\n"))
+        self.source.write_text("const modulus = 1000000007\nprintln(modulus)")
+        self.assertIn(b"static const int64_t pyc_modulus = 1000000007;", self.invoke("emit-c", "main.pylos").stdout)
+
     def test_stepped_ranges_and_live_slice_bounds(self):
         self.script('''var step = 3
 for i in -4..6 by step {
