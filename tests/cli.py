@@ -3770,12 +3770,12 @@ fn long(n int) {
     def test_formatting_keeps_meaning_and_layout(self):
         cases = [
             ("fn main(){var x=add(1,2);if x>0{x+=1}else{x=0}}",
-             "fn main() {\n    var x = add(1, 2)\n    if x > 0 {\n        x += 1\n    } else {\n        x = 0\n    }\n}\n"),
+             "fn main() {\n    var x = add(1, 2)\n    if x > 0 { x += 1 } else { x = 0 }\n}\n"),
             ('#! /usr/bin/env pylos\r\nfn main(){let s="a  b"// keep\n/* nested /* c */ */return}\n',
              '#! /usr/bin/env pylos\nfn main() {\n    let s = "a  b" // keep\n    /* nested /* c */ */ return\n}\n'),
             ("f(1e-9,// hi\n2.4E+7,\n'\\n')", "f(1e-9, // hi\n    2.4E+7,\n    '\\n')\n"),
             ("x = & &p\nreturn\n-1", "x = & &p\nreturn\n-1\n"),
-            ("fn f(p * * int,a [3] * int)->[]int{return a[0..2]}", "fn f(p **int, a [3]*int) -> []int {\n    return a[0..2]\n}\n"),
+            ("fn f(p * * int,a [3] * int)->[]int{return a[0..2]}", "fn f(p **int, a [3]*int) -> []int { return a[0..2] }\n"),
             ("let xs [4]int=[-2;4]\nx:=xs[1]* *p+(-3)\ny:=alloc(*int,4) as **int",
              "let xs [4]int = [-2; 4]\nx := xs[1] * *p + (-3)\ny := alloc(*int, 4) as **int\n"),
             ('fn f(x int)->int=>match x{0=>-1,_=>x}\np:=Person{name:"Jo",age:2}',
@@ -3788,16 +3788,16 @@ fn long(n int) {
             ("enum V[T]{\nNone,Text(s str,items []T,next *V[T]),Add(op Op)}",
              "enum V[T] {\n    None,\n    Text(s str, items []T, next *V[T]),\n    Add(op Op)\n}\n"),
             ("match v{V.A,V.B=>{f()}\nV.C , V.D=>g(1,2),V.E,\nV.F=>return\nV.G,V.H=>x=1;V.I,V.J=>{}}",
-             "match v {\n    V.A, V.B => {\n        f()\n    }\n    V.C, V.D => g(1, 2),\n    V.E,\n    V.F => return\n"
+             "match v {\n    V.A, V.B => { f() }\n    V.C, V.D => g(1, 2),\n    V.E,\n    V.F => return\n"
              "    V.G, V.H => x = 1\n    V.I, V.J => {}\n}\n"),
             ("fn f(){let a=g()else return P{x:-1}\nvar b=g()else   break\nb+=g()else continue// c\nlet c=g()else{return}}",
-             "fn f() {\n    let a = g() else return P { x: -1 }\n    var b = g() else break\n    b += g() else continue // c\n    let c = g() else {\n        return\n    }\n}\n"),
+             "fn f() {\n    let a = g() else return P { x: -1 }\n    var b = g() else break\n    b += g() else continue // c\n    let c = g() else { return }\n}\n"),
             ("match v{1=>x=g()else return,2=>x=g()else return -1\n3=>x=g()else break\n_=>{}}",
              "match v {\n    1 => x = g() else return,\n    2 => x = g() else return -1\n    3 => x = g() else break\n    _ => {}\n}\n"),
             ("if match true {true=>true,false=>false}{println(1)}",
              "if match true {\n    true => true,\n    false => false\n} {\n    println(1)\n}\n"),
             ("fn f(){own a[]int=g()\nown  b *List[str]=g()else   return\nown c:?str=x else{return}\nown=[1]\nown[0]=2\nif own and xs[a*b]{own(1)}\nx=own\ny[0]=1}",
-             "fn f() {\n    own a []int = g()\n    own b *List[str] = g() else return\n    own c: ?str = x else {\n        return\n    }\n"
+             "fn f() {\n    own a []int = g()\n    own b *List[str] = g() else return\n    own c: ?str = x else { return }\n"
              "    own = [1]\n    own[0] = 2\n    if own and xs[a * b] { own(1) }\n    x = own\n    y[0] = 1\n}\n"),
             ("struct S{own List[int],own2 own}\nfn f(own List[int])->own{}", "struct S { own List[int], own2 own }\nfn f(own List[int]) -> own {}\n"),
             # A block of one plain statement and a declaration stay on the line they were written on.
@@ -3811,16 +3811,30 @@ fn long(n int) {
             ("p=P{x:1,..}\nq=P{..}\nr=P{x,\n..\n}\ns=xs[..]\nt=xs[f(1,2)..]",
              "p = P { x: 1, .. }\nq = P { .. }\nr = P { x,\n    ..\n}\ns = xs[..]\nt = xs[f(1, 2)..]\n"),
             ("for i,x in xs{f(i)}\nfor k , v in m{\ng()}", "for i, x in xs { f(i) }\nfor k, v in m {\n    g()\n}\n"),
+            # So do the blocks of an if with its else, if each is short, and those of an arm, a let, a function and a test.
+            ("if a{b()}else if f(P{x:1}){c()}else{d()}// c\nif a{}else{b()}\nx=f(1,\n2)else{return P{x:1}}\nlet y=match z{1=>2,_=>none}else{return}",
+             "if a { b() } else if f(P { x: 1 }) { c() } else { d() } // c\nif a {} else { b() }\nx = f(1,\n    2) else { return P { x: 1 } }\n"
+             "let y = match z {\n    1 => 2,\n    _ => none\n} else { return }\n"),
+            ("match v{1=>{n+=1},2=>{return}// c\n3=>if x{f()}else{g()}\n4=>\n{f()}\n5=>{if x{f()}else{g()}}}\nfn P.f[T](x T)->P{return P{x:1}}\ntest \"a\"{f()}",
+             "match v {\n    1 => { n += 1 },\n    2 => { return } // c\n    3 => if x { f() } else { g() }\n    4 =>\n    {\n        f()\n    }\n"
+             "    5 => {\n        if x { f() } else { g() }\n    }\n}\nfn P.f[T](x T) -> P { return P { x: 1 } }\ntest \"a\" { f() }\n"),
+            # One of them that is not short spreads them all.
+            ("if a{b()}else if c{d();e()}else{f()}\nif a{b()}else{\nc()}\nif a{b()}else{c()// c\n}\nif a{b()}/* c */else{c()}",
+             "if a {\n    b()\n} else if c {\n    d()\n    e()\n} else {\n    f()\n}\nif a {\n    b()\n} else {\n    c()\n}\n"
+             "if a {\n    b()\n} else {\n    c() // c\n}\nif a {\n    b()\n} /* c */ else {\n    c()\n}\n"),
+            ("match v{1=>{f();g()},2=>{f()/* c */}\n}\nlet a=f()else{g();return}\nfn f(x int,\ny int){g()}\ntest \"a\"{f()// c\n}\nfn g(){if x{return}}",
+             "match v {\n    1 => {\n        f()\n        g()\n    },\n    2 => {\n        f() /* c */\n    }\n}\nlet a = f() else {\n    g()\n    return\n}\n"
+             "fn f(x int,\n    y int) {\n    g()\n}\ntest \"a\" {\n    f() // c\n}\nfn g() {\n    if x { return }\n}\n"),
             # A block that is a statement is always spread out.
             ("{own a=f();{g()}}\nx=1;{}\n// c\n{b()}\nfn f(){{c()}\nd=P{x:1}\n/* c */{ }}\nif x\n{e()}\nq=[P{x}]",
              "{\n    own a = f()\n    {\n        g()\n    }\n}\nx = 1\n{}\n// c\n{\n    b()\n}\nfn f() {\n    {\n        c()\n    }\n"
              "    d = P { x: 1 }\n    /* c */ {}\n}\nif x\n{\n    e()\n}\nq = [P { x }]\n"),
-            # Everything else is spread out: a second statement, a comment, an else, an inner block or a line break.
+            # Everything else is spread out: a second statement, a comment, an inner block or a line break.
             ("if x{f();g()}\nif x{f()/* c */}", "if x {\n    f()\n    g()\n}\nif x {\n    f() /* c */\n}\n"),
             ("if x{f()}\nelse{g()}\nif x{f()}else if y{g()}",
-             "if x {\n    f()\n}\nelse {\n    g()\n}\nif x {\n    f()\n} else if y {\n    g()\n}\n"),
+             "if x {\n    f()\n}\nelse {\n    g()\n}\nif x { f() } else if y { g() }\n"),
             ("if x{while y{z()}}\nif x{let a=f()else{return}}",
-             "if x {\n    while y { z() }\n}\nif x {\n    let a = f() else {\n        return\n    }\n}\n"),
+             "if x {\n    while y { z() }\n}\nif x {\n    let a = f() else { return }\n}\n"),
             ("if x{return match y{true=>1,_=>2}}", "if x {\n    return match y {\n        true => 1,\n        _ => 2\n    }\n}\n"),
             ("if x{return\n}\nif f(1,\n2){return}\nstruct P{x int\ny int}\nstruct S{a int;b int}",
              "if x {\n    return\n}\nif f(1,\n    2) {\n    return\n}\nstruct P {\n    x int\n    y int\n}\n"
@@ -3859,7 +3873,7 @@ fn long(n int) {
         for flags in ("run --debug --release", "build -o a -o b", "check --release", "fmt --unknown"):
             self.invoke(*flags.split(), "main.pylos", status=1)
         src = b'fn f(x int)->int{return x+1}\n'
-        expected = b'fn f(x int) -> int {\n    return x + 1\n}\n'
+        expected = b'fn f(x int) -> int { return x + 1 }\n'
         self.assertEqual(self.invoke("fmt", "-", data=src).stdout, expected)
         self.source.write_bytes(src)
         self.invoke("fmt", "--check", "main.pylos", status=1)

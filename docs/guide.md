@@ -10,7 +10,7 @@ pylos check --json FILE   # types only
 pylos FILE ARGS...        # run with memory checks, cached when unchanged
 pylos run --leaks FILE    # also fail on memory never freed
 pylos test FILE           # run the test blocks, also those in imports. A leak fails
-pylos fmt FILE            # format in place. A short block written on one line stays there
+pylos fmt FILE            # format in place. A block of one statement written on one line stays there
 pylos build FILE -o PATH  # optimized executable, without memory checks
 ```
 
@@ -94,7 +94,7 @@ println(size)
 - Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.
 - `'a'` is a `byte`, like `s[0]`. A byte wraps at 256, so write `(c - 'a') as int * 26`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Logic is written `and`, `or` and `not`. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes, and `==` compares records field by field if each field has `==`.
-- `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` has no value. A function needs `return`.
+- `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`. `if` has no value. A function needs `return`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
 - `panic(...)` and `die(...)` can stand for any value after `else` and in an arm of a `match`, as in `_ => die("bad ", n)`.
 - `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`. The float `4.0` prints as `4`.
