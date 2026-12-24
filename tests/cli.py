@@ -1695,6 +1695,7 @@ fn make[T](x T) -> T => x
 fn keep[T](x T) { own y = make(x) }
 """
         make = 'own s = concat("a")\n'
+        tree = "struct Tree { left *Tree }\nfn Tree.free(t *Tree) { free(t) }\n"
         cases = [
             # Freed a second time.
             (make + "free(s)", "own already frees 's' at the end of its block. Remove this call, or declare s with let", 2),
@@ -1725,7 +1726,7 @@ fn keep[T](x T) { own y = make(x) }
             ("own n = 1", "own frees a value at the end of its block, and int has nothing to free. Write let n", 1),
             ("own n = \"1\".to_int()", "?int has nothing to free. Write let n", 1),
             ("own p = Plain { n: 1 }", "Plain has nothing to free. Write let p, or declare fn Plain.free", 1),
-            ("own o = Odd { n: 1 }", "Odd has nothing to free", 1),
+            ("own o = Odd { n: 1 }", "own frees a value with Odd.free, which must take only the value. Write let o, and free it yourself", 1),
             ("own a = [1, 2]", "[2]int has nothing to free. Write let a", 1),
             ("keep(1)", "int has nothing to free. Write let y, in keep[int]", None),
             ("own l = Loud { n: 1 }", "nothing would use the ?str that Loud.free returns. Write let l, and defer a function of your own that tests it", 1),
@@ -1758,6 +1759,12 @@ fn keep[T](x T) { own y = make(x) }
             ("var m Map[int, str] = Map.new()\ndefer m.free()\nfor i in 0..2 { " + make + "m.set(i, s) }", "and m lasts longer", 4),
             ("own xs List[str] = List.new()\n" + make + "xs.push(s)", "and xs lasts longer", 3),
             ("own xs List[?str] = List.new()\n" + make + "List.push(&xs, s)", "and xs lasts longer", 3),
+            # A pointer to something that has its own free.
+            (tree + "own t = data(alloc(Tree, 1))\nt.free()", "own already frees 't' at the end of its block. Remove this call, or declare t with let", 4),
+            (tree + "own t = data(alloc(Tree, 1))\ndefer Tree.free(t)", "own already frees 't'", 4),
+            (tree + "own t = data(alloc(Tree, 1))\nfree(t)", "own already frees 't'", 4),
+            ("fn Row.free(r Row) {}\nown r = data(alloc(Row, 1))\nr.free()", "own already frees 'r'", 3),
+            ("own t = data(alloc(Loud, 1))", "nothing would use the ?str that Loud.free returns. Write let t", 1),
         ]
         for code, message, line in cases:
             with self.subTest(code=code):
@@ -1808,11 +1815,12 @@ fn b(rows *Row) -> int {
     return count(inner)
 }
 fn c() -> int {
-    own p = data(alloc(Node, 1))
+    let p = data(alloc(Node, 1))
     p.n = 5
-    // free(p) releases the node, and its method something else.
+    defer free(p)
     defer p.free()
-    return p.n
+    own q = data(alloc(int, 1))
+    return p.n + *q
 }
 fn d() -> Pair {
     own whole = Pair { left: concat("l"), right: concat("r") }
@@ -1866,6 +1874,51 @@ fn shelf() -> Size {
 }
 println(distinct([1, 2, 2]), parity([1, 3]), shelf().count)
 """, b"212\n")
+
+    def test_own_frees_a_pointer_by_the_method_of_its_type(self):
+        self.script("""struct Node { left *Node, right *Node, n int }
+fn Node.free(n *Node) {
+    if n == null { return }
+    n.left.free()
+    n.right.free()
+    free(n)
+}
+fn build(depth int) -> *Node {
+    own n = data(alloc(Node, 1))
+    n.n = depth
+    if depth > 0 {
+        n.left = build(depth - 1)
+        n.right = build(depth - 1)
+    }
+    return n
+}
+fn some(depth int) -> ?*Node => build(depth)
+struct Box[T] { item T }
+fn Box.free[T](b Box[T]) { free(b.item) }
+struct Plain { n int }
+fn size(n *Node) -> int {
+    if n == null { return 0 }
+    return 1 + size(n.left) + size(n.right)
+}
+own t = build(3)
+own nothing *Node = null
+own maybe = some(2)
+own missing ?*Node = none
+own inside = some(1) else return
+own plain = data(alloc(Plain, 1))
+own boxed = Box { item: concat("boxed") }
+println(size(t), size(inside), nothing == null, plain.n, boxed.item)
+""", b"153true0boxed\n")
+        self.invoke("run", "--leaks", "main.pylos")
+        self.invoke("run", "--sanitize", "main.pylos", ASAN_OPTIONS="detect_leaks=1" if sys.platform == "linux" else "")
+        # A method that leaves the pointer leaves its block.
+        self.source.write_text("""struct In { kids []int }
+fn In.free(n *In) { free(n.kids) }
+own x = data(alloc(In, 1))
+x.kids = alloc(int, 5)
+""")
+        err = self.invoke("run", "--leaks", "main.pylos", status=1).stderr
+        self.assertEqual(err, b"main.pylos:3: leak: 16 bytes in 1 block, never freed\n")
 
     def test_own_stays_an_ordinary_name(self):
         self.script("""import "std/list"

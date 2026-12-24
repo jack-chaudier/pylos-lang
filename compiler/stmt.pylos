@@ -47,10 +47,11 @@ fn free_method(b *Body, ty *Type) -> *Decl {
     return d
 }
 
-// Whether free releases a value of this type, and not a method of the type.
+// Whether free(x) can release a value of this type.
 fn allocation(ty *Type) -> bool => ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Ptr
 
-// own x = value frees x as defer free(x) or defer x.free() on the same line would.
+// own x = value frees x as defer x.free() on the same line would if its type, or the
+// type that it points to, has that method, and else as defer free(x) would.
 fn release(b *Body, n *Node, v Value) -> *Cleanup {
     let m = b.mem
     var ty = v.ty
@@ -67,9 +68,14 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
     let call = node(b.src, K.Call, n.at)
     call.name = "free"
     call.a = held
-    if not allocation(ty) {
+    let owner = pointee(ty)
+    let own_method = free_method(b, owner) != null
+    if own_method or not allocation(ty) {
         call.kind = K.Method
-        if free_method(b, ty) == null {
+        if not own_method and method(b, ty, "free") != null {
+            reject(b.src, n.at, cat5(m, "own frees a value with ", owner_name(ty), ".free, which must take only the value. Write let ", n.name, ", and free it yourself"))
+        }
+        if not own_method {
             var repair = cat(m, ". Write let ", n.name)
             if (ty.kind == T.Record or ty.kind == T.Tagged) and not standard(type_decl(ty).src) {
                 repair = cat4(m, repair, ", or declare fn ", owner_name(ty), ".free")
@@ -86,7 +92,7 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
     }
     let result = expr(b, call, null).ty
     if result.kind == T.Option or result.kind == T.Enum or result.kind == T.Tagged {
-        reject(b.src, n.at, cat5(m, "nothing would use the ", result.name, " that ", owner_name(ty), cat3(m, ".free returns. Write let ", n.name, ", and defer a function of your own that tests it")))
+        reject(b.src, n.at, cat5(m, "nothing would use the ", result.name, " that ", owner_name(owner), cat3(m, ".free returns. Write let ", n.name, ", and defer a function of your own that tests it")))
     }
     if v.ty.kind == T.Option {
         line(b, "}")
