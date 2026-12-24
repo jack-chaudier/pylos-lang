@@ -3245,7 +3245,8 @@ println(stale(&xs))
 
     def test_doc_reports_unknown_names_and_bad_input(self):
         self.source.write_text("struct Point { x int }\nfn Point.norm(p Point) {}\n")
-        for name in ("match", "defer", "let", "own", "i32", "none"):
+        self.assertRegex(self.doc("own"), r"\Abuilt in\n(// .+\n)+own x = value\n\Z")
+        for name in ("match", "defer", "let", "i32", "none"):
             self.assertEqual(self.doc(name), f"{name} is part of the language, not the library. Run pylos guide.\n")
         for alias, name in (("u8", "byte"), ("f64", "float")):
             self.assertEqual(self.doc(alias), self.doc(name))

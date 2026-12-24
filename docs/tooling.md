@@ -19,7 +19,7 @@ An agent that has never seen Pylos can start with `pylos guide`. It prints [one 
 
 ```sh
 pylos doc trim                    # every function or method of that name
-pylos doc io_read                 # also str.trim, List.push, println, alloc or spawn
+pylos doc io_read                 # also str.trim, List.push, println, alloc, own or spawn
 pylos doc Map get                 # the same as Map.get, unless a file is named Map
 pylos doc Builder                 # a type and its methods, also str
 pylos doc std/map                 # one line for each declaration in a module
