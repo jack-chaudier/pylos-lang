@@ -4849,6 +4849,43 @@ match x {
             result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True)
             self.assertNotIn("uninitialized", result.stderr)
 
+    def test_a_failed_assert_shows_the_records_it_compared(self):
+        self.source.write_text("""enum C { Red, Green }
+struct In { f float, s str }
+struct No {}
+struct P[T] { a T, b In, c C, ok bool, n No }
+fn make(a int, s str) -> P[int] => P { a, b: In { f: 1.5, s }, c: C.Green, ok: true, n: No {} }
+let maybe ?In = none
+let x = make(1, "q\\n")
+if argc() == 0 { assert(x == make(2, "w")) }
+if argc() == 1 { assert(maybe == x.b, "note ", 3) }
+if argc() == 2 { assert(No {} != No {}) }
+let s = concat("a", argc())
+let y = make(2, s)
+free(s)
+assert(x == y)
+""")
+        shown = 'P { a: 1, b: In { f: 1.5, s: "q\\n" }, c: Green, ok: true, n: No {} }'
+        other = 'P { a: 2, b: In { f: 1.5, s: "w" }, c: Green, ok: true, n: No {} }'
+        for count, report in ((0, f':8: runtime error: assertion failed: x == make(2, "w") ({shown} == {other})'),
+                              (1, ':9: runtime error: assertion failed: note 3: maybe == x.b (none == In { f: 1.5, s: "q\\n" })'),
+                              (2, ":10: runtime error: assertion failed: No {} != No {} (No {} != No {})"),
+                              # The first field decides, but the string is gone when it would be shown.
+                              (3, ":14: runtime error: use of freed memory")):
+            for mode in ([], ["run", "--sanitize"], ["run", "--release"]):
+                if count < 3 or not mode:
+                    with self.subTest(count=count, mode=mode):
+                        self.assertIn(report + "\n", self.invoke(*mode, "main.pylos", *"abc"[:count], status=1).stderr.decode())
+
+    def test_a_failed_assert_shows_an_optional_record_if_it_can(self):
+        for fields, value, shown in (("y ?str", 'y: "a"', ' (P { x: 1, y: "a" } == none)'), ("y ?str", "y: none", " (P { x: 1, y: none } == none)"),
+                                     ("y []int", "y: []", ""), ("y List[int]", "y: List.new()", ""), ("y [1]int", "y: [2]", "")):
+            with self.subTest(fields=fields, value=value):
+                self.source.write_text(f'import "std/list"\nstruct P {{ x int, {fields} }}\nlet o ?P = P {{ x: 1, {value} }}\nassert(o == none)\n')
+                self.assertEqual(self.invoke("main.pylos", status=1).stderr.decode(), f"main.pylos:4: runtime error: assertion failed: o == none{shown}\n")
+        self.source.write_text('struct P { y ?str }\nlet s = concat("a", 1)\nlet o ?P = P { y: s }\nfree(s)\nassert(o == none)\n')
+        self.assertIn("use of freed memory", self.invoke("main.pylos", status=1).stderr.decode())
+
     def test_a_record_in_a_header_needs_parentheses(self):
         text = "struct P { x int, y int }\nstruct Bag[T] { c T }\nlet x = 1\nlet y = 2\nlet p = P { x, y }\n"
         for code, name in (("for i, e in Bag { c } {\n}", "Bag"), ("if P { x: 1 } == p {\n}", "P"), ("if p == P { x: 1, y: 2 } {}", "P"),
