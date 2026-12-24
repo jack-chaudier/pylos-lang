@@ -207,7 +207,63 @@ fn parse_unclosed(p *Parser) {
     }
 }
 
-// The struct whose fields were read as the body of a header, or "".
+// What follows the fields of a record whose brace is at open, or 0 if something else
+// stands in the braces. It needs a field.
+fn parse_fields_end(p *Parser, open int) -> int {
+    var i = open + 1
+    var any = false
+    while true {
+        while p.tokens[i].kind == TK.Newline or parse_word_at(p, i) == "," {
+            i += 1
+        }
+        let word = parse_word_at(p, i)
+        if word == "}" {
+            return match any {
+                true => i + 1,
+                false => 0
+            }
+        }
+        any = true
+        if word == ".." {
+            i += 1
+            continue
+        }
+        if p.tokens[i].kind != TK.Ident or parse_keyword(word) {
+            return 0
+        }
+        i += 1
+        if parse_word_at(p, i) == ":" {
+            i = parse_value_end(p, i + 1)
+        }
+        let after = parse_word_at(p, i)
+        if p.tokens[i].kind != TK.Newline and after != "," and after != "}" {
+            return 0
+        }
+    }
+    return 0
+}
+
+// Where the value of a field ends, without reading it.
+fn parse_value_end(p *Parser, from int) -> int {
+    var depth = 0
+    for i in from..len(p.tokens) {
+        let kind = p.tokens[i].kind
+        let word = parse_word_at(p, i)
+        if kind == TK.Eof or (depth == 0 and (kind == TK.Newline or word == "," or word == ";" or word == "}" or parse_assignment(word))) {
+            return i
+        }
+        if kind == TK.Symbol and (word == "(" or word == "[" or word == "{") {
+            depth += 1
+        } else if kind == TK.Symbol and (word == ")" or word == "]" or word == "}") {
+            depth -= 1
+        }
+    }
+    return from
+}
+
+// The struct whose fields were read as the body of a header, or "". Its braces have
+// to hold fields up to the error or past it, and the header has to go on after them
+// to the brace of the real body.
 fn parse_record_body(p *Parser) -> str {
     var at = p.body - 1
     if parse_word_at(p, at) == "]" {
@@ -220,16 +276,19 @@ fn parse_record_body(p *Parser) -> str {
     if p.body == 0 or name == "" or name[0] < 'A' or name[0] > 'Z' or parse_word_at(p, at - 1) == "." {
         return ""
     }
-    // Only the names of fields stand between the brace and the error.
-    var i = p.body + 1
-    while i < p.i and (p.tokens[i].kind == TK.Newline or p.tokens[i].value == "," or (p.tokens[i].kind == TK.Ident and not parse_keyword(p.tokens[i].value))) {
-        i += 1
+    var i = parse_fields_end(p, p.body)
+    let word = parse_word_at(p, i)
+    if i < p.i or word == "" or word == ";" or word == "," or word == ":" or word == ")" or word == "]" or word == "}" or parse_assignment(word) {
+        return ""
     }
-    let word = parse_word(p)
-    let inside = i == p.i and (word == ":" or word == "," or word == ".." or word == "}")
-    let after = i + 1 == p.i and parse_word_at(p, i) == "}" and (word == "{" or word == "." or word == "==" or word == "!=" or word == "..")
-    if inside or after {
-        return name
+    if p.tokens[i].kind != TK.Symbol and word != "and" and word != "or" and word != "as" and word != "by" {
+        return ""
+    }
+    while p.tokens[i].kind != TK.Newline and p.tokens[i].kind != TK.Eof {
+        if parse_word_at(p, i) == "{" {
+            return name
+        }
+        i += 1
     }
     return ""
 }

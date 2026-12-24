@@ -4857,6 +4857,17 @@ match x {
         for code, error in (("const N = 1\nif x == N { return } x", "expected a newline"), ("enum K { A }\nif K.A == K.A { x: 1 }", "expected a newline"),
                             ("if x == y { x: 1 }", "expected a newline")):
             self.check(text + code, error)
+        # A constant before the body is no record, whatever the body starts with.
+        head = "const MAX = 3\nvar a = 1\nvar b = 2\n"
+        for start in ("if a < MAX", "if a == 1 {} else if a < MAX", "while a < MAX", "for i in 0..MAX", "match MAX"):
+            for line, column in (("a, b = b, a", 6), ("a: int = 1", 6), ("a: 1", 6), ("a: b = 1", 6), ("..", 5), ("a, b", 6), ("a: println(1)", 6)):
+                for end in ("}", "} == 1", "}\nif a == 1 {}"):
+                    with self.subTest(start=start, line=line, end=end):
+                        found = self.check(f"{head}{start} {{\n    {line}\n{end}", "expected")
+                        self.assertNotIn("record", found["message"])
+                        self.assertEqual(found["line"], 5)
+                        if start != "match MAX":
+                            self.assertEqual(found["column"], column)
 
     def test_a_program_can_have_its_own_die(self):
         # Every one of these ran in 1.0.
