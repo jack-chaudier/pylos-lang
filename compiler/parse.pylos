@@ -84,17 +84,14 @@ s == "try" or s == "yield"
 // What to write instead of another language's syntax, at a place that is
 // already an error. Callers choose the words that make sense where they are.
 fn foreign(word str) -> str => match word {
-    "def" => "functions are written fn name(x int) -> int",
-    "func" => "functions are written fn name(x int) -> int",
-    "function" => "functions are written fn name(x int) -> int",
+    "def", "func", "function" => "functions are written fn name(x int) -> int",
     "class" => "there are no classes. Use struct, with methods as fn Name.method(value Name)",
     "impl" => "there is no impl. Write each method at file level, as in fn Name.method(value Name)",
     "switch" => "there is no switch. Use match x { 1 => ..., _ => ... }",
     "case" => "a match arm has no case. Write 1 => ..., and _ => ... for the rest",
     "elif" => "write else if",
     "try" => "there are no exceptions. Failure is an optional: let x = f() else return none",
-    "raise" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
-    "throw" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
+    "raise", "throw" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
     "pub" => "remove pub. Importers see every name that does not start with _",
     "async" => "there is no async. Use spawn and join",
     "loop" => "write while true { }",
@@ -800,28 +797,18 @@ fn parse_expr(p *Parser) -> *Node {
 // expression context, allowing record literals inside them.
 fn parse_header(p *Parser) -> *Node => pratt(p, 0, false)
 
-fn parse_precedence(op str) -> int {
-    return match op {
-        "||" => 1,
-        "&&" => 2,
-        "|" => 3,
-        "^" => 4,
-        "&" => 5,
-        "==" => 6,
-        "!=" => 6,
-        "<" => 7,
-        "<=" => 7,
-        ">" => 7,
-        ">=" => 7,
-        "<<" => 8,
-        ">>" => 8,
-        "+" => 9,
-        "-" => 9,
-        "*" => 10,
-        "/" => 10,
-        "%" => 10,
-        _ => -1
-    }
+fn parse_precedence(op str) -> int => match op {
+    "||" => 1,
+    "&&" => 2,
+    "|" => 3,
+    "^" => 4,
+    "&" => 5,
+    "==", "!=" => 6,
+    "<", "<=", ">", ">=" => 7,
+    "<<", ">>" => 8,
+    "+", "-" => 9,
+    "*", "/", "%" => 10,
+    _ => -1
 }
 
 fn parse_grow(p *Parser) {

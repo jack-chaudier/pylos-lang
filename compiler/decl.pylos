@@ -245,23 +245,22 @@ fn parameter_list(out *Buf, params *Member, fields bool) {
 }
 
 // Functions that common processors can compute without a library call.
-const math_builtins = ["sqrt", "fabs", "floor", "ceil", "trunc"]
-
 fn math_builtin(p *Program, d *Decl) -> bool {
     if d.ty != p.float_ty or d.params == null or d.params.ty != p.float_ty or d.params.next != null {
         return false
     }
-    for name in math_builtins {
-        if name == d.n.name[method_dot(d.n.name) + 1..] {
-            return true
-        }
+    return match d.n.name[method_dot(d.n.name) + 1..] {
+        "sqrt", "fabs", "floor", "ceil", "trunc" => true,
+        _ => false
     }
-    return false
 }
 
 // Calling these through a fixed signature reads arguments from the wrong place
 // on common platforms.
-const variadic = ["printf", "fprintf", "dprintf", "sprintf", "snprintf", "scanf", "fscanf", "sscanf"]
+fn variadic(symbol str) -> bool => match symbol {
+    "printf", "fprintf", "dprintf", "sprintf", "snprintf", "scanf", "fscanf", "sscanf" => true,
+    _ => false
+}
 
 fn signature(p *Program, d *Decl, prototypes *Buf) {
     let n = d.n
@@ -272,10 +271,8 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     }
     if n.flag {
         let symbol = n.name[method_dot(n.name) + 1..]
-        for name in variadic {
-            if symbol == name {
-                reject(d.src, n.at, cat3(p.mem, "'", name, "' takes variable arguments, which a declaration cannot express. Use print or concat"))
-            }
+        if variadic(symbol) {
+            reject(d.src, n.at, cat3(p.mem, "'", symbol, "' takes variable arguments, which a declaration cannot express. Use print or concat"))
         }
         // C has no such type. A mismatched signature would corrupt the call.
         var f = d.params

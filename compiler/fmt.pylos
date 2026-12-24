@@ -45,17 +45,11 @@ fn braced_list(g Group) -> bool {
 
 fn expanded(g Group) -> bool => g == Group.Block or braced_list(g)
 
-fn delimiter(g Group) -> str {
-    if g == Group.Root {
-        return ""
-    }
-    if g == Group.Params or g == Group.ExternParams or g == Group.Parens {
-        return ")"
-    }
-    if g == Group.ArrayType or g == Group.TypeArgs or g == Group.Brackets {
-        return "]"
-    }
-    return "}"
+fn delimiter(g Group) -> str => match g {
+    Group.Root => "",
+    Group.Params, Group.ExternParams, Group.Parens => ")",
+    Group.ArrayType, Group.TypeArgs, Group.Brackets => "]",
+    _ => "}"
 }
 
 fn dot_operator(s str) -> bool => s == "." or s == ".." or s == "..="
@@ -79,24 +73,9 @@ fn needs_space(prev Previous, s str) -> bool {
     return not ((s == "(" or s == "[") and prev.operand and not prev.ty)
 }
 
-fn operand_word(s str) -> bool {
-    return match s {
-        "return" => false,
-        "defer" => false,
-        "if" => false,
-        "else" => false,
-        "while" => false,
-        "for" => false,
-        "in" => false,
-        "match" => false,
-        "spawn" => false,
-        "as" => false,
-        "and" => false,
-        "or" => false,
-        "not" => false,
-        "by" => false,
-        _ => true,
-    }
+fn operand_word(s str) -> bool => match s {
+    "return", "defer", "if", "else", "while", "for", "in", "match", "spawn", "as", "and", "or", "not", "by" => false,
+    _ => true
 }
 
 fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {

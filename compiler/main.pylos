@@ -12,32 +12,16 @@ import "../target/bootstrap/embedded"
 
 const driver_help = "Pylos — scripts and native programs\n\n  pylos guide                      Learn the whole language on one page. Start here\n  pylos doc [NAME|FILE [NAME]]     Look up a signature, its behavior and its import\n  pylos FILE [ARGS...]             Run a script\n  pylos run [OPTION] FILE          Run a script with an option, such as --leaks\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
 
-fn driver_usage(cmd str) -> str {
-    if cmd == "run" {
-        return "pylos [run] [--debug | --release] [--sanitize] [--leaks] FILE [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --release optimizes and does not check. Everything after FILE goes to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it."
-    }
-    if cmd == "check" {
-        return "pylos check [--json] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout."
-    }
-    if cmd == "build" {
-        return "pylos build [--debug | --release] [--sanitize] FILE [-o PATH]\nBuild an optimized native executable at build/<file stem> or PATH. Set CC to override the C compiler."
-    }
-    if cmd == "test" {
-        return "pylos test [--json] [--filter TEXT] [--timeout SECONDS] [--debug | --release] [--sanitize] FILE\nRun the test blocks in the file and its imports, each in a process of its own. Show only what failed.\nA wrong use of memory or a leak fails a test. --release optimizes and does not check memory.\n--sanitize looks for wrong uses of memory with the C compiler's sanitizers, but not for leaks.\nOn Linux, ASAN_OPTIONS=detect_leaks=1 in the environment adds leaks.\n--filter runs the tests whose name contains TEXT. --timeout limits each test, 10 seconds by default.\nUse --json for a machine-readable result on stdout. The status is 1 when a test fails or there is none."
-    }
-    if cmd == "fmt" {
-        return "pylos fmt [--check] FILE...\nFormat files in place. Use - for stdin and stdout. --check exits 1 if changes are needed."
-    }
-    if cmd == "emit-c" {
-        return "pylos emit-c FILE [-o PATH]\nWrite self-contained C11 to stdout or PATH."
-    }
-    if cmd == "doc" {
-        return "pylos doc [NAME] | FILE [NAME]\nPrint what a function, method, type, std module or built-in does, or the declarations in FILE."
-    }
-    if cmd == "guide" {
-        return "pylos guide\nPrint a one-page guide to the language, library and tools as Markdown."
-    }
-    return ""
+fn driver_usage(cmd str) -> str => match cmd {
+    "run" => "pylos [run] [--debug | --release] [--sanitize] [--leaks] FILE [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --release optimizes and does not check. Everything after FILE goes to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it.",
+    "check" => "pylos check [--json] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout.",
+    "build" => "pylos build [--debug | --release] [--sanitize] FILE [-o PATH]\nBuild an optimized native executable at build/<file stem> or PATH. Set CC to override the C compiler.",
+    "test" => "pylos test [--json] [--filter TEXT] [--timeout SECONDS] [--debug | --release] [--sanitize] FILE\nRun the test blocks in the file and its imports, each in a process of its own. Show only what failed.\nA wrong use of memory or a leak fails a test. --release optimizes and does not check memory.\n--sanitize looks for wrong uses of memory with the C compiler's sanitizers, but not for leaks.\nOn Linux, ASAN_OPTIONS=detect_leaks=1 in the environment adds leaks.\n--filter runs the tests whose name contains TEXT. --timeout limits each test, 10 seconds by default.\nUse --json for a machine-readable result on stdout. The status is 1 when a test fails or there is none.",
+    "fmt" => "pylos fmt [--check] FILE...\nFormat files in place. Use - for stdin and stdout. --check exits 1 if changes are needed.",
+    "emit-c" => "pylos emit-c FILE [-o PATH]\nWrite self-contained C11 to stdout or PATH.",
+    "doc" => "pylos doc [NAME] | FILE [NAME]\nPrint what a function, method, type, std module or built-in does, or the declarations in FILE.",
+    "guide" => "pylos guide\nPrint a one-page guide to the language, library and tools as Markdown.",
+    _ => ""
 }
 
 fn driver_option(s str) -> bool => len(s) > 1 and s[0] == '-'
