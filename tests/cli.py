@@ -365,6 +365,18 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
         self.script('import "own"\n' + imports + use, b"1234\n")
         self.script(imports + 'import "own"\n' + use, b"1234\n")
 
+    def test_sum_takes_numbers(self):
+        pre = """import "std/math"
+struct S { a int }
+enum E { A, B }
+var o ?int = 1
+"""
+        for item, ty in (('"a"', "str"), ("S { a: 1 }", "S"), ("E.A", "E"), ("o", "?int")):
+            message = f"sum takes a slice of numbers, not of {ty}, in sum[{ty}]"
+            with self.subTest(item=item):
+                self.assertEqual(self.check(f"{pre}let x = sum([{item}])", message)["message"], message)
+        self.check(pre + "let x = sum([true])", "operator '+' is not defined for bool, in sum[bool]")
+
     def test_private_helpers_of_one_name_do_not_meet(self):
         self.files(lib="""// Doubles.
 fn _step(n int) -> int => n * 2

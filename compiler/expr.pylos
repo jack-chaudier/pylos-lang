@@ -1069,6 +1069,9 @@ fn expr_cast(b *Body, n *Node) -> Value {
         (s.kind == T.Ptr and t.kind == T.Ptr) or
         (integer(t) and (s.kind == T.Bool or s.kind == T.Ptr or s.kind == T.Enum)) or
         (integer(s) and (t.kind == T.Bool or t.kind == T.Ptr))) {
+        if b.src.id == "<std/math>" {
+            reject(b.src, n.at, cat(m, "sum takes a slice of numbers, not of ", t.name))
+        }
         let msg = cat4(m, "cannot cast ", s.name, " to ", t.name)
         if s.kind == T.Str and numeric(t) {
             let kind = match t.kind {
