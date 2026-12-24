@@ -609,6 +609,18 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
                 result = subprocess.run([PYLOS, "main.pylos"], cwd=self.root, capture_output=True, env={**env, **more}, timeout=45)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"1\n", b""))
 
+    def test_messages_about_files_and_the_c_compiler_say_what_to_do(self):
+        folder = self.root / "folder"
+        folder.mkdir()
+        for command in (["check"], ["fmt", "--check"], []):
+            for path, message in (("folder", "This is a directory. Name a file in it"), ("absent.pylos", "No such file. Check the path")):
+                with self.subTest(command=command, path=path):
+                    self.assertEqual(self.invoke(*command, path, status=1).stderr.decode(), f"{path}: {message}\n")
+        self.source.write_text("println(1)")
+        for command in ("run", "build"):
+            self.assertEqual(self.invoke(command, "main.pylos", status=1, CC="nosuchcc").stderr.decode(),
+                             "could not start the C compiler 'nosuchcc'. Install one, or set CC to the command to use\n")
+
     def test_odd_environment_values_do_not_break_a_build(self):
         self.source.write_text("println(1)")
         odd = self.root / 'a "b'

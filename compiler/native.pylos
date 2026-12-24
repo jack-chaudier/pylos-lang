@@ -137,7 +137,8 @@ fn native_arg(job *Job, s str) {
 }
 
 // Return a normal exit code or a negative signal number. Keep the two
-// distinct until the caller decides how to report a failed compilation.
+// distinct until the caller decides how to report a failed compilation. With an
+// empty failure the caller also reports status 127, a program that did not start.
 fn native_launch(job *Job, failure str) -> int {
     let msg = cstr(job.mem, failure)
     let pid = fork()
@@ -147,7 +148,9 @@ fn native_launch(job *Job, failure str) -> int {
     }
     if pid == 0 {
         execvp(job.argv[0], data(job.argv))
-        perror(msg)
+        if failure != "" {
+            perror(msg)
+        }
         _exit(127)
     }
     var status i32 = 0
@@ -257,12 +260,13 @@ fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> bool {
     }
     native_arg(&job, "-o")
     native_arg(&job, exe)
-    let msg = cat3(mem, "could not run \"", from_c(job.argv[0]), "\". Install a C11 compiler or set CC")
-    let status = native_launch(&job, msg)
+    let status = native_launch(&job, "")
     if status == 0 {
         return true
     }
-    if status < 0 {
+    if status == 127 {
+        stderr(cat3(mem, "could not start the C compiler '", from_c(job.argv[0]), "'. Install one, or set CC to the command to use\n"))
+    } else if status < 0 {
         stderr(cat3(mem, "native compilation failed (signal: ", number(mem, -status), ")\n"))
     } else {
         stderr(cat3(mem, "native compilation failed (exit status: ", number(mem, status), ")\n"))

@@ -63,15 +63,15 @@ fn join_path(mem *Arena, base str, file str) -> str {
 fn load_reason(mem *Arena, path str) -> str {
     let name = cstr(mem, path)
     if access(name, 0) != 0 {
-        return "No such file or directory (os error 2)"
+        return "No such file. Check the path"
     }
     if access(name, 4) != 0 {
-        return "Permission denied (os error 13)"
+        return "You have no permission to read this file"
     }
     let dir = opendir(name)
     if dir != null {
         closedir(dir)
-        return "Is a directory (os error 21)"
+        return "This is a directory. Name a file in it"
     }
     return "could not read source file"
 }
