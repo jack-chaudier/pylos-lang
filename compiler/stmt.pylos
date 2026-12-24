@@ -224,10 +224,7 @@ fn check_owned(b *Body, n *Node, from *Node, v Value) {
     if not allocation(ty) and method(b, ty, "free") == null {
         return
     }
-    var part *Node = null
-    if from.kind == K.Default or from.kind == K.Match {
-        part = borrowed_part(b, from)
-    }
+    var part = borrowed_part(b, from)
     if part == null {
         if v.origin == Origin.Unknown {
             return

@@ -1727,6 +1727,25 @@ fn keep[T](x T) { own y = make(x) }
             ('own s = match argc() {\n    0 => "zero",\n    _ => concat(1)\n}', 'Write concat("zero"), or let s', 2),
             ('own s = match argc() {\n    0 => concat(1),\n    1 => match argc() { 0 => "", _ => "b" },\n    _ => "c"\n}', 'Write concat("b"), or let s', 3),
             (maybe + 'own s = match argc() { 0 => f(1) else "x", _ => "" }', 'Write concat("x"), or let s', 2),
+            # An item stays in its collection.
+            ('var m Map[str, List[int]] = Map.new()\nown xs = m.get("a") else return', "this one is borrowed. "
+             'Write let xs, or take the item out with m.remove("a")', 2),
+            ('var m Map[str, str] = Map.new()\nown s = m.get("a") else ""', 'take the item out with m.remove("a")', 2),
+            ("var xs List[str] = List.new()\nown x = xs[0]", "take the item out with xs.remove(0)", 2),
+            ("fn f(xs []str) { own x = xs[0] }", "Write let x, or own a copy, as in own x = concat(xs[0])", 1),
+            ("fn f(rows []Text) { own x = rows[0].s }", "own a copy, as in own x = concat(rows[0].s)", 1),
+            ("fn f(p *List[int]) { own x = *p }", "this one is borrowed. Write let x", 1),
+            ("var m Map[str, str] = Map.new()\nfor e in m { own k = e.key }", "own a copy, as in own k = concat(e.key)", 2),
+            ('import "std/text"\nvar it = "a b".words()\nown w = it.next() else return', "this one is borrowed. Write let w", 3),
+            ('own doc = json_parse("1")\nown s = doc.root.to_str() else return', "this one is borrowed. Write let s", 2),
+            # The owner is another variable.
+            ("fn f(s str) { own x = s }", "this one is borrowed. Write let x. If the function is to free its parameter, write defer free(s)", 1),
+            ("fn f(xs List[int]) { own x = xs }", "write defer xs.free()", 1),
+            ("let a = concat(1)\nown x = a\nfree(a)", "Write let x, or declare a with own", 2),
+            ("for x in [concat(1)] { own y = x }", "Write let y, or own a copy, as in own y = concat(x)", 1),
+            ("const name = \"a\"\nown x = name", "own a copy, as in own x = concat(name)", 2),
+            ("fn f(s str) { own x = same(s) }", "own a copy, as in own x = concat(same(s))", 1),
+            ("fn Text.free(t Text) { free(t.s) }\nown t = Text { s: concat(1) }\nown s = t.s", "this one is borrowed. Write let s", 3),
             (make + "own t = s", "this one is borrowed", 2),
             (make + "own t = s.trim()", "this one is borrowed", 2),
             ("own xs List[int] = List.new()\nown ys = xs", "this one is borrowed. Write let ys", 2),
@@ -1865,8 +1884,7 @@ fn d() -> Pair {
     return Pair { left: concat(q.left), right: concat(q.right) }
 }
 fn e(first str) -> str {
-    let pending = concat(first)
-    own s = pending
+    own s = concat(first)
     own t = concat(s)
     own none_yet ?[]int = none
     own empty []int = []

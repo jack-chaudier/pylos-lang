@@ -1251,7 +1251,9 @@ fn owned_copy[T](x T, count int) -> List[T] {
 }
 
 fn owned_size[T](x T) -> int {
-    own copy = x
+    own xs List[T] = List.new()
+    xs.push(x)
+    own last = xs.pop() else return 0
     return sizeof(T)
 }
 
@@ -1307,6 +1309,28 @@ test "own takes a value that is safe to free on every path" {
         own got = picked(n)
         assert(got == want)
     }
+}
+
+fn itself(xs List[int]) -> List[int] => xs
+
+test "own takes a value out of a record or a collection" {
+    var pair = Halves { left: concat("l"), right: concat("r") }
+    own left = pair.left
+    let place = &pair
+    own right = place.right else return
+    var words List[str] = List.new()
+    defer words.free()
+    words.push(concat("a"))
+    words.push(concat("b"))
+    own second = words.remove(1)
+    own first = words.pop() else return
+    var lists Map[str, List[int]] = Map.new()
+    defer lists.free()
+    lists.at("k").push(1)
+    own list = lists.remove("k") else return
+    own same = itself(List.new())
+    own replaced = first.replace("a", "c")
+    assert(left == "l" and right == "r" and first == "a" and second == "b" and list[0] == 1 and replaced == "c" and len(same) == 0)
 }
 
 struct Shorthand[T] {
