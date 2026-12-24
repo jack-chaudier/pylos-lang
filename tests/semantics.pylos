@@ -1506,3 +1506,76 @@ test "a block is a statement with its own scope" {
     }
     assert(n == 3)
 }
+
+struct Deck {}
+
+struct Card[T] {
+    at Trio,
+    name str,
+    size f32,
+    op Lamp,
+    next *int,
+    item T,
+    ok bool,
+    deck Deck
+}
+
+enum Lamp {
+    Off,
+    On
+}
+
+fn card(name str, next *int, item byte) -> Card[byte] {
+    let at = Trio { a: 1, b: 2, c: 3 }
+    return Card { at, name, size: 0.5, op: Lamp.On, next, item, ok: true, deck: Deck {} }
+}
+
+fn find_same[T](xs []T, x T) -> int {
+    for i, item in xs {
+        if item == x { return i }
+    }
+    return -1
+}
+
+test "records are equal when every field is" {
+    var n = 1
+    own name = concat("a", "b")
+    let a = card("ab", &n, 3)
+    var b = card(name, &n, 3)
+    assert(a == b and not (a != b))
+    b.at.c = 4
+    assert(a != b and not (a == b) and a.at != b.at)
+    b = card("ac", &n, 3)
+    assert(a != b)
+    b = card("ab", &n, 4)
+    assert(a != b)
+    var other = 1
+    b = card("ab", &other, 3)
+    assert(a != b)
+    b = a
+    b.op = Lamp.Off
+    assert(a != b)
+    b = a
+    b.ok = false
+    assert(a != b)
+    b = a
+    b.size = 0.0 / b.size
+    assert(b == b)
+    b.size /= 0.0
+    assert(b != b)
+    assert(Deck {} == Deck {})
+    // Each side is read once and in its turn.
+    var t = Trio { a: 0, b: 0, c: 0 }
+    let before = Trio { a: 0, b: 0, c: 0 }
+    assert(t == before and t != Trio { a: next(&t.a), b: 0, c: 0 })
+    t = before
+    assert(t == Trio { a: next(&t.a) - 1, b: 0, c: 0 } and t.a == 1)
+    let maybe ?Trio = before
+    assert(maybe == before and maybe != t and before == maybe)
+    assert(find_same([t, before], before) == 1 and find_same([t], before) == -1)
+    assert(match t {
+        Trio { a: 0, b: 0, c: 0 } => 0,
+        Trio { a: 1, b: 0, c: 0 } => 1,
+        _ => 2
+    } == 1)
+}

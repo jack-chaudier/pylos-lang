@@ -93,7 +93,7 @@ println(size)
 - Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`. An index is an `int`. `as` also turns a `bool` or an enum without fields into an integer, but nothing into an enum.
 - Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.
 - `'a'` is a `byte`, like `s[0]`. A byte wraps at 256, so write `(c - 'a') as int * 26`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
-- Logic is written `and`, `or` and `not`. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes.
+- Logic is written `and`, `or` and `not`. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes, and `==` compares records field by field if each field has `==`.
 - `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement or a block: `Op.Add => { total += n }, _ => return`. `if` has no value. A function needs `return`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
 - `panic(...)` and `die(...)` can stand for any value after `else` and in an arm of a `match`, as in `_ => die("bad ", n)`.

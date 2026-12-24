@@ -1309,6 +1309,12 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if expr_compare(op) and (ty.kind == T.Array or ty.kind == T.Slice or elements(b, ty).method != null) {
         reject(b.src, at, cat(b.mem, msg, ". Compare the items in a loop"))
     }
+    if (op == "==" or op == "!=") and ty.kind == T.Record {
+        let reason = incomparable(b, ty, "")
+        if reason != "." {
+            reject(b.src, at, cat3(b.mem, msg, reason, ". Compare the fields that matter"))
+        }
+    }
     if expr_compare(op) and ty.kind == T.Record and ty.src == b.src {
         reject(b.src, at, cat(b.mem, msg, ". Compare its fields"))
     }
@@ -1382,6 +1388,67 @@ fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
     return result
 }
 
+// Why two records cannot be compared, starting with what to say after their type,
+// or "" if every field can be. The path leads to the record from the operands.
+fn incomparable(b *Body, ty *Type, path str) -> str {
+    let m = b.mem
+    var f = ty.fields
+    while f != null {
+        if hidden(b, ty.src, f.name) {
+            // What the other file keeps to itself may not be part of the value.
+            return match path {
+                "" => ".",
+                _ => cat5(m, ". Its field '", path[1..], "' is a ", ty.name, ", which has none")
+            }
+        }
+        f = f.next
+    }
+    f = ty.fields
+    while f != null {
+        let place = cat3(m, path, ".", f.name)
+        if f.ty.kind == T.Record {
+            let inner = incomparable(b, f.ty, place)
+            if inner != "" {
+                return inner
+            }
+        } else if not equatable(f.ty) {
+            return cat5(m, ". Its field '", place[1..], "' is a ", f.ty.name, ", which has none")
+        }
+        f = f.next
+    }
+    return ""
+}
+
+// Whether == is an operation of C, or a comparison of strings.
+fn equatable(ty *Type) -> bool =>
+numeric(ty) or ty.kind == T.Bool or ty.kind == T.Ptr or ty.kind == T.Enum or ty.kind == T.Str
+
+// Records are equal when each field is. The first that differs ends the comparison.
+fn compare_records(b *Body, at int, op str, left Value, right Value) -> Value {
+    let m = b.mem
+    let reason = incomparable(b, left.ty, "")
+    if reason != "" {
+        expr_unsupported(b, at, op, left.ty)
+    }
+    let x = freeze(b, left)
+    let y = freeze(b, right)
+    let same = temp(b, b.p.bool_ty, "true").code
+    var f = left.ty.fields
+    while f != null {
+        line(b, cat3(m, "if (", same, ") {"))
+        let part = cat(m, ").f_", f.name)
+        let holds = binary(b, at, "==", plain(f.ty, cat3(m, "(", x.code, part)), plain(f.ty, cat3(m, "(", y.code, part)))
+        line(b, cat4(m, same, " = ", holds.code, ";"))
+        line(b, "}")
+        f = f.next
+    }
+    let sign = match op {
+        "==" => "",
+        _ => "!"
+    }
+    return temp(b, b.p.bool_ty, cat(m, sign, same))
+}
+
 fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     let m = b.mem
     let ty = left.ty
@@ -1405,6 +1472,9 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
             head = "!py_str_eq("
         }
         return temp(b, b.p.bool_ty, cat5(m, head, a, ", ", c, ")"))
+    }
+    if eq and ty.kind == T.Record {
+        return compare_records(b, at, op, left, right)
     }
     if expr_compare(op) and ty.kind == T.Str {
         return temp(b, b.p.bool_ty, cat5(m, cat3(m, "py_str_cmp(", a, ", "), c, ") ", op, " 0"))
