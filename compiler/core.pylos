@@ -21,10 +21,18 @@ fn take(mem *Arena, size int) -> *byte {
     if page == null or rounded > len(page.bytes) - page.used {
         page = data(alloc(Page, 1))
         page.previous = mem.head
-        page.bytes = alloc(byte, match rounded > 65536 {
-            true => rounded,
-            false => 65536,
-        })
+        // Clearing a page takes longer than checking a short function, so start small.
+        var room = 4096
+        if page.previous != null {
+            room = match len(page.previous.bytes) < 32768 {
+                true => len(page.previous.bytes) * 2,
+                false => 65536,
+            }
+        }
+        if rounded > room {
+            room = rounded
+        }
+        page.bytes = alloc(byte, room)
         mem.head = page
     }
     let offset = page.used
