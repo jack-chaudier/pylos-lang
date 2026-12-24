@@ -20,7 +20,7 @@ Both sides use safe indexing and the standard library of the language. Rust uses
 | [Binary search tree](tree.pylos) | 59.7 | 60.5 | 0.99× | 102 | 160 |
 <!-- end -->
 
-Rust is well ahead on five-body gravity, and the same loop in C is as slow as Pylos. The difference is a limit in Clang, which stops just short of unrolling the loop over five bodies completely. Raising it with `-mllvm -unroll-threshold=320` brings Pylos within a few percent. Rust stays fast without its aliasing guarantees, so overlapping pointers are not the cause. The last three programs were added after tuning on the first six, to check that the gains carry over.
+Rust is well ahead on five-body gravity. The difference is a limit in Clang, which stops just short of unrolling the loop over five bodies completely. Building with `CC="cc -mllvm -unroll-threshold=320"` brings Pylos within a few percent. The last three programs were added after tuning on the first six, to check that the gains carry over.
 
 Sorting uses random integers. Rust's library also recognizes partly sorted input, which this does not measure. Rust's default hash resists crafted keys and the Pylos hash does not. Rust proves memory safety, and Pylos does not.
 

@@ -67,11 +67,11 @@ thead th { color: var(--soft); font-size: .85rem; }
 3,x,8 has a bad number</pre>
 <dl>
 <div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary. <code>check --json</code> reports errors in milliseconds and often gives the code to write.</dd></div>
-<div><dt>Quick to run</dt><dd>An unchanged script starts in about 5 ms. The first run after an edit takes about 100 ms.</dd></div>
+<div><dt>Quick to run</dt><dd>On Linux x86-64 with GCC 13, an unchanged small script starts in about 5 ms. After an edit it first compiles, which takes about 100 ms.</dd></div>
 <div><dt>Failure is a value</dt><dd>A function that can fail returns an optional, or an enum with the reason. The compiler rejects a result that you ignore.</dd></div>
 <div><dt>Memory mistakes have a line</dt><dd>Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines. Optimized builds carry no checks.</dd></div>
 <div><dt>Self-hosted</dt><dd>The compiler is written in Pylos and emits C11. There is no VM or garbage collector.</dd></div>
-<div><dt>Stable from 1.0</dt><dd>The language, the library and the commands only gain things. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#what-10-promises">What 1.0 promises</a></dd></div>
+<div><dt>Stable from 1.0</dt><dd>A program that passes <code>check</code> and follows the reference keeps compiling and keeps its meaning in every 1.x release. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#what-10-promises">What 1.0 promises</a></dd></div>
 </dl>
 <h2>Next to Rust</h2>
 <table>
