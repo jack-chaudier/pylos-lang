@@ -2790,6 +2790,24 @@ println(stale(&xs))
         # Two signs and two stars are operators here.
         self.check("var n = 3\nvar p = &n\nlet x = 2 **p\nlet y = ++n\nlet z = --n")
 
+    def test_a_message_names_what_the_program_wrote(self):
+        key = "a Map key must be a string, integer, bool or enum, found "
+        start = 'import "std/map"\nstruct Point { x int }\n'
+        arm = "this match gives a value, so every arm is a value. To {} from an arm, use match as a statement".format
+        count = "fn count_by[T, F](xs []T, wanted F) -> int => len(xs)\n"
+        self.check_places((
+            (start + "var m Map[Point, int] = Map.new()\n*m.at(Point { x: 1 }) = 2", 4, 2, key + "Point"),
+            (start + "fn f(m *Map[float, int]) -> bool => m.has(1.0)", 3, 37, key + "float"),
+            (start + "fn f[K](k K) {\n    var m Map[K, int] = Map.new()\n    m.set(k, 1)\n}\nf(Point { x: 1 })", 5, 5, key + "Point, in f[Point] needed at main.pylos:7"),
+            ("fn f(x int) -> int {\n    let y = match x { 1 => 2, _ => return 0 }\n    return y\n}", 2, 36, arm("return")),
+            ("while true { let y = match 1 { 1 => 2, _ => break } }", 1, 45, arm("break")),
+            ("for i in 0..2 { let y = match 1 { 1 => 2, _ => continue } }", 1, 48, arm("continue")),
+            (count + "fn even(n int) -> bool => n % 2 == 0\nprintln(count_by([1, 2], even))", 3, 26, "unknown name 'even', functions are not values"),
+            (count + "println(count_by([1, 2], evn))", 2, 26, "unknown name 'evn'"),
+        ))
+        # A map that finds no key by its hash can have any.
+        self.check(start + "let m Map[Point, int] = Map.new()\nfor e in m { println(e.key.x) }\nprintln(len(m))")
+
     def test_a_bool_match_takes_any_condition(self):
         self.check('let x = 7\nprintln(match true { x > 5 or x < 1 => "out", _ => "in" })')
 

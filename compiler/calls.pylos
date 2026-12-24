@@ -198,6 +198,20 @@ fn pass_order(b *Body, n *Node, sort_by *Decl) -> *Decl {
     return instantiate_at(b, n.at, sort_by, args)
 }
 
+// The library finds a key by its hash. Say so where the program uses the map.
+fn check_key(b *Body, n *Node, d *Decl) {
+    let found = probe(b, n.a).ty
+    if d.n.a == null or d.n.a.next == null or d.n.a.next.name != "key" or found == null {
+        return
+    }
+    let key = type_argument(pointee(found).args, "K")
+    if key != null and not hashable(key.ty) {
+        reject(b.src, n.at, cat(b.mem, "a Map key must be a string, integer, bool or enum, found ", key.ty.name))
+    }
+}
+
+fn hashable(ty *Type) -> bool => ty.kind == T.Str or integer(ty) or ty.kind == T.Bool or ty.kind == T.Enum
+
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
     let brief = b.brief
     b.brief = false
@@ -215,6 +229,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         check_maker(b, n, d)
     }
     call_arity(b, n, expr_count(d.n.a))
+    if d.src.id == "<std/map>" {
+        check_key(b, n, d)
+    }
     if d.n.name == "sort_by" and standard(d.src) {
         d = pass_order(b, n, d)
     } else {

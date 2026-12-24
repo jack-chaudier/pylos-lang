@@ -510,6 +510,10 @@ fn parse_item(p *Parser, kind K) -> *Node {
             if parse_word(p) == "{" {
                 parse_error(p, "this match gives a value, so write the value alone, without { }")
             }
+            let word = parse_word(p)
+            if word == "return" or word == "break" or word == "continue" {
+                parse_error(p, cat3(p.src.mem, "this match gives a value, so every arm is a value. To ", word, " from an arm, use match as a statement"))
+            }
             item.b = parse_expr(p)
         } else if parse_word(p) == "{" {
             item.b = parse_block(p)

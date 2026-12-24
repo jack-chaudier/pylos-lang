@@ -696,6 +696,17 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
     var param = d.n.a
     var item = n.a
     while item != null {
+        // The name of a function is a mistake whatever stands beside it.
+        if item.kind == K.Name and lookup(b, item).ty == null {
+            let named = global(b.p, item)
+            if named == null or named.n.kind == K.Fn {
+                unknown_name(b, item)
+            }
+        }
+        item = item.next
+    }
+    item = n.a
+    while item != null {
         var given = item
         if n.kind == K.Record {
             given = item.a
