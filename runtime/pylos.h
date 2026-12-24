@@ -475,6 +475,7 @@ bool py_usable(const void *p);
 void *py_alloc(size_t size, int64_t count, const char *file, int line);
 void *py_resize(void *old, size_t size, const char *file, int line);
 void py_free(void *p, const char *file, int line);
+#define py_alloc_text(size, file, line) py_alloc(1, size, file, line)
 #else
 #define py_free(p, file, line) free(p)
 #define py_resize(old, size, file, line) realloc(old, size)
@@ -482,6 +483,12 @@ static inline void *py_alloc(size_t size, int64_t count, const char *file, int l
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_fail(file, line, "invalid allocation size");
     void *p = calloc(count ? (size_t)count : 1, size);
+    if (!p) py_fail(file, line, "out of memory");
+    return p;
+}
+/* Room for text that is written at once, so there is no need to clear it. */
+static inline void *py_alloc_text(int64_t size, const char *file, int line) {
+    void *p = malloc(size ? (size_t)size : 1);
     if (!p) py_fail(file, line, "out of memory");
     return p;
 }
@@ -858,14 +865,15 @@ static inline py_str py_arg(int64_t i, const char *file, int line) {
 }
 static inline py_str py_concat(py_str a, py_str b, const char *file, int line) {
     if (a.len > INT64_MAX - b.len) py_fail(file, line, "string too long");
-    uint8_t *buf = py_alloc(1, a.len + b.len, file, line);
+    uint8_t *buf = py_alloc_text(a.len + b.len, file, line);
     if (a.len) memcpy(buf, a.data, (size_t)a.len);
     if (b.len) memcpy(buf + a.len, b.data, (size_t)b.len);
     return (py_str){buf, a.len + b.len};
 }
 static inline py_str py_copy(const char *start, const char *end, const char *file, int line) {
-    char *buf = py_alloc(1, end - start + 1, file, line);
+    char *buf = py_alloc_text(end - start + 1, file, line);
     memcpy(buf, start, (size_t)(end - start));
+    buf[end - start] = 0;
     return (py_str){(uint8_t *)buf, end - start};
 }
 /* The longest result has a sign, 309 digits, a point and 100 places. */
