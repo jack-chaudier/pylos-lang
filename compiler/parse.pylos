@@ -903,6 +903,38 @@ fn eat_own(p *Parser) -> bool {
     return next.kind == TK.Ident and not parse_keyword(next.value) and eat(p, "own")
 }
 
+// Reject the fields of a record on the line after its name, as in let p = P. No block
+// has only fields in it, but one with a lone name is left to the check of its body.
+fn parse_late_brace(p *Parser) {
+    var at = p.i - 1
+    while at > 0 and p.tokens[at].kind == TK.Newline {
+        at -= 1
+    }
+    let name = parse_word_at(p, at)
+    let before = parse_word_at(p, at - 1)
+    if at + 1 >= p.i or name == "" or name[0] < 'A' or name[0] > 'Z' or (before != "=" and before != "return") or parse_fields_end(p, p.i) == 0 {
+        return
+    }
+    var i = p.i + 1
+    while p.tokens[i].kind == TK.Newline {
+        i += 1
+    }
+    let next = parse_word_at(p, i + 1)
+    if next == ":" or next == "," or parse_word_at(p, i) == ".." or parse_struct(p, name) {
+        parse_error(p, cat3(p.src.mem, "the brace of a record goes on the line of its name, as in ", name, " { ... }"))
+    }
+}
+
+// Whether the file declares a struct. Only an error asks, so it may read all tokens.
+fn parse_struct(p *Parser, name str) -> bool {
+    for i in 1..len(p.tokens) {
+        if parse_word_at(p, i) == name and parse_word_at(p, i - 1) == "struct" {
+            return true
+        }
+    }
+    return false
+}
+
 fn parse_statement(p *Parser) -> *Node {
     parse_enter(p)
     let t = p.tokens[p.i]
@@ -936,6 +968,7 @@ fn parse_statement(p *Parser) -> *Node {
         n.a = parse_expr(p)
     } else if parse_word(p) == "{" {
         // No expression starts with a brace, because a record has its name first.
+        parse_late_brace(p)
         n.kind = K.Block
         n.b = parse_block(p)
     } else if eat(p, "break") {

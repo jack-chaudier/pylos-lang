@@ -339,6 +339,10 @@ fn format_source(src *Source) -> str {
         }
         comment = is_comment
         if comment {
+            // The compiler reads a comment over several lines as a line break.
+            for c in s {
+                ended = ended or c == '\n' or c == '\r'
+            }
             continue
         }
 

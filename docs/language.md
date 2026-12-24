@@ -100,7 +100,7 @@ for n in 5..=1 by -2 {
 }
 ```
 
-Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. The subject needs `==`, so no pattern can match an array or an optional. An arm can list several patterns separated by commas, as in `1, 2 => "few"`, and runs when any of them is equal. `|` and `or` between patterns are rejected. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
+Match is an expression or a statement. Its subject is evaluated once, then patterns are evaluated in order until one is equal. The subject needs `==`, so no pattern can match an array or an optional. A pattern written twice is an error, also a record if all its fields are literals. An arm can list several patterns separated by commas, as in `1, 2 => "few"`, and runs when any of them is equal. `|` and `or` between patterns are rejected. Only the selected result runs. Arms must return the same value type. Cover both booleans or every enum variant, or end with a wildcard `_ => value`. Other subject types require a wildcard.
 
 As a statement, each arm holds one statement or a block, and `break` and `continue` apply to the loop around the match. When every arm leaves the function, no return is needed after it.
 

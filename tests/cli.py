@@ -2390,6 +2390,10 @@ x.kids = alloc(int, 5)
                             ("fn f() -> int { { return 1 } }\nfn g() -> int { { f() } }", "'g' must return int on every path"),
                             ("fn f() { { return }\nprintln(1) }", "unreachable statement"), ("{ break }", "loop control outside a loop"),
                             ("{ println(1)", "is never closed"), ("fn f() -> int { { return 1 }\n{} }", "unreachable statement"),
+                            ("struct P { x int }\nlet p = P\n{ x: 1 }", "the brace of a record goes on the line of its name, as in P { ... }"),
+                            ("struct P { x int }\nlet x = 1\nlet p = P // c\n\n{\n    x\n}", "goes on the line of its name"),
+                            ("struct P { x int, y int }\nfn f() -> P {\n    return P\n    {\n        x: 1\n        y: 2\n    }\n}", "goes on the line of its name"),
+                            ("const N = 1\nlet a = N\n{ x: int = 1 }", "expected a newline"), ("const N = 1\nlet a = N\n{ a }", "expected a call or assignment"),
                             ("let p = { x: 1 }", "expected an expression")):
             with self.subTest(code=code):
                 self.check(code, error)
@@ -4174,9 +4178,9 @@ fn long(n int) {
              "match v {\n    1 => {\n        f()\n        g()\n    },\n    2 => {\n        f() /* c */\n    }\n}\nlet a = f() else {\n    g()\n    return\n}\n"
              "fn f(x int,\n    y int) {\n    g()\n}\ntest \"a\" {\n    f() // c\n}\nfn g() {\n    if x { return }\n}\n"),
             # A block that is a statement is always spread out.
-            ("{own a=f();{g()}}\nx=1;{}\n// c\n{b()}\nfn f(){{c()}\nd=P{x:1}\n/* c */{ }}\nif x\n{e()}\nq=[P{x}]",
+            ("{own a=f();{g()}}\nx=1;{}\n// c\n{b()}\nfn f(){{c()}\nd=P{x:1}\n/* c */{ }}\nif x\n{e()}\nq=[P{x}]\na=1/* c\n */{b()}",
              "{\n    own a = f()\n    {\n        g()\n    }\n}\nx = 1\n{}\n// c\n{\n    b()\n}\nfn f() {\n    {\n        c()\n    }\n"
-             "    d = P { x: 1 }\n    /* c */ {}\n}\nif x\n{\n    e()\n}\nq = [P { x }]\n"),
+             "    d = P { x: 1 }\n    /* c */ {}\n}\nif x\n{\n    e()\n}\nq = [P { x }]\na = 1 /* c\n */ {\n    b()\n}\n"),
             # Everything else is spread out: a second statement, a comment, an inner block or a line break.
             ("if x{f();g()}\nif x{f()/* c */}", "if x {\n    f()\n    g()\n}\nif x {\n    f() /* c */\n}\n"),
             ("if x{f()}\nelse{g()}\nif x{f()}else if y{g()}",
@@ -4798,7 +4802,7 @@ fn main() {
                                ('if let x = "1".to_int() else die("no") {}', "a default in a header needs parentheses"),
                                ('for i in "1".to_int() else die("no") {}', "a default in a header needs parentheses"),
                                ('"1".to_int() else die("no")', "needs a use for the value, as in let x = value else die(...)"),
-                               ("let x int = match 1 { 1 => die(\"a\"), _ => die(\"b\") }", "no arm of this match gives a value"),
+                               ("let x int = match 1 { 1 => die(\"a\"), _ => die(\"b\") }", "no arm of this match gives a value. Write it as a statement, which needs { } after an else"),
                                ("let x = match 1 { 1 => die(\"a\"), 2 => 1, _ => true }", "expected bool, found int"),
                                ('let x = die("no")', "expected a value, found void")):
                 with self.subTest(code=code, call=call):
@@ -4885,6 +4889,19 @@ assert(x == y)
                 self.assertEqual(self.invoke("main.pylos", status=1).stderr.decode(), f"main.pylos:4: runtime error: assertion failed: o == none{shown}\n")
         self.source.write_text('struct P { y ?str }\nlet s = concat("a", 1)\nlet o ?P = P { y: s }\nfree(s)\nassert(o == none)\n')
         self.assertIn("use of freed memory", self.invoke("main.pylos", status=1).stderr.decode())
+
+    def test_a_record_pattern_written_twice_is_rejected(self):
+        text = "enum C { R, G }\nstruct In { s str, f float }\nstruct P { a int, b bool, c C, i In, p *int }\nvar n = 1\nlet p = P { a: 1, .. }\n"
+        for one, two in (("P { a: 1, .. }", 'P { i: In { s: "", f: 0.0 }, p: null, c: C.R, b: false, a: 1 }'), ("P { a: -1, .. }", "P { a: -1, i: In { .. }, .. }"),
+                         ('P { i: In { s: "x\\n", .. }, .. }', '(P { i: In { s: "x\\x0a", .. }, .. })'), ("P { c: C.G, .. }", "P { c: C.G, b: false, .. }")):
+            for code in (f"match p {{ {one} => {{}}, {two} => {{}}, _ => {{}} }}", f"println(match p {{ {one}, {two} => 1, _ => 2 }})"):
+                with self.subTest(code=code):
+                    self.check(text + code, "duplicate match pattern")
+        for two in ("P { a: 2, .. }", "P { a: -1, .. }", "P { a: 1, b: true, .. }", "P { a: 1, c: C.G, .. }", 'P { a: 1, i: In { s: "x", .. }, .. }',
+                    "P { a: n, .. }", "P { a: 1, p: &n, .. }", "P { a: 1, i: In { f: -0.0, .. }, .. }", "p"):
+            with self.subTest(two=two):
+                self.check(text + f"match p {{ P {{ a: 1, .. }} => {{}}, {two} => {{}}, _ => {{}} }}")
+        self.check(text + "match p { P { a: n, .. } => {}, P { a: n, .. } => {}, _ => {} }")
 
     def test_a_record_in_a_header_needs_parentheses(self):
         text = "struct P { x int, y int }\nstruct Bag[T] { c T }\nlet x = 1\nlet y = 2\nlet p = P { x, y }\n"

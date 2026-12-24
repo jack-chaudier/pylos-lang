@@ -2360,8 +2360,78 @@ fn match_arm(b *Body, subject Value, arm *Node, cases *Cases) {
     narrow(b, arm, cases)
 }
 
+// A text that two record patterns share when all their fields are written out and
+// equal, or "". A null node stands for the zero that a record ending with .. has.
+fn pattern_text(b *Body, ty *Type, n *Node) -> str {
+    let m = b.mem
+    if ty.kind == T.Record {
+        if n != null and n.kind != K.Record {
+            return ""
+        }
+        var out = buffer(m)
+        put(&out, "{")
+        var f = ty.fields
+        while f != null {
+            var given *Node = null
+            if n != null {
+                given = n.a
+            }
+            while given != null and given.name != f.name {
+                given = given.next
+            }
+            var x *Node = null
+            if given != null {
+                x = given.a
+            }
+            let part = pattern_text(b, f.ty, x)
+            if part == "" {
+                return ""
+            }
+            put(&out, cat(m, part, ","))
+            f = f.next
+        }
+        return content(&out)
+    }
+    if n == null {
+        return match ty.kind {
+            T.Str => literal(m, ""),
+            T.Float => "0.0",
+            _ => "0"
+        }
+    }
+    let sign = n.kind == K.Unary and n.name == "-"
+    if n.kind == K.Int or (sign and n.a.kind == K.Int and n.a.number != 0) {
+        return match sign {
+            true => cat(m, "-", decimal(m, n.a.number)),
+            false => decimal(m, n.number)
+        }
+    }
+    if n.kind == K.Float or (sign and n.a.kind == K.Float) {
+        return source_of(b, n)
+    }
+    if n.kind == K.Bool {
+        return decimal(m, n.flag as uint)
+    }
+    if n.kind == K.Null {
+        return "0"
+    }
+    if n.kind == K.Str {
+        return literal(m, n.name)
+    }
+    if n.kind == K.Field and ty.kind == T.Enum and n.a.kind == K.Name and lookup(b, n.a).ty == null {
+        return number(m, member(ty, n.name).index)
+    }
+    return ""
+}
+
 fn match_pattern(b *Body, n *Node, subject Value, cases *Cases) -> str {
     let pat = value(b, n, subject.ty)
+    if pat.ty.kind == T.Record {
+        let shown = pattern_text(b, pat.ty, n)
+        if shown != "" and not expr_pattern(cases.seen, shown) {
+            reject(b.src, n.at, "duplicate match pattern")
+        }
+    }
     if pat.storage == Storage.Expression or pat.storage == Storage.Discriminant {
         if not expr_pattern(cases.seen, pat.code) {
             reject(b.src, n.at, "duplicate match pattern")
@@ -2435,7 +2505,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
         arm = arm.next
     }
     if not gives {
-        reject(b.src, n.at, "no arm of this match gives a value. Write the match as a statement")
+        reject(b.src, n.at, "no arm of this match gives a value. Write it as a statement, which needs { } after an else")
     }
     match_end(b, n, cases)
     line(b, "} while (0);")
