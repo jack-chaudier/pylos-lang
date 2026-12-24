@@ -1,0 +1,374 @@
+{
+ "meta": {
+  "machine": "Linux 6.18.44-fc-v5705 x86_64 4 Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cc": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "go": "go version go1.27.5 linux/amd64",
+  "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+  "pylos": "this commit",
+  "pylos_old": "pylos 1.0.1",
+  "runs": 21,
+  "builds": 7
+ },
+ "workloads": {
+  "graph": {
+   "build": {
+    "pylos": {
+     "cold_build_ms": 547,
+     "rebuild_ms": 534,
+     "binary_kb": 35,
+     "stripped_kb": 30,
+     "loc": 260
+    },
+    "go": {
+     "cold_build_ms": 195,
+     "rebuild_ms": 199,
+     "binary_kb": 2316,
+     "stripped_kb": 1496,
+     "loc": 203
+    },
+    "rust": {
+     "cold_build_ms": 425,
+     "rebuild_ms": 418,
+     "binary_kb": 464,
+     "stripped_kb": 357,
+     "loc": 206
+    },
+    "pylos-old": {
+     "cold_build_ms": 599,
+     "rebuild_ms": 583,
+     "binary_kb": 35,
+     "stripped_kb": 30,
+     "loc": 260
+    }
+   },
+   "run": {
+    "args": "300000 18",
+    "langs": {
+     "pylos": {
+      "median_ms": 1645.4,
+      "min_ms": 1286.2,
+      "max_ms": 2180.4,
+      "cpu_ms": 1641.4,
+      "peak_rss_mb": 32.1,
+      "output": "2510d9fe8089e20e9bd297a962956334aceb8b2943fb61cd864844e658afacc7",
+      "matches_expected": true
+     },
+     "go": {
+      "median_ms": 1760.3,
+      "min_ms": 1588.4,
+      "max_ms": 2035.3,
+      "cpu_ms": 2028.5,
+      "peak_rss_mb": 54.5,
+      "output": "2510d9fe8089e20e9bd297a962956334aceb8b2943fb61cd864844e658afacc7",
+      "matches_expected": true
+     },
+     "rust": {
+      "median_ms": 1740.0,
+      "min_ms": 1331.9,
+      "max_ms": 2530.5,
+      "cpu_ms": 1739.2,
+      "peak_rss_mb": 32.9,
+      "output": "2510d9fe8089e20e9bd297a962956334aceb8b2943fb61cd864844e658afacc7",
+      "matches_expected": true
+     },
+     "pylos-old": {
+      "median_ms": 1553.4,
+      "min_ms": 1329.5,
+      "max_ms": 2333.8,
+      "cpu_ms": 1539.1,
+      "peak_rss_mb": 32.1,
+      "output": "2510d9fe8089e20e9bd297a962956334aceb8b2943fb61cd864844e658afacc7",
+      "matches_expected": true
+     }
+    },
+    "outputs_agree": true
+   }
+  },
+  "json": {
+   "build": {
+    "pylos": {
+     "cold_build_ms": 1752,
+     "rebuild_ms": 1755,
+     "binary_kb": 87,
+     "stripped_kb": 78,
+     "loc": 200
+    },
+    "go": {
+     "cold_build_ms": 240,
+     "rebuild_ms": 256,
+     "binary_kb": 3912,
+     "stripped_kb": 2571,
+     "loc": 157
+    },
+    "rust": {
+     "cold_build_ms": 5976,
+     "rebuild_ms": 1506,
+     "binary_kb": 625,
+     "stripped_kb": 490,
+     "loc": 106
+    },
+    "pylos-old": {
+     "cold_build_ms": 2010,
+     "rebuild_ms": 1965,
+     "binary_kb": 83,
+     "stripped_kb": 74,
+     "loc": 200
+    }
+   },
+   "run": {
+    "args": "data/orders.json",
+    "langs": {
+     "pylos": {
+      "median_ms": 402.0,
+      "min_ms": 355.6,
+      "max_ms": 569.0,
+      "cpu_ms": 395.9,
+      "peak_rss_mb": 263.7,
+      "output": "774ad04953e895078ca655aeda4d7994bbb895e736c83a0514ea1ca060ae3ffa",
+      "matches_expected": true
+     },
+     "go": {
+      "median_ms": 1892.5,
+      "min_ms": 1710.7,
+      "max_ms": 2144.7,
+      "cpu_ms": 2200.0,
+      "peak_rss_mb": 555.2,
+      "output": "774ad04953e895078ca655aeda4d7994bbb895e736c83a0514ea1ca060ae3ffa",
+      "matches_expected": true
+     },
+     "rust": {
+      "median_ms": 871.9,
+      "min_ms": 789.5,
+      "max_ms": 1117.1,
+      "cpu_ms": 869.2,
+      "peak_rss_mb": 846.5,
+      "output": "774ad04953e895078ca655aeda4d7994bbb895e736c83a0514ea1ca060ae3ffa",
+      "matches_expected": true
+     },
+     "pylos-old": {
+      "median_ms": 397.8,
+      "min_ms": 369.4,
+      "max_ms": 690.5,
+      "cpu_ms": 392.7,
+      "peak_rss_mb": 263.7,
+      "output": "774ad04953e895078ca655aeda4d7994bbb895e736c83a0514ea1ca060ae3ffa",
+      "matches_expected": true
+     }
+    },
+    "outputs_agree": true
+   }
+  },
+  "logs": {
+   "build": {
+    "pylos": {
+     "cold_build_ms": 1160,
+     "rebuild_ms": 1141,
+     "binary_kb": 61,
+     "stripped_kb": 54,
+     "loc": 142
+    },
+    "go": {
+     "cold_build_ms": 229,
+     "rebuild_ms": 221,
+     "binary_kb": 2553,
+     "stripped_kb": 1657,
+     "loc": 138
+    },
+    "rust": {
+     "cold_build_ms": 1185,
+     "rebuild_ms": 1134,
+     "binary_kb": 524,
+     "stripped_kb": 405,
+     "loc": 104
+    },
+    "pylos-old": {
+     "cold_build_ms": 1046,
+     "rebuild_ms": 1175,
+     "binary_kb": 61,
+     "stripped_kb": 54,
+     "loc": 142
+    }
+   },
+   "run": {
+    "args": "data/access.log",
+    "langs": {
+     "pylos": {
+      "median_ms": 888.3,
+      "min_ms": 813.1,
+      "max_ms": 1126.8,
+      "cpu_ms": 887.2,
+      "peak_rss_mb": 137.8,
+      "output": "acd2346542bf9b9c6ab28e1256384be029035ea28adc2a519513f53c79b8232a",
+      "matches_expected": true
+     },
+     "go": {
+      "median_ms": 1035.9,
+      "min_ms": 960.9,
+      "max_ms": 1333.8,
+      "cpu_ms": 1165.9,
+      "peak_rss_mb": 211.9,
+      "output": "acd2346542bf9b9c6ab28e1256384be029035ea28adc2a519513f53c79b8232a",
+      "matches_expected": true
+     },
+     "rust": {
+      "median_ms": 977.1,
+      "min_ms": 882.5,
+      "max_ms": 1416.9,
+      "cpu_ms": 966.5,
+      "peak_rss_mb": 138.2,
+      "output": "acd2346542bf9b9c6ab28e1256384be029035ea28adc2a519513f53c79b8232a",
+      "matches_expected": true
+     },
+     "pylos-old": {
+      "median_ms": 986.7,
+      "min_ms": 823.8,
+      "max_ms": 1177.6,
+      "cpu_ms": 975.1,
+      "peak_rss_mb": 139.2,
+      "output": "acd2346542bf9b9c6ab28e1256384be029035ea28adc2a519513f53c79b8232a",
+      "matches_expected": true
+     }
+    },
+    "outputs_agree": true
+   }
+  },
+  "parallel": {
+   "build": {
+    "pylos": {
+     "cold_build_ms": 367,
+     "rebuild_ms": 396,
+     "binary_kb": 27,
+     "stripped_kb": 22,
+     "loc": 187
+    },
+    "go": {
+     "cold_build_ms": 206,
+     "rebuild_ms": 206,
+     "binary_kb": 2323,
+     "stripped_kb": 1500,
+     "loc": 166
+    },
+    "rust": {
+     "cold_build_ms": 819,
+     "rebuild_ms": 783,
+     "binary_kb": 495,
+     "stripped_kb": 378,
+     "loc": 168
+    },
+    "pylos-old": {
+     "cold_build_ms": 331,
+     "rebuild_ms": 388,
+     "binary_kb": 27,
+     "stripped_kb": 22,
+     "loc": 187
+    }
+   },
+   "run": {
+    "args": "4 800",
+    "langs": {
+     "pylos": {
+      "median_ms": 1035.4,
+      "min_ms": 970.4,
+      "max_ms": 1592.1,
+      "cpu_ms": 2699.7,
+      "peak_rss_mb": 2.0,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     },
+     "go": {
+      "median_ms": 1027.3,
+      "min_ms": 923.4,
+      "max_ms": 1190.6,
+      "cpu_ms": 2651.2,
+      "peak_rss_mb": 2.5,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     },
+     "rust": {
+      "median_ms": 1002.0,
+      "min_ms": 911.6,
+      "max_ms": 1339.0,
+      "cpu_ms": 2535.1,
+      "peak_rss_mb": 2.5,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     },
+     "pylos-old": {
+      "median_ms": 1113.1,
+      "min_ms": 1020.7,
+      "max_ms": 1670.7,
+      "cpu_ms": 2877.4,
+      "peak_rss_mb": 2.0,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     }
+    },
+    "outputs_agree": true
+   },
+   "run_single": {
+    "args": "1 800",
+    "langs": {
+     "pylos": {
+      "median_ms": 2656.7,
+      "min_ms": 2525.8,
+      "max_ms": 2894.9,
+      "cpu_ms": 2630.5,
+      "peak_rss_mb": 1.8,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     },
+     "go": {
+      "median_ms": 2459.9,
+      "min_ms": 2363.1,
+      "max_ms": 3515.6,
+      "cpu_ms": 2464.1,
+      "peak_rss_mb": 2.4,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     },
+     "rust": {
+      "median_ms": 2475.0,
+      "min_ms": 2296.6,
+      "max_ms": 2998.8,
+      "cpu_ms": 2465.1,
+      "peak_rss_mb": 2.4,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     },
+     "pylos-old": {
+      "median_ms": 2767.5,
+      "min_ms": 2548.3,
+      "max_ms": 3155.0,
+      "cpu_ms": 2756.5,
+      "peak_rss_mb": 1.8,
+      "output": "f3508f801e4e7f0286e39e99df94a4c963c76e60bd79576ee4a66e84785a0fb5",
+      "matches_expected": true
+     }
+    },
+    "outputs_agree": true
+   }
+  }
+ },
+ "instructions": {
+  "logs": {
+   "input": "150,000 lines",
+   "pylos-old": 329546943,
+   "pylos": 328231938
+  },
+  "graph": {
+   "input": "30000 18",
+   "pylos-old": 10902318964,
+   "pylos": 8344109481
+  },
+  "json": {
+   "input": "13,000 orders",
+   "pylos-old": 360107440,
+   "pylos": 352260432
+  },
+  "parallel": {
+   "input": "4 80",
+   "pylos-old": 932296169,
+   "pylos": 864979978
+  }
+ }
+}

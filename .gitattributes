@@ -1,3 +1,4 @@
 bootstrap/pylos.c linguist-generated -diff
 tests/*.py linguist-detectable=false
 bench/*.py linguist-detectable=false
+bench/scorecard/** linguist-detectable=false

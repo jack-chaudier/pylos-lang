@@ -2,6 +2,8 @@
 
 Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93. Lower is faster. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc. It measures again and updates the samples, these tables and the front pages.
 
+Four larger programs, each also written in Go and Rust, are in [the scorecard](scorecard/README.md).
+
 ## Pylos and Rust
 
 Both sides use safe indexing and the standard library of the language. Rust uses `-C opt-level=3 -C codegen-units=1`. [Harness](rust.py) · [Samples](rust-results.json)
