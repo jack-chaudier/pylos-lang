@@ -480,6 +480,8 @@ fn JsonWriter.pretty() -> JsonWriter {
 // Call it before writing. It covers objects at every depth, also those in a Json value, and
 // lasts after take and free. A repeated key stays there each time, in the order added. An
 // object whose keys come out of order is rearranged when it ends, which copies its text.
+// Escapes sort as what they stand for, and bytes that are not UTF-8 as the U+FFFD written
+// for them.
 fn JsonWriter.sort_keys(w *JsonWriter) {
     if len(w._out) > 0 {
         panic("w.sort_keys() belongs before the first value")

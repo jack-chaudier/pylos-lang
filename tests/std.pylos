@@ -1315,6 +1315,19 @@ test "JSON keys are sorted by their bytes, not by how they are written" {
     }
 }
 
+test "JSON keys that are not UTF-8 sort as what is written for them" {
+    var w = JsonWriter.new()
+    defer w.free()
+    w.sort_keys()
+    w.object()
+    w.key("\x80").add(1)
+    w.key("\xf0\x9f\x98\x80").add(2)
+    w.key("\xff").add(3)
+    w.key("\xc3\xa9").add(4)
+    w.end()
+    assert(w.view() == "{\"\xc3\xa9\":4,\"\xef\xbf\xbd\":1,\"\xef\xbf\xbd\":3,\"\xf0\x9f\x98\x80\":2}")
+}
+
 test "sorting JSON keys changes nothing else" {
     var seed = 1 as uint
     for count in 0..60 {
