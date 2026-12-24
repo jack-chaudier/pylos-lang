@@ -1793,11 +1793,11 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     let field = member(base.ty, n.name)
     if (base.ty.kind != T.Record and base.ty.kind != T.Tagged) or field == null {
         var repair = instead_of(b, n, base.ty, n.name)
-        if (n.name == "key" or n.name == "value") and n.a.kind == K.Name and in_pair(b, n.a.name) {
-            repair = ". The two names of a loop over a Map are already the key and the value"
-        }
         if repair == "" {
             repair = guess_field(b, base.ty, n.name)
+        }
+        if repair == "" and (n.name == "key" or n.name == "value") and n.a.kind == K.Name and in_pair(b, n.a.name) {
+            repair = ". The two names of a loop over a Map are already the key and the value"
         }
         reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", repair))
     }

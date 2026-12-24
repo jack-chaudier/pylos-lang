@@ -3359,6 +3359,8 @@ println(stale(&xs))
             ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m.view() { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value)"),
             ('import "std/map"\nfn f(m Map[int, int]) { for i, e in m.view() { println(i, e.key) } }',
              "int has no field 'key'. The two names of a loop over a Map are already the key and the value"),
+            ('import "std/map"\nstruct It { vale int }\nfn f(m Map[str, It]) { for _, item in m { println(item.value) } }', "It has no field 'value', did you mean 'vale'?"),
+            ('import "std/map"\nstruct It { x int }\nfn f(m Map[str, It]) { for _, item in m { println(item.value) } }', "It has no field 'value'. The two names of a loop"),
             ('import "std/map"\nstruct P { x int }\nfn f(m Map[str, P]) { for i, e in m { println(i.value) } }', "str has no field 'value'. The two names of a loop over a Map"),
             ('import "std/map"\nfn f(m Map[int, int]) { for _, key in m { key = 1 } }', "as in for k, key in m. Then change it with set(k, value)"),
             ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
