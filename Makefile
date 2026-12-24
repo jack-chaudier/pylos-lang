@@ -1,5 +1,6 @@
-# Apple's sanitizer cannot look for leaks.
-ifeq ($(shell uname),Linux)
+# Apple's sanitizer cannot look for leaks. On 64-bit Arm the search takes
+# seconds at the end of every process, so leave it to x86, which runs the same tests.
+ifeq ($(shell uname -sm),Linux x86_64)
 check-std sanitize: export ASAN_OPTIONS := detect_leaks=1
 endif
 

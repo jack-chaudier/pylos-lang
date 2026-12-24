@@ -1,6 +1,7 @@
 """Black-box language, diagnostic, and native driver tests. No Python packages required."""
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
 from random import Random
@@ -3597,5 +3598,44 @@ fn wait() { sleep(9.0) }
         self.assertTrue(out.endswith("1 passed, 1 failed\n"))
 
 
+class Parallel(unittest.TestSuite):
+    """Run tests on every core. Each has its own directory and run cache.
+
+    They run in processes and not in threads. A thread that starts a program can hold open
+    a file that another thread just wrote, and the system then refuses to execute that file.
+    """
+
+    def run(self, result, debug=False):
+        def flatten(suite):
+            for test in suite:
+                yield from flatten(test) if isinstance(test, unittest.TestSuite) else [test]
+        Parallel.tests = list(flatten(self))
+        if debug or len(self.tests) < 2:
+            return super().run(result, debug)
+        result.getDescription = str  # A failure comes back as text, not as a test.
+        with multiprocessing.get_context("fork").Pool(min(os.cpu_count() or 1, len(self.tests))) as pool:
+            for name, seconds, outcome in pool.imap_unordered(self.one, range(len(self.tests))):
+                result.testsRun += 1
+                for kind, found in outcome.items():
+                    getattr(result, kind).extend(found)
+                word = next((kind for kind, found in outcome.items() if found), "ok")
+                if result.showAll:
+                    result.stream.writeln(f"{name} ... {word} in {seconds:.1f} s")
+                elif result.dots:
+                    result.stream.write("." if word == "ok" else word[0] if word == "skipped" else word[0].upper())
+                result.stream.flush()
+        return result
+
+    @staticmethod
+    def one(index):
+        test, outcome, start = Parallel.tests[index], unittest.TestResult(), time.monotonic()
+        test.run(outcome)
+        kinds = ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses")
+        return str(test), time.monotonic() - start, {
+            kind: [(str(found[0]), found[1]) if isinstance(found, tuple) else str(found) for found in getattr(outcome, kind)]
+            for kind in kinds}
+
+
 if __name__ == "__main__":
+    unittest.TestLoader.suiteClass = Parallel
     unittest.main()
