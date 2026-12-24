@@ -49,8 +49,9 @@ $(B)/embed: bootstrap/embed.pylos $(SEED)
 $(B)/embedded.pylos: $(B)/embed $(ASSETS)
 	$< > $@.tmp && mv $@.tmp $@
 
+# Stage 1 only builds stage 2, so optimizing it would cost more than it saves.
 $(B)/stage1: $(SOURCES) $(B)/embedded.pylos $(SEED)
-	"$(SEED)" build $(MAIN) -o $@
+	"$(SEED)" build --debug $(MAIN) -o $@
 
 $(B)/stage2: $(B)/stage1
 	$< build $(MAIN) -o $@
