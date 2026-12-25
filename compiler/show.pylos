@@ -79,6 +79,24 @@ fn internal(ty *Type, name str) -> bool => underscored(name) and standard(type_d
 
 fn is_json(ty *Type) -> bool => ty.kind == T.Tagged and ty.decl != null and ty.decl.n.name == "Json" and standard(ty.decl.src)
 
+// The name to show for a type. One that only the library can write is left out.
+fn shown_name(ty *Type) -> str {
+    let name = owner_name(ty)
+    if internal(ty, name) {
+        return ""
+    }
+    return name
+}
+
+// What a record starts with.
+fn record_head(b *Body, ty *Type) -> str {
+    let name = shown_name(ty)
+    if name == "" {
+        return "{ "
+    }
+    return cat(b.mem, name, " { ")
+}
+
 // Whether a pointer leads to something with parts. Any other pointer shows its address.
 fn followed(b *Body, ty *Type) -> bool {
     let to = ty.inner
@@ -113,23 +131,14 @@ fn unshown_part(b *Body, ty *Type, path str, all **Passed) -> str {
         return unshown_part(b, elements(b, ty).result, path, all)
     }
     var f = ty.fields
-    var visible = f == null
     while f != null {
         if not internal(ty, f.name) {
-            visible = true
             let reason = unshown_part(b, f.ty, cat3(m, path, ".", f.name), all)
             if reason != "" {
                 return reason
             }
         }
         f = f.next
-    }
-    if not visible and path == "" and ty.kind == T.Record {
-        let items = one_by_one(b, ty)
-        if items != "" {
-            return items
-        }
-        return cat3(m, ". Only ", file_name(b.p, type_decl(ty).src), " can see what is in it")
     }
     return ""
 }
@@ -205,7 +214,7 @@ fn show(b *Body, out str, v Value, seen str, flat bool) {
         say(b, out, "none")
         line(b, "}")
     } else if flat and ty.kind == T.Record and not has_elements(b, ty) and not is_map(ty) {
-        show_fields(b, out, v, cat(m, owner_name(ty), " { "), " }", seen, true)
+        show_fields(b, out, v, record_head(b, ty), " }", seen, true)
     } else if ty.kind == T.Str and flat {
         line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
     } else if ty.kind == T.Str {
@@ -276,14 +285,19 @@ fn shower(b *Body, ty *Type, object bool) -> str {
         line(h, cat3(m, "if (py_shown_around(up, v, 0, ", found.number, ") || !up->all->left) {\npy_show_more(out);\nreturn;\n}"))
         check_live(h, "v", 0)
         line(h, "--up->all->left;")
-        line(h, cat3(m, "py_seen now = {up, v, 0, ", found.number, ", up->all};"))
-        show(h, "out", plain(ty.inner, "(*v)"), "&now", false)
+        if ty.inner.kind == T.Record and ty.inner.fields == null {
+            // This stands for a type of C, whose fields the program does not know.
+            say(h, "out", cat(m, record_head(h, ty.inner), ".. }"))
+        } else {
+            line(h, cat3(m, "py_seen now = {up, v, 0, ", found.number, ", up->all};"))
+            show(h, "out", plain(ty.inner, "(*v)"), "&now", false)
+        }
     } else if has_elements(h, ty) {
         show(h, "out", viewed(h, v), "up", false)
     } else if ty.kind == T.Tagged {
         show_case(h, v)
     } else {
-        show_fields(h, "out", v, cat(m, owner_name(ty), " { "), " }", "up", false)
+        show_fields(h, "out", v, record_head(h, ty), " }", "up", false)
     }
     finish_helper(p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, const py_seen *up)"), h)
     drop_arena(&mem)
@@ -369,6 +383,7 @@ fn show_case(h *Body, v Value) {
         } else {
             var before = cat5(m, owner_name(v.ty), ".", variant.name, "(", "")
             var any = false
+            var hidden_part = false
             var item = variant.a
             while item != null {
                 let f = member(v.ty, item.name)
@@ -377,8 +392,14 @@ fn show_case(h *Body, v Value) {
                     show(h, "out", plain(f.ty, cat(m, "v.f_", f.name)), "up", false)
                     before = ", "
                     any = true
+                } else {
+                    hidden_part = true
                 }
                 item = item.next
+            }
+            if hidden_part {
+                say(h, "out", cat(m, before, ".."))
+                any = true
             }
             if any {
                 say(h, "out", ")")

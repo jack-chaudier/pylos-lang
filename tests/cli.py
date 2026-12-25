@@ -7929,6 +7929,41 @@ h.free()
 """
         self.script(code, b"[1, 2, 3]truetruemine0\n{\"k\": 2}truenonefalse0\ntexttruemine\ntruefalse\nR { h: Heap { .. } }\n")
 
+    def test_what_a_program_cannot_see_prints_the_same_everywhere(self):
+        code = """extern fn tmpfile() -> *FILE
+struct FILE {}
+struct Unit {}
+struct R { h Heap[int], n int }
+struct F { f *FILE, none_yet *FILE, u Unit }
+struct Box[T] { item T }
+struct _Own { _x int }
+
+own h Heap[int] = Heap.new()
+h.push(1)
+println(h, [h], R { h: h, n: 1 }, Box { item: &h })
+var some ?Heap[int] = h
+own m Map[str, Heap[int]] = Map.new()
+m.set("a", h)
+own xs = List.from([h])
+println(some, m, xs, Shown.One(h))
+let s = "a b"
+println(s.words(), Box { item: s.words() }, [s.split(" ")])
+println(F { f: tmpfile(), none_yet: null, u: Unit {} }, _Own { _x: 1 })
+own doc = json_parse("[1]")
+println(doc, Box { item: doc })
+own b = Builder.new()
+b.add(h, s.words())
+println(b)
+enum Shown { None, One(h Heap[int]) }
+"""
+        heap = "Heap { .. }"
+        self.script(code, (f"{heap}[{heap}]R {{ h: {heap}, n: 1 }}Box {{ item: {heap} }}\n{heap}{{\"a\": {heap}}}[{heap}]Shown.One({heap})\n"
+                           "{ .. }Box { item: { .. } }[{ .. }]\nF { f: FILE { .. }, none_yet: null, u: Unit {} }_Own { _x: 1 }\n"
+                           f"JsonDoc.Ok([1], ..)Box {{ item: JsonDoc.Ok([1], ..) }}\n{heap}{{ .. }}\n").encode())
+        # Pointers alone are addresses, and an assertion names what it can.
+        self.source.write_text("struct R { h *Heap[int], n int }\nvar h Heap[int] = Heap.new()\nlet a = R { h: &h, n: 1 }\nlet b = R { h: &h, n: 2 }\nassert(a == b)\n")
+        self.assertRegex(self.invoke("main.pylos", status=1).stderr, rb"R \{ h: 0x\w+, n: 1 \}")
+
     def test_followed_hints_work(self):
         # Each program gets the hint. The second one follows it to the letter.
         words = 'fn make() -> [2]str => ["a", "b"]\nvar ws = ["a", "b"]\n'
@@ -8058,8 +8093,6 @@ match argc() {
         for code, message in (
             ("fn f() {}\nlet t = spawn f()\nprintln(t)", "cannot print thread. It has no text. Wait for it with join"),
             ("struct J { id int, w []thread }\nfn f(j ?J) { println(j) }", "cannot print ?J. Its part 'w' is a thread, which has no text"),
-            ('println("a b".words())', "cannot print _Words, which gives one item after the other. Use a for loop"),
-            ("own h Heap[int] = Heap.new()\nprintln(h)", "cannot print Heap[int]. Only std/heap can see what is in it"),
             ("let c ?byte = none\nprintln(c)", "a byte is a character or a number, and this one may be none. Unwrap it first"),
             ("panic()", "'panic' expects at least one value"),
             ("let c = \"a\"[0]\npanic(c)", "c is a character or a number"),

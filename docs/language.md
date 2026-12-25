@@ -642,7 +642,7 @@ Point { x: 1, y: -2 } Shape.Circle(Point { x: 1, y: -2 }, 2.5) none
 - A `str` in another value is quoted and escaped, an enum has its type, as in `Hue.Red`, and a `byte` is a number. By themselves they are `a`, `Red` and an error.
 - An optional is its value or `none`. A slice, an array and a `List` are their items in brackets. A `Map` has its entries in order in braces, a `Builder` is its text, and a `Json` is JSON.
 - A pointer in another value shows the record, enum with fields, slice or array that it leads to, or `null`. Any other pointer, and one that is printed by itself, is an address. A pointer that leads back to a value around it is written as `...`, as is a slice of the same items as one around it, and each pointer after the first 100.
-- Fields that start with `_` are shown too, but in types of the library they are `..`. A type of the library with nothing else to show, such as a `Heap` or `s.words()`, cannot be printed, nor can a value with a `thread` in it.
+- What a program cannot see of a value is written as `..`, alone and in another value. So a `Heap` is `Heap { .. }`, `s.words()` is `{ .. }` because its type has no name to write, and a pointer in another value to a type of C such as `struct FILE {}` leads to `FILE { .. }`. Fields that start with `_` in the program's own files are shown. A value with a `thread` in it cannot be printed.
 
 ## Imports and the standard library
 
