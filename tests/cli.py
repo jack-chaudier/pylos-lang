@@ -1,4 +1,5 @@
 """Black-box language, diagnostic, and native driver tests. No Python packages required."""
+import concurrent.futures
 import itertools
 import json
 import math
@@ -9708,6 +9709,85 @@ println(len(deep), " ", i, " ", ring.contains("kids: ...") and not ring.contains
                                            "        for (int64_t n = near - 1; n < near + 3; ++n)\n            if (!PY_COUNTED(n) || PY_COUNTED(n) & (PY_EXPIRED | 1) || PY_COUNTED(n) == PY_COUNTED(n + 1)) return 1;\n    return 0;\n}\n")
         subprocess.run([*os.environ.get("CC", "cc").split(), "count.c", "-o", "count"], cwd=self.root, check=True)
         subprocess.run([self.root / "count"], check=True)
+
+    def test_check_and_build_refuse_the_same_programs(self):
+        # The compiler calls library functions that the program did not write, for a type that
+        # check has seen. An error that only a build finds has no line of the program.
+        before = """struct P { x int, s str }
+struct Q { p *int }
+struct U { rank int }
+fn U.before(a U, b U) -> bool => a.rank < b.rank
+struct F { s str }
+fn F.free(f *F) { free(f.s) }
+struct N { v int, kids Map[str, N] }
+enum E { A, B }
+enum S { Num(n int), Opt(m Map[E, ?str]), No }
+fn same[T](a T, b T) -> bool => a == b
+"""
+        held = ("int", "?int", "?str", "?P", "Q", "?Q", "U", "F", "N", "?E", "S", "[]?int", "Map[str, ?int]", "List[?P]")
+        types = ["{}[{}]".format(name, item) for name in ("List", "Heap", "Map[str,", "Map[E,") for item in held]
+        types = [ty.replace(",[", ", ") for ty in types] + [f"Map[{key}, int]" for key in ("?int", "float", "P", "U", "[]int", "S")]
+        uses = ("println(*c)", "println(*c == *d)", "assert(*c != *d)", "println(same([*c], [*d]))", "for k, v in *c { println(k, v) }", "own x = *c", "c.free_values()",
+                "own e = clone((*c)[..])", "own e = c.entries_by_value()", "arena { *c = *d }")
+
+        def run(case):
+            number, (ty, use) = case
+            folder = self.root / f"case{number}"
+            folder.mkdir()
+            (folder / "main.pylos").write_text(f"{before}fn use(c *{ty}, d *{ty}) {{\n{use}\n}}\n")
+            return ty, use, *(subprocess.run([PYLOS, command, "main.pylos"], cwd=folder, capture_output=True, text=True) for command in ("check", "emit-c"))
+
+        accepted = 0
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for ty, use, check, build in pool.map(run, enumerate(itertools.product(types, uses))):
+                with self.subTest(ty=ty, use=use):
+                    self.assertIn(check.returncode, (0, 1))
+                    self.assertEqual(build.returncode, check.returncode, build.stderr)
+                    if check.returncode:
+                        self.assertRegex(check.stderr, r"^main\.pylos:1[012]:")
+                        self.assertEqual(build.stderr.split("\n")[0], check.stderr.split("\n")[0])
+                    accepted += not check.returncode
+        self.assertGreater(accepted, 200)
+
+    def test_maps_of_optional_values_compare(self):
+        self.source.write_text("""struct R { n int, m Map[str, ?int] }
+fn made(key str, x ?int) -> Map[str, ?int] {
+    var m Map[str, ?int] = Map.new()
+    m.set("x", 1)
+    m.set(key, x)
+    return m
+}
+fn main() {
+    own a = made("y", none)
+    own b = made("y", none)
+    own c = made("y", 2)
+    own d = made("z", none)
+    own e Map[str, ?int] = Map.new()
+    println(a == b, " ", a != b, " ", a == c, " ", a == d, " ", d != a, " ", a == e)
+    println(R { n: 1, m: a } == R { n: 1, m: b }, " ", R { n: 1, m: a } == R { n: 1, m: c })
+    own xs = List.from([a, c])
+    own ys = List.from([b, c])
+    println(xs == ys)
+    ys[1] = a
+    println(xs == ys)
+    own n Map[int, Map[str, ?int]] = Map.new()
+    own o Map[int, Map[str, ?int]] = Map.new()
+    n.set(1, a)
+    o.set(1, b)
+    println(n == o)
+    o.set(1, d)
+    println(n == o)
+    match arg(0) { "1" => assert(a == c), "2" => assert(a == d), "3" => assert(xs == ys), _ => assert(a == e) }
+}
+""")
+        shown = {"1": '({"x": 1, "y": none} == {"x": 1, "y": 2})', "2": '({"x": 1, "y": none} == {"x": 1, ...})',
+                 "3": '([{"x": 1, "y": none}, {"x": 1, "y": 2}] == [{"x": 1, "y": none}, {"x": 1, "y": none}])', "4": "({2 keys} == {})"}
+        for mode in ("--debug", "--checked", "--release", "--sanitize"):
+            for number, message in shown.items():
+                with self.subTest(mode=mode, number=number):
+                    result = self.invoke("run", mode, "main.pylos", number, status=1)
+                    self.assertEqual(result.stdout, b"true false false false true false\ntrue false\ntrue\nfalse\ntrue\nfalse\n")
+                    self.assertIn(message + "\n", result.stderr.decode())
 
     def test_a_script_returns_its_status(self):
         self.source.write_text("""struct T { n int }

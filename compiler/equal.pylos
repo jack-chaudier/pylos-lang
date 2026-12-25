@@ -83,6 +83,10 @@ fn incomparable_part(b *Body, ty *Type, way *Way, look int) -> str {
         return incomparable_part(b, ty.inner, &next, look)
     }
     if is_map(ty) {
+        // Such a map cannot get a key, so nothing else refuses it.
+        if not hashable(ty.args.ty) {
+            return cat(m, "A Map key must be a string, integer, bool or enum, found ", ty.args.ty.name)
+        }
         return incomparable_part(b, ty.args.next.ty, &next, look)
     }
     if has_elements(b, ty) {
@@ -192,6 +196,13 @@ fn same_storage(h *Body, ty *Type, both str) -> bool {
     return true
 }
 
+// A pointer in C to the value that a map has for a key, or a null one.
+fn find_value(h *Body, ty *Type, map str, key str) -> str {
+    let m = h.mem
+    let symbol = instantiate_at(h, 0, library_method(h, ty, "_find"), ty.args).symbol
+    return temp(h, pointer(h.p, ty.args.next.ty), cat5(m, "pyf_", symbol, "(", map, cat3(m, ", ", key, ")"))).code
+}
+
 // The function that compares two values of a type.
 fn comparer(b *Body, ty *Type) -> Found {
     let p = b.p
@@ -234,8 +245,6 @@ fn comparer(b *Body, ty *Type) -> Found {
         let entry = map_entries(ty).inner
         check_map(h, "x")
         check_map(h, "y")
-        let get = library_method(h, ty, "get")
-        let symbol = instantiate_at(h, 0, get, ty.args).symbol
         line(h, "if (x.f__count != y.f__count) return false;")
         if same_storage(h, ty, "x.f__entries.data == y.f__entries.data && x.f__end == y.f__end") {
             if p.checked {
@@ -249,9 +258,9 @@ fn comparer(b *Body, ty *Type) -> Found {
         line(h, "for (int64_t i = 0; i < x.f__end; ++i) {")
         let cell = map_entry(h, "x")
         check_live(h, cat(m, "&", cell), 0)
-        let other = temp(h, option_type(p, entry.fields.next.ty), cat5(m, "pyf_", symbol, "(y, ", cell, ".f_key)")).code
-        line(h, cat3(m, "if (!", other, ".f_some) return false;"))
-        require_same(h, entry.fields.next.ty, cat(m, cell, ".f_value"), cat(m, other, ".f_value"))
+        let other = find_value(h, ty, "y", cat(m, cell, ".f_key"))
+        line(h, cat3(m, "if (!", other, ") return false;"))
+        require_same(h, entry.fields.next.ty, cat(m, cell, ".f_value"), cat3(m, "(*", other, ")"))
         line(h, "}\nreturn true;")
     } else if ty.kind == T.Record {
         var left = plain(ty, "x")
