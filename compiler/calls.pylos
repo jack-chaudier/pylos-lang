@@ -1186,6 +1186,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         expire(b, n)
         return plain(b.p.void_ty, "")
     }
+    if (name == "_note_count" or name == "_check_count") and standard(b.src) {
+        shared_count(b, n)
+        return plain(b.p.void_ty, "")
+    }
     if (name == "_enter" or name == "_leave" or name == "_outgrown") and standard(b.src) {
         return home(b, n)
     }

@@ -31,7 +31,8 @@
 #define PY_HALF(p) (4 << (PY_OFFSET(p) >> 3 & 1))
 
 /* The place of a block is a file and a line. For code in the library it is py_here,
- * with the line zero. While a block is in use, note says whether it was lent.
+ * with the line zero. While a block is in use, the first bit of note says whether it was
+ * lent, and the others the number of items that a Heap has in it, plus one, or nothing.
  * Afterwards it is the line that freed it. gone is set after that, and next
  * continues the queue or the list of ready slots. The region is the arena that owns
  * the block, and index is its place there, or PY_ENDED once the arena released it. */
@@ -675,7 +676,8 @@ void *py_c_realloc(void *old, size_t size) {
 /* A program took a view of this storage or a pointer into it. */
 void py_lend(const void *p) {
     if (!py_whole(p)) return;
-    __atomic_store_n(&((py_block *)p - 1)->note, 1, __ATOMIC_RELAXED);
+    uint32_t *note = &((py_block *)p - 1)->note;
+    if (!(__atomic_load_n(note, __ATOMIC_RELAXED) & 1)) __atomic_fetch_or(note, 1, __ATOMIC_RELAXED);
 }
 void py_lend_inside(const void *p) {
     if (PY_INSIDE(p) && py_usable(p)) py_lend(py_find(p) + 1);
@@ -694,7 +696,7 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line) {
     if (!py_whole(old)) return;
     py_block *block = (py_block *)old - 1;
     if (block->region && block->region->thread != &py_inner) return;
-    if (!block->note || block->size != (size_t)bytes || block->made_line || strcmp(py_marked(block->made, 0).function, "List.reserve") == 0 ||
+    if (!(block->note & 1) || block->size != (size_t)bytes || block->made_line || strcmp(py_marked(block->made, 0).function, "List.reserve") == 0 ||
         copied + block->size > ((uint64_t)64 << 20) + 256 * changes) return;
     copied += block->size;
     py_block *fresh = (py_block *)py_alloc_beside(block, (size_t)bytes, file, line) - 1;
@@ -703,6 +705,25 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line) {
     old = fresh + 1;
     memcpy(slot, &old, sizeof(old));
     py_free(block + 1, file, line);
+}
+
+/* A Heap keeps its items in order while it changes, so a copy of it that shares them must
+ * not be used after a change of the other. Their numbers of items tell that they differ. */
+#define PY_COUNTED(count) (((uint32_t)(count) + 1) << 1)
+void py_note_count(const void *p, int64_t count, const char *file, int line) {
+    (void)file, (void)line;
+    if (!py_whole(p)) return;
+    uint32_t *note = &((py_block *)p - 1)->note;
+    __atomic_store_n(note, PY_COUNTED(count) | (__atomic_load_n(note, __ATOMIC_RELAXED) & 1), __ATOMIC_RELAXED);
+}
+void py_check_count(const void *p, int64_t count, const char *file, int line) {
+    if (!py_whole(p)) return;
+    uint32_t note = __atomic_load_n(&((py_block *)p - 1)->note, __ATOMIC_RELAXED) & ~UINT32_C(1);
+    if (!note || note == PY_COUNTED(count)) return;
+    py_problem("a copy of this Heap changed the items that they share");
+    py_say("\n  This one has %lld items, and the copy left %u"
+           "\n  Change a Heap through one variable, or give a function a pointer to it, a *Heap[T]", (long long)count, (note >> 1) - 1);
+    py_misused(file, line, py_text);
 }
 
 /* A part of a block has no use any more. The rest of it stays. */

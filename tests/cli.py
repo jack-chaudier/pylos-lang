@@ -5329,7 +5329,7 @@ println(stale(&xs))
             ('let s = "a"\nif not s {}', 'Write s == "", or not (s == other)'),
             ("let x = 5\nif x & 1 == 1 {}", "== binds tighter than &. Write (x & 1) == 1"),
             ('import "std/list"\nimport "std/map"\nvar m Map[str, List[int]] = Map.new()\nif let xs = m.get("a") { xs.push(1) }',
-             "'xs' is a copy of the value in the map. Write m.at(\"a\")"),
+             "'xs' is a copy of the value in the map, which shares its items. Write m.at(\"a\")"),
             ("fn f(x int) int { return x }", "result type after ->"),
             ("fn f() -> ?[]int => none\nfor x in f() else [] {}", "a default in a header needs parentheses"),
             ('let s = "one\ntwo"', "A string ends on its line. Write \\n"),
@@ -7579,6 +7579,57 @@ println("end")
                     self.assertEqual(self.invoke(*args).stdout, b"-e\n")
                 else:
                     self.assertIn(message, self.invoke(*args, status=1).stderr)
+
+    def test_a_heap_whose_copy_changed_is_noticed(self):
+        self.source.write_text("""fn two_smallest(h Heap[int]) -> int {
+    var g = h
+    let a = g.pop() else 0
+    let b = g.pop() else 0
+    return a + b
+}
+var h Heap[int] = Heap.new()
+defer h.free()
+for x in [4, 1, 3, 2, 5] { h.push(x) }
+println(two_smallest(h))
+match arg(0) {
+    "pop" => { while let x = h.pop() { print(x, " ") } },
+    "peek" => println(h.peek()),
+    _ => h.push(1)
+}
+""")
+        for use in ("pop", "peek", "push"):
+            with self.subTest(use=use):
+                result = self.invoke("main.pylos", use, status=1)
+                self.assertEqual(result.stdout, b"3\n")
+                self.assertIn(b"runtime error: a copy of this Heap changed the items that they share", result.stderr)
+                self.assertIn(b"This one has 5 items, and the copy left 3", result.stderr)
+        # A heap that moves from one variable to another is not a copy in use.
+        self.script("""fn add(h Heap[int], x int) -> Heap[int] {
+    var g = h
+    g.push(x)
+    return g
+}
+var h Heap[int] = Heap.new()
+for i in 0..40 { h = add(h, 40 - i) }
+var g = h
+println(g.pop(), len(g))
+h = g
+println(h.pop(), h.peek())
+h.free()""", b"139\n23\n")
+
+    def test_no_hint_says_to_change_a_copy_of_a_collection(self):
+        for ty, call in (("Heap[int]", "pop()"), ("Heap[int]", "push(1)"), ("List[int]", "push(1)"), ("List[int]", "pop()"), ("Map[int, int]", "set(1, 2)"), ("Builder", 'add("x")')):
+            with self.subTest(ty=ty):
+                code = f"fn change(c {ty}) {{ c.{call} }}\nvar c {ty} = {ty.split('[')[0]}.new()\nchange(c)\nc.free()"
+                self.check(code, f"'c' is a parameter. Take a *{ty} to change the caller's value. A copy would share its items")
+                self.check(code.replace("(c " + ty, "(c *" + ty).replace("change(c)", "change(&c)"))
+        self.check("struct S { h Heap[int] }\nfn change(s S) { s.h.push(1) }", "Take a *S to change the caller's value. A copy would share its items")
+        code = "fn change(hs *List[Heap[int]]) {\n    let h = hs[0]\n    h.push(1)\n}"
+        self.check(code, "'h' is a copy of hs[0], which shares its items. Write let h = &hs[0] to change hs[0]")
+        self.check(code.replace("= hs", "= &hs"))
+        code = "fn change(hs *Map[int, Heap[int]]) {\n    let h = hs.get(0) else return\n    h.push(1)\n}"
+        self.check(code, "Write hs.at(0) for a pointer to the value itself")
+        self.check(code.replace("hs.get(0) else return", "hs.at(0)"))
 
     def test_whole_values_reach_every_stream(self):
         self.source.write_text("""struct P { x int, tags []str }

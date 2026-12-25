@@ -99,6 +99,17 @@ fn expire(b *Body, n *Node) {
     }
 }
 
+// _note_count(items) in the library keeps the number of items with their storage, and
+// _check_count(items) stops a checked run when that is another number. Then the program
+// changed a copy that shares the storage.
+fn shared_count(b *Body, n *Node) {
+    if b.p.checked {
+        let m = b.mem
+        let items = freeze(b, value(b, n.a, null)).code
+        line(b, cat5(m, cat3(m, "py", n.name, "(("), items, ").data, (", items, cat3(m, ").len, ", loc(b, n.at), ");")))
+    }
+}
+
 // _enter(&xs._home) and _leave(was) in the library send new memory to the arena that a
 // collection belongs to, or for null to none. _outgrown(items) before the _leave frees old storage, which
 // that arena can then use again.

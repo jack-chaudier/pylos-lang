@@ -31,6 +31,8 @@ void py_lend_inside(const void *p);
 void py_renew(void *slot, int64_t bytes, const char *file, int line);
 void py_expire(const void *p, int64_t bytes);
 void py_revive(const void *p, int64_t bytes);
+void py_note_count(const void *p, int64_t count, const char *file, int line);
+void py_check_count(const void *p, int64_t count, const char *file, int line);
 void *py_alloc(size_t size, int64_t count, const char *file, int line);
 void *py_alloc_packet(size_t size, const char *file, int line);
 void *py_resize(void *old, size_t size, const char *file, int line);

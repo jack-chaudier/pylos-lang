@@ -16,6 +16,7 @@ import "reach"
 import "recover"
 import "repair"
 import "stmt"
+import "threads"
 import "types"
 import "warn"
 import "../target/bootstrap/embedded"
@@ -106,6 +107,9 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
         var advice = "a parameter. Copy it into a var"
         if f.ty.kind != T.Ptr {
             advice = cat3(&mem, "a parameter. Take a *", f.ty.name, " to change the caller's value, or copy it into a var")
+            if shares_items(f.ty) {
+                advice = cat3(&mem, "a parameter. Take a *", f.ty.name, " to change the caller's value. A copy would share its items")
+            }
         }
         bind_fixed(b, f.name, v, advice)
         if b.nests {

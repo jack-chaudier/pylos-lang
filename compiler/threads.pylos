@@ -85,6 +85,27 @@ fn collection(ty *Type) -> bool {
     return d != null and standard(d.src)
 }
 
+// Whether a copy of a value shares the items of a collection in it. Then it is no advice
+// to change a copy, because that can change the original or leave it with freed memory.
+fn shares_items(ty *Type) -> bool {
+    if ty.kind == T.Option or ty.kind == T.Array {
+        return shares_items(ty.inner)
+    }
+    if collection(ty) {
+        return true
+    }
+    if ty.kind == T.Record {
+        var f = ty.fields
+        while f != null {
+            if shares_items(f.ty) {
+                return true
+            }
+            f = f.next
+        }
+    }
+    return false
+}
+
 // List what the value of an expression may refer to. inside is set for a value that is
 // read out of it.
 fn sources(b *Body, n *Node, inside bool, list **Link) {

@@ -640,6 +640,10 @@ fn copy_advice(b *Body, n *Node, kind T) -> str {
     if kind == T.Array {
         shared = cat(m, operand(b, n.b), "[..]")
     }
+    let ty = probe(b, n.b).ty
+    if ty != null and shares_items(ty) {
+        return cat5(m, cat3(m, "a copy of ", place, ", which shares its items. Write let "), n.name, " = ", shared, cat(m, " to change ", place))
+    }
     let own = cat5(m, "a copy of ", place, ". Write var ", n.name, cat(m, " = ", place))
     return cat5(m, own, " to change only the copy, or let ", n.name, cat3(m, " = ", shared, " to change "), place)
 }
@@ -659,6 +663,10 @@ fn found_advice(b *Body, n *Node) -> str {
     }
     let m = b.mem
     let at = cat5(m, source_of(b, n.a), ".at(", source_of(b, n.a.next), ")", "")
+    let found = probe(b, n).ty
+    if found != null and shares_items(found) {
+        return cat3(m, "a copy of the value in the map, which shares its items. Write ", at, " for a pointer to the value itself")
+    }
     return cat3(m, "a copy of the value in the map. Write ", at, " for a pointer to the value itself, or copy it into a var to change only the copy")
 }
 
@@ -1126,6 +1134,9 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
     var item = unwrapped(b, v)
     var fixed = "a loop variable. Copy it into a var"
+    if shares_items(item.ty) {
+        fixed = "a loop variable and a copy, which shares its items. Change the value where it is stored"
+    }
     let pair = n.c != null and standard(next.method.src) and owner_name(item.ty) == "MapEntry"
     if pair {
         // The view of a Map gives what a loop over the Map does.
