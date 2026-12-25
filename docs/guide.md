@@ -217,7 +217,7 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 | `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
 | `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. The width counts characters, not bytes. `pad(7, 2, '0')` writes `07`. |
 | `char(c)` | The byte `c` as a borrowed `str` |
-| `len(x)`, `argc()`, `arg(i)`, `stdin()` | Length, argument count, argument without the program name, and all of standard input as an **owned** `str` |
+| `len(x)`, `argc()`, `arg(i)`, `arg(i, default)`, `stdin()` | Length, argument count, argument without the program name, or `default` when there is none, and all of standard input as an **owned** `str` |
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`, empty for `alloc(T, 0)`. A zeroed `List`, `Map` or `Builder` is an empty one. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |

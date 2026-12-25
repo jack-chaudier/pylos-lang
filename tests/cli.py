@@ -6007,6 +6007,27 @@ println(n.first, initial("Bo"), pad(char('c'), 3), char(65), mark(true), last, c
         (self.root / "chars.pylos").write_text("fn char(n int) -> int => n * 2\n")
         self.script('import "chars"\nprintln(char(4))', b"8\n")
 
+    def test_arg_takes_a_default(self):
+        self.source.write_text("""fn mode(fallback str) -> str => arg(1, fallback)
+own word = concat("w", 1)
+let first = arg(0, word)
+println(first, " ", mode("fast"), " ", arg(-1, "no"), " ", len(arg(2, "")))
+""")
+        for modes in ([], ["run", "--release"], ["run", "--sanitize"], ["run", "--leaks"]):
+            for args, out in (([], b"w1 fast no 0\n"), (["a"], b"a fast no 0\n"), (["", "\u03c0", "xyz"], b" \xcf\x80 no 3\n")):
+                with self.subTest(modes=modes, args=args):
+                    self.assertEqual(self.invoke(*modes, "main.pylos", *args).stdout, out)
+        for code, rule in (("let s = arg()", "'arg' expects 1 argument, got 0"), ('let s = arg(0, "a", "b")', "'arg' expects 2 arguments, got 3"),
+                           ("let n = arg(0, 5)", "expected str, found int"), ('let s = arg("a", "b")', "expected int, found str"),
+                           ('own s = arg(0, "a")', "this one is borrowed"), ('own s = arg(0, concat("a"))', "this one is borrowed"),
+                           ('free(arg(0, "a"))', "cannot free borrowed storage"),
+                           ('fn f() -> str {\n    own s = concat("a")\n    return arg(0, s)\n}', "this refers to 's', which is freed here"),
+                           ('fn f() -> str { arena { return arg(0, concat("a")) } }', "cannot return memory of the arena"),
+                           ('fn f(s str) -> str => arg(0, s)\nfn g() -> str {\n    own s = concat("a")\n    return f(s)\n}', "this refers to 's', which is freed here"),
+                           ("fn f() -> str {\n    var a = [65 as byte]\n    return arg(0, text(a[..]))\n}", "local")):
+            with self.subTest(code=code):
+                self.check(code, rule)
+
     def test_a_program_can_have_its_own_die(self):
         # Every one of these ran in 1.0.
         self.script("""import "std/text"

@@ -978,10 +978,14 @@ static inline int py_finish(int status) {
 static inline void py_status(int64_t status, const char *file, int line) {
     if ((uint64_t)status > 255) py_bad_status(status, file, line);
 }
-static inline py_str py_arg(int64_t i, const char *file, int line) {
-    if (i < 0 || i >= py_argc - 1) py_bad_index("argument", i, py_argc - 1, file, line);
+static inline py_str py_arg_or(int64_t i, py_str other) {
+    if (i < 0 || i >= py_argc - 1) return other;
     const char *s = py_argv[i + 1];
     return (py_str){(const uint8_t *)s, (int64_t)strlen(s)};
+}
+static inline py_str py_arg(int64_t i, const char *file, int line) {
+    if (i < 0 || i >= py_argc - 1) py_bad_index("argument", i, py_argc - 1, file, line);
+    return py_arg_or(i, (py_str){0});
 }
 /* The text of one byte, which nobody has to free. */
 static inline py_str py_char(uint8_t c) {

@@ -237,7 +237,7 @@ fn trace_call(t *Trace, at *Statement, n *Node) -> bool {
         return n.a != null and trace_value(t, at, n.a)
     }
     if n.name == "arg" {
-        return t.name == ""
+        return t.name == "" or (expr_count(n.a) > 1 and trace_value(t, at, n.a.next))
     }
     let d = global(t.p, n)
     if d == null or d.n.kind != K.Fn {

@@ -382,6 +382,9 @@ fn only_owned(b *Body, n *Node, found **Binding) -> bool {
     if call.name == "view" or call.name == "text" or call.name == "data" {
         return call.a == null or only_owned(b, call.a, found)
     }
+    if call.name == "arg" and expr_count(call.a) > 1 {
+        return only_owned(b, call.a.next, found)
+    }
     if built_in(b, call.name) {
         return true
     }
@@ -478,6 +481,9 @@ fn stored(b *Body, n *Node) -> *Binding {
     }
     if call.name == "view" or call.name == "text" or call.name == "data" {
         return stored(b, call.a)
+    }
+    if call.name == "arg" and expr_count(call.a) > 1 {
+        return stored(b, call.a.next)
     }
     if built_in(b, call.name) {
         return null
@@ -1245,6 +1251,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "view" {
         second = p.int_ty
     }
+    if name == "arg" and expr_count(n.a) > 1 {
+        second = p.str_ty
+    }
     if name == "text" {
         first = slice_type(p, p.byte_ty)
     }
@@ -1279,9 +1288,11 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     let a = freeze(b, input).code
     var c = ""
+    var origin = Origin.Unknown
     if second != null {
         let other = freeze(b, value(b, n.a.next, second))
         c = other.code
+        origin = other.origin
         check_text(b, other, n.at)
     }
     if name == "hash_of" or name == "panic" {
@@ -1299,7 +1310,6 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     var ret = p.void_ty
     var code = ""
-    var origin = Origin.Unknown
     if name == "join" {
         join_threads(b, n.a)
     }
@@ -1310,9 +1320,14 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     } else if name == "arg" or name == "panic" or name == "sleep" or name == "join" {
         if name == "arg" {
             ret = p.str_ty
+        }
+        if name == "arg" and origin != Origin.Local {
             origin = Origin.View
         }
         code = cat5(m, "py_", name, "(", a, cat3(m, ", ", where, ")"))
+        if c != "" {
+            code = cat5(m, "py_arg_or(", a, ", ", c, ")")
+        }
     } else if name == "len" and (ty.kind == T.Str or ty.kind == T.Slice) {
         ret = p.int_ty
         code = cat3(m, "(", a, ").len")

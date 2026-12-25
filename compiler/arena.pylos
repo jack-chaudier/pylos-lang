@@ -143,6 +143,10 @@ fn arena_of(b *Body, n *Node) -> int {
         return match n.name {
             "alloc", "concat", "stdin" => b.scope.arena,
             "data", "text", "view" => arena_of(b, n.a),
+            "arg" => match expr_count(n.a) < 2 {
+                true => 0,
+                false => arena_of(b, n.a.next)
+            },
             _ => 0
         }
     }
