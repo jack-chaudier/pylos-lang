@@ -15,6 +15,7 @@ import "stmt"
 import "threads"
 import "trace"
 import "types"
+import "warn"
 
 // How a pointer, slice or str depends on a variable, its root.
 enum Tie {
@@ -2191,7 +2192,11 @@ fn note_change(b *Body, n *Node) {
         return
     }
     let root = library_collection(b, call.a)
-    if root == null or not ends_views(b, d.n.name, call, root) {
+    if root == null {
+        return
+    }
+    if not ends_views(b, d.n.name, call, root) {
+        doubt_change(b, call, d.n.name, root)
         return
     }
     let item = add_mark(b, root, root.name, n.at, d.n.name)
@@ -2207,22 +2212,55 @@ fn note_change(b *Body, n *Node) {
         }
         s = s.prev
     }
-    if not s.loop or s.prev.now.kind != K.Each or s.prev.now.a.kind != K.Name {
+    // The loop reads its view for the next item before the body runs again.
+    if not loops_over(b, s, root) {
+        doubt_change(b, call, d.n.name, root)
         return
     }
-    // The loop reads its view for the next item before the body runs again.
-    let loop = s.prev.now
-    let inner = b.scope
-    b.scope = s.prev
-    let source = find_binding(b, loop.a.name)
-    b.scope = inner
-    if source == root and not goes_astray(b, s) and not does(b, Deed.Set, root.name, loop.at, ever) and not shared(b, root) {
+    if not goes_astray(b, s) {
         if is_free(d.n.name) {
             reject(b.src, call.at, cat4(b.mem, d.n.name, " frees '", root.name, "' while this loop reads it. Free it after the loop, or leave the loop right after the free"))
         }
         let way = "' while this loop reads it, and a loop needs its collection unchanged. Change it after the loop, or leave the loop right after the change"
         reject(b.src, call.at, cat4(b.mem, d.n.name, " changes '", root.name, way))
     }
+}
+
+// Whether a scope is the body of a loop over a variable, which stays what it is there.
+fn loops_over(b *Body, s *Scope, root *Binding) -> bool {
+    if not s.loop or s.prev.now.kind != K.Each or s.prev.now.a.kind != K.Name {
+        return false
+    }
+    let loop = s.prev.now
+    let inner = b.scope
+    b.scope = s.prev
+    let source = find_binding(b, loop.a.name)
+    b.scope = inner
+    return source == root and not does(b, Deed.Set, root.name, loop.at, ever) and not shared(b, root)
+}
+
+// Warn about a change of a list in a loop over it that may not run, or that may fit in
+// the storage there is, when nothing after it can leave the loop.
+fn doubt_change(b *Body, call *Node, name str, root *Binding) {
+    if not warns(b) or not (name == "List.push" or name == "List.insert" or name == "List.remove" or name == "List.free") or does(b, Deed.Reserve, root.name, -1, ever) {
+        return
+    }
+    // Most changes are in no such loop, so look for it before what follows in each block.
+    var loop = b.scope
+    while loop != null and not loops_over(b, loop, root) {
+        loop = loop.prev
+    }
+    if loop == null {
+        return
+    }
+    var s = b.scope
+    while s != loop.prev {
+        if goes_astray(b, s) {
+            return
+        }
+        s = s.prev
+    }
+    warn_loop_change(b, call, name, root.name)
 }
 
 // Whether what follows the current statement of a block may leave a loop around it or stop.

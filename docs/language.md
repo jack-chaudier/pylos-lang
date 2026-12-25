@@ -511,7 +511,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, and `return` of `x` or of a part of it, such as `return x[1..]`.
 - A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first. A name that is declared as `null`, `[]` or `""` and never changed has no memory, so it may be freed and used again.
 - A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block or in one around it. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
-- One of these changes to `xs` in the body of `for x in xs`, also in a block of its own or an arena block there, unless a statement after it may leave the loop. A change in an `if`, a `match` or an inner loop is accepted, since it may not run. A `Map` may remove keys.
+- One of these changes to `xs` in the body of `for x in xs`, also in a block of its own or an arena block there, unless a statement after it may leave the loop. A change in an `if`, a `match` or an inner loop is accepted, since it may not run, but `check` [warns](#warnings) about one of a list. A `Map` may remove keys.
 - Reading `xs[i]` after `free_all(xs[..])` in the same block, or calling `free_all` or `m.free_values()` twice, when nothing between the two could give the collection other items. The same goes for a value that was taken before the call, as in `let x = xs[i]` or `let v = *m.at(k)`. The items have to be ones that `own` frees with `free(x)`.
 - The misuse of an [owned binding](#owned-bindings).
 
@@ -866,6 +866,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `const-index`: an index that is wrong whatever the items are, such as `xs[3]` for a `[3]int`, `xs[len(xs)]` or `xs[-1]`.
 - `const-overflow`: a sum or product of constants that wraps in its unsigned type, as in `let b byte = 200 + 100`.
 - `byte-widen`: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type, as in `(a + b) as int`. If it has to wrap, `(a + b) as byte as int` says so.
+- `loop-change`: a change of a list in the loop over that list, under a condition or where the list may have room for it, when nothing after it leaves the loop.
 
 ## Limits
 

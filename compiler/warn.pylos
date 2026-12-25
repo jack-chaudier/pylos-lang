@@ -76,6 +76,7 @@ fn warning_doc(code str) -> str => match code {
     "const-index" => "// A warning of pylos check: an index that stops the program whatever the items are. Indexes count from 0.\nlet xs = [1, 2, 3]\nxs[3]                     // the last index is 2\nxs[len(xs)]               // the same mistake\nxs[-1]                    // does not count from the end\nxs[len(xs) - 1]           // the last item\n",
     "const-overflow" => "// A warning of pylos check: a calculation with constants whose result does not fit its unsigned type, so it wraps.\nlet b byte = 200 + 100              // 44\nlet n int = 200 + 100\nlet c byte = (200 + 100) as byte    // wraps, and says so\n",
     "byte-widen" => "// A warning of pylos check: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type.\n(a + b) as int            // at most 255\na as int + b as int       // the whole sum\n(a + b) as byte as int    // wraps, and says so\n",
+    "loop-change" => "// A warning of pylos check: a change of a list under a condition, in the loop over that list. A loop reads the list as it was when it started. Without a condition this is an error.\nfor x in xs {\n    if x > 9 { xs.push(x - 9) }   // the next pass can read freed memory\n}\nfor i in 0..len(xs) {\n    if xs[i] > 9 { xs.push(xs[i] - 9) }\n}\n",
     _ => ""
 }
 
@@ -897,6 +898,15 @@ fn length_based(b *Body, n *Node) -> bool {
         return length_based(b, n.a)
     }
     return n.kind == K.Call and n.name == "len" and built_in(b, n)
+}
+
+// See doubt_change. An index loop would run past the end of a list that shrinks.
+fn warn_loop_change(b *Body, n *Node, call str, name str) {
+    var remedy = "Collect the changes and make them after the loop, or leave the loop right after this"
+    if call == "List.push" {
+        remedy = cat3(b.mem, "Collect the new items and add them after the loop, leave the loop right after this, or write for i in 0..len(", name, ")")
+    }
+    warn(b, n, "loop-change", cat5(b.mem, call, " changes ", name, " while this loop reads it, so the next pass can read the list as it was. ", remedy))
 }
 
 fn warn_range(b *Body, n *Node, lo Value, hi Value) {

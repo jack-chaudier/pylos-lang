@@ -10234,6 +10234,30 @@ own none_yet List[thread] = List.new()
 let _ = spawn work(3)
 """)
 
+    def test_change_of_a_list_in_its_loop(self):
+        self.code = "loop-change"
+        head = "own xs = List.from([1, 12, 3])\n"
+        index = "write for i in 0..len(xs)"
+        for body, message in [("if x > 9 { xs.push(x - 9) }", index), ("xs.push(x)", index), ("for i in 0..2 { xs.push(i) }", index),
+                              ("match x { 12 => xs.push(1), _ => {} }", index), ("if x > 9 { { xs.insert(0, x) } }", "after the loop, or leave"),
+                              ("if x > 9 { xs.remove(0) }", "after the loop, or leave")]:
+            with self.subTest(body=body):
+                warning, = self.warned(head + "for x in xs { " + body + " }\n", 2, message=message)
+                self.assertEqual("0..len" in warning["message"], message == index)
+                self.assertIn(b"stale view", self.invoke("main.pylos", status=1).stderr)
+        # What the message says to write.
+        for code in ["for x in xs { if x > 9 { xs.push(x - 9); break } }", "for i in 0..len(xs) { if xs[i] > 9 { xs.push(xs[i] - 9) } }",
+                     "own more List[int] = List.new()\nfor x in xs { if x > 9 { more.push(x - 9) } }\nfor x in more { xs.push(x) }",
+                     "for x in xs {\nif x > 9 { xs.remove(1) }\nif x > 9 { break }\n}",
+                     "xs.reserve(9)\nfor x in xs { if x > 9 { xs.push(x) } }", "for x in xs { own xs List[int] = List.new(); if x > 9 { xs.push(x) } }"]:
+            with self.subTest(code=code):
+                self.warned(head + code + "\n")
+                self.assertEqual(self.invoke("main.pylos").stderr, b"")
+        # The certain form is an error, and has no warning too.
+        self.source.write_text("own xs List[int] = List.new()\nxs.push(1)\nfor x in xs { xs.push(x) }\n")
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)
+        self.assertEqual(([d["code"] for d in report["diagnostics"]], report["warnings"]), (["ownership"], []))
+
     def test_empty_range(self):
         self.code = "empty-range"
         # The repair changes what the program does, so only the report has it.

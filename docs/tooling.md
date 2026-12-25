@@ -147,6 +147,7 @@ printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
 | `const-index` | An index that is wrong whatever the items are, such as `xs[len(xs)]` or `xs[-1]` | `xs[len(xs) - 1]` |
 | `const-overflow` | A sum or product of constants that wraps in its unsigned type | A wider type, or `(200 + 100) as byte` if it has to wrap |
 | `byte-widen` | A sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type | `a as int + b as int`, or `(a + b) as byte as int` if it has to wrap |
+| `loop-change` | A change of a list in the loop over that list, under a condition or where the list may have room for it, when nothing after it leaves the loop | `for i in 0..len(xs)` for a `push`, or the change after the loop |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 
