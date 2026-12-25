@@ -17,6 +17,8 @@ import tempfile
 import time
 import unittest
 
+import hints
+
 ROOT = Path(__file__).resolve().parents[1]
 PYLOS = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else ROOT / "pylos"
 
@@ -579,7 +581,7 @@ println(s, n)
         self.check("own s = join(1, 2, 3)", "'join' expects 2 arguments, got 3")
         pre = 'own w = "a b".words().to_list()\n'
         for code, rule in ((pre + 'own s = w.join(", ")', 'Write own s = join(w[..], ", ")'), (pre + 'own s = ",".join(w)', 'Write own s = join(w[..], ",")'),
-                           (pre + 'own s = "a".words().join("")', 'Write own parts = "a".words().to_list() and own line = join(parts[..], "")'),
+                           (pre + 'own s = "a".words().join("")', 'Write own parts = "a".words().to_list() and own s = join(parts[..], "")'),
                            ('let s = ", ".join(["a"])', 'Write own s = join(["a"], ", ")'),
                            (pre + 'own s = join(w, ",")', "Slice it with [..]"), (pre + 'own s = join([1], ",")', "expected str, found int"),
                            (pre + "join(w[..])", "expected thread, found []str"), (pre + 'fn f() -> str { arena { return join(["a"], "") } }', "cannot return memory of the arena"),
@@ -6805,10 +6807,11 @@ println(stale(&xs))
                 self.assertEqual((error["line"], error["column"]), (line, column))
 
     def test_type_errors_say_what_to_write(self):
-        text = "is not defined for str. Write own s = concat({}), or pass several values to print".format
+        def text(values, name="s"):
+            return f"is not defined for str. Write own {name} = concat({values}), or pass several values to print"
         self.check_places((
-            ('let x = "a" + 5', 1, 9, "operator '+' " + text('"a", 5')),
-            ('let x = 5 + "a"', 1, 9, "operator '+' " + text('5, "a"')),
+            ('let x = "a" + 5', 1, 9, "operator '+' " + text('"a", 5', "x")),
+            ('let x = 5 + "a"', 1, 9, "operator '+' " + text('5, "a"', "x")),
             ('let n = 5\nprintln("n=%d" % n)', 2, 9, "operator '%' " + text("a, b")),
             ("enum C { Red, Green }\nlet c = C.Gren", 2, 9, "unknown case 'C.Gren', did you mean 'Green'?"),
             ("struct P { name int }\nlet p = P { nam: 1 }", 2, 13, "P has no field 'nam', did you mean 'name'?"),
@@ -6931,7 +6934,7 @@ println(stale(&xs))
             ("let s = Shape(1)", "it is a type. Name a case, as in Shape.Circle"),
             ("let xs List[int] = List()", "it is a type. Write own xs List[int] = List.new()"),
             ("println(7 // 2)", "this '(' is never closed, because // starts a comment. Integer division is /, as in total / 2"),
-            ('let c = "a"[0]\nprintln(string(c))', "For the character write char(c), for its number c as int"),
+            ('let c = "a"[0]\nprintln(string(c))', "For the character write char(c), for its number write c as int"),
             ("println(string(3))", "print, concat and add take it as it is. Write 3"),
             ('for line in "a\\nb" { println(line) }', "line is a byte, because a for over a str gives bytes. Write for line in s.lines()"),
             ('for line in "a\\nb" { println(line.trim()) }', "Write for line in s.lines()"),
@@ -9683,16 +9686,15 @@ fn cyclic() -> List[N] {
             ('fn char(n int) -> str => "x"\nfn pad(n int) -> int => n\nlet c = "abc"[0]\n', "println(c)", "c is a character or a number. Write c as int for", "println(c as int)", "97\n"),
             (own_char + 'let s = "abc"\n', "let x str = s[0]\nprintln(x)", "expected str, found byte. Write s[0..1]", "let x str = s[0..1]\nprintln(x)", "a\n"),
             (own_char + 'let s = "abc"\nlet i = 1\n', "println(str(s[i + 1]))", "For the character write s[i + 1..(i + 1) + 1]", "println(s[i + 1..(i + 1) + 1])", "c\n"),
-            (own_char + 'let s = "abc"\n', "own x str = s[0]\nprintln(x)", 'Write concat(pad("", 1, s[0]))', 'own x str = concat(pad("", 1, s[0]))\nprintln(x)', "a\n"),
-            (own_char + 'let c = "abc"[0]\n', "let x str = c\nprintln(x)", 'Write own letter = concat(pad("", 1, c)), and use letter',
-             'own letter = concat(pad("", 1, c))\nlet x str = letter\nprintln(x)', "a\n"),
-            (own_char + 'let letter = "abc"[0]\n', "let x str = letter\nprintln(x)", 'Write own character = concat(pad("", 1, letter)), and use character',
-             'own character = concat(pad("", 1, letter))\nlet x str = character\nprintln(x)', "a\n"),
-            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Write own parts = make() and own xs = List.from(parts[..])",
+            (own_char + 'let s = "abc"\n', "own x str = s[0]\nprintln(x)", 'Write concat(s[0..1])', 'own x str = concat(s[0..1])\nprintln(x)', "a\n"),
+            (own_char + 'let c = "abc"[0]\n', "let x str = c\nprintln(x)", 'Write own x str = concat(pad("", 1, c))', 'own x str = concat(pad("", 1, c))\nprintln(x)', "a\n"),
+            (own_char + 'let letter = "abc"[0]\n', "println(len(chr(letter)))", 'Write own character = concat(pad("", 1, letter)) in a line before this one, and character here',
+             'own character = concat(pad("", 1, letter))\nprintln(len(character))', "1\n"),
+            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Write own parts = make() and own xs List[int] = List.from(parts[..])",
              "own parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
             ("fn front(xs []int) -> []int => xs[..1]\nvar a = [1, 2]\n", "own xs List[int] = front(a[..])\nprintln(xs)", "Write own xs List[int] = List.from(front(a[..]))",
              "own xs List[int] = List.from(front(a[..]))\nprintln(xs)", "[1]\n"),
-            ("let parts = 1\nlet copied = 2\nfn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var copied2 = make() and own xs = List.from(copied2[..])",
+            ("let parts = 1\nlet copied = 2\nfn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var copied2 = make() and own xs List[int] = List.from(copied2[..])",
              "var copied2 = make()\nown xs List[int] = List.from(copied2[..])\nprintln(xs, parts + copied)", "[1, 2]3\n"),
             (order + "let order = 1\nlet ordering = 2\nlet o = O { n: 0 }\n", "sort_with(xs[..], o)", "Write var ordering2 = o and sort_with(xs[..], &ordering2)",
              "var ordering2 = o\nsort_with(xs[..], &ordering2)\nprintln(xs, order + ordering)", "[1, 2, 3]3\n"),
@@ -9702,9 +9704,9 @@ fn cyclic() -> List[N] {
              'println(many().join("-"))', 'Write own parts = many() and own line = join(parts[..], "-")',
              'own parts = many()\nown line = join(parts[..], "-")\nprintln(line)', "a-b\n"),
             ('let s = "abc"\n', "println(s[0])", "Write char(s[0]) for the character", "println(char(s[0]))", "a\n"),
-            ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var parts = make() and own xs = List.from(parts[..])",
+            ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var parts = make() and own xs List[int] = List.from(parts[..])",
              "var parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
-            ("let parts = [1, 2]\n", "own xs List[int] = parts\nprintln(xs)", "Write var copied = parts and own xs = List.from(copied[..])",
+            ("let parts = [1, 2]\n", "own xs List[int] = parts\nprintln(xs)", "Write var copied = parts and own xs List[int] = List.from(copied[..])",
              "var copied = parts\nown xs List[int] = List.from(copied[..])\nprintln(xs)", "[1, 2]\n"),
             ("var a = [1, 2]\n", "own xs List[float] = a\nprintln(xs)", "List.from copies items as they are, and these are int, so add each as float in a loop",
              "own xs List[float] = List.new()\nfor x in a { xs.push(x as float) }\nprintln(xs)", "[1, 2]\n"),
@@ -9768,7 +9770,7 @@ fn cyclic() -> List[N] {
             ("var a = [1, 2]\nown xs List[float] = a\nprintln(xs)", None, None),
             (order + "var o = O { n: 0 }\nsort_with(xs[..], o)\nprintln(xs)", order + "var o = O { n: 0 }\nsort_with(xs[..], &o)\nprintln(xs)", "[1, 2, 3]\n"),
             (order + "sort_with(xs[..], O { n: 0 })", None, None),
-            ('fn char(n int) -> str => "x"\nlet s = "abc"\nown t str = s[0]\nprintln(t)', 'fn char(n int) -> str => "x"\nlet s = "abc"\nown t str = concat(pad("", 1, s[0]))\nprintln(t)', "a\n"),
+            ('fn char(n int) -> str => "x"\nlet s = "abc"\nown t str = s[0]\nprintln(t)', 'fn char(n int) -> str => "x"\nlet s = "abc"\nown t str = concat(s[0..1])\nprintln(t)', "a\n"),
             ('fn char(n int) -> str => "x"\nprintln(chr(97))', 'fn char(n int) -> str => "x"\nprintln(pad("", 1, 97))', "a\n"),
         ):
             with self.subTest(wrong=wrong):
@@ -9785,6 +9787,12 @@ fn cyclic() -> List[N] {
                                for line, column in (("line", "column"), ("end_line", "end_column")))
                     self.assertEqual(wrong[:at] + edit["text"] + wrong[end:], right)
                     self.follow(right, out)
+
+    def test_hints_hold_wherever_an_expression_stands(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen = hints.failures(str(PYLOS), folder, short=True)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["followed"], 400)
 
     def test_the_advice_of_pylos_doc_for_a_heap_works(self):
         shown = self.invoke("doc", "before").stdout.decode()

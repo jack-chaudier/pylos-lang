@@ -138,10 +138,7 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         let how = as_items(b, n, got)
         let made = cat3(m, "List.from(", how.given, ")")
         let copied = ". A List has a copy of the items. "
-        if how.before == "" {
-            reject(b.src, n.at, cat4(m, msg, copied, owned_value(b, n, made, "xs"), ""))
-        }
-        reject(b.src, n.at, cat5(m, msg, copied, "Write ", how.before, cat(m, "own xs = ", made)))
+        reject(b.src, n.at, cat3(m, msg, copied, write_owned(b, n, how.before, made, free_name(b, "xs", "items"))))
     }
     if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
         let other = nothing(got)

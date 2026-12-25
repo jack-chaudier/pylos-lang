@@ -337,10 +337,7 @@ fn unknown_method(b *Body, n *Node) {
             }
             let call = cat5(m, "join(", how.given, ", ", between, ")")
             let name = free_name(b, "line", "joined")
-            if how.before == "" {
-                reject(b.src, n.at, cat3(m, msg, ". ", owned_value(b, n, call, name)))
-            }
-            reject(b.src, n.at, cat5(m, msg, ". Write ", how.before, "own ", cat3(m, name, " = ", call)))
+            reject(b.src, n.at, cat3(m, msg, ". ", write_owned(b, n, how.before, call, name)))
         }
     }
     let of_library = free_fn == null or standard(free_fn.src)

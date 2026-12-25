@@ -1005,39 +1005,44 @@ fn has_own(b *Body, name str) -> bool {
     return find_binding(b, name) != null or (d != null and not standard(d.src))
 }
 
-// How to write a byte as its character at a place in the source. The program's own char or
-// pad comes before the built-in one. Then a byte of a str is still a slice of it, which
-// needs no memory, but the result is "" for any other. pad works only among values to write.
-fn character_of(b *Body, n *Node, at int, among bool) -> str {
+// How to write a byte n as its character where the expression place stands. The program's
+// own char or pad comes before the built-in one. Then a byte of a str is still a slice of
+// it, which needs no memory, but any other needs a place that frees its text. The result is
+// "" where there is none. pad works only among values to write.
+fn character_of(b *Body, n *Node, place *Node, among bool) -> str {
     let m = b.mem
-    let shown = source_of(b, n)
+    var shown = source_of(b, n)
     let s = b.src.text
-    if not has_own(b, "char") {
-        return cat3(m, "char(", shown, ")")
+    var viewed = ""
+    if n.kind != K.Int and probe(b, n).ty != b.p.byte_ty {
+        // chr of other languages takes a number.
+        shown = cat(m, operand(b, n), " as byte")
     }
-    let owns = not among and owned_there(s, at)
-    if n.kind == K.Index and not owns and probe(b, n.a).ty == b.p.str_ty and inert(b, n.b) {
+    if not has_own(b, "char") {
+        viewed = cat3(m, "char(", shown, ")")
+    } else if n.kind == K.Index and probe(b, n.a).ty == b.p.str_ty and inert(b, n.b) {
         let from = source_of(b, n.b)
         var to = cat(m, operand(b, n.b), " + 1")
         if n.b.kind == K.Int {
             to = decimal(m, n.b.number + 1)
         }
-        return cat5(m, operand(b, n.a), "[", from, "..", cat(m, to, "]"))
+        viewed = cat5(m, operand(b, n.a), "[", from, "..", cat(m, to, "]"))
+    }
+    if viewed != "" {
+        // An own variable takes only a copy.
+        if not among and owned_there(s, place.at) {
+            viewed = cat3(m, "concat(", viewed, ")")
+        }
+        return rewrite(b, place, viewed)
     }
     if has_own(b, "pad") {
         return ""
     }
     let filled = cat3(m, "pad(\"\", 1, ", shown, ")")
     if among {
-        return filled
+        return rewrite(b, place, filled)
     }
-    let made = cat3(m, "concat(", filled, ")")
-    if kept(s, at) {
-        return made
-    }
-    // Within another expression nothing would free the text.
-    let name = free_name(b, "letter", "character")
-    return cat5(m, "own ", name, " = ", made, cat(m, ", and use ", name))
+    return owned_form(b, place, "", cat3(m, "concat(", filled, ")"), free_name(b, "letter", "character"))
 }
 
 // A lone byte could mean a character or a number, so show how to write each.
@@ -1048,7 +1053,8 @@ fn reject_byte(b *Body, n *Node) {
     if loop != "" {
         reject(b.src, n.at, loop)
     }
-    var character = character_of(b, n, n.at, true)
+    var character = character_of(b, n, n, true)
+    b.src.fix = null
     if character != "" {
         character = cat(m, character, " for the character, or ")
     }

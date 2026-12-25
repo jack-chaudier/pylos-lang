@@ -66,25 +66,204 @@ fn fitted(b *Body, n *Node, text str) -> str => match alone(b.src, n.at, n.end) 
 }
 
 // Say how to write a value that has to be freed, with the own that does it.
-fn owned_value(b *Body, n *Node, text str, name str) -> str {
+fn owned_value(b *Body, n *Node, text str, name str) -> str => write_owned(b, n, "", text, name)
+
+// The same for a value that needs a declaration before it, which ends in " and ".
+fn write_owned(b *Body, n *Node, before str, text str, name str) -> str {
+    let form = owned_form(b, n, before, text, name)
+    if form == "" {
+        return new_memory(b.mem, text)
+    }
+    return cat(b.mem, "Write ", form)
+}
+
+// What to say where no single line is right, because what keeps the value is not known.
+fn new_memory(m *Arena, text str) -> str {
+    var end = 0
+    while end < len(text) and text[end] != '(' {
+        end += 1
+    }
+    return glue(m, [text[..end], " makes it in new memory, which something has to free after the last use"])
+}
+
+// How to write a value that has to be freed where an expression stands, or "" if nothing
+// there would free it.
+fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
     let m = b.mem
     let s = b.src.text
-    let from = row_start(s, n.at)
-    let start = after_space(s, from)
-    let word = right_of(s, start)
-    if left_of(s, n.at) == "=" and (word == "let" or word == "var" or word == "own") and not has_any(s[start..n.at], [";", "{", "(", "=="]) {
-        let whole = glue(m, ["own", s[start + len(word)..n.at], text])
-        b.src.fix = null
-        if n.end > n.at {
-            offer(b.src, start, n.end, whole)
-        }
-        return cat(m, "Write ", whole)
-    }
-    if left_of(s, n.at) == "return" or (word == "fn" and has_any(s[start..n.at], ["=> "]) and left_of(s, n.at) == ">") {
-        return glue(m, ["Write ", rewrite(b, n, text), ", which the caller has to free"])
-    }
     b.src.fix = null
-    return glue(m, ["Write own ", name, " = ", text, " in a line before this one, and ", name, " here"])
+    if operates(left_of(s, n.at)) or operates(right_of(s, n.end)) and right_of(s, n.end + 1) != "/" {
+        // What the whole of it means is not known here.
+        return ""
+    }
+    let start = after_space(s, row_start(s, n.at))
+    let word = right_of(s, start)
+    let whole = ends_statement(s, n.end)
+    if whole and left_of(s, n.at) == "=" and (word == "let" or word == "var" or word == "own") and not has_any(s[start..n.at], [";", "{", "(", "=="]) {
+        // A program that frees the variable itself goes on to do so.
+        let declared = right_of(s, start + len(word))
+        var kind = "own"
+        if word == "var" and freed_later(s[n.end..], declared) {
+            kind = word
+        }
+        let line = glue(m, [before, kind, s[start + len(word)..n.at], text])
+        if n.end > n.at and before == "" {
+            offer(b.src, start, n.end, line)
+        }
+        return line
+    }
+    if whole and (left_of(s, n.at) == "return" or (word == "fn" and has_any(s[start..n.at], ["=> "]) and left_of(s, n.at) == ">")) {
+        if before == "" {
+            return glue(m, [rewrite(b, n, text), ", which the caller has to free"])
+        }
+        return match word {
+            "return" => glue(m, [before, "return ", text, ", which the caller has to free"]),
+            _ => ""
+        }
+    }
+    if whole and before == "" and in_owned_match(s, start, n.at) {
+        return rewrite(b, n, text)
+    }
+    if not has_line_before(b, n) {
+        return ""
+    }
+    let use = free_name(b, name, "made")
+    return glue(m, [before, "own ", use, " = ", text, " in a line before this one, and ", use, " here"])
+}
+
+// Whether an expression is an arm of a match on the same line that gives an own variable.
+fn in_owned_match(s str, start int, at int) -> bool =>
+right_of(s, start) == "own" and left_of(s, at) == ">" and has_any(s[start..at], ["= match "]) and not has_any(s[start..at], ["{ {", "=> {"])
+
+// Whether the program frees a variable later on.
+fn freed_later(s str, name str) -> bool {
+    var at = 0
+    while at + len(name) + 6 <= len(s) {
+        if s[at..at + len(name)] == name and s[at + len(name)..at + len(name) + 6] == ".free(" {
+            return at == 0 or not wordy(s[at - 1])
+        }
+        if at + len(name) + 6 <= len(s) and s[at..at + 5] == "free(" and s[at + 5..at + 5 + len(name)] == name and s[at + 5 + len(name)] == ')' {
+            return true
+        }
+        at += 1
+    }
+    return false
+}
+
+fn operates(word str) -> bool => match word {
+    "+", "-", "*", "/", "%" => true,
+    _ => false
+}
+
+fn ends_statement(s str, at int) -> bool => match right_of(s, at) {
+    "", "\n", "\r", ";", "}" => true,
+    "/" => right_of(s, at + 1) == "/",
+    _ => false
+}
+
+// Whether an own in a line before a statement can hold what an expression in it needs. The
+// statement must evaluate the expression once and in any case, and nothing in it may keep
+// the value for longer. Say no to every form that is not known.
+fn has_line_before(b *Body, n *Node) -> bool {
+    let s = b.src.text
+    let from = row_start(s, n.at)
+    var end = from
+    while end > 0 and (s[end - 1] == ' ' or line_break(s[end - 1])) {
+        end -= 1
+    }
+    if end > 0 and s[end - 1] != '}' and s[end - 1] != '{' and s[end - 1] != ')' and s[end - 1] != '"' and not wordy(s[end - 1]) and s[end - 1] != ']' {
+        // The line goes on with what an earlier one began.
+        return false
+    }
+    var l = Lexer { src: b.src, s: s, i: from }
+    // The names of the calls that are open, and how a statement starts.
+    let open = view(take(b.mem, 32 * sizeof(str)) as *str, 32)
+    var depth = 0
+    var first = ""
+    var last = ""
+    var owner = ""
+    var known = true
+    var t = lex_next(&l)
+    while t.kind != TK.Eof and t.start < n.at {
+        let word = s[t.start..t.end]
+        if t.kind == TK.LineComment or t.kind == TK.BlockComment {
+            // It changes nothing.
+        } else if word == "{" and depth == 0 and known and (last == "else" or first == "if" or first == "while" or first == "for" or first == "fn") {
+            first = ""
+        } else if (word == ";" or word == "}") and depth == 0 {
+            first = ""
+            known = true
+        } else {
+            if first == "" {
+                first = word
+            }
+            match word {
+                "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", "&", ":", "{", "}", ";" => known = false,
+                "=" => known = known and (first == "let" or first == "var" or first == "own" or first == "if") and depth == 0,
+                "(" => {
+                    known = known and depth < len(open) and (not wordy(last[0]) or takes_view(b, owner, last))
+                    if depth < len(open) {
+                        open[depth] = last
+                    }
+                    depth += 1
+                },
+                "[" => {
+                    if depth < len(open) {
+                        open[depth] = word
+                    }
+                    depth += 1
+                },
+                ")", "]" => {
+                    if depth > 0 { depth -= 1 }
+                },
+                _ => {}
+            }
+            if word == "." {
+                owner = last
+            } else if last != "." {
+                owner = ""
+            }
+            last = word
+        }
+        t = lex_next(&l)
+    }
+    // An array or an index can go on to anything.
+    while depth > 0 and depth <= len(open) and open[depth - 1] != "[" {
+        depth -= 1
+    }
+    return known and depth == 0
+}
+
+// Whether a call only reads a str for as long as it runs, or gives a view of it. The name
+// before the point is empty for a function.
+fn takes_view(b *Body, owner str, name str) -> bool {
+    if owner == "" {
+        let d = find(b.p, b.src, name, null, -1)
+        if d == null or standard(d.src) {
+            return name == "print" or name == "println" or name == "eprint" or name == "eprintln" or name == "concat" or name == "len" or
+            name == "assert" or name == "min" or name == "max" or name == "if" or name == "join"
+        }
+        if d.n.kind != K.Fn {
+            return false
+        }
+        // What is behind a pointer can last longer.
+        var param = d.n.a
+        while param != null {
+            if param.a != null and param.a.kind == K.Ptr {
+                return false
+            }
+            param = param.next
+        }
+        return true
+    }
+    let d = find(b.p, b.src, owner, null, -1)
+    if d != null and find_binding(b, owner) == null {
+        return d.n.kind == K.Enum
+    }
+    return not in_program(b.p, name) and match name {
+        "get", "has", "remove", "find", "starts_with", "ends_with", "contains", "count" => true,
+        _ => false
+    }
 }
 
 // The same where only a whole statement can be replaced.
@@ -1036,13 +1215,29 @@ fn wrong_count(b *Body, n *Node, d *Decl) {
     reject(b.src, n.at, glue(m, [msg, ". It takes (", parameters_of(m, d, led), ")"]))
 }
 
+// Whether a declaration has no type beside its name.
+fn untyped(s str, start int) -> bool {
+    let name = after_space(s, start + len(right_of(s, start)))
+    return right_of(s, name + len(right_of(s, name))) == "="
+}
+
 // A type called like a function, as in Point(1, 2).
 fn called_type(b *Body, n *Node, d *Decl) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
     if find(b.p, b.src, cat(m, n.name, ".new"), d, -1) != null {
         if n.a == null {
-            reject(b.src, n.at, glue(m, [prefix, ", it is a type. ", owned_value(b, n, cat(m, n.name, ".new()"), "x")]))
+            var made = owned_value(b, n, cat(m, n.name, ".new()"), "x")
+            let start = after_space(b.src.text, row_start(b.src.text, n.at))
+            // Beside a name without a type, nothing would say what is in it.
+            if d.n.kind == K.Struct and d.n.d != null and (not begins(made, "Write own ") or has_any(made, [" in a line before"]) or untyped(b.src.text, start)) {
+                b.src.fix = null
+                made = match n.name {
+                    "Map" => "Give its variable the types, as in own m Map[str, int] = Map.new()",
+                    _ => glue(m, ["Give its variable the type of the items, as in own xs ", n.name, "[int] = ", n.name, ".new()"])
+                }
+            }
+            reject(b.src, n.at, glue(m, [prefix, ", it is a type. ", made]))
         }
         reject(b.src, n.at, cat4(m, prefix, ", it is a type. Write ", n.name, ".new()"))
     }
@@ -1077,15 +1272,36 @@ fn called_type(b *Body, n *Node, d *Decl) {
     reject(b.src, n.at, cat3(m, prefix, ", it is a struct. Write ", made))
 }
 
-// The form that character_of gives.
-fn write_character(b *Body, n *Node, text str) -> str {
-    if text == "" {
-        return ""
+// Whether the value of an expression goes by itself to an own variable or to one that the
+// program frees.
+fn owned_there(s str, at int) -> bool {
+    let start = after_space(s, row_start(s, at))
+    let word = right_of(s, start)
+    if in_owned_match(s, start, at) {
+        return true
     }
-    if not begins(text, "own ") {
-        rewrite(b, n, text)
+    return left_of(s, at) == "=" and not has_any(s[start..at], [";", "{", "(", "=="]) and
+    (word == "own" or (word == "var" and freed_later(s[at..], right_of(s, start + len(word)))))
+}
+
+// The form that character_of gives.
+fn write_character(b *Body, n *Node, given *Node, among bool) -> str {
+    let text = character_of(b, given, n, among)
+    if text == "" {
+        return match has_own(b, "pad") {
+            true => "The built-in char and pad would do it, but this program has its own",
+            false => new_memory(b.mem, "concat(")
+        }
     }
     return cat(b.mem, "Write ", text)
+}
+
+// x.to_string() on a str. What frees the result needs a copy.
+fn text_already(b *Body, n *Node, value *Node) -> str {
+    if owned_there(b.src.text, n.at) {
+        return glue(b.mem, ["It is a str already. Write ", rewrite(b, n, glue(b.mem, ["concat(", source_of(b, value), ")"])), " for a copy"])
+    }
+    return cat(b.mem, "It is a str already. Write ", rewrite(b, n, operand(b, value)))
 }
 
 // The two texts that a byte can have.
@@ -1093,38 +1309,19 @@ fn text_of_byte(b *Body, n *Node, given *Node, place str) -> str {
     let among = among_values(b.src.text, n.at)
     var number = cat(b.mem, place, " as int")
     if not among {
-        number = glue(b.mem, ["concat(", number, ")"])
+        number = owned_form(b, n, "", glue(b.mem, ["concat(", number, ")"]), free_name(b, "s", "text"))
     }
-    let character = character_of(b, given, n.at, among)
+    let character = character_of(b, given, n, among)
+    b.src.fix = null
+    if number == "" {
+        number = "make a copy with concat, which something has to free"
+    } else {
+        number = cat(b.mem, "write ", number)
+    }
     if character == "" {
-        return glue(b.mem, ["For its number write ", number])
+        return cat(b.mem, "For its number ", number)
     }
     return glue(b.mem, ["For the character write ", character, ", for its number ", number])
-}
-
-// Whether the value of an expression goes to an own variable or to the caller.
-fn kept(s str, at int) -> bool {
-    var end = at
-    while end > 0 and (s[end - 1] == ' ' or s[end - 1] == '\t') {
-        end -= 1
-    }
-    return left_of(s, at) == "return" or (end > 1 and s[end - 2..end] == "=>") or owned_there(s, at)
-}
-
-// Whether it goes to an own variable.
-fn owned_there(s str, at int) -> bool {
-    var end = at
-    while end > 0 and (s[end - 1] == ' ' or s[end - 1] == '\t') {
-        end -= 1
-    }
-    var from = end
-    while from > 0 and s[from - 1] != '\n' and s[from - 1] != ';' and s[from - 1] != '{' {
-        from -= 1
-    }
-    while from < end and (s[from] == ' ' or s[from] == '\t') {
-        from += 1
-    }
-    return end - from > 4 and s[end - 1] == '=' and s[from..from + 4] == "own "
 }
 
 // A number as another type. Nothing is lost where the type holds every value.
@@ -1240,14 +1437,14 @@ fn called_elsewhere(b *Body, n *Node) -> str {
     let of_byte = ty == b.p.byte_ty
     let text = ty == b.p.str_ty
     return match n.name {
-        "chr" => write_character(b, n, character_of(b, first, n.at, among_values(b.src.text, n.at))),
+        "chr" => write_character(b, n, first, among_values(b.src.text, n.at)),
         "ord" => match text {
             true => cat(m, "Write ", fitted(b, n, cat(m, operand(b, first), "[0] as int"))),
             false => cat(m, "A character is a number already. Write ", as_number(b, n, "int", ty))
         },
         "str", "string", "String", "itoa", "to_string", "repr", "format_int" => match true {
             of_byte => text_of_byte(b, n, first, operand(b, first)),
-            text => glue(m, ["It is a str already. For a copy, write own t = concat(", one, ")"]),
+            text => text_already(b, n, first),
             _ => as_text(b, n, first)
         },
         "dbg", "debug", "pprint", "dump", "var_dump", "echo", "puts" => match second {
@@ -1256,7 +1453,10 @@ fn called_elsewhere(b *Body, n *Node) -> str {
         },
         "format_float" => match second != "" and printed(b, n) {
             true => cat(m, "Write ", rewrite(b, n, glue(m, ["fixed(", one, ", ", second, ")"]))),
-            false => ""
+            false => match second != "" {
+                true => owned_value(b, n, glue(m, ["concat(fixed(", one, ", ", second, "))"]), "s"),
+                false => ""
+            }
         },
         "format", "sprintf" => match printed(b, n) {
             true => "print takes several values. Pass each by itself, as in println(\"n = \", n)",
@@ -1407,7 +1607,10 @@ fn among_values(s str, at int) -> bool {
             depth -= 1
         } else if s[i] == '(' {
             let call = left_of(s, i)
-            return call == "print" or call == "println" or call == "eprint" or call == "eprintln" or call == "concat" or call == "add"
+            if call == "add" {
+                return left_of(s, i - 3) == "."
+            }
+            return call == "print" or call == "println" or call == "eprint" or call == "eprintln" or call == "concat"
         }
     }
     return false
@@ -1449,7 +1652,11 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
     let owner = owner_name(ty)
     let items = ty.kind == T.Slice or ty.kind == T.Array or owner == "List"
     if ty == b.p.byte_ty {
-        return byte_loop(b, n.a)
+        let loop = byte_loop(b, n.a)
+        if loop == "" and (n.name == "to_string" or n.name == "toString" or n.name == "to_str") and n.a.next == null {
+            return text_of_byte(b, n, n.a, place)
+        }
+        return loop
     }
     let sized = items or owner == "Map" or ty.kind == T.Str or owner == "Builder"
     let whole = match ty.kind == T.Slice {
@@ -1477,7 +1684,7 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
     if ty.kind == T.Str or numeric(ty) or ty.kind == T.Bool or ty.kind == T.Enum {
         if n.name == "to_string" or n.name == "toString" or n.name == "to_str" or n.name == "String" or n.name == "string" {
             if ty.kind == T.Str {
-                return glue(m, ["It is a str already. For a copy, write own t = concat(", place, ")"])
+                return text_already(b, n, n.a)
             }
             if ty == b.p.byte_ty {
                 return text_of_byte(b, n, n.a, place)
@@ -1606,7 +1813,7 @@ fn convert_text(b *Body, n *Node, want *Type, got *Type) -> str {
     let m = b.mem
     let text = b.p.str_ty
     if want == text and got == b.p.byte_ty {
-        return write_character(b, n, character_of(b, n, n.at, false))
+        return write_character(b, n, n, false)
     }
     if want == text and (numeric(got) or got.kind == T.Bool) {
         return owned_value(b, n, glue(m, ["concat(", source_of(b, n), ")"]), "s")
@@ -1738,7 +1945,13 @@ fn check_operator(b *Body, n *Node) {
         if printed(b, n) {
             reject(b.src, n.at, cat(m, "operator '+' is not defined for str. print takes several values. Write ", rewrite(b, n, values)))
         }
-        reject(b.src, n.at, glue(m, ["operator '+' is not defined for str. Write own s = concat(", values, "), or pass several values to print"]))
+        let joined = glue(m, ["concat(", values, ")"])
+        let form = owned_form(b, n, "", joined, "s")
+        b.src.fix = null
+        if form == "" {
+            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. ", new_memory(m, joined)))
+        }
+        reject(b.src, n.at, glue(m, ["operator '+' is not defined for str. Write ", form, ", or pass several values to print"]))
     }
 }
 
