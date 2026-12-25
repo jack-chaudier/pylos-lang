@@ -411,18 +411,24 @@ fn one_spelling(src *Source, tokens []Token) -> *Source {
         let inside = stack[depth]
         let first = left == "\n" or left == "{" or left == ";" or left == "=>"
         let signs = tok.kind == TK.Symbol
+        // Where a value has to start, these signs are from another language, as in || f(x).
+        // They stay for the message about them.
+        let joins = match left {
+            "(", "[", ",", "=", ":=", "=>", "return", "&&", "||", "!", "and", "or", "not" => false,
+            _ => true
+        }
         var instead = s
         if gone[i] {
             instead = " "
-        } else if signs and s == "&&" and operand {
+        } else if signs and s == "&&" and joins {
             instead = " and "
-        } else if signs and s == "||" and operand {
+        } else if signs and s == "||" and joins {
             instead = " or "
         } else if signs and s == "!" and not operand {
             instead = " not "
         } else if signs and s == ":=" and name == Naming.Declared {
             instead = " = "
-        } else if signs and s == ":" and name == Naming.Typed {
+        } else if signs and s == ":" and name == Naming.Typed and next.value != ":" {
             instead = " "
         } else if signs and s == ";" and inside != Inside.Values and ends_line(tokens, i) {
             instead = ""

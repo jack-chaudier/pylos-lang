@@ -8188,6 +8188,29 @@ fn main() {
         for sign in ("&&", "||", "!", ":=", ": int", ";", "(("):
             self.assertNotIn(sign, written.replace('"a && b; x := 1"', ""))
         self.script(written, b"a && b; x := 1\n1false2falsetrue\n")
+        # A sign that starts a continued line, or follows a variable named by, is an operator too.
+        source = "let a = true\nlet by = (a\n    && !a\n    || a)\nif (a\n    && by) { println(by && !a, by || a) }\n"
+        self.script(source, b"falsetrue\n")
+        written = self.invoke("fmt", "-", data=source.encode()).stdout
+        self.assertEqual(written, b"""let a = true
+let by = (a
+    and not a
+    or a)
+if (a
+    and by) {
+    println(by and not a, by or a)
+}
+""")
+        self.script(written.decode(), b"falsetrue\n")
+        # A function without a name keeps the signs that the message about it is for.
+        closure = b'let t = spawn (|| f("x"))\n'
+        self.assertEqual(self.invoke("fmt", "-", data=closure).stdout, closure)
+        # Formatting twice is formatting once, also where the program is wrong.
+        for source in (written, b"a :: int\n", b"let b :: int = 3\n", b"x ::= 4\n", b"let c: : int = 3\n", b"const d ::int = 3\n",
+                       b"fn f(a :: int, b:::int, c : :int) {}\n", b"struct P { x :: int; y::int }\n", b"let x = &&y || && z\n", b"&& a\n|| b\n"):
+            with self.subTest(source=source):
+                once = self.invoke("fmt", "-", data=source).stdout
+                self.assertEqual(self.invoke("fmt", "-", data=once).stdout, once)
 
     def test_formatted_sources_stay_as_they_are(self):
         root = Path(__file__).resolve().parents[1]
