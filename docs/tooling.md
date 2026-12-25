@@ -117,13 +117,15 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 
 A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` in a program with an error in syntax.
 
-`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends.
+`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range` has `suggest`, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
 
 | Code | What it is about | What to write |
 | --- | --- | --- |
 | `unused-result` | A call whose result is lost, although it does nothing else or its `bool` tells of a failure | `let short = s.trim()` |
 | `collection-copy` | A copy of a `List`, `Map`, `Heap` or `Builder` that grows or shrinks, while the original is still used. It has a length of its own but the same items | `let ys = &xs`, or change `xs` |
 | `spawn-dropped` | A thread that nothing joins, so the end of the program stops it | `join(t)` |
+| `empty-range` | `for i in 5..0`, which runs no times | `5..0 by -1` |
+| `const-index` | A constant index that a fixed array does not have | An index from 0 to `len(xs) - 1` |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 

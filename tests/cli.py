@@ -8269,6 +8269,25 @@ join(start())
 let _ = spawn work(3)
 """)
 
+    def test_empty_range(self):
+        self.code = "empty-range"
+        # The repair changes what the program does, so only the report has it.
+        warning, = self.warned("for i in 5..0 { println(i) }\n", 1)
+        self.assertEqual(warning["suggest"], {"edits": [{"line": 1, "column": 14, "end_line": 1, "end_column": 14, "text": " by -1"}]})
+        fixed = json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout)
+        self.assertNotIn("fix", warning)
+        self.assertEqual((fixed["fixed"], fixed["warnings"]), (0, [warning]))
+        self.assertEqual(self.source.read_text(), "for i in 5..0 { println(i) }\n")
+        self.warned("const top = 9\nfor i in 5..0 {}\nfor i in 5..=-1 {}\nfor i in top..0 {}\n", 2, 3, 4)
+        self.warned("const none_yet = 0\nlet n = 0\nfor i in 5..0 by -1 {}\nfor i in 0..0 {}\nfor i in 1..none_yet {}\nfor i in 1..n {}\nfor i in n..0 {}\n")
+        entry = self.warned("for i in 5..=0 {}\n", 1)[0]
+        self.assertTrue(entry["message"].endswith("write 5..=0 by -1"))
+
+    def test_const_index(self):
+        self.code = "const-index"
+        self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[3])\nxs[size] = 1\nprintln(xs[-1])\n", 3, 4, 5, message="xs has the indexes 0 to 2")
+        self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[2], xs[size - 1], xs[len(xs) - 1])\nlet ys = xs[..]\nprintln(ys[0])\n")
+
 
 class Parallel(unittest.TestSuite):
     """Run tests on every core. Each has its own directory and run cache.

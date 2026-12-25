@@ -15,6 +15,7 @@ import "repair"
 import "stmt"
 import "threads"
 import "types"
+import "warn"
 
 extern fn strtod(s *byte, end **byte) -> float
 extern fn strtof(s *byte, end **byte) -> f32
@@ -2148,6 +2149,9 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         low = value(b, n.b, int_ty)
     }
     if n.kind == K.Index {
+        if ty.kind == T.Array and warns(b) {
+            warn_index(b, whole, ty, low)
+        }
         var check = expr_index_check(b, n.at, low.code, length)
         if ty.kind != T.Array and found.method == null {
             check = foresee(b, n, low.code, length, check)

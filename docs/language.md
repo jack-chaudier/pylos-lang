@@ -774,6 +774,8 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `unused-result`: a call whose result is lost, although it does nothing else or its `bool` tells of a failure.
 - `collection-copy`: a copy of a `List`, `Map`, `Heap` or `Builder` that grows or shrinks, while the original is still used.
 - `spawn-dropped`: a thread that nothing joins, so the end of the program stops it.
+- `empty-range`: `for i in 5..0`, which runs no times.
+- `const-index`: a constant index that a fixed array does not have.
 
 ## Limits
 

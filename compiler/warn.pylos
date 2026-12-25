@@ -54,11 +54,22 @@ fn warn(b *Body, n *Node, code str, msg str) {
     warn_at(b.p, b.src, n.at, n.end, code, msg, null)
 }
 
+// The repair for a warning, if it is one text. It changes what the program does, so
+// check --fix leaves it alone.
+fn repair_of(b *Body, from int, to int, text str) -> *Edit {
+    offer(b.src, from, to, cat(b.p.mem, text, ""))
+    let edit = b.src.fix
+    b.src.fix = null
+    return edit
+}
+
 // What pylos doc says about the code of a warning, or "".
 fn warning_doc(code str) -> str => match code {
     "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nlet _ = save(path)        // ignores a bool that tells of a failure\n",
     "collection-copy" => "// A warning of pylos check: a copy of a List, Map, Heap or Builder that grows or shrinks while the original is still used. A copy has a length of its own but the same items.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\n",
     "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
+    "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
+    "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
     _ => ""
 }
 
@@ -419,4 +430,36 @@ fn warn_ending(b *Body) {
         }
         item = item.also
     }
+}
+
+fn warn_range(b *Body, n *Node, lo Value, hi Value) {
+    let low = lo.exact else {
+        return
+    }
+    let high = hi.exact else {
+        return
+    }
+    // An end with a name can be a setting that is 0 today.
+    if low > high and n.c == null and only_literals(n.b) {
+        var dots = ".."
+        if n.flag {
+            dots = "..="
+        }
+        let text = cat3(b.mem, source_of(b, n.a), dots, source_of(b, n.b))
+        warn_at(b.p, b.src, n.a.at, n.b.end, "empty-range", cat3(b.mem, "this loop never runs, because a range counts up. To count down, write ", text, " by -1"), repair_of(b, n.b.end, n.b.end, " by -1"))
+    }
+}
+
+fn warn_index(b *Body, n *Node, ty *Type, index Value) {
+    let i = index.exact else {
+        return
+    }
+    if ty.kind != T.Array or (i >= 0 and i < ty.count) {
+        return
+    }
+    var has = " is empty"
+    if ty.count > 0 {
+        has = cat(b.mem, " has the indexes 0 to ", number(b.mem, ty.count - 1))
+    }
+    warn(b, n.b, "const-index", cat3(b.mem, source_of(b, n.a), has, ", so this one stops the program"))
 }

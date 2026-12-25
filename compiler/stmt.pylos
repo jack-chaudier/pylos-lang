@@ -979,6 +979,9 @@ fn range_loop(b *Body, n *Node) {
         reject(b.src, n.a.at, "range bounds must be integers")
     }
     let hi = freeze(b, value(b, n.b, lo.ty))
+    if warns(b) {
+        warn_range(b, n, lo, hi)
+    }
     let i = fresh(b)
     let start = b.out.size
     var dir = ""
