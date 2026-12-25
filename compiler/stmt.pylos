@@ -1387,7 +1387,10 @@ fn each_loop(b *Body, n *Node) {
             repair = cat4(m, ". Write for ", n.name, " in ", loop_over(b, n.a, cat(m, "0..", bound(b, n.a))))
         }
         if ty.kind == T.Ptr and (ty.inner.kind == T.Array or ty.inner.kind == T.Slice) {
-            repair = cat4(m, ". Write for ", n.name, " in ", loop_over(b, n.a, cat(m, "*", operand(b, n.a))))
+            repair = cat4(m, ". Write for ", n.name, " in ", loop_over(b, n.a, match n.a.kind == K.Unary and n.a.name == "&" {
+                true => source_of(b, n.a.a),
+                false => cat(m, "*", operand(b, n.a))
+            }))
         }
         reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
     }
@@ -1599,7 +1602,9 @@ fn statements(b *Body, first *Node) -> bool {
                 let inner = n.a.a
                 if n.a.kind == K.Unary and inner.kind == K.Unary and inner.name == n.a.name and inner.at == n.a.at + 1 and (inner.name == "+" or inner.name == "-") {
                     let step = rewrite(b, n.a, cat4(b.mem, source_of(b, inner.a), " ", inner.name, "= 1"))
-                    if inner.a.kind == K.Name or inner.a.kind == K.Field or inner.a.kind == K.Index {
+                    // -- starts a comment elsewhere, also right before a word.
+                    let place = inner.a.kind == K.Name or inner.a.kind == K.Field or inner.a.kind == K.Index
+                    if place and inner.name == "+" and inner.a.at == inner.at + 1 {
                         certain(b.src)
                     }
                     reject(b.src, n.a.at, cat5(b.mem, "there is no ", inner.name, inner.name, ". Write ", step))

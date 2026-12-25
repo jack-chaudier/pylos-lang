@@ -8274,7 +8274,7 @@ fn long(n int) {
              "let b = true\nprint(b)"),
             ("enum C { Red }\nprintln(C.Red())",
              "enum C { Red }\nprintln(C.Red)"),
-            ('fn f(b byte, n int) {\n    print(-int(b), " ", ~ord(b), " ", -float(n), " ", float(n).sqrt())\n}\nf(5, 4)',
+            ('fn f(b byte, n int) {\n    print(-ord(b), " ", ~ord(b), " ", -float(n), " ", float(n).sqrt())\n}\nf(5, 4)',
              'fn f(b byte, n int) {\n    print(-(b as int), " ", ~(b as int), " ", -(n as float), " ", (n as float).sqrt())\n}\nf(5, 4)'),
             ("own xs List[int] = List.new()\nxs.append(1)\nprint(not xs.is_empty(), !xs.is_empty(), xs.is_empty() == false)",
              "own xs List[int] = List.new()\nxs.push(1)\nprint(not (len(xs) == 0), !(len(xs) == 0), (len(xs) == 0) == false)"),
@@ -8797,10 +8797,10 @@ fn long(n int) {
         self.assertEqual((report["fixed"], len(report["edits"]), self.source.read_text().count("true")), (100, 100, 100))
         self.assertEqual([edit["line"] for edit in report["edits"]], list(range(1, 101)))
         # Places are those of the file as it is written.
-        self.source.write_text("println(\"a\");println(True)\nlet mut x = 1\nfor (var i = 0; i < 3; i++) { x += i }\nprintln(x)\n")
+        self.source.write_text("println(\"a\");println(True)\nlet mut x = 1\nfor (int i = 0; i < 3; i++) { x += i }\nprintln(x)\n")
         run = self.invoke("check", "--fix", "main.pylos")
         self.assertEqual(run.stderr.decode().splitlines(), ["main.pylos:1: True -> true", "main.pylos:2: let mut -> var",
-                         "main.pylos:3: for (var i = 0; i < 3; i++) -> for i in 0..3", "repaired 3 errors in main.pylos"])
+                         "main.pylos:3: for (int i = 0; i < 3; i++) -> for i in 0..3", "repaired 3 errors in main.pylos"])
         # A warning is printed once, and another name of the file stays one.
         self.source.write_text("def f() {}\nfor i in 5..0 { print(i) }\nf()\n")
         os.link(self.source, self.root / "other.pylos")
@@ -8813,10 +8813,70 @@ fn long(n int) {
         self.assertEqual(self.invoke("check", "--fix", "main.pylos", status=1).stderr.count(b": def -> fn\n"), 100)
         self.assertLess(time.monotonic() - started, 9)
 
+    def fixed(self, code):
+        """What --fix leaves of a program, and its report."""
+        self.source.write_text(code)
+        report = json.loads(self.invoke("check", "--fix", "--json", "main.pylos", status={0: "ok", 1: "error"}).stdout)
+        return self.source.read_text(), report
+
+    def test_check_fix_never_changes_what_a_program_does(self):
+        # Each of these has a likely repair that passes the check and can mean something else.
+        for code, suggested in (
+            ("fn f(n uint) {\n    for (int i = 0; i < n; i++) { println(i - 1) }\n}\nf(1)", None),
+            ("let n = 'c'\nfor (int i = 0; i < n; i++) { println(i) }", None),
+            ("var n = 3\nfor i := 0; i < n; i++ { println(i) }", "for i in 0..n"),
+            ("for (var i = 0; i < 3; i++) { println(i) }", "for i in 0..3"),
+            ("fn f(n int) {\n    let a = 0\n    for (int i = a; i < n; i++) { println(i) }\n}\nf(1)", "for i in a..n"),
+            ("var total = 3\n-- total\nprintln(total)", "//"),
+            ("var total = 3\n--total\nprintln(total)", "total -= 1"),
+            ("var total = 3\n++ total\nprintln(total)", "total += 1"),
+            ("fn f() -> int[]? => none\nprintln(f() == none)", "?[]int"),
+            ("fn f(p *int[]) => println((*p)[0])\nlet xs = [1]\nlet ys = xs[..]\nf(&ys)", "[]int"),
+            ("fn f(p []int?) => println(len(p))\nf([1])", "?int"),
+            ("let c = 'c'\nlet n = 1000\nprintln(n + ~c)", "(~c) as int"),
+            ('println!("a }} b")', None),
+            ("let c = '7'\nprintln(int(c))", "c as int"),
+            ("var o ?int = 3\nlet p = &o\nprintln(p.is_none())", "*p == none")):
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                offered = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertEqual([item for item in offered if "fix" in item], [])
+                if suggested:
+                    self.assertEqual(offered[0]["suggest"]["edits"][0]["text"], suggested)
+                else:
+                    self.assertNotIn("suggest", offered[0])
+                self.assertEqual(self.fixed(code)[0], code)
+        for code, after in (
+            ("let n = 4\nfor (int i = 1; i < n; i += 2) { println(i) }", "let n = 4\nfor i in 1..n by 2 { println(i) }"),
+            ("fn f(a int) {\n    let n int = a\n    for i := 0; i < n; i++ { println(i) }\n}\nf(2)", "fn f(a int) {\n    let n int = a\n    for i in 0..n { println(i) }\n}\nf(2)"),
+            ("var i = 1\n++i\nprintln(i)", "var i = 1\ni += 1\nprintln(i)"),
+            ("var i = 1\ni ++\nprintln(i)", "var i = 1\ni += 1\nprintln(i)"),
+            ("let v = 1.\nprintln(v)", "let v = 1.0\nprintln(v)"),
+            ("struct P { x int }\npub fn P.f(p P) => println(p.x)\nP { x: 1 }.f()", "struct P { x int }\nfn P.f(p P) => println(p.x)\nP { x: 1 }.f()")):
+            with self.subTest(code=code):
+                text, report = self.fixed(code)
+                self.assertEqual((text, report["ok"]), (after, True))
+        # A private name keeps its pub, which says that something may be wrong.
+        hidden = "struct P { x int }\npub fn P._f(p P) => println(p.x)\nP { x: 1 }._f()"
+        self.assertEqual(self.fixed(hidden)[0], hidden)
+
     def test_fmt_of_a_broken_program_is_stable(self):
         self.source.write_text("[]for ();+{e}")
         self.invoke("fmt", "main.pylos")
         self.invoke("fmt", "--check", "main.pylos")
+
+    def test_advice_in_the_head_of_a_statement_ends_before_the_body(self):
+        for code, text in (("let o ?int = 3\nif o ?? 2 > 1 { println(1) }", "(o else 2)"),
+                           ("let o ?int = 3\nwhile o ?? 2 == 1 { println(1) }", "(o else 2)"),
+                           ("let o ?int = 3\nfor i in 0..o ?? 2 { println(i) }", "(o else 2)"),
+                           ("let c = true\nfor i in 0..c ? 1 : 2 { println(i) }", "(if c { 1 } else { 2 })"),
+                           ("var xs = [1]\nfor x in &xs { println(x) }", "xs")):
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                item = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"][0]
+                self.assertTrue(item["suggest"]["edits"][0]["text"].endswith(text), item)
+                self.source.write_text(self.edited(code, item["suggest"]))
+                self.invoke("check", "main.pylos")
 
     def test_a_diagnostic_has_a_code_and_an_end(self):
         root = Path(__file__).resolve().parents[1]

@@ -342,6 +342,23 @@ fn lex_number(l *Lexer, t *Token, first byte, second byte) {
     }
 }
 
+// Whether each bracket in a text has its other one there too. If not, what follows a sign
+// is code and no comment.
+fn closed(s str) -> bool {
+    var depth = 0
+    for c in s {
+        if c == '(' or c == '[' or c == '{' {
+            depth += 1
+        } else if c == ')' or c == ']' or c == '}' {
+            depth -= 1
+            if depth < 0 {
+                return false
+            }
+        }
+    }
+    return depth == 0
+}
+
 fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     if c == second and (c == '<' or c == '>' or c == '.') {
         l.i += 1
@@ -396,10 +413,13 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
             put(&msg, cat3(l.src.mem, ". For a length write len(", word, "). A comment starts with //"))
         } else {
             put(&msg, ". A comment starts with //")
-            offer(l.src, start, start + 1, "//")
+            let whole = closed(line_at(l.src.text, start))
+            if whole {
+                offer(l.src, start, start + 1, "//")
+            }
             let before = left_of(l.src.text, start)
             let ends = before == "" or line_break(before[0]) or (l.src.text[start - 1] == ' ' and before != "return" and (wordy(before[0]) or has_part(")]}", before)))
-            if next == ' ' and ends {
+            if whole and next == ' ' and ends {
                 certain(l.src)
             }
         }

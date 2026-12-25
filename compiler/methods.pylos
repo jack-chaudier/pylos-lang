@@ -240,6 +240,7 @@ fn method_habit(owner str, name str) -> str => match owner {
 }
 
 fn unknown_method(b *Body, n *Node) {
+    reject_point(b, n)
     let m = b.mem
     var ty = named_type(b, n.a)
     if ty == null {

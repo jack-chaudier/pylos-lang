@@ -478,10 +478,18 @@ fn check_numbers(b *Body, n *Node, want *Type) {
     let whole = rewrite(b, side, converted(b, side, to))
     // C, Java, Go's readers and Python agree on what these make of two numbers.
     let whole_wanted = wanted != null and integer(wanted) and to.kind == T.Float
-    if not whole_wanted and not beside_bits(b.src.text, n) and (n.name == "+" or n.name == "-" or n.name == "*" or n.name == "/") and (to.kind == T.Float or to.bits == 64) {
+    // A sign in front of a narrow number works on more bits there.
+    if unsigned(side) and not whole_wanted and not beside_bits(b.src.text, n) and (n.name == "+" or n.name == "-" or n.name == "*" or n.name == "/") and (to.kind == T.Float or to.bits == 64) {
         certain(b.src)
     }
     reject(b.src, n.at, cat3(m, msg, ". Write ", whole))
+}
+
+// Whether no sign stands in an operand.
+fn unsigned(n *Node) -> bool => match n.kind {
+    K.Name, K.Int, K.Field, K.Index, K.Call, K.Method, K.Cast => true,
+    K.Binary, K.Default => unsigned(n.a) and unsigned(n.b),
+    _ => false
 }
 
 fn expr_compare(op str) -> bool =>
@@ -1966,8 +1974,9 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
             if drop == "" {
                 rewrite(b, n, cat3(m, "len(", operand(b, n.a), ")"))
                 let known = ty.kind == T.Slice or ty.kind == T.Array or owner_name(ty) == "List" or owner_name(ty) == "Map" or (ty.kind == T.Str and name == "len")
-                let next = right_of(b.src.text, n.end)
-                if known and name != "count" and (next != "=" or has_part(b.src.text[n.end..min_end(n.end + 4, len(b.src.text))], "==")) {
+                if assigned(b.src.text, n.end) or left_of(b.src.text, n.at) == "&" {
+                    b.src.fix = null
+                } else if known and name != "count" {
                     certain(b.src)
                 }
             }
@@ -2057,6 +2066,7 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     }
     let field = member(base.ty, n.name)
     if (base.ty.kind != T.Record and base.ty.kind != T.Tagged) or field == null {
+        reject_point(b, n)
         var repair = instead_of(b, n, base.ty, n.name)
         if repair == "" {
             repair = guess_field(b, base.ty, n.name, member_at(b, n))

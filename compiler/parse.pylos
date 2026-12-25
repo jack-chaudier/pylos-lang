@@ -133,6 +133,11 @@ fn foreign(word str) -> str => match word {
 // does comes from another language.
 fn parse_habit(p *Parser) {
     let first = p.tokens[p.i]
+    if first.value == "-" and first.kind == TK.Symbol and parse_word_at(p, p.i + 1) == "-" and touches(p, p.i + 1) and not touches(p, p.i + 2) {
+        // In Lua, SQL and Haskell this starts a comment.
+        swap(p, p.i, p.i + 2, "//")
+        parse_error(p, "there is no --. A comment starts with //. For one less, write i -= 1")
+    }
     if first.kind != TK.Ident {
         return
     }
@@ -164,7 +169,11 @@ fn parse_habit(p *Parser) {
             } else if first.value == "pub" and declares {
                 // A name with _ in front is private here.
                 drop(p, p.i)
-                if not begins(parse_word_at(p, p.i + 2), "_") {
+                var name = p.i + 2
+                if parse_word_at(p, name + 1) == "." {
+                    name += 2
+                }
+                if not begins(parse_word_at(p, name), "_") {
                     certain(p.src)
                 }
             } else if first.value == "loop" and next.value == "{" {
@@ -1438,7 +1447,9 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
         if eat(p, ".") {
             let point = p.i - 1
             parse_lines(p)
-            if whole_number(p, point - 1) and (p.tokens[p.i].kind != TK.Ident or parse_keyword(parse_word(p))) {
+            // 1. at the end of a line, before one that sets a variable.
+            let sets = p.i > point + 1 and parse_assignment(parse_word_at(p, p.i + 1))
+            if whole_number(p, point - 1) and (p.tokens[p.i].kind != TK.Ident or parse_keyword(parse_word(p)) or sets) {
                 offer(p.src, p.tokens[point].end, p.tokens[point].end, "0")
                 if touches(p, point) {
                     certain(p.src)
@@ -1484,8 +1495,16 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                 let after = p.tokens[p.i + 1]
                 if after.kind == TK.Newline or after.kind == TK.Eof or after.value == "}" or after.value == ";" or after.value == "," {
                     if value_start(p, p.i - 1) == line_start(p, p.i) {
-                        swap(p, p.i - 1, p.i + 1, cat3(p.src.mem, " ", op, "= 1"))
-                        // In C, *p++ moves the pointer.
+                        let step = match touches(p, p.i - 1) {
+                            true => " ",
+                            false => ""
+                        }
+                        // In C, *p++ moves the pointer. A length cannot be set.
+                        let place = parse_word_at(p, p.i - 2)
+                        if place == ")" or place == "length" or place == "size" {
+                            parse_error(p, cat4(p.src.mem, "there is no ", op, op, ", and nothing sets a length or the result of a call"))
+                        }
+                        swap(p, p.i - 1, p.i + 1, cat3(p.src.mem, step, op, "= 1"))
                         if kind_at(p, line_start(p, p.i)) == TK.Ident and after.value != "," and not continued(p, line_start(p, p.i)) {
                             certain(p.src)
                         }

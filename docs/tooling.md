@@ -172,36 +172,36 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | --- | --- | --- |
 | `def f(`, `func f(`, `function f(` | `fn f(` | the line has no `{` or `=>` |
 | `fn f() int {`, `fn f(): int {` | `fn f() -> int {` | the word is not a type name |
-| `pub fn f`, `pub struct S` | without `pub` | the name starts with `_` |
-| `int[]` and `int?` as the type of a parameter, field or result, or in brackets | `[]int`, `?int` | an array or a choice can follow |
+| `pub fn f`, `pub struct S` | without `pub` | the name starts with `_`, also as in `P._f` |
+| `int[]` and `int?` as the type of a parameter, field or result, or in brackets | `[]int`, `?int` | both signs stand there, or a `?`, `*`, `&`, `]` or `as` comes before |
 | `string`, `String`, `double`, `float64`, `int64`, `boolean` as a type | `str`, `float`, `int`, `bool` | |
 | `let mut x`, `&mut x` | `var x`, `&x` | |
 | `const x = 1` in a function | `let x = 1` | it has a type |
 | `} elif c {` | `} else if c {` | |
 | `if c { a }; else { b }` as a value | without the `;` | |
 | `loop {`, `for {` | `while true {` | |
-| `for i := 0; i < n; i++ {`, also as in C | `for i in 0..n {` | the body can change `i` or `n`, or `n` is more than a number or a name |
+| `for i := 0; i < n; i++ {`, also as in C | `for i in 0..n {` | a bound is not a number or a name with `let n = 5` or `let n int = ` above, the body can change `i`, or it is `var i` |
 | `for i in range(n)`, `range(a, b)` | `0..n`, `a..b` | an argument is not an `int`, or there is a step |
 | `for i, x in enumerate(xs)` | `for i, x in xs` | `xs` is a `Map` or a `str`, or there is a start |
 | `if let Some(v) = x` | `if let v = x` | another pattern is inside |
 | `case 1 =>`, `1 -> x` in a `match` | `1 =>` | `case` stands before a name |
-| `i++` and `++i` as a statement | `i += 1` | it is `*p++` |
+| `i++`, `i--` and `++i` as a statement | `i += 1`, `i -= 1` | it is `*p++`, `xs.length++`, `++ i` or `--i`, which starts a comment in some languages |
 | `if p->x`, `p->x = 1` | `p.x` | elsewhere it can be a function without a name |
 | `Color::Red` | `Color.Red` | the first name is in lower case |
 | `Color.Red()` | `Color.Red` | |
-| `.5`, `1.` | `0.5`, `1.0` | after `..` |
+| `.5`, and `1.` also at the end of a line | `0.5`, `1.0` | after `..` |
 | `'text'`, and `'a'` or `"a"` where the other type belongs | `"text"`, `"a"`, `'a'` | one character of several bytes |
-| `# note` | `// note` | no space follows, or a value can stand there, as after `return` |
+| `# note` | `// note` | no space follows, a value can stand there, as after `return`, or the rest of the line has a bracket without its other one |
 | `True`, `False` | `true`, `false` | |
-| `println!("text")`, `panic!("text")`, `assert!(x)` | without `!` | the text has a `{` or there are more values |
+| `println!("text")`, `panic!("text")`, `assert!(x)` | without `!` | the text has a `{` or `}`, or there are more values |
 | `assert_eq(a, b)` | `assert(a == b)` | the two are not numbers, bools or strs of one type |
-| `xs.len()`, `xs.size()`, `xs.length`, also of a `Map` | `len(xs)` | on a `str` only `s.len()` |
+| `xs.len()`, `xs.size()`, `xs.length`, also of a `Map` | `len(xs)` | on a `str` only `s.len()`, and never where it is set |
 | `xs.is_empty()` | `len(xs) == 0` | |
-| `x.is_none()`, `x.is_some()` | `x == none`, `x != none` | |
+| `x.is_none()`, `x.is_some()` | `x == none`, `x != none` | `x` is a pointer |
 | `s.startsWith(t)`, `s.endswith(t)`, `s.includes(t)` | `s.starts_with(t)`, `s.ends_with(t)`, `s.contains(t)` | there are more arguments |
 | `xs.append(x)`, `m.put(k, v)`, `m.contains_key(k)` | `xs.push(x)`, `m.set(k, v)`, `m.has(k)` | the result is used |
-| `int(n)`, `float(n)`, `ord(c)` | `n as int`, `n as float`, `c as int` | a value could be lost, or `c` is a `str` |
-| `n * x` with an `int` and a `float`, also `+`, `-` and `/` | `n as float * x` | an `int` belongs there, or a shift or bit operator is beside it |
+| `int(n)`, `float(n)`, `ord(c)` | `n as int`, `n as float`, `c as int` | a value could be lost, `c` is a `str`, or `n` is a character |
+| `n * x` with an `int` and a `float`, also `+`, `-` and `/` | `n as float * x` | an `int` belongs there, a shift or bit operator is beside it, or the `int` has a sign such as `-` or `~` |
 | `f(xs)` with a `List` for a slice | `f(xs[..])` | it is not a plain argument |
 
 ## The test protocol
