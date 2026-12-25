@@ -435,7 +435,6 @@ fn Builder.add(b *Builder, s str) {
         let was = _enter(&b._home)
         _outgrown(old)
         _leave(was)
-        free(old)
     }
     _renew(&b._bytes)
 }
@@ -488,5 +487,6 @@ fn _renew[T](items *[]T) {}
 fn _enter(home *int) -> int => 0
 fn _leave(was int) {}
 
-// Internal. Before _leave, let the arena of a collection use its old storage again.
+// Internal. Free the old storage of a collection. Before _leave, so that its arena can use
+// it again.
 fn _outgrown[T](items []T) {}

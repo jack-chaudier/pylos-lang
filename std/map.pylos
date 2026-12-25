@@ -74,9 +74,7 @@ fn Map._grow[K, V](m *Map[K, V]) {
         }
     }
     _outgrown(old)
-    free(old)
     _outgrown(m._slots)
-    free(m._slots)
     m._entries = entries
     m._slots = alloc(int, 3 * room)
     _leave(was)
@@ -307,5 +305,6 @@ fn _revive[T](items []T) {}
 fn _enter(home *int) -> int => 0
 fn _leave(was int) {}
 
-// Internal. Before _leave, let the arena of a collection use its old storage again.
+// Internal. Free the old storage of a collection. Before _leave, so that its arena can use
+// it again.
 fn _outgrown[T](items []T) {}

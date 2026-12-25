@@ -51,7 +51,6 @@ fn _grow[T](xs *List[T], capacity int) {
     }
     _outgrown(xs._items)
     _leave(was)
-    free(xs._items)
     xs._items = bigger
 }
 
@@ -183,5 +182,6 @@ fn _renew[T](items *[]T) {}
 fn _enter(home *int) -> int => 0
 fn _leave(was int) {}
 
-// Internal. Before _leave, let the arena of a collection use its old storage again.
+// Internal. Free the old storage of a collection. Before _leave, so that its arena can use
+// it again.
 fn _outgrown[T](items []T) {}

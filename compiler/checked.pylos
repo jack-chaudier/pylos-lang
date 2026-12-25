@@ -94,8 +94,8 @@ fn expire(b *Body, n *Node) {
 }
 
 // _enter(&xs._home) and _leave(was) in the library send new memory to the arena that a
-// collection belongs to, or for null to none. _outgrown(items) before the _leave lets that arena use old
-// storage again.
+// collection belongs to, or for null to none. _outgrown(items) before the _leave frees old storage, which
+// that arena can then use again.
 fn home(b *Body, n *Node) -> Value {
     let p = b.p
     let m = b.mem
@@ -106,8 +106,10 @@ fn home(b *Body, n *Node) -> Value {
         return plain(p.void_ty, "")
     }
     if n.name == "_outgrown" {
-        if p.arenas and not p.checked {
-            let items = freeze(b, value(b, n.a, null)).code
+        let items = freeze(b, value(b, n.a, null)).code
+        if p.checked or not p.arenas {
+            line(b, cat(m, freeing(b, cat3(m, "(void *)(", items, ").data"), n.at), ";"))
+        } else {
             line(b, cat5(m, "py_arena_outgrown((uint8_t *)(", items, ").data, sizeof(*(", items, cat3(m, ").data) * (size_t)(", items, ").len);")))
         }
         return plain(p.void_ty, "")

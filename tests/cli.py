@@ -3786,6 +3786,37 @@ arena {
         self.assertEqual(limited.stdout, b"101000\n1\n")
         self.assertIn(b"does not check memory", limited.stderr)
 
+    @unittest.skipUnless(sys.platform == "linux", "a limit on addresses")
+    def test_a_collection_can_grow_in_an_arena_that_a_limit_sends_to_ordinary_memory(self):
+        import resource
+        limited = lambda: resource.setrlimit(resource.RLIMIT_AS, (200_000_000, 200_000_000))
+        self.source.write_text("""import "std/list"
+import "std/map"
+import "std/text"
+for _ in 0..2 {
+    arena {
+        var xs List[int] = List.new()
+        for i in 0..2000000 { xs.push(i) }
+        var sum = 0
+        for x in xs { sum += x }
+        println(sum)
+    }
+    arena {
+        var b = Builder.new()
+        for i in 0..2000000 { b.add("0123456789") }
+        println(len(b))
+    }
+    arena {
+        var m Map[int, int] = Map.new()
+        for i in 0..500000 { m.set(i, i) }
+        println(m.get(499999) else -1)
+    }
+}
+""")
+        self.invoke("build", "main.pylos")
+        result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited, timeout=45)
+        self.assertEqual((result.returncode, result.stdout), (0, b"1999999000000\n20000000\n499999\n" * 2), result.stderr)
+
     def test_an_arena_block_always_expands(self):
         for line, expected in (
             ("arena { println(1) }", "arena {\n    println(1)\n}\n"),

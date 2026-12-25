@@ -543,13 +543,19 @@ static inline int64_t py_home_enter(int64_t *home, const char *file, int line) {
 }
 static inline void py_home_leave(int64_t was) { py_now = (py_arena *)was; }
 
-/* A collection of the library has moved out of this block, which lies in the arena that new
- * memory comes from. A block apart goes back at once. Others wait for the next
- * block of their size. A sanitized program keeps them, to notice every later use. */
+/* A collection of the library has moved out of this block. This frees it, and nothing may
+ * do so again. If it lies in an arena, that is the one that new memory comes from. A block
+ * apart then goes back at once, maybe to C. Others wait for the next block of their size.
+ * A sanitized program keeps them, to notice every later use. */
 __attribute__((noinline)) static void py_arena_outgrown(uint8_t *p, size_t bytes) {
     py_arena *a = py_now;
     size_t room = PY_ROOM(bytes);
-    if (PY_FRONT || !a || !py_in_arena(p) || room < 32) return;
+    if (!py_in_arena(p)) {
+        free(p);
+        return;
+    }
+    py_block_hide(p);
+    if (PY_FRONT || !a || room < 32) return;
     if (py_block_apart(p)) {
         py_chunk *c = (py_chunk *)p - 1;
         if (c->next) c->next->before = c->before;
