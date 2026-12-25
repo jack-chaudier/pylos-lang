@@ -4077,6 +4077,14 @@ println(stale(&xs))
         self.assertRegex(self.doc("println"), r"\Abuilt in\n// .*\nprintln\(\.\.\.\)\n\Z")
         for name, line in (("alloc", "alloc(T, n) -> []T"), ("spawn", "spawn f(...) -> thread")):
             self.assertIn(line, self.doc(name))
+        # What split, lines and words give has methods, but no name of its own.
+        lists = self.doc("to_list")
+        for owner, call in (("_Split", 's.split(",").to_list()'), ("_Words", "s.words().to_list()"), ("_Lines", "s.lines().to_list()")):
+            self.assertRegex(lists, rf"(?m)as in {re.escape(call)}\.\n// The list is owned, so free it\. .*\nfn {owner}\.to_list\(it {owner}\) -> List\[str\]$")
+            self.assertIn(f"fn {owner}.to_list(it {owner}) -> List[str]  // ", self.doc("std/text"))
+        self.assertNotIn("struct _Split", self.doc("std/text"))
+        for name in ("str.split", "str.words", "str.lines"):
+            self.assertIn("for a for loop, to_list or next", self.doc(name))
         overview = self.doc()
         for part in ("pylos doc FILE NAME", "std/io", "std/time", " println "):
             self.assertIn(part, overview)

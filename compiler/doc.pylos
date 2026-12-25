@@ -139,7 +139,9 @@ fn doc_collect(last *DocItem, src *Source, module str) -> *DocItem {
             }
             let comment = doc_comment(src, tokens, i)
             let summary = doc_summary(comment)
-            if not standard(src) or (n.name[0] != '_' and not private(src, n)) {
+            // The methods of s.split(",") and the like belong to a type that has no public name.
+            let method = k == K.Fn and method_dot(n.name) > 0
+            if not standard(src) or ((n.name[0] != '_' or method) and not private(src, n)) {
                 let item = take(mem, sizeof(DocItem)) as *DocItem
                 item.name = n.name
                 item.kind = k

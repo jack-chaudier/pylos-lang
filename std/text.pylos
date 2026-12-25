@@ -1,5 +1,6 @@
 // Text is bytes. Character tests and case cover ASCII only.
 // Results borrow the input unless they say otherwise.
+
 import "std/list"
 
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
@@ -259,7 +260,7 @@ struct _Split {
     _done bool
 }
 
-// The pieces of s between separators, for a for loop or next.
+// The pieces of s between separators, for a for loop, to_list or next.
 // Empty pieces are kept, so ",a," gives "", "a" and "", and an empty s gives one empty
 // piece. An empty separator stops the program. The pieces borrow s.
 fn str.split(s str, separator str) -> _Split {
@@ -295,7 +296,7 @@ fn _Split.next(it *_Split) -> ?str {
     return s
 }
 
-// The pieces that are left, in a List to index, count and sort.
+// The pieces that are left, in a List to index, count and sort, as in s.split(",").to_list().
 // The list is owned, so free it. Its pieces borrow the text being split.
 fn _Split.to_list(it _Split) -> List[str] {
     var pieces List[str] = List.new()
@@ -308,7 +309,7 @@ struct _Words {
     _rest str
 }
 
-// The runs of bytes in s that are not space, for a for loop or next.
+// The runs of bytes in s that are not space, for a for loop, to_list or next.
 // Space is what trim removes. There are no empty words, so empty or all-space text has
 // none. The words borrow s.
 fn str.words(s str) -> _Words => _Words { _rest: s }
@@ -328,7 +329,7 @@ fn _Words.next(it *_Words) -> ?str {
     return s[..end]
 }
 
-// The words that are left, in a List to index, count and sort.
+// The words that are left, in a List to index, count and sort, as in s.words().to_list().
 // The list is owned, so free it. Its words borrow the text being split.
 fn _Words.to_list(it _Words) -> List[str] {
     var words List[str] = List.new()
@@ -341,7 +342,7 @@ struct _Lines {
     _pieces _Split
 }
 
-// The lines of s without their \n or \r\n, for a for loop or next.
+// The lines of s without their \n or \r\n, for a for loop, to_list or next.
 // A final newline starts no extra line and an empty s has no lines, but "a\n\n" has an
 // empty second line. A \r with no \n after it stays. The lines borrow s.
 fn str.lines(s str) -> _Lines {
@@ -362,7 +363,7 @@ fn _Lines.next(it *_Lines) -> ?str {
     return line
 }
 
-// The lines that are left, in a List to index, count and sort.
+// The lines that are left, in a List to index, count and sort, as in s.lines().to_list().
 // The list is owned, so free it. Its lines borrow the text being split.
 fn _Lines.to_list(it _Lines) -> List[str] {
     var lines List[str] = List.new()

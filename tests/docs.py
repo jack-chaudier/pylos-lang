@@ -87,8 +87,10 @@ def declarations(file):
             comment.append(line[3:])
             continue
         match = re.match(r"(extern )?(?:fn|struct|enum|const) ((?:\w+\.)?(\w+))", line)
-        # Names that start with _ and plain C functions stay in the module.
-        if match and "_" not in (match[2][0], match[3][0]) and not (match[1] and "." not in match[2]):
+        # Names that start with _ and plain C functions stay in the module. A program can
+        # call the methods of a type without a public name, as in s.split(",").to_list().
+        hidden = match and (match[3][0] == "_" or (match[2][0] == "_" and "." not in match[2]))
+        if match and not hidden and not (match[1] and "." not in match[2]):
             yield match[2], comment
         comment = []
 
