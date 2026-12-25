@@ -6659,6 +6659,29 @@ fn long(n int) {
         self.source.write_text("println(1)\nfn f() { ( }\n")
         self.assertEqual(self.invoke("main.pylos", status=1).stdout, b"")
 
+    def test_a_function_reports_up_to_three_errors(self):
+        for code, places in (
+            ("fn f(a int, s str) -> int {\n    let x int = true\n    println(zz)\n    s.lenn()\n    println(yy)\n    return a\n}\n",
+             [(2, 17), (3, 13), (4, 5)]),
+            ('test "t" {\n    let n int = true\n    assert(zz); assert(yy)\n}\n', [(2, 17), (3, 12), (3, 24)]),
+            ('let n int = true; println(zz)\nfn f() { println(yy) }\nprintln(xx, 1)\n', [(1, 13), (1, 27), (2, 18), (3, 9)]),
+            # A name that a wrong statement declares, changes or tests, and the unknown one, are not used again.
+            ("fn f() -> int {\n    let x int = true\n    println(zz)\n    println(zz)\n    return x + 1\n}\n", [(2, 17), (3, 13)]),
+            ("fn f() {\n    var x = 1\n    x = true\n    let y str = x\n}\n", [(3, 9)]),
+            ("fn f(o ?int) -> int {\n    if o == none and zz {\n        return 1\n    }\n    return o\n}\n", [(2, 22)]),
+            ("struct P { x int }\nfn f(p P) -> int {\n    println(p.y)\n    println(p.y)\n    return p.x\n}\n", [(3, 13)]),
+            # Only errors that no earlier statement can cause follow the first.
+            ("fn f(s str) -> int {\n    println(zz)\n    own t = s\n}\n", [(2, 13)]),
+            # A function that is one expression has one error.
+            ("fn f() -> int => zz + yy\n", [(1, 18)]),
+        ):
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertEqual([(x["line"], x["column"]) for x in found], places, found)
+                text = self.invoke("check", "main.pylos", status=1).stderr.decode()
+                self.assertEqual(text.count("error: "), len(places))
+
     def test_a_break_in_a_program_gives_one_report(self):
         # Every error that follows from another would show here.
         code = (ROOT / "examples" / "words.pylos").read_text()

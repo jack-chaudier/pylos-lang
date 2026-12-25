@@ -368,6 +368,7 @@ fn fail(src *Source, at int, msg str) {
         if src.log.restarts == 0 or (not extra and not uses_reserved(src, at)) {
             record(src.log, src, at, msg)
         }
+        src.fix = null
         reserve_word(src.log, msg)
         src.log.unsure = src.log.unsure or extra
         if src.program == null {

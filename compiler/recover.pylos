@@ -15,7 +15,27 @@ import "repair"
 // A name that a broken part would have declared.
 struct Lost {
     name str
+    // The declaration that knows the name, or null when the whole program does. A script is
+    // one declaration.
+    within *Unit
     next *Lost
+}
+
+// A function, a test or the statements of a script, in which a statement was wrong.
+struct Unit {
+    src *Source
+    // Where it starts, or -1 for a script.
+    at int
+    errors int
+    next *Unit
+}
+
+// A wrong statement of this round.
+struct Refused {
+    src *Source
+    at int
+    msg str
+    next *Refused
 }
 
 // A function whose body is broken and whose header is not.
@@ -26,6 +46,8 @@ struct Skipped {
 
 const most_errors = 20
 const most_restarts = 40
+const most_rounds = 6
+const most_in_part = 3
 
 fn line_break(c byte) -> bool => c == '\n' or c == '\r'
 
@@ -452,9 +474,271 @@ fn recover(src *Source, at int, whole bool) {
         lose_names(src, from, to)
         src.text = without(src.mem, s, from, to, false)
     }
+    log.refused = null
     log.restarts += 1
     log.task.files = log.files
     exit(compile(log.task) as i32)
+}
+
+// The declaration around a statement, or -1 in a script.
+fn unit_around(s str, at int) -> int {
+    let from = find_unit(s, at, false)
+    if from >= 0 and declares_at(s, from) {
+        return from
+    }
+    return -1
+}
+
+fn find_part(log *Log, path str, at int) -> *Unit {
+    var part = log.parts
+    while part != null and (part.src.path != path or part.at != at) {
+        part = part.next
+    }
+    return part
+}
+
+// Where the statement around an offset starts, among those between two others, or -1. Its
+// text is known to be right, so the brackets match.
+fn find_statement(s str, from int, to int, at int, later bool) -> int {
+    var found = -1
+    var depth = 0
+    var before = from
+    var fresh = true
+    var i = from
+    while i < to {
+        let c = s[i]
+        if line_break(c) or c == ';' {
+            fresh = true
+            i += 1
+            continue
+        }
+        let next = s[i..min_end(to, i + 2)]
+        if c == ' ' or c == '\t' or next == "//" or next == "/*" {
+            i = after_gap(s, i)
+            continue
+        }
+        if fresh and depth == 0 and (before == from or starts_statement(s, i, before)) {
+            if i > at {
+                return match later {
+                    true => i,
+                    false => found
+                }
+            }
+            found = i
+        }
+        fresh = false
+        if c == '"' or c == '\'' {
+            i = token_end(s, i)
+        } else {
+            depth += has_part("([{", s[i..i + 1]) as int - has_part(")]}", s[i..i + 1]) as int
+            i += 1
+        }
+        before = i
+    }
+    return match later {
+        true => to,
+        false => found
+    }
+}
+
+// The end of a space or a comment.
+fn after_gap(s str, from int) -> int {
+    var i = from + 1
+    let kind = s[from..min_end(len(s), from + 2)]
+    if kind == "//" {
+        while i < len(s) and not line_break(s[i]) {
+            i += 1
+        }
+    } else if kind == "/*" {
+        i += 1
+        var inside = 1
+        while i < len(s) and inside > 0 {
+            let pair = s[i..min_end(len(s), i + 2)]
+            if pair == "/*" or pair == "*/" {
+                inside += 1 - 2 * (pair == "*/") as int
+                i += 1
+            }
+            i += 1
+        }
+    }
+    return i
+}
+
+// Remember where a statement is wrong.
+fn refuse(log *Log, src *Source, at int, msg str) {
+    let item = take(log.mem, sizeof(Refused)) as *Refused
+    item.src = src
+    item.at = at
+    item.msg = msg
+    item.next = log.refused
+    log.refused = item
+}
+
+// Take the wrong statements out of their functions and check those again, so that an
+// error does not hide the ones after it. Return when there is nothing more to find.
+fn go_on(log *Log) {
+    if log.task == null or log.refused == null or log.count >= most_errors or log.rounds >= most_rounds {
+        return
+    }
+    var item = log.refused
+    log.refused = null
+    while item != null {
+        if item.src.id == "" or item.src.id[0] != '<' {
+            leave_out(log, item)
+        }
+        item = item.next
+    }
+    var part = log.parts
+    while part != null {
+        if part.errors < most_in_part {
+            spread_lost(log, part)
+        }
+        part = part.next
+    }
+    log.rounds += 1
+    log.restarts += 1
+    log.task.files = log.files
+    exit(compile(log.task) as i32)
+}
+
+fn leave_out(log *Log, item *Refused) {
+    let src = item.src
+    let s = src.text
+    let start = unit_around(s, item.at)
+    if start >= 0 and right_of(s, start) != "fn" and right_of(s, start) != "test" {
+        let to = find_unit(s, start, true)
+        lose_names(src, start, to)
+        src.text = without(src.mem, s, start, to, false)
+        return
+    }
+    var part = find_part(log, src.path, start)
+    if part == null {
+        part = take(log.mem, sizeof(Unit)) as *Unit
+        part.at = start
+        part.next = log.parts
+        log.parts = part
+    }
+    part.src = src
+    part.errors += 1
+    let from = body_start(s, start)
+    let to = body_end(s, start)
+    let first = find_statement(s, from, to, item.at, false)
+    if first < 0 or part.errors >= most_in_part or (start >= 0 and s[from - 1] != '{') {
+        part.errors = most_in_part
+        if start >= 0 {
+            let done = take(src.mem, sizeof(Skipped)) as *Skipped
+            done.at = start
+            done.next = src.skipped
+            src.skipped = done
+        }
+        return
+    }
+    let end = find_statement(s, from, to, first, true)
+    lose_statement(log, part, s, first, end, item)
+    src.text = without(src.mem, s, first, end, false)
+}
+
+fn body_start(s str, start int) -> int {
+    if start < 0 {
+        return 0
+    }
+    if right_of(s, start) == "fn" {
+        return find_body(s, start, find_unit(s, start, true)) + 1
+    }
+    var from = start + len("test")
+    while s[from] != '{' {
+        from = match s[from] == '"' {
+            true => token_end(s, from),
+            false => from + 1
+        }
+    }
+    return from + 1
+}
+
+fn body_end(s str, start int) -> int {
+    if start < 0 {
+        return len(s)
+    }
+    var to = find_unit(s, start, true)
+    while to > start and s[to - 1] != '}' {
+        to -= 1
+    }
+    return to - 1
+}
+
+// What is computed from a lost name is lost too, and so is what a block with one in its
+// header uses.
+fn spread_lost(log *Log, part *Unit) {
+    let s = part.src.text
+    let to = body_end(s, part.at)
+    let from = body_start(s, part.at)
+    var at = find_statement(s, from, to, from - 1, true)
+    while at < to {
+        let end = find_statement(s, at, to, at, true)
+        let word = right_of(s, at)
+        let before = log.lost
+        if (word == "let" or word == "var" or word == "own") and mentions_lost(log, s[at..end], part) {
+            lose_words(log, s, at + len(word), end, "={\n")
+        } else if has_part(line_at(s, at), "{") and mentions_lost(log, line_at(s, at), part) {
+            lose_line(log, s, at)
+        }
+        keep_within(log, before, part)
+        at = end
+    }
+}
+
+fn keep_within(log *Log, before *Lost, part *Unit) {
+    var lost = log.lost
+    while lost != before {
+        lost.within = part
+        lost = lost.next
+    }
+}
+
+// The names that a wrong statement declares or changes, and those that its error is about.
+fn lose_statement(log *Log, part *Unit, s str, from int, to int, item *Refused) {
+    let before = log.lost
+    let word = right_of(s, from)
+    let code = family(log.mem, item.msg, false)
+    match word {
+        "let", "var", "own" => lose_words(log, s, from + len(word), to, "={\n"),
+        // What follows can depend on its test, as after if x == none { return }.
+        "if", "while", "match", "for", "arena" => lose_line(log, s, from),
+        _ => {
+            if has_part(line_at(s, from), "=") {
+                lose_words(log, s, from, to, "=")
+            }
+        }
+    }
+    if begins(code, "unknown-") {
+        lose(log, first_quoted(item.msg))
+    } else {
+        lose_values(log, line_at(s[..to], max_end(row_start(s, item.at), from)))
+    }
+    keep_within(log, before, part)
+}
+
+// The name that a message is about, which is the first one in quotes.
+fn first_quoted(msg str) -> str {
+    for i in 0..len(msg) {
+        if msg[i] == '\'' {
+            return right_of(msg, i + 1)
+        }
+    }
+    return ""
+}
+
+// The variables in a line, which are the names that are neither called nor a member.
+fn lose_values(log *Log, line str) {
+    var i = 0
+    while i < len(line) {
+        let word = right_of(line, i)
+        let next = right_of(line, i + len(word))
+        if word != "" and wordy(word[0]) and next != "(" and (i == 0 or line[i - 1] != '.') and not intrinsic(word) and not scalar_name(word) {
+            lose(log, word)
+        }
+        i += max_end(len(word), 1)
+    }
 }
 
 fn skipped(src *Source, at int) -> bool {
@@ -470,7 +754,7 @@ fn in_declaration(s str, at int) -> bool {
     return from >= 0 and declares_at(s, from)
 }
 
-fn mentions_lost(log *Log, s str) -> bool {
+fn mentions_lost(log *Log, s str, part *Unit) -> bool {
     var i = 0
     while i < len(s) {
         if not wordy(s[i]) {
@@ -480,7 +764,7 @@ fn mentions_lost(log *Log, s str) -> bool {
         let word = right_of(s, i)
         var item = log.lost
         while item != null {
-            if item.name == word {
+            if item.name == word and (item.within == null or item.within == part) {
                 return true
             }
             item = item.next
@@ -496,11 +780,15 @@ fn follows(log *Log, src *Source, at int, msg str) -> bool {
         return false
     }
     let code = family(src.mem, msg, false)
-    // What a statement left out would have joined or freed.
-    if not in_declaration(src.text, at) and has_any(code, ["ownership", "arena", "thread"]) {
+    let part = find_part(log, src.path, unit_around(src.text, at))
+    if part != null and (part.errors >= most_in_part or not has_any(code, ["unknown-", "wrong-type", "wrong-operator", "argument-count"])) {
         return true
     }
-    if code == "main" or (log.methods and has_any(msg, ["cannot ", "is not defined for"])) or (log.unsure and not in_declaration(src.text, at)) or (src.blind and (begins(code, "unknown-") or code == "not-imported" or code == "argument-count" or has_any(msg, ["nothing to free", "has no method"]))) or mentions_lost(log, msg) {
+    // What a statement left out would have joined or freed.
+    if part == null and not in_declaration(src.text, at) and has_any(code, ["ownership", "arena", "thread"]) {
+        return true
+    }
+    if code == "main" or (log.methods and has_any(msg, ["cannot ", "is not defined for"])) or (log.unsure and not in_declaration(src.text, at)) or (src.blind and (begins(code, "unknown-") or code == "not-imported" or code == "argument-count" or has_any(msg, ["nothing to free", "has no method"]))) or mentions_lost(log, msg, part) {
         return true
     }
     // The statement around it, up to a line break outside brackets.
@@ -516,7 +804,7 @@ fn follows(log *Log, src *Source, at int, msg str) -> bool {
         }
         to += 1
     }
-    return mentions_lost(log, s[from..to])
+    return mentions_lost(log, s[from..to], part)
 }
 
 test "a broken declaration ends where the next one starts" {

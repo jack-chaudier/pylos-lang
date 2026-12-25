@@ -43,6 +43,9 @@ struct Log {
     lost *Lost
     reserved *Lost
     methods bool
+    refused *Refused
+    parts *Unit
+    rounds int
     // Set when a broken part ended too early, so statements after it can belong to it.
     unsure bool
 }
