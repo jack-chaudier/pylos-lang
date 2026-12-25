@@ -116,6 +116,7 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
 fn gives_owned(name str) -> bool => match name {
     "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace" => true,
     "List.new", "List.pop", "List.remove", "Map.new", "Map.remove", "Map.entries" => true,
+    "_Split.to_list", "_Words.to_list", "_Lines.to_list" => true,
     "Builder.new", "Builder.take", "JsonWriter.new", "JsonWriter.pretty", "JsonWriter.take" => true,
     _ => false
 }

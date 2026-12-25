@@ -168,6 +168,10 @@ fn unknown_type(p *Program, src *Source, n *Node, at int) {
 
 // What to write for a method that other languages have on a type, or "".
 fn method_habit(owner str, name str) -> str => match owner {
+    "_Split", "_Words", "_Lines" => match name {
+        "collect", "to_array", "list" => "Use to_list",
+        _ => ""
+    },
     "Builder" => match name {
         "push", "append", "write" => "Use add, or add_byte for a character",
         "to_str", "to_string", "build" => "Use view, or take for an owned str",

@@ -924,6 +924,26 @@ test "fill and clone take slices of any type" {
     assert(len(rows) == 2 and rows[0][0] == 1 and rows[0][1] == 2 and rows[1][1] == 0)
 }
 
+test "pieces, words and lines collect into a list" {
+    own fields = "a,,b,".split(",").to_list()
+    assert(len(fields) == 4 and fields[0] == "a" and fields[1] == "" and fields[2] == "b" and fields[3] == "")
+    own one = "a".split(",").to_list()
+    own empty = "".split(",").to_list()
+    assert(len(one) == 1 and one[0] == "a" and len(empty) == 1 and empty[0] == "")
+    own words = "  red green\n".words().to_list()
+    own no_words = " \n".words().to_list()
+    assert(len(words) == 2 and words[1] == "green" and len(no_words) == 0)
+    own lines = "x\r\n\ny".lines().to_list()
+    own no_lines = "".lines().to_list()
+    assert(len(lines) == 3 and lines[0] == "x" and lines[1] == "" and lines[2] == "y" and len(no_lines) == 0)
+    var it = "a b c".words()
+    let _ = it.next()
+    own rest = it.to_list()
+    assert(len(rest) == 2 and rest[0] == "b" and it.next() == "b")
+    rest.push("d")
+    assert(rest[2] == "d")
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))

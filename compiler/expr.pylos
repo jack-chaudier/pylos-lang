@@ -138,6 +138,9 @@ fn one_by_one(b *Body, ty *Type) -> str {
     if accessor(b, ty, "next").method == null {
         return ""
     }
+    if method(b, ty, "to_list") != null {
+        return ", which gives one item after the other. Use a for loop, or call to_list() first and free the list"
+    }
     return ", which gives one item after the other. Use a for loop, or push the items to a List first"
 }
 

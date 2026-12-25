@@ -1,5 +1,6 @@
 // Text is bytes. Character tests and case cover ASCII only.
 // Results borrow the input unless they say otherwise.
+import "std/list"
 
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 extern fn strtod(s *byte, end **byte) -> float
@@ -294,6 +295,14 @@ fn _Split.next(it *_Split) -> ?str {
     return s
 }
 
+// The pieces that are left, in a List to index, count and sort.
+// The list is owned, so free it. Its pieces borrow the text being split.
+fn _Split.to_list(it _Split) -> List[str] {
+    var pieces List[str] = List.new()
+    for piece in it { pieces.push(piece) }
+    return pieces
+}
+
 // The words of a str, made by s.words.
 struct _Words {
     _rest str
@@ -317,6 +326,14 @@ fn _Words.next(it *_Words) -> ?str {
     }
     it._rest = s[end..]
     return s[..end]
+}
+
+// The words that are left, in a List to index, count and sort.
+// The list is owned, so free it. Its words borrow the text being split.
+fn _Words.to_list(it _Words) -> List[str] {
+    var words List[str] = List.new()
+    for word in it { words.push(word) }
+    return words
 }
 
 // The lines of a str, made by s.lines.
@@ -343,6 +360,14 @@ fn _Lines.next(it *_Lines) -> ?str {
         return line[..len(line) - 1]
     }
     return line
+}
+
+// The lines that are left, in a List to index, count and sort.
+// The list is owned, so free it. Its lines borrow the text being split.
+fn _Lines.to_list(it _Lines) -> List[str] {
+    var lines List[str] = List.new()
+    for line in it { lines.push(line) }
+    return lines
 }
 
 // A copy of s with each from replaced by to, from left to right.

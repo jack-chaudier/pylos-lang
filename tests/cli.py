@@ -337,6 +337,11 @@ println(sum { x: 1 }.next(), fill.B)""", b"4B\n"),
 }
 fn first[fill](xs []fill) -> fill => xs[0]
 println(Box { x: 1 }.x, first([2]))""", b"12\n"),
+                ("""fn List.to_list[T](xs List[T]) -> str => "mine"
+fn str.to_list(s str) -> int => 5
+fn to_list(n int) -> int => n
+var xs List[int] = List.new()
+println(xs.to_list(), "a".to_list(), to_list(6))""", b'mine56\n'),
                 # The library's own code still means its own names.
                 ("""fn sort_by(x int) -> int => x
 fn memcpy(x int) -> int => x
@@ -364,6 +369,11 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
         use = "var w = JsonWriter.new()\nprintln(sum(1), fill(2), clone(3), w.sort_keys())"
         self.script('import "own"\n' + imports + use, b"1234\n")
         self.script(imports + 'import "own"\n' + use, b"1234\n")
+
+    def test_pieces_say_how_to_get_a_list(self):
+        pre = 'import "std/text"\nlet s = "a,b"\n'
+        self.check(pre + 'let x = s.split(",").collect()', "_Split has no method 'collect'. Use to_list")
+        self.check(pre + "let x = s.lines()[0]", "Use a for loop, or call to_list() first and free the list")
 
     def test_sum_takes_numbers(self):
         pre = """import "std/math"
