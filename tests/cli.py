@@ -8692,12 +8692,36 @@ fn main() {
     def test_spawn_dropped(self):
         self.code = "spawn-dropped"
         work = "fn work(n int) {\n    println(n)\n}\n"
-        self.warned(work + "spawn work(1)\nlet t = spawn work(1)\nvar u = spawn work(2)\nsleep(0.01)\n", 4, 5, 6)
+        self.warned(work + "spawn work(1)\nlet t = spawn work(1)\nvar u = spawn work(2)\nsleep(0.01)\n", 4, 5, 6, message="so the end of the program stops it, finished or not")
+        # Threads in a list or an array that nothing joins, and the same after the advice.
+        for keep in ("own ts List[thread] = List.new()\nfor i in 0..2 {\n    ts.push(spawn work(i))\n}\nprintln(len(ts))\n",
+                     "let ts = alloc(thread, 2)\nfor i in 0..2 {\n    ts[i] = spawn work(i)\n}\ndefer free(ts)\n",
+                     "var n = 1\nn += 1\nlet ts = [spawn work(1), spawn work(n)]\n"):
+            with self.subTest(keep=keep):
+                self.warned(work + keep, 6, message="Write for t in ts { join(t) }")
+                self.warned(work + keep + "for t in ts { join(t) }\n")
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
+        # A server lets its threads run on their own.
+        self.warned(work + "for i in 0..3 {\n    spawn work(i)\n}\nsleep(0.05)\n")
+        self.warned(work + "fn serve() {\n    var i = 0\n    while true {\n        i += 1\n        if i > 2 { spawn work(i) }\n    }\n}\n")
+        self.warned(work + "for i in 0..3 {\n    spawn work(i)\n}\n", 5, message="or let _ = spawn work(i) if it may be stopped")
         self.warned(work + """fn wait(t thread) { join(t) }
+fn all(ts []thread) {
+    for t in ts { join(t) }
+}
 fn thread.free(t thread) { join(t) }
 fn start() -> thread {
     let t = spawn work(1)
     return t
+}
+fn starts() -> List[thread] {
+    var ts List[thread] = List.new()
+    ts.push(spawn work(1))
+    return ts
+}
+struct Pool { ts List[thread] }
+fn fill_pool(p *Pool) {
+    p.ts.push(spawn work(1))
 }
 let a = spawn work(1)
 join(a)
@@ -8707,9 +8731,22 @@ let c = spawn work(1)
 defer join(c)
 own d = spawn work(1)
 let e = spawn work(1)
-let all = [e, spawn work(1)]
-for t in all { join(t) }
+let some = [e, spawn work(1)]
+for t in some { join(t) }
 join(start())
+own more = starts()
+all(more[..])
+var two = [spawn work(1), spawn work(2)]
+join(two[0])
+join(two[1])
+own pool List[thread] = List.new()
+pool.push(spawn work(1))
+let p = Pool { ts: pool }
+all(p.ts[..])
+own last List[thread] = List.new()
+last.push(spawn work(1))
+while let t = last.pop() { join(t) }
+own none_yet List[thread] = List.new()
 let _ = spawn work(3)
 """)
 

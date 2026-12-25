@@ -117,7 +117,8 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
         }
         f = f.next
     }
-    let exits = statements(b, body_of(n))
+    b.first = body_of(n)
+    let exits = statements(b, b.first)
     if not exits and d.ty != p.void_ty {
         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
     }
@@ -154,7 +155,8 @@ fn lower_from(p *Program, first *Decl) {
         let b = new_body(&mem, p, p.files, p.void_ty)
         b.script = true
         b.emit = b.emit and not p.tests
-        statements(b, p.script)
+        b.first = p.script
+        statements(b, b.first)
         p.scripting = false
         emit_body(p.bodies, "static void py_script(void)", b, p.script.at, "py_script", "NULL")
         drop_arena(&mem)

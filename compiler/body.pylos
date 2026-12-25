@@ -188,7 +188,9 @@ struct Body {
     brief bool
     kept *Node
     changes *Change
-    // Variables to look at again at the end of the function. See warn_ending.
+    // For warn.pylos: the first statement of the function, and variables to look at again
+    // at its end.
+    first *Node
     begun *Binding
     copies *Copy
     // The statements of the outermost arena block around this one.

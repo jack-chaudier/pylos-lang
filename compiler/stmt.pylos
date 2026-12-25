@@ -616,7 +616,7 @@ fn binding(b *Body, n *Node) {
     if n.kind == K.Var and not owning(n) and warns(b) {
         note_copy(b, n, kept)
     }
-    if n.b.kind == K.Spawn and not owning(n) and warns(b) {
+    if warns(b) and (n.b.kind == K.Spawn and not owning(n) or place.ty.kind != T.Thread and keeps_threads(place.ty)) {
         kept.used = false
         kept.also = b.begun
         b.begun = kept

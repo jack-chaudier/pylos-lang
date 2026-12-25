@@ -811,7 +811,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 
 - `unused-result`: a call whose result is lost, although it does nothing else or its `bool` tells of a failure.
 - `collection-copy`: a change through a copy of a `List`, `Map`, `Heap` or `Builder`, while the original is still used. The original does not get what a `push` or a `set` of a new key adds. A `pop` from a `Heap` or a `remove` moves the items that both have. `pop` and `truncate` on a copy of a `List` change nothing else and get no warning.
-- `spawn-dropped`: a thread that nothing joins, so the end of the program stops it.
+- `spawn-dropped`: a thread that nothing joins, alone or in a list, so the end of the program stops it, finished or not. A thread that a loop starts and leaves alone gets no warning if the loop never ends or the program sleeps after it, as a server does.
 - `empty-range`: `for i in 5..0`, which runs no times.
 - `const-index`: a constant index that a fixed array does not have.
 - `byte-widen`: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type, as in `(a + b) as int`. If it has to wrap, `(a + b) as byte as int` says so.

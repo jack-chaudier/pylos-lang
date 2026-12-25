@@ -67,7 +67,7 @@ fn repair_of(b *Body, from int, to int, text str) -> *Edit {
 fn warning_doc(code str) -> str => match code {
     "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nown big = s.to_upper()    // a result that has to be freed\nif not save(path) { println(\"not saved\") }\nlet _ = save(path)        // ignores what it returns\n",
     "collection-copy" => "// A warning of pylos check: a change through a copy of a List, Map, Heap or Builder, while the original is still used. A copy has a length of its own but the same items. Growing the copy can move them away from the original.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\nvar found = m.get(k) else List.new()\nfound.push(1)             // m does not get it\nm.at(k).push(1)           // m gets it\n",
-    "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
+    "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins, alone or in a list. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)                   // waits until it is done\nfor t in ts { join(t) }   // waits for several\nlet _ = spawn work(1)     // may be stopped, and says so\n",
     "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
     "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
     "byte-widen" => "// A warning of pylos check: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type.\n(a + b) as int            // at most 255\na as int + b as int       // the whole sum\n(a + b) as byte as int    // wraps, and says so\n",
@@ -659,21 +659,122 @@ fn warn_dropped(b *Body, n *Node, ty *Type) {
     }
 }
 
+// A thread that starts as a statement, so that nothing can join it.
 fn warn_spawn(b *Body, n *Node) {
+    if detached(b.first, n) {
+        return
+    }
     let text = source_of(b, n)
-    warn(b, n, "spawn-dropped", cat5(b.mem, "nothing joins this thread, and the end of the program stops it. Write let t = ", text, " and join(t)", ", or let _ = ", cat(b.mem, text, " to let it run")))
+    warn(b, n, "spawn-dropped", cat5(b.mem, "nothing joins this thread, so the end of the program stops it, finished or not. Write let t = ", text, " and later join(t), or let _ = ", text, " if it may be stopped"))
 }
+
+// Whether a variable of this type keeps one thread or several.
+fn keeps_threads(ty *Type) -> bool =>
+ty.kind == T.Thread or ((ty.kind == T.Array or ty.kind == T.Slice) and ty.inner.kind == T.Thread) or ty.name == "List[thread]"
 
 // What only the end of a function decides.
 fn warn_ending(b *Body) {
-    // A thread that got a name which nothing uses.
-    var item = b.begun
-    while item != null {
-        if not item.used {
-            warn(b, item.made, "spawn-dropped", cat3(b.mem, "nothing joins this thread, and the end of the program stops it. Write join(", item.name, "), or name it _ to let it run"))
+    let m = b.mem
+    // A thread that got a name which nothing uses, or a list or array of threads that
+    // only takes them.
+    var kept = b.begun
+    while kept != null {
+        if kept.v.ty.kind == T.Thread {
+            if not kept.used {
+                warn(b, kept.made, "spawn-dropped", cat5(m, "nothing joins this thread, so the end of the program stops it, finished or not. Write join(", kept.name, "), or let _ = ", source_of(b, kept.made.b), " if it may be stopped"))
+            }
+        } else {
+            var puts = Puts { name: kept.name, put: null, used: false }
+            thread_uses(&puts, b.first)
+            if puts.put != null and not puts.used {
+                let text = cat3(m, "for t in ", kept.name, " { join(t) }")
+                warn(b, puts.put, "spawn-dropped", cat5(m, "nothing joins the threads in ", kept.name, ", so the end of the program stops them, finished or not. Write ", text, cat3(m, ", or let _ = ", source_of(b, puts.put), " for one that may be stopped")))
+            }
         }
-        item = item.also
+        kept = kept.also
     }
+}
+
+// How the statements of a function use a list or array of threads.
+struct Puts {
+    name str
+    // The first spawn that is put into it.
+    put *Node
+    // Whether they do more than put threads into it, count them and free it.
+    used bool
+}
+
+fn thread_uses(puts *Puts, first *Node) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        var place = n.a
+        var given *Node = null
+        if (k == K.Let or k == K.Var) and n.name == puts.name {
+            if n.b.kind == K.Array {
+                given = n.b.a
+            } else if n.b.kind == K.Repeat {
+                puts.used = true
+            }
+        } else if k == K.Assign and n.name == "=" and place.kind == K.Index and place.a.kind == K.Name and place.a.name == puts.name {
+            given = n.b
+            thread_uses(puts, place.b)
+            place = null
+        } else if place != null and place.kind == K.Name and place.name == puts.name {
+            if k == K.Method and (n.name == "push" or n.name == "insert") {
+                given = place.next
+                place = place.next
+            } else if (k == K.Method and (n.name == "free" or n.name == "reserve")) or (k == K.Call and (n.name == "free" or n.name == "len")) {
+                place = place.next
+            }
+        }
+        while given != null and puts.put == null {
+            if given.kind == K.Spawn {
+                puts.put = given
+            }
+            given = given.next
+        }
+        if k == K.Name and n.name == puts.name {
+            puts.used = true
+        }
+        thread_uses(puts, place)
+        thread_uses(puts, n.b)
+        thread_uses(puts, n.c)
+        thread_uses(puts, n.d)
+        n = n.next
+    }
+}
+
+// Whether a loop that never ends starts the thread, or one that the program sleeps after,
+// as a server does. Then letting the thread run on its own is meant.
+fn detached(first *Node, thread *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.While or n.kind == K.Range or n.kind == K.Each {
+            let body = match n.kind {
+                K.Range => n.d,
+                _ => n.b
+            }
+            if starts_thread(body, thread) {
+                return (n.kind == K.While and n.a.kind == K.Bool and n.a.flag) or occurs(n.next, "sleep") or detached(body, thread)
+            }
+        } else if detached(n.a, thread) or detached(n.b, thread) or detached(n.c, thread) or detached(n.d, thread) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn starts_thread(first *Node, thread *Node) -> bool {
+    var n = first
+    while n != null {
+        if n == thread or starts_thread(n.a, thread) or starts_thread(n.b, thread) or starts_thread(n.c, thread) or starts_thread(n.d, thread) {
+            return true
+        }
+        n = n.next
+    }
+    return false
 }
 
 fn warn_range(b *Body, n *Node, lo Value, hi Value) {
