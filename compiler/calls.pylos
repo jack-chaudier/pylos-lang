@@ -134,6 +134,7 @@ fn unknown_function(b *Body, n *Node) {
         }
         method = method.next
     }
+    library_advise(b.p, b.src, n.name, true)
     let instead = advice(n.name)
     if instead != "" {
         reject(b.src, n.at, cat3(m, prefix, ". ", instead))

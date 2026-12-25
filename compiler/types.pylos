@@ -1018,12 +1018,20 @@ fn convert_inside(mem *Arena, n *Node, from str, to *Type) -> str {
 fn mismatch(src *Source, at int, expected *Type, got *Type, given *Node, shown str) {
     let m = src.mem
     var msg = cat4(m, "expected ", expected.name, ", found ", got.name)
-    if expected.name == got.name {
+    // Two types of one name, such as a List of the program and that of the library.
+    var a = expected
+    var c = got
+    while a.inner != null and c.inner != null and a.kind == c.kind {
+        a = a.inner
+        c = c.inner
+    }
+    let wanted = type_decl(a)
+    let given_decl = type_decl(c)
+    if wanted != null and given_decl != null and wanted != given_decl and wanted.n.name == given_decl.n.name {
+        let p = src.program as *Program
+        msg = cat4(m, "expected ", cat3(m, expected.name, " in ", file_name(p, wanted.src)), ", found ", cat3(m, got.name, " in ", file_name(p, given_decl.src)))
+    } else if expected.name == got.name {
         msg = cat(m, msg, " from another file")
-        if expected.decl != null and got.decl != null {
-            let p = src.program as *Program
-            msg = cat4(m, "expected ", placed(p, expected.decl), ", found ", placed(p, got.decl))
-        }
     }
     if numeric(expected) and numeric(got) {
         let cast = cat3(m, shown, "as ", expected.name)

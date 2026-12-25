@@ -245,6 +245,9 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List"))
     }
     let free_fn = find(b.p, b.src, n.name, null, -1)
+    if free_fn == null and not in_program(b.p, n.name) {
+        library_advise(b.p, b.src, n.name, false)
+    }
     if n.name == "join" and owner != "thread" and (free_fn == null or standard(free_fn.src)) {
         // Python writes ", ".join(parts), and others parts.join(", ").
         var parts = n.a

@@ -328,8 +328,9 @@ println(entries[0].key, len(row.names))
         self.check("struct Builder { x int }\nvar b = Builder { x: 1 }\nb.add_date(3)", "Builder has no method 'add_date'")
         self.files(a="fn a() { own m Map[str, int] = Map.new() }", b="struct Map { x int }")
         self.check('import "a"\nimport "b"\na()', "'Map' is in b.pylos. Add import \"b\", or import \"std/map\" for the one of the library")
-        # A variable that does not exist is not a function of the library.
-        self.assertEqual(self.check("fn f() { println(count) }", "unknown name")["message"], "unknown name 'count'")
+        # A name that nothing declares may be a function of the library.
+        self.assertEqual(self.check("fn f() { println(count) }", "unknown name")["message"], "unknown name 'count'. The library has a "
+                         "function of that name, but functions are not values. Call it with parentheses")
         self.assertIn("unknown name 'sum'", self.check("fn f() { sum += 1 }", "unknown name")["message"])
 
     def test_a_name_of_another_file_is_not_that_of_the_library(self):
@@ -348,6 +349,33 @@ println(entries[0].key, len(row.names))
                 self.assertIn(f"'min' is in the program on standard input, and no file can import that. Add i{instead}", error)
         self.files(b='import "std/math"\nfn f() -> int => min(1, 2)')
         self.assertEqual(self.invoke("-", data=(f'import "b"\n{own}println(f(), " ", min(1, 2))').encode()).stdout, b"1 99\n")
+
+    def test_advice_is_that_of_the_program_with_its_imports(self):
+        for module, code, message in (
+            ("math", "println(sqrt(2.0))", "unknown function 'sqrt', it is a method of float. Call it as value.sqrt(...)"),
+            ("text", 'println(trim(" a "))', "unknown function 'trim', it is a method of str. Call it as value.trim(...)"),
+            ("text", 'println(find("a", "b"))', "unknown function 'find', it is a method of str. Call it as value.find(...)"),
+            ("list", "push(1)", "unknown function 'push', it is a method of List. Call it as value.push(...)"),
+            ("math", 'println(" a ".min(1))', "str has no method 'min'. Call the function as min(value, ...)"),
+        ):
+            for head in ("", f'import "std/{module}"\n'):
+                # Whatever comes first in the file.
+                for text in (f"fn main() {{\n{code}\n}}", f'fn a() {{\n{code}\n}}\nfn main() {{ println("x".contains("x")) }}',
+                             f'fn main() {{ println("x".contains("x")) }}\nfn a() {{\n{code}\n}}'):
+                    with self.subTest(code=head + text):
+                        self.assertEqual(self.check(head + text, "")["message"], message)
+        # A variable that is missing reads the same with and without the module.
+        for body in ("let n = count", "println(max(1, 2), count)"):
+            self.assertEqual(self.check(f"fn f() {{\n    {body}\n}}", "")["message"], "unknown name 'count'. The library has a "
+                             "function of that name, but functions are not values. Call it with parentheses")
+        self.check("fn f() { let counts = 1\nlet n = count }", "unknown name 'count', did you mean 'counts'?")
+        # Loading the module for a message names each error once.
+        self.source.write_text("fn a() { println(nope) }\nfn b() { println(sqrt(2.0)) }\nfn main() {}")
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+        self.assertEqual([item["line"] for item in report], [1, 2])
+        # Two types of one name say where they are.
+        self.check('struct List { n int }\nfn main() { var xs List = "a b".words().to_list() }',
+                   "expected List in main.pylos, found List[str] in std/list")
 
     def test_errors_are_those_of_the_program_with_its_imports(self):
         # The first error comes before anything needs the library. It is reported once.

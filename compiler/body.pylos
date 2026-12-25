@@ -4,6 +4,7 @@ import "ast"
 import "core"
 import "enums"
 import "expr"
+import "library"
 import "parse"
 import "program"
 import "types"
@@ -505,7 +506,8 @@ fn unknown_name(b *Body, n *Node) {
     if has_fields(d) {
         reject(b.src, n.at, cat5(m, prefix, ", it is a type. Name a case, as in ", n.name, ".", d.n.a.name))
     }
-    if d != null and d.n.kind == K.Fn {
+    // What the program did not import is no more likely than a variable that is missing.
+    if d != null and d.n.kind == K.Fn and not implied(b.src, d) {
         reject(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
     }
     let habit = foreign(n.name)
@@ -533,6 +535,9 @@ fn unknown_name(b *Body, n *Node) {
             reject(b.src, n.at, cat5(m, prefix, ". It is a case of ", other.n.name, ", written ", cat3(m, other.n.name, ".", n.name)))
         }
         other = other.next
+    }
+    if g.best == "" and library_function(b.p, n.name) {
+        reject(b.src, n.at, cat(m, prefix, ". The library has a function of that name, but functions are not values. Call it with parentheses"))
     }
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }

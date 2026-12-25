@@ -71,6 +71,17 @@ fn library_index(p *Program) {
 }
 
 // Offer the functions of the library, or the methods it has on a type, as what was meant.
+fn library_function(p *Program, name str) -> bool {
+    if len(p.library) == 0 {
+        library_index(p)
+    }
+    var item = p.library[bucket(name, len(p.library))]
+    while item != null and not (item.function and item.name == name) {
+        item = item.next
+    }
+    return item != null
+}
+
 fn library_consider(p *Program, g *Guess, owner str) {
     if len(p.library) == 0 {
         library_index(p)
@@ -85,6 +96,40 @@ fn library_consider(p *Program, g *Guess, owner str) {
             item = item.next
         }
     }
+}
+
+// Load the module that has a function or, without one, a method of this name, before an error
+// that can only say how to write the call when the module is there. Then the error is the one
+// of a file that has the import. Return if there is none, or if the file has it already.
+fn library_advise(p *Program, src *Source, name str, method bool) {
+    if len(p.library) == 0 {
+        library_index(p)
+    }
+    if standard(src) {
+        return
+    }
+    for module in standard_modules {
+        for first in p.library {
+            var item = first
+            while item != null {
+                if item.module == module and item.function and ((method and method_named(item.name, name)) or (not method and item.name == name)) {
+                    if not has_module(src, module) {
+                        library_load(p, src, module)
+                    }
+                    return
+                }
+                item = item.next
+            }
+        }
+    }
+}
+
+fn has_module(src *Source, module str) -> bool {
+    var item = src.imports
+    while item != null and not (standard(item.file) and item.file.id[1..len(item.file.id) - 1] == module) {
+        item = item.next
+    }
+    return item != null
 }
 
 // The entry for a public name, or null. A value cannot be a function.
