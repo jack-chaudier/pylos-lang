@@ -946,7 +946,7 @@ fn return_value(b *Body, n *Node) {
             if keeper != null {
                 reject_return(b, n.a, keeper)
             }
-            reject(b.src, n.a.at, "cannot return a reference to local storage")
+            reject(b.src, n.a.at, cat(b.mem, "cannot return a reference to local storage", whenever(b, -1)))
         }
         let result = freeze(b, v)
         if b.p.current != null and b.p.current.n.name == "main" and find(b.p, b.p.files, "main", null, -1) == b.p.current {

@@ -2601,7 +2601,7 @@ fn keep[T](x T) { own y = make(x) }
             # Freed a second time.
             (make + "free(s)", "own already frees 's' at the end of its block. Remove this call, or declare s with let", 2),
             (make + "defer free(s)", "own already frees 's'", 2),
-            (make + "if len(s) > 0 { free(s) }", "own already frees 's'", 2),
+            (make + "if len(s) > 0 { free(s) }", "own already frees 's' at the end of its block, so this is a mistake whenever it runs. Remove this call, or declare s with let", 2),
             ("own xs List[int] = List.new()\nxs.free()", "own already frees 'xs'", 2),
             ("own xs List[int] = List.new()\ndefer xs.free()", "own already frees 'xs'", 2),
             ("own xs List[int] = List.new()\nList.free(&xs)", "own already frees 'xs'", 2),
@@ -3950,8 +3950,15 @@ let c = argc() > 9
                 self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"a\n")
                 self.source.write_text(block.replace("@", "var xs = List.from([1])\ndefer xs.free()\ndefer println(xs[..])") + "\n")
                 self.invoke("check", "main.pylos")
+        # A block inside runs its own before that, whatever kind it is.
+        for block in ("{\n@ }", "arena {\n@ }"):
+            for inner in ("{\n@ }", "arena {\n@ }", "if argc() == 0 {\n@ }", "if argc() > 0 { println(1) } else {\n@ }", "for i in 0..1 {\n@ }", "while true {\n@\nbreak }", "match argc() {\n0 => {\n@ }\n_ => {} }", "{\nif argc() == 0 {\n@ } }"):
+                with self.subTest(block=block, inner=inner):
+                    self.source.write_text('let s = concat("a")\n' + block.replace("@", "defer free(s)\ndefer println(s)\n" + inner.replace("@", "defer println(s)")) + "\n")
+                    self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"a\na\n")
         # The name in the advice is one that the line it names can use.
         self.rejects("", [
+            ('let s = concat("a")\ndefer println(s)\nlet t = s\ndefer free(t)', "In place of this defer, write defer free(s) above line 2", 4),
             ('{\nlet s = concat("a")\ndefer println(s)\ndefer free(s) }', "the deferred call on line 3 uses 's' after this one has freed it", 4),
             ('let s = concat("a")\ndefer println(s)\nlet t = s\nfree(t)', "In place of this free, write defer free(s) above line 2", 4),
             ('let s = concat("a")\ndefer println(s)\n{\nlet t = s\nfree(t) }', "In place of this free, write defer free(s) above line 2", 5),
@@ -3971,6 +3978,25 @@ let c = argc() > 9
                 self.invoke("check", "main.pylos", status=int("names" in name))
                 # Each took more than ten seconds when every line looked at all others.
                 self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 5)
+
+    def test_a_use_in_a_loop_does_not_see_what_another_branch_assigns(self):
+        pre = 'var s = concat("a")\nfree(s)\n'
+        use = "for i in 0..2 { println(s) }"
+        self.rejects("", [
+            (pre + f'if argc() == 1 {{\n{use}\n}} else {{ s = "b" }}', "'s' was freed on line 2, so this uses freed memory whenever it runs", 4),
+            (pre + f'if argc() == 1 {{\n{use}\n}} else if argc() == 2 {{ s = "b" }}', "'s' was freed on line 2, so this uses freed memory whenever it runs", 4),
+            (pre + f'match argc() {{\n1 => {{\n{use}\n}}\n_ => {{ s = "b" }}\n}}', "'s' was freed on line 2, so this uses freed memory whenever it runs", 5),
+            ('if argc() == 1 { free("abc") }', "it was never allocated, so this is a mistake whenever it runs. Remove this free", 1),
+            ("if argc() == 1 { free(arg(0)) }", "it was never allocated, so this is a mistake whenever it runs. Remove this free", 1),
+            ('free("abc")', "it was never allocated. Remove this free", 1),
+            ("fn second(n int, t []int) -> []int => t\nfn f() -> []int {\nvar a = [1, 2]\nif argc() == 1 { return second(1, a[..]) }\nreturn [] }",
+             "cannot return a reference to local storage, so this is a mistake whenever it runs", 4),
+        ])
+        self.accepts("", [
+            pre + f'for k in 0..2 {{\nif k == 1 {{\n{use}\n}} else {{ s = "b" }}\n}}',
+            pre + f'if argc() == 1 {{ s = "b"\n{use}\n}} else {{ s = "c" }}',
+            pre + f'if argc() == 2 {{\n{use}\n}}'.replace("println(s)", "println(1)"),
+        ])
 
     def test_a_memory_report_is_certain_after_another_error(self):
         """A function has at most one, before any other error, and nothing broken makes it doubtful."""

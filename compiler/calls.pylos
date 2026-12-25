@@ -423,8 +423,9 @@ fn check_key(b *Body, n *Node, d *Decl) {
 
 fn hashable(ty *Type) -> bool => ty.kind == T.Str or integer(ty) or ty.kind == T.Bool or ty.kind == T.Enum
 
-fn reject_free(b *Body, at int, name str) {
-    reject(b.src, at, cat5(b.mem, "own already frees '", name, "' at the end of its block. Remove this call, or declare ", name, " with let"))
+fn reject_free(b *Body, n *Node, item *Binding) {
+    let block = cat3(b.mem, "' at the end of its block", whenever(b, item.at), ". Remove this call, or declare ")
+    reject(b.src, n.at, cat5(b.mem, "own already frees '", item.name, block, item.name, " with let"))
 }
 
 // The place whose address or value an argument is.
@@ -449,7 +450,7 @@ fn check_free(b *Body, n *Node, d *Decl) {
         return
     }
     if d == free_method(b, pointee(item.v.ty)) {
-        reject_free(b, n.at, place.name)
+        reject_free(b, n, item)
     }
 }
 
@@ -1438,7 +1439,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         use_once(b, n.a)
     }
     if name == "free" and owned(b, n.a) != null {
-        reject_free(b, n.at, n.a.name)
+        reject_free(b, n, owned(b, n.a))
     }
     var input = value(b, n.a, first)
     if name == "len" {
@@ -1481,7 +1482,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         b.p.skipped_fails = fails
         var repair = "free the original allocation"
         if n.a.kind == K.Str or (n.a.kind == K.Call and n.a.name == "arg") {
-            repair = "it was never allocated. Remove this free"
+            repair = cat3(m, "it was never allocated", whenever(b, -1), ". Remove this free")
         }
         if n.a.kind == K.Call and n.a.name == "view" and n.a.a.kind == K.Name {
             repair = cat3(m, "write free(", n.a.a.name, ")")

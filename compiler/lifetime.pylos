@@ -159,6 +159,12 @@ fn blame(b *Body, from int, n *Node, what str, effect str, advice str) {
     }
 }
 
+// What a message adds about a mistake in a place that a run may skip after from.
+fn whenever(b *Body, from int) -> str => match may_skip(b, from) {
+    true => ", so this is a mistake whenever it runs",
+    false => ""
+}
+
 // Whether a run that was at one place of the function may never get to the current
 // statement, because a block between them may not run, or a statement may leave or stop.
 fn may_skip(b *Body, from int) -> bool {
@@ -393,15 +399,49 @@ fn loop_end(b *Body, inner *Scope, outer *Scope) -> int {
     if last == null {
         return -1
     }
-    // The next statement of the function starts after the loop.
+    // The next statement of the function starts after the loop. The branches of an if or match
+    // that come after the one with the loop do not run between.
     s = last.prev
+    let at = s.now.at
     while s != null and (s.now == null or s.now.next == null) {
         s = s.prev
+        if s != null and s.now != null {
+            let other = other_branch(s.now, at)
+            if other >= 0 {
+                return other
+            }
+        }
     }
     if s == null {
         return ever
     }
     return s.now.next.at
+}
+
+// Where the next branch of an if or match starts, after the one with the place at, or -1.
+fn other_branch(n *Node, at int) -> int {
+    if n.kind == K.If {
+        var other = n.c
+        while other != null {
+            if other.at > at {
+                return other.at
+            }
+            if other.kind != K.If {
+                return -1
+            }
+            other = other.c
+        }
+    }
+    if n.kind == K.Switch {
+        var arm = n.b
+        while arm != null {
+            if arm.at > at {
+                return arm.at
+            }
+            arm = arm.next
+        }
+    }
+    return -1
 }
 
 fn max_int(x int, y int) -> int => match x > y {
@@ -954,8 +994,9 @@ fn keep_marks(b *Body) {
             }
             let root = item.link.root
             add_mark(b, root, root.name, item.at, change)
-            // The calls that this block deferred after this one ran before it.
-            while root.users != null and root.users.scope == s and root.users.item.at > item.at {
+            // What was deferred after this one ran before it, in this block or at the end of one
+            // inside it.
+            while root.users != null and root.users.item.at > item.at {
                 root.users = root.users.next
             }
             check_users(b, root)
@@ -1286,6 +1327,24 @@ fn reject_use(b *Body, n *Node, item *Binding, found *Mark) {
     blame(b, found.at, n, cat3(m, what, " on line ", line), "uses freed memory", advice)
 }
 
+// Whether all names in an expression are declared before a place in the current block.
+fn there_already(b *Body, first *Node, at int) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Name {
+            let item = find_binding(b, n.name)
+            if item == null or item.at > at {
+                return false
+            }
+        }
+        if not there_already(b, n.a, at) or not there_already(b, n.b, at) or not there_already(b, n.c, at) or not there_already(b, n.d, at) {
+            return false
+        }
+        n = n.next
+    }
+    return true
+}
+
 // Reject a deferred call that uses what is freed or changed by the time it runs. That can
 // happen on a later line. Then that line has the error.
 fn reject_deferred(b *Body, n *Node, item *Binding, found *Mark) {
@@ -1320,7 +1379,14 @@ fn reject_deferred(b *Body, n *Node, item *Binding, found *Mark) {
         advice = "A view lasts until its collection changes, so take it after the change and defer the call there"
     } else if b.statement.kind == K.Defer {
         what = cat(m, call, " after this one has freed it, because deferred calls run in reverse order")
-        advice = cat(m, "Move this defer above line ", other)
+        if there_already(b, b.statement.a, user.at) {
+            advice = cat(m, "Move this defer above line ", other)
+        } else {
+            advice = cat4(m, "In place of this defer, write defer ", end, " above line ", other)
+        }
+    }
+    if freed and (found.on.at > user.at or find_binding(b, found.on.name) != found.on) {
+        advice = "Defer the free before the calls that use the memory"
     }
     let inner = b.scope
     b.scope = b.ending
