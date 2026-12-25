@@ -4,7 +4,7 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
 
 | Stage | Source | Responsibility |
 | --- | --- | --- |
-| Storage and diagnostics | [core](../compiler/core.pylos), [ast](../compiler/ast.pylos) | Arenas, buffers, syntax nodes, locations and error reporting |
+| Storage and diagnostics | [core](../compiler/core.pylos), [ast](../compiler/ast.pylos), [families](../compiler/families.pylos), [repair](../compiler/repair.pylos) | Arenas, buffers, syntax nodes, locations, error reporting and the edits of `check --fix` |
 | Scan and parse | [lex](../compiler/lex.pylos), [parse](../compiler/parse.pylos) | Token spans, literals, precedence and lexical blocks |
 | Load | [load](../compiler/load.pylos) | Read sources and resolve imports, including the embedded standard modules |
 | Declare | [decl](../compiler/decl.pylos), [types](../compiler/types.pylos), [constants](../compiler/constants.pylos) | Collect signatures, intern types, validate layouts and order constants |

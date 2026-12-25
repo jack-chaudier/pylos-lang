@@ -6,10 +6,12 @@ import "body"
 import "core"
 import "decl"
 import "expr"
+import "habits"
 import "methods"
 import "parse"
 import "program"
 import "reach"
+import "repair"
 import "types"
 
 fn has_fields(d *Decl) -> bool => d != null and d.n.kind == K.Enum and d.n.flag
@@ -223,6 +225,7 @@ fn unknown_case(b *Body, n *Node, d *Decl) {
         consider(&g, item.name)
         item = item.next
     }
+    offer_guess(b.src, member_at(b, n), n.name, g.best)
     reject(b.src, n.at, cat(b.mem, cat5(b.mem, "unknown case '", n.a.name, ".", n.name, "'"), did_you_mean(b.mem, &g)))
 }
 

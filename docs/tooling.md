@@ -4,6 +4,7 @@ A source file and a compiler are enough for a local feedback loop. This page wri
 
 ```sh
 pylos check --json examples/words.pylos
+pylos check --fix examples/words.pylos
 pylos fmt --check examples/words.pylos    # shows the first line that would change
 pylos test examples/words.pylos
 printf 'a b\nc\n' | pylos examples/words.pylos
@@ -61,13 +62,55 @@ A successful check exits with status 0. With `--json` it writes one JSON object 
 Try `echo 'let x = name' | pylos check --json -`. The process exits with status 1. Read stdout on failures too. If writing stdout fails, the driver exits unsuccessfully and reports the output error on stderr. Discard partial data in that case.
 
 ```json
-{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}]}
+{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'","code":"unknown-name","end_line":1,"end_column":13}]}
 ```
 
 - `diagnostics` holds one error for each broken function or test and one for the top-level statements, up to 20. A syntax, import, constant, type declaration or signature error is reported alone. Entries can be out of line order. A path can refer to an imported file or a built-in module such as `<std/math>`.
 - Positions are one-based. Columns count Unicode scalar values. For UTF-16 editors, convert the prefix of the reported line into UTF-16 code units.
-- A failure without a source position, such as a missing entry file, has null values for `file`, `line` and `column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
+- `end_line` and `end_column` are where the word, number, literal or sign at the position ends.
+- `code` is the family of the error, from the table below. A message can change in any release, and a code keeps its meaning. A later version can add codes.
+- `fix` is there only when the message names the one thing to write. Its `edits` give the text to put between two positions, as in `{"edits":[{"line":1,"column":9,"end_line":1,"end_column":13,"text":"none"}]}`. Positions count in the file as it was checked, so apply one fix and check again, or apply several from the last to the first where they do not overlap. A variable that resembles another has no fix, because the program could pass and mean something else.
+- A failure without a source position, such as a missing entry file, has null values for `file`, `line`, `column`, `end_line` and `end_column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
+
+`pylos check --fix FILE` applies every fix to the file, checks it again and repeats until none is left. It then reports the errors that remain, as `check` does, and exits with status 1 if there are any. With `--json` the object also has `fixed`, the number of errors repaired. It does not change imported files, and it stops after 100 repairs.
+
+| `code` | Errors |
+| --- | --- |
+| `unknown-name` | A name that nothing declares, or a function used as a value |
+| `unknown-function` | A call of a function that does not exist |
+| `unknown-type` | A type or struct that does not exist |
+| `unknown-method` | A method that the type lacks |
+| `unknown-field` | A field that the type lacks |
+| `unknown-case` | A case that the enum lacks |
+| `missing-field` | A record that leaves out a field |
+| `duplicate-name` | Two declarations of one name |
+| `not-imported` | A name from a module without its import |
+| `import` | A file or module that cannot be imported |
+| `wrong-type` | A value of another type than the one needed |
+| `wrong-operator` | An operator, an index or a loop that the type does not have |
+| `argument-count` | Too many or too few arguments |
+| `optional` | An optional used as a value, or a value used as an optional |
+| `print-byte` | A byte where a character or a number has to be chosen |
+| `print-value` | A value that print, concat and Builder.add cannot write |
+| `unused-value` | A result that nothing uses |
+| `immutable` | A change to something that cannot change |
+| `match` | A match with missing, repeated or unreachable arms |
+| `return` | A function without a result on some path |
+| `control-flow` | Unreachable code, or break outside a loop |
+| `out-of-range` | A number that does not fit |
+| `constant` | A constant that cannot be computed |
+| `type-arguments` | Wrong or unknown type arguments |
+| `ownership` | A wrong use of own, free or borrowed memory |
+| `arena` | A value that leaves its arena block |
+| `thread` | A value that a thread cannot take or give |
+| `main` | A wrong main function |
+| `character` | A character that no token starts with |
+| `unclosed` | A bracket, string or comment that does not end |
+| `syntax` | Any other error in syntax |
+| `limit` | More nesting or a larger type than the compiler takes |
+| `tool` | A failure outside the source, such as an unreadable file |
+| `other` | Anything else |
 
 ## The test protocol
 

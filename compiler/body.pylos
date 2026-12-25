@@ -9,6 +9,7 @@ import "library"
 import "parse"
 import "program"
 import "threads"
+import "repair"
 import "types"
 
 enum Storage {
@@ -504,6 +505,7 @@ fn unknown_name(b *Body, n *Node) {
         let path = cat(m, "/", import_name(b.p, b.src, file.file))
         let end = cat(m, "/", n.name)
         if len(path) >= len(end) and path[len(path) - len(end)..] == end {
+            offer(b.src, n.at, n.end + 1, "")
             reject(b.src, n.at, cat5(m, "'", n.name, "' is a file. Write its names alone, as in f(x) and not ", n.name, ".f(x)"))
         }
         file = file.next
@@ -528,6 +530,15 @@ fn unknown_name(b *Body, n *Node) {
     }
     let habit = foreign(n.name)
     if habit != "" {
+        let word = match n.name {
+            "None" => "none",
+            "True" => "true",
+            "False" => "false",
+            _ => ""
+        }
+        if word != "" {
+            offer_word(b.src, n.at, n.name, word)
+        }
         reject(b.src, n.at, cat3(m, prefix, ", ", habit))
     }
     var g = guess(n.name)
@@ -548,6 +559,7 @@ fn unknown_name(b *Body, n *Node) {
             consider(&g, other.n.name)
         }
         if other.n.kind == K.Enum and visible(b.src, other) and find_variant(other.n.a, n.name) != null {
+            offer_word(b.src, n.at, n.name, cat3(m, other.n.name, ".", n.name))
             reject(b.src, n.at, cat5(m, prefix, ". It is a case of ", other.n.name, ", written ", cat3(m, other.n.name, ".", n.name)))
         }
         other = other.next

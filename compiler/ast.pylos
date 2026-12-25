@@ -1,4 +1,6 @@
 import "core"
+import "families"
+import "repair"
 
 // The lexer retains comments, newlines and byte offsets for the formatter.
 // Integer tokens include byte literals. String values are already unescaped.
@@ -140,6 +142,10 @@ struct Source {
     spawns bool
     // Set once lowering begins, when an error no longer ends the check.
     program *byte
+    // What a check collects, or null where the first error ends the program.
+    log *Log
+    // The repair that the next message names, or null.
+    fix *Edit
     next *Source
 }
 
@@ -190,6 +196,15 @@ fn find_lines(src *Source) {
     }
 }
 
+// Where a scalar value counts from the start of its line, from 1.
+fn column(src *Source, at int) -> int {
+    var count = 1
+    for i in src.lines[location(src, at) - 1]..at {
+        count += ((src.text[i] & 0xc0) != 0x80) as int
+    }
+    return count
+}
+
 // Offsets count bytes. Human and JSON positions count Unicode scalars.
 fn location(src *Source, at int) -> int {
     if len(src.lines) == 0 {
@@ -206,6 +221,48 @@ fn location(src *Source, at int) -> int {
         }
     }
     return lo
+}
+
+// Where the word, number, literal or sign at an offset ends. Nothing here can fail,
+// because the lexer may have rejected the text.
+fn token_end(s str, at int) -> int {
+    if at >= len(s) or s[at] == '\n' or s[at] == '\r' {
+        return at
+    }
+    var i = at + 1
+    let c = s[at]
+    if c == '"' or c == '\'' {
+        while i < len(s) and s[i] != c and s[i] != '\n' and s[i] != '\r' {
+            i += 1 + (s[i] == '\\' and i + 1 < len(s) and s[i + 1] != '\n') as int
+        }
+        return i + (i < len(s) and s[i] == c) as int
+    }
+    let digit = c >= '0' and c <= '9'
+    if digit or c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') {
+        while i < len(s) and (s[i] == '_' or (s[i] >= '0' and s[i] <= '9') or (s[i] >= 'a' and s[i] <= 'z') or (s[i] >= 'A' and s[i] <= 'Z') or
+            (digit and s[i] == '.' and i + 1 < len(s) and s[i + 1] >= '0' and s[i + 1] <= '9')) {
+            i += 1
+        }
+        return i
+    }
+    for sign in ["<<=", ">>=", "..=", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ":=", "->", "=>", "<<", ">>", "..", "//", "/*"] {
+        if len(s) - at >= len(sign) and s[at..at + len(sign)] == sign {
+            return at + len(sign)
+        }
+    }
+    while i < len(s) and (s[i] & 0xc0) == 0x80 {
+        i += 1
+    }
+    return i
+}
+
+fn put_place(out *Buf, src *Source, prefix str, at int) {
+    put(out, prefix)
+    put(out, "line\":")
+    put(out, number(src.mem, location(src, at)))
+    put(out, prefix)
+    put(out, "column\":")
+    put(out, number(src.mem, column(src, at)))
 }
 
 fn diagnostic(src *Source, offset int, msg str) -> str {
@@ -246,6 +303,21 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
         put(&out, column)
         put(&out, ",\"message\":")
         json_string(&out, msg)
+        put(&out, ",\"code\":\"")
+        put(&out, family(mem, msg, src.program == null))
+        push_byte(&out, '"')
+        put_place(&out, src, ",\"end_", token_end(s, at))
+        if src.fix != null {
+            put(&out, ",\"fix\":{\"edits\":[{")
+            put(&out, "\"line\":")
+            put(&out, number(mem, location(src, src.fix.from)))
+            put(&out, ",\"column\":")
+            put(&out, number(mem, column(src, src.fix.from)))
+            put_place(&out, src, ",\"end_", src.fix.to)
+            put(&out, ",\"text\":")
+            json_string(&out, src.fix.text)
+            put(&out, "}]}")
+        }
         push_byte(&out, '}')
         return content(&out)
     } else {
@@ -280,6 +352,10 @@ fn json_report(mem *Arena, entries str) -> str {
 }
 
 fn fail(src *Source, at int, msg str) {
+    if src.log != null {
+        record(src.log, src, at, msg)
+        finish_log(src.log)
+    }
     let report = diagnostic(src, at, msg)
     if src.json {
         stdout(json_report(src.mem, report))
@@ -294,7 +370,7 @@ test "diagnostics clamp to UTF-8 boundaries and render arbitrary paths" {
     var mem = arena()
     defer drop_arena(&mem)
     let end = source(&mem, "bad\xff", "X", true)
-    assert(diagnostic(end, 2, "error") == "{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\"}")
+    assert(diagnostic(end, 2, "error") == "{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\",\"code\":\"syntax\",\"end_line\":1,\"end_column\":2}")
     let mid = source(&mem, "a", "πX", false)
     assert(diagnostic(mid, 1, "error") == "a:1:1: error: error\n  |\n1 | πX\n  | ^")
     assert(diagnostic(mid, -1, "error") == diagnostic(mid, 0, "error"))

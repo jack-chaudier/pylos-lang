@@ -8,14 +8,15 @@ import "lex"
 import "load"
 import "native"
 import "program"
+import "repair"
 import "types"
 import "../target/bootstrap/embedded"
 
-const driver_help = "Pylos — scripts and native programs\n\n  pylos guide                      Learn the whole language on one page. Start here\n  pylos doc [NAME|FILE [NAME]]     Look up a signature, its behavior and its import\n  pylos FILE [ARGS...]             Run a script\n  pylos run [OPTION] FILE          Run a script with an option, such as --leaks\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
+const driver_help = "Pylos — scripts and native programs\n\n  pylos guide                      Learn the whole language on one page. Start here\n  pylos doc [NAME|FILE [NAME]]     Look up a signature, its behavior and its import\n  pylos FILE [ARGS...]             Run a script\n  pylos run [OPTION] FILE          Run a script with an option, such as --leaks\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos check --fix FILE           Also make the repairs that the errors name\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
 
 fn driver_usage(cmd str) -> str => match cmd {
     "run" => "pylos [run] [--debug | --release] [--sanitize] [--leaks] FILE [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --release optimizes and does not check. Everything after FILE goes to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it.",
-    "check" => "pylos check [--json] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout.",
+    "check" => "pylos check [--json] [--fix] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout.\n--fix changes FILE where an error names the one thing to write, checks again and reports what is left.\nIt does not change imported files.",
     "build" => "pylos build [--debug | --release] [--sanitize] FILE [-o PATH]\nBuild an optimized native executable at build/<file stem> or PATH. Set CC to override the C compiler.",
     "test" => "pylos test [--json] [--filter TEXT] [--timeout SECONDS] [--debug | --release] [--sanitize] FILE\nRun the test blocks in the file and its imports, each in a process of its own. Show only what failed.\nA wrong use of memory or a leak fails a test. --release optimizes and does not check memory.\n--sanitize looks for wrong uses of memory with the C compiler's sanitizers, but not for leaks.\nOn Linux, ASAN_OPTIONS=detect_leaks=1 in the environment adds leaks.\n--filter runs the tests whose name contains TEXT. --timeout limits each test, 10 seconds by default.\nUse --json for a machine-readable result on stdout. The status is 1 when a test fails or there is none.",
     "fmt" => "pylos fmt [--check] FILE...\nFormat files in place. Use - for stdin and stdout. --check exits 1 if changes are needed.",
@@ -283,8 +284,7 @@ struct Task {
     loads int
     files *Source
     reported *Report
-    reports Buf
-    errors int
+    log *Log
 }
 
 fn compile(task *Task) -> int {
@@ -293,7 +293,7 @@ fn compile(task *Task) -> int {
     let json = task.json
     let native = cmd == "run" or cmd == "test" or cmd == "build"
     let checked = native and cmd != "build" and not task.release and not task.sanitize
-    let files = load(mem, task.input, json, task.needs, task.files)
+    let files = load(mem, task.input, json, task.needs, task.files, task.log)
     // A cached script has no symbols, so naming lines would only slow it down.
     let symbols = task.sanitize or (cmd == "build" and not task.release)
     // Code without optimization can name its lines in an error at no cost.
@@ -301,7 +301,7 @@ fn compile(task *Task) -> int {
     let code = lower(mem, files, cmd == "test", cmd == "check", extras)
     if cmd == "check" {
         if json {
-            stdout("{\"ok\":true,\"diagnostics\":[]}\n")
+            stdout(cat3(mem, "{\"ok\":true,\"diagnostics\":[]", fixed_field(mem, task.log.fixed), "}\n"))
         }
         return 0
     }
@@ -329,6 +329,40 @@ fn compile(task *Task) -> int {
     }
     native_leaks(mem, task.leaks)
     return native_stage(mem, files, code, cmd == "emit-c", task.release, task.sanitize, task.publish, task.output, args, false)
+}
+
+// Check a file, make the repairs that its errors name, and repeat until none is left to
+// make. An error ends the process, so each round is one of its own.
+fn driver_fix(task *Task) -> int {
+    let mem = task.mem
+    var fixed = 0
+    while true {
+        let child = fork()
+        if child < 0 {
+            perror(cstr(mem, "cannot start another process"))
+            return 1
+        }
+        if child == 0 {
+            task.log = new_log(mem, task.json, fixed)
+            return compile(task)
+        }
+        var ended i32 = 0
+        if waitpid(child, &ended, 0) < 0 or (ended & 0x7f) != 0 {
+            return 1
+        }
+        let status = (ended >> 8) as int & 0xff
+        if status <= repaired {
+            if fixed > 0 and not task.json {
+                stderr(cat5(mem, "repaired ", number(mem, fixed), match fixed {
+                            1 => " error in ",
+                            _ => " errors in "
+                        }, task.input, "\n"))
+            }
+            return status
+        }
+        fixed += status - repaired
+    }
+    return 1
 }
 
 fn driver(mem *Arena) -> int {
@@ -394,6 +428,7 @@ fn driver(mem *Arena) -> int {
     var sanitize = false
     var leaks = false
     var json = false
+    var fix = false
     var has_input = false
     var input = ""
     var publish = false
@@ -405,6 +440,8 @@ fn driver(mem *Arena) -> int {
         i += 1
         if (cmd == "check" or cmd == "test") and a == "--json" {
             json = true
+        } else if cmd == "check" and a == "--fix" {
+            fix = true
         } else if cmd == "test" and (a == "--filter" or a == "--timeout") {
             if i == argc() {
                 return driver_error(cat(mem, "expected a value after ", a), usage)
@@ -458,6 +495,9 @@ fn driver(mem *Arena) -> int {
     if leaks and not checked {
         return driver_error("--leaks needs an ordinary run, without --release or --sanitize", usage)
     }
+    if fix and input == "-" {
+        return driver_error("--fix changes a file, so it cannot take standard input", usage)
+    }
     var task = Task {
         mem: mem,
         cmd: cmd,
@@ -475,8 +515,10 @@ fn driver(mem *Arena) -> int {
         loads: 0,
         files: null,
         reported: null,
-        reports: buffer(mem),
-        errors: 0
+        log: new_log(mem, json, -1)
+    }
+    if fix {
+        return driver_fix(&task)
     }
     return compile(&task)
 }

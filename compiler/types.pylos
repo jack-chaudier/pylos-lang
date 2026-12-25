@@ -12,6 +12,7 @@ import "methods"
 import "parse"
 import "program"
 import "reach"
+import "repair"
 
 enum T {
     Void,
@@ -184,7 +185,7 @@ struct Program {
     scripted bool
     scripting bool
     test_id int
-    reports Buf
+    log *Log
     reported *Report
     errors int
     attempts int
@@ -1042,6 +1043,9 @@ fn mismatch(src *Source, at int, expected *Type, got *Type, given *Node, shown s
         }
         if given != null and wraps(given) {
             reject(src, at, cat(m, msg, convert_inside(m, given, got.name, expected)))
+        }
+        if given != null and given.at == at and given.end > at {
+            offer(src, at, given.end, cast)
         }
         reject(src, at, cat3(m, msg, ". Convert with ", cast))
     }

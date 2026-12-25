@@ -11,6 +11,7 @@ import "lex"
 import "methods"
 import "parse"
 import "program"
+import "repair"
 import "stmt"
 import "threads"
 import "types"
@@ -70,16 +71,23 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
                 "'\"'" => "\\\"",
                 _ => given[1..len(given) - 1]
             }
-            reject(b.src, n.at, cat3(b.mem, "expected str, found a byte literal. Use double quotes, as in \"", inner, "\""))
+            let text = rewrite(b, n, cat3(b.mem, "\"", inner, "\""))
+            reject(b.src, n.at, cat(b.mem, "expected str, found a byte literal. Use double quotes, as in ", text))
         }
         if hint == b.p.byte_ty and n.kind == K.Str {
-            reject(b.src, n.at, "expected byte, found str. A byte has single quotes, as in ','")
+            let given = source_of(b, n)
+            var text = "','"
+            if len(given) == 3 and given[1] != '\'' {
+                text = rewrite(b, n, cat3(b.mem, "'", given[1..2], "'"))
+            }
+            reject(b.src, n.at, cat(b.mem, "expected byte, found str. A byte has single quotes, as in ", text))
         }
         if hint.kind == T.Slice and array_literal(n) {
             reject(b.src, n.at, cat4(b.mem, "expected ", hint.name, ", found an array. One converts by itself only for a parameter written []T.", " Slice a var with [..], or use alloc if the slice is kept"))
         }
         let whole = elements(b, v.ty)
         if whole.method != null and whole.result == hint {
+            rewrite(b, n, cat(b.mem, operand(b, n), "[..]"))
             reject(b.src, n.at, cat5(b.mem, "expected ", hint.name, ", found ", v.ty.name, ". Slice it with [..]"))
         }
         wrong_type(b, n, hint, v)
@@ -115,12 +123,13 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         if got.kind == T.Array and not array_literal(n) {
             given = cat(m, operand(b, n), "[..]")
         }
-        reject(b.src, n.at, cat5(m, cat4(m, "expected ", want.name, ", found ", got.name), ". For a list with a copy of the items, write List.from(", given, ")", ""))
+        reject(b.src, n.at, cat5(m, cat4(m, "expected ", want.name, ", found ", got.name), ". For a list with a copy of the items, write ", rewrite(b, n, cat3(m, "List.from(", given, ")")), "", ""))
     }
     if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
         let other = nothing(got)
         if other != "" {
-            reject(b.src, n.at, cat5(m, cat4(m, "expected bool, found ", got.name, ". Write ", operand(b, n)), " != ", other, "", ""))
+            let whole = compare(b, n, cat3(m, operand(b, n), " != ", other))
+            reject(b.src, n.at, cat4(m, "expected bool, found ", got.name, ". Write ", whole))
         }
     }
     // A number that does not fit an optional does not fit the type inside it.
@@ -163,7 +172,7 @@ fn need_slice(b *Body, n *Node, v Value, msg str) {
     if v.ty.kind == T.Array and not writable(v) {
         need_mutable(b, n.at, n, cat5(b.mem, msg, ". Slicing it with ", operand(b, n), "[..]", ""))
     }
-    reject(b.src, n.at, cat5(b.mem, msg, ". Slice it with ", operand(b, n), "[..]", ""))
+    reject(b.src, n.at, cat3(b.mem, msg, ". Slice it with ", rewrite(b, n, cat(b.mem, operand(b, n), "[..]"))))
 }
 
 // The source of an expression on one line, without comments. Its tokens stay as
@@ -241,7 +250,7 @@ fn reject_division(b *Body, at int, msg str, division *Node, from str, ty *Type)
     let m = b.mem
     var repair = convert_inside(m, division, from, ty)
     if not wraps(division.a) and not wraps(division.b) {
-        repair = cat4(m, ". Write ", converted(b, division.a, ty), " / ", converted(b, division.b, ty))
+        repair = cat(m, ". Write ", rewrite(b, division, cat3(m, converted(b, division.a, ty), " / ", converted(b, division.b, ty))))
     }
     reject(b.src, at, cat3(m, msg, ". / on ints drops the fraction", repair))
 }
@@ -334,12 +343,12 @@ fn check_numbers(b *Body, n *Node, want *Type) {
             reject(b.src, n.at, cat(m, msg, convert_inside(m, n, "number", b.p.int_ty)))
         }
         let repair = cat5(m, converted(b, n.a, b.p.int_ty), " ", n.name, " ", converted(b, n.b, b.p.int_ty))
-        reject(b.src, n.at, cat3(m, msg, ". Write ", repair))
+        reject(b.src, n.at, cat3(m, msg, ". Write ", rewrite(b, n, repair)))
     }
     if wraps(side) {
         reject(b.src, n.at, cat(m, msg, convert_inside(m, side, from.name, to)))
     }
-    reject(b.src, n.at, cat3(m, msg, ". Write ", converted(b, side, to)))
+    reject(b.src, n.at, cat3(m, msg, ". Write ", rewrite(b, side, converted(b, side, to))))
 }
 
 fn expr_compare(op str) -> bool =>
@@ -1373,6 +1382,9 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if (op == "+" or op == "%") and ty.kind == T.Str {
         reject(b.src, at, cat(b.mem, msg, ". Use concat(a, b), or pass several values to print"))
     }
+    if ty.kind == T.Str and not expr_compare(op) {
+        reject(b.src, at, cat(b.mem, msg, ". For the number in a str, write (s.to_int() else 0)"))
+    }
     if ty.kind == T.Option {
         reject(b.src, at, cat(b.mem, msg, ". Unwrap it with (value else default) or if let x = value { }"))
     }
@@ -1786,6 +1798,9 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
             if name == "count" and method(b, ty, "truncate") != null {
                 drop = cat3(m, ", or ", base, ".truncate(n) to keep the first n")
             }
+            if drop == "" {
+                rewrite(b, n, cat3(m, "len(", base, ")"))
+            }
             return cat4(m, ". Use len(", base, ")", drop)
         }
         if name != "count" and member(ty, "count") != null {
@@ -1798,10 +1813,13 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
             true => "()",
             false => "(...)"
         }
+        if rest == "()" {
+            rewrite(b, n, cat4(m, base, ".", name, rest))
+        }
         return cat5(m, ". Call ", base, ".", name, rest)
     }
     if items and (name == "items" or name == "bytes" or name == "data") {
-        return cat3(m, ". Use ", base, "[..]")
+        return cat(m, ". Use ", rewrite(b, n, cat(m, base, "[..]")))
     }
     return ""
 }
@@ -1812,7 +1830,7 @@ fn in_pair(b *Body, name str) -> bool {
     return item != null and item.pair
 }
 
-fn guess_field(b *Body, ty *Type, name str) -> str {
+fn guess_field(b *Body, ty *Type, name str, at int) -> str {
     var g = guess(name)
     var f = ty.fields
     while f != null {
@@ -1821,6 +1839,7 @@ fn guess_field(b *Body, ty *Type, name str) -> str {
         }
         f = f.next
     }
+    offer_guess(b.src, at, name, g.best)
     return did_you_mean(b.mem, &g)
 }
 
@@ -1870,7 +1889,7 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     if (base.ty.kind != T.Record and base.ty.kind != T.Tagged) or field == null {
         var repair = instead_of(b, n, base.ty, n.name)
         if repair == "" {
-            repair = guess_field(b, base.ty, n.name)
+            repair = guess_field(b, base.ty, n.name, member_at(b, n))
         }
         if repair == "" and (n.name == "key" or n.name == "value") and n.a.kind == K.Name and in_pair(b, n.a.name) {
             repair = ". The two names of a loop over a Map are already the key and the value"
@@ -2321,6 +2340,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
             }
             other = other.next
         }
+        offer_guess(b.src, n.at, n.name, g.best)
         reject(b.src, n.at, cat4(m, "unknown struct '", n.name, "'", did_you_mean(m, &g)))
     }
     check_maker(b, n, d)
@@ -2331,7 +2351,11 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
     while item != null {
         let field = member(d.ty, item.name)
         if field == null {
-            var repair = guess_field(b, d.ty, item.name)
+            // A field without a value takes the variable of its name, so it keeps it.
+            var repair = guess_field(b, d.ty, item.name, match item.a.flag {
+                true => -1,
+                false => item.at
+            })
             if item.a.flag and item.a.kind == K.Name and (repair == "" or named_value(b, item.a)) {
                 repair = short_field(b, n, d.ty, item)
             }

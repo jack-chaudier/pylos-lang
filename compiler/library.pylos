@@ -293,7 +293,5 @@ fn library_load(p *Program, src *Source, module str) {
     }
     p.task.files = p.files
     p.task.reported = p.reported
-    p.task.reports = p.reports
-    p.task.errors = p.errors
     exit(compile(p.task) as i32)
 }

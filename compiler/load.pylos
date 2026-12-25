@@ -3,6 +3,7 @@
 import "ast"
 import "core"
 import "parse"
+import "repair"
 import "../target/bootstrap/embedded"
 
 extern fn access(path *byte, mode i32) -> i32
@@ -78,11 +79,9 @@ fn load_reason(mem *Arena, path str) -> str {
 
 // What to write for a module of another language, or "".
 fn foreign_import(name str) -> str => match name {
-    "io", "fs", "os", "bufio", "sys", "pathlib" => "Write import \"std/io\" for files. arg(i), print and die are built in",
+    "io", "fs", "os", "bufio", "sys", "pathlib" => "Remove the import. io_read, io_write, arg(i), print and die need none",
     "fmt", "stdio", "stdio.h", "console" => "Remove the import. print, println and concat are built in",
-    "math", "json", "list", "map", "sort", "text", "time" => "The library is in std, as in import \"std/text\"",
-    "strings", "string", "strconv", "bytes" => "Write import \"std/text\"",
-    "collections" => "Write import \"std/list\" and import \"std/map\"",
+    "math", "json", "list", "map", "sort", "text", "time", "strings", "string", "strconv", "bytes", "collections" => "Remove the import. Names of the library need none",
     _ => ""
 }
 
@@ -275,6 +274,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
         }
     }
     let child = source(mem, path, code, src.json)
+    child.log = src.log
     child.id = id
     loader.last.next = child
     loader.last = child
@@ -318,12 +318,16 @@ fn load_visit(loader *Loader, src *Source, depth int) {
     }
 }
 
-fn load(mem *Arena, path str, json bool, needs *Need, before *Source) -> *Source {
+fn load(mem *Arena, path str, json bool, needs *Need, before *Source, log *Log) -> *Source {
     let code = match before == null {
         true => read_source(mem, path, json),
         false => before.text
     }
     let root = source(mem, path, code, json)
+    root.log = log
+    if log != null and log.fixed >= 0 and log.fixed < most_repairs {
+        log.target = root
+    }
     if path != "-" {
         root.id = canonical(mem, path)
     }

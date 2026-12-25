@@ -223,7 +223,7 @@ fn fatal(json bool, msg str) {
         var result = buffer(&mem)
         put(&result, "{\"ok\":false,\"diagnostics\":[{\"file\":null,\"line\":null,\"column\":null,\"message\":")
         json_string(&result, msg)
-        put(&result, "}]}\n")
+        put(&result, ",\"code\":\"tool\",\"end_line\":null,\"end_column\":null}]}\n")
         stdout(content(&result))
     } else {
         stderr(display_text(&mem, msg))

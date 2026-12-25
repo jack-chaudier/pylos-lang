@@ -11,6 +11,7 @@ import "items"
 import "methods"
 import "program"
 import "threads"
+import "repair"
 import "trace"
 import "types"
 
@@ -1181,7 +1182,7 @@ fn each_loop(b *Body, n *Node) {
     } else if ty.kind != T.Array and ty.kind != T.Slice {
         var repair = ""
         if integer(ty) {
-            repair = cat4(m, ". Write for ", n.name, " in 0..", source_of(b, n.a))
+            repair = cat4(m, ". Write for ", n.name, " in ", rewrite(b, n.a, cat(m, "0..", source_of(b, n.a))))
         }
         reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
     }
@@ -1401,9 +1402,11 @@ fn statements(b *Body, first *Node) -> bool {
             if not call_like(n.a) {
                 let inner = n.a.a
                 if n.a.kind == K.Unary and inner.kind == K.Unary and inner.name == n.a.name and inner.at == n.a.at + 1 and (inner.name == "+" or inner.name == "-") {
-                    reject(b.src, n.a.at, cat4(b.mem, "there is no ", inner.name, inner.name, cat5(b.mem, ". Write ", written(b, inner.a), " ", inner.name, "= 1")))
+                    let step = rewrite(b, n.a, cat4(b.mem, written(b, inner.a), " ", inner.name, "= 1"))
+                    reject(b.src, n.a.at, cat5(b.mem, "there is no ", inner.name, inner.name, ". Write ", step))
                 }
                 if n.next == null and b.ret != b.p.void_ty {
+                    offer(b.src, n.a.at, n.a.at, "return ")
                     reject(b.src, n.a.at, "expected a call or assignment. Write return before a result")
                 }
                 reject(b.src, n.a.at, "expected a call or assignment")

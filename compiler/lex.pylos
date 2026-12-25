@@ -2,6 +2,8 @@
 // Layout stays intact here so the formatter sees the same lexical boundaries.
 import "ast"
 import "core"
+import "families"
+import "repair"
 
 struct Lexer {
     src *Source
@@ -131,6 +133,10 @@ fn lex_next(l *Lexer) -> Token {
             t.value = decoded
         } else {
             if len(decoded) != 1 {
+                let inner = l.src.text[start + 1..l.i - 1]
+                if not has_part(inner, "\"") {
+                    offer(l.src, start, l.i, cat3(l.src.mem, "\"", inner, "\""))
+                }
                 fail(l.src, start, "a byte literal must contain exactly one byte. Use double quotes for a string")
             }
             t.kind = TK.Int
@@ -372,6 +378,7 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     push_byte(&msg, '\'')
     if c == '#' {
         put(&msg, ". A comment starts with //")
+        offer(l.src, start, start + 1, "//")
     } else if c == '`' {
         put(&msg, ". Text stands in double quotes and holds no values. Write each in its place, as in println(\"n = \", n)")
     }

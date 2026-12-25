@@ -6,10 +6,13 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "families"
 import "lex"
+import "library"
 import "methods"
 import "parse"
 import "program"
+import "repair"
 import "types"
 
 fn glue(mem *Arena, parts []str) -> str {
@@ -27,21 +30,121 @@ fn kind_at(p *Parser, i int) -> TK {
     return p.tokens[i].kind
 }
 
+// Say that text belongs in place of the tokens from one up to another.
+fn swap(p *Parser, from int, to int, text str) -> str {
+    p.src.fix = null
+    if from < to and from >= 0 and to <= len(p.tokens) and not p.loose {
+        offer(p.src, p.tokens[from].start, p.tokens[to - 1].end, text)
+    }
+    return text
+}
+
+// Say that a word goes, with the space after it.
+fn drop(p *Parser, i int) {
+    if kind_at(p, i + 1) != TK.Eof {
+        offer(p.src, p.tokens[i].start, p.tokens[i + 1].start, "")
+    }
+}
+
+// Say that text belongs in place of an expression.
+fn rewrite(b *Body, n *Node, text str) -> str {
+    b.src.fix = null
+    if n.end > n.at {
+        offer(b.src, n.at, n.end, text)
+    }
+    return text
+}
+
+// The same for a comparison, which needs parentheses beside a tighter operator.
+fn compare(b *Body, n *Node, text str) -> str {
+    if alone(b.src, n.at, n.end) {
+        return rewrite(b, n, text)
+    }
+    return text
+}
+
+// The same where only a whole statement can be replaced.
+fn restate(b *Body, n *Node, text str) -> str {
+    if statement(b.src, n.at, n.end) {
+        return rewrite(b, n, text)
+    }
+    return text
+}
+
+// The same for what a for loop goes over.
+fn loop_over(b *Body, n *Node, text str) -> str {
+    if left_of(b.src.text, n.at) == "in" {
+        return rewrite(b, n, text)
+    }
+    return text
+}
+
+// Where the name after the point of a field, a method or a case starts, or -1.
+fn member_at(b *Body, n *Node) -> int {
+    if n.a == null or n.a.end == 0 {
+        return -1
+    }
+    var l = Lexer { src: b.src, s: b.src.text, i: n.a.end }
+    var t = lex_next(&l)
+    while t.kind == TK.Newline {
+        t = lex_next(&l)
+    }
+    if t.kind != TK.Symbol or t.value != "." {
+        return -1
+    }
+    t = lex_next(&l)
+    return match t.kind == TK.Ident and t.value == n.name {
+        true => t.start,
+        false => -1
+    }
+}
+
+// Offer the method that a message names as Use to_upper, or Use find.
+fn offer_use(b *Body, n *Node, msg str) -> str {
+    if begins(msg, "Use ") {
+        var end = 4
+        while end < len(msg) and wordy(msg[end]) {
+            end += 1
+        }
+        if end == len(msg) or begins(msg[end..], ", which returns an owned str") {
+            offer_word(b.src, member_at(b, n), n.name, msg[4..end])
+        }
+    }
+    return msg
+}
+
+// The arguments of a call from one on, as they are written.
+fn arguments(b *Body, first *Node) -> str {
+    var out = buffer(b.mem)
+    var item = first
+    while item != null {
+        if item != first {
+            put(&out, ", ")
+        }
+        put(&out, source_of(b, item))
+        item = item.next
+    }
+    return content(&out)
+}
+
 // The source from one token up to another, or other where it would not fit in a message.
 fn between(p *Parser, from int, to int, other str) -> str {
     if from >= to {
+        p.loose = true
         return other
     }
     let code = p.src.text[p.tokens[from].start..p.tokens[to - 1].end]
     for c in code {
         if c == '\n' or c == '\r' {
+            p.loose = true
             return other
         }
     }
-    return match len(code) > 80 {
-        true => other,
-        false => code
+    if len(code) > 80 {
+        p.loose = true
+        return other
     }
+    return code
 }
 
 // Where the value that starts at a token ends: at a comma, a closing bracket, a line
@@ -103,7 +206,21 @@ fn python_choice(p *Parser) -> str {
     }
     let end = value_end(p, cond + 1, "")
     let mem = p.src.mem
-    return glue(mem, ["write if ", between(p, p.i + 1, cond, "c"), " { ", between(p, from, p.i, "a"), " } else { ", between(p, cond + 1, end, "b"), " }"])
+    return cat(mem, "write ", swap(p, from, end, glue(mem, ["if ", between(p, p.i + 1, cond, "c"), " { ", between(p, from, p.i, "a"), " } else { ", between(p, cond + 1, end, "b"), " }"])))
+}
+
+// for x in xs else [] { }, found at the else.
+fn header_default(p *Parser) -> str {
+    let mem = p.src.mem
+    var from = p.i
+    while from > 0 and parse_word_at(p, from - 1) != "in" and kind_at(p, from - 1) != TK.Newline {
+        from -= 1
+    }
+    let end = value_end(p, p.i + 1, "{")
+    if from == 0 or parse_word_at(p, from - 1) != "in" or parse_word_at(p, end) != "{" {
+        return "a default in a header needs parentheses, as in for x in (xs else [])"
+    }
+    return cat(mem, "a default in a header needs parentheses. Write in ", swap(p, from, end, glue(mem, ["(", between(p, from, end, "xs else []"), ")"])))
 }
 
 // (a..b).rev() and (a..b).step_by(n), found at the .. in the parentheses.
@@ -115,21 +232,45 @@ fn range_value(p *Parser) -> str {
     let high = between(p, p.i + 1, end, "b")
     let dots = parse_word(p)
     let call = parse_word_at(p, end + 2)
+    let looped = parse_word_at(p, from - 1) == "(" and parse_word_at(p, from - 2) == "in" and parse_word_at(p, end + 3) == "("
+    let whole = match looped {
+        true => from - 1,
+        false => 0
+    }
     if parse_word_at(p, end + 1) == "." and (call == "rev" or call == "reversed" or call == "reverse") {
+        var after = 0
+        if looped and parse_word_at(p, end + 4) == ")" {
+            after = end + 5
+        }
         if dots == "..=" {
-            return glue(mem, ["to count down, write ", high, "..=", low, " by -1"])
+            return cat(mem, "to count down, write ", swap(p, whole, after, glue(mem, [high, "..=", low, " by -1"])))
         }
         let last = p.tokens[end - 1]
         if last.kind == TK.Int and end == p.i + 2 and last.number > 0 {
-            return glue(mem, ["to count down, write ", number(mem, last.number as int - 1), "..=", low, " by -1"])
+            return cat(mem, "to count down, write ", swap(p, whole, after, glue(mem, [number(mem, last.number as int - 1), "..=", low, " by -1"])))
         }
-        return glue(mem, ["to count down, write ", high, " - 1..=", low, " by -1"])
+        return cat(mem, "to count down, write ", swap(p, whole, after, glue(mem, [high, " - 1..=", low, " by -1"])))
     }
     if parse_word_at(p, end + 1) == "." and (call == "step_by" or call == "step") {
-        let step = between(p, end + 4, value_end(p, end + 4, ""), "n")
-        return glue(mem, ["write ", low, dots, high, " by ", step])
+        let close = value_end(p, end + 4, "")
+        let step = between(p, end + 4, close, "n")
+        return cat(mem, "write ", swap(p, whole, match looped and parse_word_at(p, close) == ")" {
+                    true => close + 1,
+                    false => 0
+                }, glue(mem, [low, dots, high, " by ", step])))
     }
     return glue(mem, ["a range is not a value. It stands alone after in, as in for i in ", low, dots, high])
+}
+
+// Where the header of a loop ends whose last part ends at a token, or 0 where no body
+// in braces follows.
+fn loop_header(p *Parser, last int, wrapped bool) -> int {
+    let end = last + wrapped as int
+    let closed = not wrapped or parse_word_at(p, last) == ")"
+    return match closed and parse_word_at(p, end) == "{" {
+        true => end,
+        false => 0
+    }
 }
 
 // A for loop as C, Go, JavaScript or Rust write it, found at its first word.
@@ -138,6 +279,7 @@ fn foreign_loop(p *Parser) -> str {
     let general = "write for i in 0..n, for item in items, or while for a loop with a condition"
     var i = p.i
     if parse_word_at(p, i) == "{" {
+        swap(p, i - 1, i, "while true")
         return "write while true { } for a loop without a condition"
     }
     let wrapped = parse_word_at(p, i) == "("
@@ -152,24 +294,26 @@ fn foreign_loop(p *Parser) -> str {
     }
     if parse_word_at(p, i + 1) == "of" or (wrapped and parse_word_at(p, i + 1) == "in") {
         let end = value_end(p, i + 2, "{")
-        return glue(mem, ["write for ", name, " in ", between(p, i + 2, end, "items")])
+        return cat(mem, "write ", swap(p, p.i - 1, loop_header(p, end, wrapped), glue(mem, ["for ", name, " in ", between(p, i + 2, end, "items")])))
     }
     if wrapped and parse_word_at(p, i + 1) == "," and kind_at(p, i + 2) == TK.Ident and parse_word_at(p, i + 3) == ")" and parse_word_at(p, i + 4) == "in" {
         var end = value_end(p, i + 5, "{")
+        let header = end
         // xs.iter().enumerate() counts by itself here.
         for call in ["enumerate", "iter", "into_iter", "iter_mut"] {
             if end - 4 > i + 5 and parse_word_at(p, end - 4) == "." and parse_word_at(p, end - 3) == call and parse_word_at(p, end - 2) == "(" and parse_word_at(p, end - 1) == ")" {
                 end -= 4
             }
         }
-        return glue(mem, ["write for ", name, ", ", parse_word_at(p, i + 2), " in ", between(p, i + 5, end, "items")])
+        return cat(mem, "write ", swap(p, p.i - 1, header, glue(mem, ["for ", name, ", ", parse_word_at(p, i + 2), " in ", between(p, i + 5, end, "items")])))
     }
     let op = parse_word_at(p, i + 1)
     if op != "=" and op != ":=" {
         return general
     }
     if parse_word_at(p, i + 2) == "range" {
-        return glue(mem, ["write for ", name, ", _ in ", between(p, i + 3, value_end(p, i + 3, "{"), "xs")])
+        let end = value_end(p, i + 3, "{")
+        return cat(mem, "write ", swap(p, p.i - 1, end, glue(mem, ["for ", name, ", _ in ", between(p, i + 3, end, "xs")])))
     }
     // The three parts of a C loop.
     let first = value_end(p, i + 2, "")
@@ -194,7 +338,8 @@ fn foreign_loop(p *Parser) -> str {
         "<" => "..",
         _ => "..="
     }
-    return glue(mem, ["write for ", name, " in ", between(p, i + 2, first, "a"), dots, between(p, first + 3, last, "b"), by])
+    let header = loop_header(p, value_end(p, last + 1, "{"), wrapped)
+    return cat(mem, "write ", swap(p, p.i - 1, header, glue(mem, ["for ", name, " in ", between(p, i + 2, first, "a"), dots, between(p, first + 3, last, "b"), by])))
 }
 
 // if let Some(v) = x, found at the name of the case.
@@ -211,12 +356,16 @@ fn unwrap_pattern(p *Parser) -> str {
     }
     let end = value_end(p, p.i + 4, "{")
     let value = between(p, p.i + 4, end, "value")
-    return glue(mem, ["there is no ", name, ". An optional holds a plain value. Write ", start, parse_word_at(p, p.i + 1), " = ", value])
+    let binding = swap(p, p.i - 3, end, glue(mem, [start, parse_word_at(p, p.i + 1), " = ", value]))
+    return glue(mem, ["there is no ", name, ". An optional holds a plain value. Write ", binding])
 }
 
 // const, or a name in brackets after let, inside a function.
 fn local_const(p *Parser) -> str {
     let end = value_end(p, p.i, "")
+    if parse_word_at(p, p.i + 2) == "=" {
+        swap(p, p.i, p.i + 1, "let")
+    }
     return glue(p.src.mem, ["const belongs at the top level of a file. In a function write let ", between(p, p.i + 1, end, "x = 1")])
 }
 
@@ -252,7 +401,7 @@ fn go_method(p *Parser) -> str {
             _ => ", ...)"
         })
     }
-    return glue(mem, ["a method starts with the name of its type. Write fn ", parse_word_at(p, owner), ".", parse_word_at(p, name), "(", receiver, rest])
+    return cat(mem, "a method starts with the name of its type. Write ", swap(p, p.i - 1, value_end(p, open + 1, ")") + 1, glue(mem, ["fn ", parse_word_at(p, owner), ".", parse_word_at(p, name), "(", receiver, rest])))
 }
 
 // del m[k] or delete m[k], found at the word.
@@ -266,7 +415,7 @@ fn removal(p *Parser) -> str {
     if parse_word_at(p, end - 1) != "]" or open <= p.i + 1 {
         return "write free(x) for memory you own, m.remove(key) on a Map, or xs.remove(i) on a List"
     }
-    return glue(mem, ["write ", between(p, p.i + 1, open, "m"), ".remove(", between(p, open + 1, end - 1, "key"), ")"])
+    return cat(mem, "write ", swap(p, p.i, end, glue(mem, [between(p, p.i + 1, open, "m"), ".remove(", between(p, open + 1, end - 1, "key"), ")"])))
 }
 
 // {"a": 1} or { x: 1 } where a value should be.
@@ -353,17 +502,24 @@ fn foreign_syntax(p *Parser, msg str) -> str {
                 start = i + 1
             }
         }
+        swap(p, p.i, p.i + 1, "by")
         return glue(mem, ["write ", between(p, start, p.i, "a..b"), " by ", between(p, p.i + 1, end, "n")])
     }
     if (word == ":=" or word == "=") and msg == "expected 'in'" and after == "range" {
         let from = line_start(p, p.i)
         let end = value_end(p, p.i + 2, "{")
+        swap(p, p.i, p.i + 2, "in")
         return glue(mem, ["write ", between(p, from, p.i, "for i, x"), " in ", between(p, p.i + 2, end, "xs")])
     }
     if word == "," and ended {
         return several_targets(p)
     }
+    if word == "->" and msg == "expected '=>'" {
+        swap(p, p.i, p.i + 1, "=>")
+        return "write => between a pattern and its value"
+    }
     if word == "->" {
+        swap(p, p.i, p.i + 1, ".")
         let from = value_start(p, p.i)
         return glue(mem, ["a point reaches through a pointer too. Write ", between(p, from, p.i, "p"), ".", after])
     }
@@ -380,7 +536,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
         if before == "String" {
             return "a literal is a str already. For an owned copy, write concat(s)"
         }
-        return glue(mem, ["names are joined by a point. Write ", name, ".", next])
+        return cat(mem, "names are joined by a point. Write ", swap(p, p.i - 1, p.i + 3, glue(mem, [name, ".", next])))
     }
     if word == "{" and msg == "expected an expression" {
         return bare_braces(p)
@@ -390,7 +546,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     }
     if msg == "expected a quoted import path" and kind_at(p, p.i) == TK.Ident {
         return match word {
-            "io", "json", "list", "map", "math", "sort", "text", "time" => glue(mem, ["write import \"std/", word, "\""]),
+            "io", "json", "list", "map", "math", "sort", "text", "time" => unneeded_import(p),
             _ => glue(mem, ["the path of an import stands in quotes, as in import \"", word, "\""])
         }
     }
@@ -398,11 +554,11 @@ fn foreign_syntax(p *Parser, msg str) -> str {
         let value = between(p, value_start(p, p.i), p.i, "value")
         return glue(mem, ["there is no ?. for an optional. Unwrap it first, as in if let x = ", value, " { ... x", between(p, p.i + 1, p.i + 3, ".name"), " ... }"])
     }
-    if word == "[" and after == "]" and msg == "expected '='" and scalar_name(before) {
-        return glue(mem, ["write []", before, ", with the brackets first"])
+    if word == "[" and after == "]" and (msg == "expected '='" or listed) and scalar_name(before) {
+        return glue(mem, ["write ", swap(p, p.i - 1, p.i + 2, cat(mem, "[]", before)), ", with the brackets first"])
     }
     if word == "]" and msg == "expected a type" and before == "[" {
-        return glue(mem, ["write []", parse_word_at(p, p.i - 2), ", with the brackets first"])
+        return glue(mem, ["write ", swap(p, p.i - 2, p.i + 1, cat(mem, "[]", parse_word_at(p, p.i - 2))), ", with the brackets first"])
     }
     if (word == ".." or word == ".") and msg == "expected a type" {
         return "a function takes a fixed number of arguments. Take a slice, as in xs []int, and pass it [1, 2, 3]"
@@ -416,27 +572,40 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     return ""
 }
 
+// import math, found at the name.
+fn unneeded_import(p *Parser) -> str {
+    if kind_at(p, p.i + 1) == TK.Newline or kind_at(p, p.i + 1) == TK.Eof {
+        swap(p, p.i - 1, p.i + 1, "")
+    }
+    return "names of the library need no import. Remove the line"
+}
+
 // c ? a : b, a ?? b, f()? and int?, found at the first question mark.
 fn question(p *Parser, msg str) -> str {
     let mem = p.src.mem
     let before = parse_word_at(p, p.i - 1)
     if scalar_name(before) and before != "text" {
-        return glue(mem, ["write ?", before, ", with the ? first"])
+        return glue(mem, ["write ", swap(p, p.i - 1, p.i + 1, cat(mem, "?", before)), ", with the ? first"])
     }
     let from = value_start(p, p.i)
     let value = between(p, from, p.i, "value")
     if parse_word_at(p, p.i + 1) == "?" {
-        let other = between(p, p.i + 2, value_end(p, p.i + 2, ""), "other")
-        return glue(mem, ["there is no ??. Write (", value, " else ", other, ")"])
+        let last = value_end(p, p.i + 2, "")
+        let other = between(p, p.i + 2, last, "other")
+        return cat(mem, "there is no ??. Write ", swap(p, from, last, glue(mem, ["(", value, " else ", other, ")"])))
     }
     let colon = value_end(p, p.i + 1, ":")
     if colon > p.i + 1 and parse_word_at(p, colon) == ":" {
-        let other = between(p, colon + 1, value_end(p, colon + 1, ""), "b")
-        return glue(mem, ["there is no ?:. Write if ", value, " { ", between(p, p.i + 1, colon, "a"), " } else { ", other, " }"])
+        let last = value_end(p, colon + 1, "")
+        let other = between(p, colon + 1, last, "b")
+        return cat(mem, "there is no ?:. Write ", swap(p, from, last, glue(mem, ["if ", value, " { ", between(p, p.i + 1, colon, "a"), " } else { ", other, " }"])))
     }
     let ended = kind_at(p, p.i + 1) == TK.Newline or parse_word_at(p, p.i + 1) == "}"
     if from == p.i or not ended {
         return ""
+    }
+    if parse_word_at(p, from - 1) == "=" {
+        swap(p, p.i, p.i + 1, " else return none")
     }
     return glue(mem, ["there is no ? after a value. To pass none on, write ", value, " else return none"])
 }
@@ -462,7 +631,13 @@ fn named_argument(p *Parser) -> str {
     let callee = parse_word_at(p, open - 1)
     let name = parse_word_at(p, p.i - 1)
     if capital(callee) {
-        return glue(mem, ["write ", callee, " { ", record_fields(p, open + 1), " }"])
+        let close = value_end(p, open + 1, ")")
+        var last = close
+        while parse_word_at(p, last) == "," {
+            last = value_end(p, last + 1, ")")
+        }
+        let fields = record_fields(p, open + 1)
+        return cat(mem, "write ", swap(p, open - 1, last + 1, glue(mem, [callee, " { ", fields, " }"])))
     }
     if name == "key" or name == "cmp" {
         return "a sort takes the name of a function that says what comes first, as in sort_by(xs, older) with fn older(a User, b User) -> bool => a.age > b.age"
@@ -483,6 +658,7 @@ fn record_fields(p *Parser, from int) -> str {
     while true {
         let end = value_end(p, i, "")
         if parse_word_at(p, i + 1) != "=" {
+            p.loose = true
             return "x: 1, y: 2"
         }
         put(&out, parse_word_at(p, i))
@@ -506,6 +682,15 @@ fn macro(p *Parser) -> str {
         return ""
     }
     let first = value_end(p, p.i + 2, "")
+    let second = value_end(p, first + 1, "")
+    let pair = open == "(" and parse_word_at(p, first) == "," and parse_word_at(p, second) == ")"
+    if pair and name == "assert_eq" {
+        swap(p, p.i - 1, second + 1, glue(mem, ["assert(", between(p, p.i + 2, first, "a"), " == ", between(p, first + 1, second, "b"), ")"]))
+    } else if pair and name == "assert_ne" {
+        swap(p, p.i - 1, second + 1, glue(mem, ["assert(", between(p, p.i + 2, first, "a"), " != ", between(p, first + 1, second, "b"), ")"]))
+    } else if open == "(" and (name == "println" or name == "print" or name == "eprintln" or name == "eprint" or name == "panic" or name == "assert") {
+        swap(p, p.i, p.i + 1, "")
+    }
     let instead = match name {
         "format" => "concat(\"n = \", n), which takes the values in order and returns an owned str",
         "vec" => "List.from([1, 2, 3]), or List.new() for an empty List",
@@ -582,7 +767,8 @@ fn wrong_count(b *Body, n *Node, d *Decl) {
     if d.n.name == "Map.get" and standard(d.src) and led == 1 and got == 2 {
         let place = operand(b, argument_place(n.a))
         let key = source_of(b, n.a.next)
-        reject(b.src, n.at, glue(m, ["get takes only the key. Write (", place, ".get(", key, ") else ", source_of(b, n.a.next.next), ")"]))
+        let whole = rewrite(b, n, glue(m, ["(", place, ".get(", key, ") else ", source_of(b, n.a.next.next), ")"]))
+        reject(b.src, n.at, cat(m, "get takes only the key. Write ", whole))
     }
     let unit = match want {
         1 => " argument, got ",
@@ -603,6 +789,9 @@ fn called_type(b *Body, n *Node, d *Decl) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
     if find(b.p, b.src, cat(m, n.name, ".new"), d, -1) != null {
+        if n.a == null {
+            rewrite(b, n, cat(m, n.name, ".new()"))
+        }
         reject(b.src, n.at, cat4(m, prefix, ", it is a type. Write ", n.name, ".new()"))
     }
     if d.n.kind == K.Enum {
@@ -629,7 +818,11 @@ fn called_type(b *Body, n *Node, d *Decl) {
         }
         field = field.next
     }
-    reject(b.src, n.at, cat5(m, prefix, ", it is a struct. Write ", n.name, " { ", cat(m, content(&out), " }")))
+    let made = cat4(m, n.name, " { ", content(&out), " }")
+    if complete {
+        rewrite(b, n, made)
+    }
+    reject(b.src, n.at, cat3(m, prefix, ", it is a struct. Write ", made))
 }
 
 // What to write for a function that programs expect, using the arguments it was given.
@@ -648,8 +841,11 @@ fn called_elsewhere(b *Body, n *Node) -> str {
     let of_byte = ty == b.p.byte_ty
     let text = ty == b.p.str_ty
     return match n.name {
-        "chr" => glue(m, ["Write char(", one, ")"]),
-        "ord" => glue(m, ["A character is a number already. Write ", operand(b, first), " as int"]),
+        "chr" => cat(m, "Write ", rewrite(b, n, glue(m, ["char(", one, ")"]))),
+        "ord" => match text {
+            true => cat(m, "Write ", rewrite(b, n, cat(m, operand(b, first), "[0] as int"))),
+            false => cat(m, "A character is a number already. Write ", rewrite(b, n, cat(m, operand(b, first), " as int")))
+        },
         "str", "string", "String", "itoa", "to_string" => match true {
             of_byte => glue(m, ["For the character write char(", one, "), for its number concat(", operand(b, first), " as int)"]),
             text => glue(m, ["It is a str already. For an owned copy, write concat(", one, ")"]),
@@ -657,28 +853,31 @@ fn called_elsewhere(b *Body, n *Node) -> str {
         },
         "int", "float" => match text {
             true => glue(m, ["Write ", operand(b, first), ".to_", n.name, "(), which gives a ?", n.name]),
-            false => glue(m, ["Write ", operand(b, first), " as ", n.name])
+            false => cat(m, "Write ", rewrite(b, n, glue(m, [operand(b, first), " as ", n.name])))
         },
         "append" => match second {
             "" => "",
-            _ => glue(m, ["Write ", operand(b, first), ".push(", second, ") as a statement of its own"])
+            _ => glue(m, ["Write ", restate(b, n, glue(m, [operand(b, first), ".push(", second, ")"])), " as a statement of its own"])
         },
         "delete" => match second {
-            "" => glue(m, ["Write free(", one, ")"]),
-            _ => glue(m, ["Write ", operand(b, first), ".remove(", second, ")"])
+            "" => cat(m, "Write ", restate(b, n, glue(m, ["free(", one, ")"]))),
+            _ => cat(m, "Write ", restate(b, n, glue(m, [operand(b, first), ".remove(", second, ")"])))
         },
         "assert_eq", "assertEqual", "assertEquals", "assert_equal", "expect_eq" => match second {
             "" => "",
-            _ => glue(m, ["Write assert(", one, " == ", second, ")"])
+            _ => match first.next.next == null {
+                true => cat(m, "Write ", rewrite(b, n, glue(m, ["assert(", one, " == ", second, ")"]))),
+                false => glue(m, ["Write assert(", one, " == ", second, ")"])
+            }
         },
         "range" => match second {
-            "" => glue(m, ["Write 0..", one, ", as in for i in 0..", one]),
+            "" => glue(m, ["Write ", loop_over(b, n, cat(m, "0..", one)), ", as in for i in 0..", one]),
             _ => match first.next.next == null {
-                true => glue(m, ["Write ", one, "..", second, ", as in for i in ", one, "..", second]),
+                true => glue(m, ["Write ", loop_over(b, n, glue(m, [one, "..", second])), ", as in for i in ", one, "..", second]),
                 false => glue(m, ["Write ", one, "..", second, " by ", source_of(b, first.next.next)])
             }
         },
-        "enumerate" => glue(m, ["Write for i, x in ", one]),
+        "enumerate" => cat(m, "Write for i, x in ", loop_over(b, n, one)),
         "reversed" => glue(m, ["Count down over the indexes, as in for i in len(", one, ") - 1..=0 by -1"]),
         _ => ""
     }
@@ -710,7 +909,7 @@ fn foreign_module(name str, item str) -> str => match name {
     "strings", "bytes" => match item {
         "Builder", "NewReader" => "Write own b = Builder.new()",
         "Join" => "Write join(parts, sep), which returns an owned str",
-        "Repeat" => "Write repeat(s, n), which returns an owned str",
+        "Repeat" => "Write pad(\"\", n, '-') in print or concat for a repeated character",
         "Contains", "Index" => "A str has methods, as in s.contains(part) and s.find(part)",
         "HasPrefix", "HasSuffix" => "A str has methods, as in s.starts_with(part) and s.ends_with(part)",
         "Split", "Fields" => "A str has methods, as in s.split(\",\") and s.words()",
@@ -765,12 +964,45 @@ fn optional_method(b *Body, n *Node) -> str {
         "unwrap", "expect", "get", "value" => glue(m, ["Write (", value, " else die(\"why\"))"]),
         "unwrap_or", "value_or", "or", "orElse", "unwrap_or_else" => match n.a.next == null {
             true => "",
-            false => glue(m, ["Write (", value, " else ", source_of(b, n.a.next), ")"])
+            false => cat(m, "Write ", rewrite(b, n, glue(m, ["(", value, " else ", source_of(b, n.a.next), ")"])))
         },
-        "is_none", "isNone" => glue(m, ["Write ", value, " == none"]),
-        "is_some", "is_ok", "isSome", "has_value" => glue(m, ["Write ", value, " != none"]),
+        "is_none", "isNone" => cat(m, "Write ", compare(b, n, cat(m, value, " == none"))),
+        "is_some", "is_ok", "isSome", "has_value" => cat(m, "Write ", compare(b, n, cat(m, value, " != none"))),
         _ => ""
     }
+}
+
+// Whether an expression is written among the values of print, concat or b.add.
+fn among_values(s str, at int) -> bool {
+    var depth = 0
+    var i = at
+    while i > 0 and s[i - 1] != '\n' {
+        i -= 1
+        if s[i] == ')' {
+            depth += 1
+        } else if s[i] == '(' and depth > 0 {
+            depth -= 1
+        } else if s[i] == '(' {
+            let call = left_of(s, i)
+            return call == "print" or call == "println" or call == "eprint" or call == "eprintln" or call == "concat" or call == "add"
+        }
+    }
+    return false
+}
+
+// What to write for a text n times. pad fills with one character.
+fn repeated(b *Body, whole *Node, n *Node, times *Node) -> str {
+    let m = b.mem
+    let given = source_of(b, n)
+    let count = source_of(b, times)
+    if n.kind != K.Str or len(given) != 3 or given[1] == '\'' {
+        return glue(m, ["Add it to a Builder in a loop, as in for i in 0..", count, " { b.add(", given, ") }"])
+    }
+    let filled = glue(m, ["pad(\"\", ", count, ", '", given[1..2], "')"])
+    if among_values(b.src.text, whole.at) {
+        return cat(m, "Write ", rewrite(b, whole, filled))
+    }
+    return glue(m, ["Write ", rewrite(b, whole, glue(m, ["concat(", filled, ")"])), ", which returns an owned str"])
 }
 
 // What to write for a method that other languages have on any collection, or "".
@@ -798,9 +1030,12 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
     }
     if n.name == "is_empty" or n.name == "isEmpty" or n.name == "empty" {
         return match sized {
-            true => glue(m, ["Write len(", place, ") == 0"]),
+            true => cat(m, "Write ", compare(b, n, glue(m, ["len(", place, ") == 0"]))),
             false => ""
         }
+    }
+    if sized and owner != "Builder" and (n.name == "length" or n.name == "size" or n.name == "len") and own == null and n.a.next == null {
+        return cat(m, "Write ", rewrite(b, n, glue(m, ["len(", place, ")"])))
     }
     if ty.kind == T.Str or numeric(ty) or ty.kind == T.Bool or ty.kind == T.Enum {
         if n.name == "to_string" or n.name == "toString" or n.name == "to_str" or n.name == "String" or n.name == "string" {
@@ -810,28 +1045,45 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
             if ty == b.p.byte_ty {
                 return glue(m, ["For the character write char(", place, "), for its number concat(", place, " as int)"])
             }
-            return glue(m, ["Write concat(", source_of(b, n.a), "), which returns an owned str"])
+            return glue(m, ["Write ", rewrite(b, n, glue(m, ["concat(", source_of(b, n.a), ")"])), ", which returns an owned str"])
         }
     }
     if ty.kind == T.Str {
         return match n.name {
-            "chars", "bytes" => glue(m, ["Write for c in ", place, ", which gives each byte"]),
-            "join" => glue(m, ["Write join(", given, ", ", place, "), which returns an owned str"]),
-            "toUpperCase", "upper" => "Use to_upper, which returns an owned str",
-            "to_owned", "clone", "copy" => glue(m, ["Write concat(", place, "), which returns an owned str"]),
-            "repeat" => glue(m, ["Write repeat(", place, ", ", given, "), which returns an owned str"]),
+            "chars", "bytes" => glue(m, ["Write for c in ", loop_over(b, n, place), ", which gives each byte"]),
+            "toUpperCase", "upper" => offer_use(b, n, "Use to_upper, which returns an owned str"),
+            "charAt", "char_at", "at" => match n.a.next == null {
+                true => "",
+                false => glue(m, ["Write ", rewrite(b, n, glue(m, [place, "[", given, "]"])), ", which is a byte"])
+            },
+            "substring", "slice" => match n.a.next == null or n.a.next.next == null {
+                true => "",
+                false => cat(m, "Write ", rewrite(b, n, glue(m, [place, "[", given, "..", source_of(b, n.a.next.next), "]"])))
+            },
+            "to_owned", "clone", "copy" => glue(m, ["Write ", rewrite(b, n, glue(m, ["concat(", place, ")"])), ", which returns an owned str"]),
+            "repeat" => match n.a.next == null {
+                true => "",
+                false => repeated(b, n, n.a, n.a.next)
+            },
             "parse" => "Write s.to_int() or s.to_float(), which give an optional",
             _ => ""
         }
     }
     if items {
         return match n.name {
-            "contains", "includes", "has" => glue(m, ["Write count(", whole, ", ", given, ") > 0"]),
-            "join" => glue(m, ["Write join(", whole, ", ", given, "), which returns an owned str"]),
+            "contains", "includes", "has" => cat(m, "Write ", compare(b, n, glue(m, ["count(", whole, ", ", given, ") > 0"]))),
+            "get" => match n.a.next == null {
+                true => "",
+                false => cat(m, "Write ", rewrite(b, n, glue(m, [place, "[", given, "]"])))
+            },
             "first" => glue(m, ["Write ", place, "[0], after a test of len(", place, ") > 0"]),
-            "iter", "iter_mut", "into_iter" => glue(m, ["Write for x in ", place]),
-            "enumerate" => glue(m, ["Write for i, x in ", place]),
+            "iter", "iter_mut", "into_iter" => cat(m, "Write for x in ", loop_over(b, n, place)),
+            "enumerate" => cat(m, "Write for i, x in ", loop_over(b, n, place)),
             "of" => "Write List.from([1, 2, 3])",
+            "sort", "reverse" => match n.a.next == null {
+                true => cat(m, "Write ", rewrite(b, n, glue(m, [n.name, "(", whole, ")"]))),
+                false => ""
+            },
             "extend", "extend_from_slice", "addAll" => glue(m, ["Write for x in ", given, " { ", place, ".push(x) }"]),
             _ => ""
         }
@@ -841,7 +1093,7 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
             "keys" => glue(m, ["Write for key, value in ", place]),
             "values", "items", "iter" => glue(m, ["Write for key, value in ", place]),
             "entry", "setdefault", "getOrInsert" => glue(m, ["Write *", place, ".at(", given, ") += 1, where at adds a zero for a new key"]),
-            "delete", "pop", "del", "erase" => glue(m, ["Write ", place, ".remove(", given, ")"]),
+            "delete", "pop", "del", "erase" => cat(m, "Write ", restate(b, n, glue(m, [place, ".remove(", given, ")"]))),
             "getOrDefault", "get_or_default" => glue(m, ["Write (", place, ".get(", given, ") else 0)"]),
             _ => ""
         }
@@ -864,6 +1116,23 @@ fn byte_loop(b *Body, n *Node) -> str {
         return ""
     }
     return glue(b.mem, [n.name, " is a byte, because a for over a str gives bytes. Write for ", n.name, " in s.", part, "()"])
+}
+
+// Call a method that is written like a function, as in trim(s), on its first argument.
+fn called_method(b *Body, n *Node, prefix str) {
+    let m = b.mem
+    if n.a == null {
+        return
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null {
+        return
+    }
+    let owner = owner_name(pointee(ty))
+    if library_name(b.p, cat3(m, owner, ".", n.name), false) != null {
+        let whole = rewrite(b, n, glue(m, [operand(b, n.a), ".", n.name, "(", arguments(b, n.a.next), ")"]))
+        reject(b.src, n.at, cat5(m, prefix, ", it is a method of ", owner, ". Call it as ", whole))
+    }
 }
 
 // How to print a value that has parts.
@@ -903,13 +1172,10 @@ fn convert_text(b *Body, n *Node, want *Type, got *Type) -> str {
     let m = b.mem
     let text = b.p.str_ty
     if want == text and got == b.p.byte_ty {
-        return glue(m, ["Write char(", source_of(b, n), ")"])
+        return cat(m, "Write ", rewrite(b, n, glue(m, ["char(", source_of(b, n), ")"])))
     }
     if want == text and (numeric(got) or got.kind == T.Bool) {
-        return glue(m, ["Write concat(", source_of(b, n), "), which returns an owned str"])
-    }
-    if owner_name(want) == "List" and (got.kind == T.Array or got.kind == T.Slice) and standard(type_decl(want).src) {
-        return glue(m, ["Write List.from(", source_of(b, n), ")"])
+        return glue(m, ["Write ", rewrite(b, n, glue(m, ["concat(", source_of(b, n), ")"])), ", which returns an owned str"])
     }
     if got != text {
         return ""
@@ -920,7 +1186,7 @@ fn convert_text(b *Body, n *Node, want *Type, got *Type) -> str {
     if want.kind == T.Float {
         return glue(m, ["Write (", operand(b, n), ".to_float() else 0.0)"])
     }
-    if integer(want) {
+    if integer(want) and source_of(b, n) != "" {
         return glue(m, ["Write (", operand(b, n), ".to_int() else 0)"])
     }
     return ""
@@ -945,7 +1211,6 @@ fn check_declared(b *Body, n *Node) {
     if name.kind != K.Name or name.name == "_" or n.name != "=" or n.flag or b.scope == null {
         return
     }
-    var g = guess(name.name)
     var s = b.scope
     while s != null {
         for head in s.bindings {
@@ -954,6 +1219,17 @@ fn check_declared(b *Body, n *Node) {
                 if known.name == name.name {
                     return
                 }
+                known = known.next
+            }
+        }
+        s = s.prev
+    }
+    var g = guess(name.name)
+    s = b.scope
+    while s != null {
+        for head in s.bindings {
+            var known = head
+            while known != null {
                 consider(&g, known.name)
                 known = known.next
             }
@@ -990,7 +1266,7 @@ fn reject_result(b *Body, n *Node, ty *Type) {
 fn check_operator(b *Body, n *Node) {
     let m = b.mem
     let op = n.name
-    if op != "||" and op != "*" and op != "+" {
+    if op != "||" and op != "*" and op != "+" and op != "-" and op != "/" and op != "%" {
         return
     }
     let left = probe(b, n.a).ty
@@ -998,18 +1274,43 @@ fn check_operator(b *Body, n *Node) {
     if left == null {
         return
     }
+    if op == "||" and n.a.kind == K.Call and n.a.name == "arg" and expr_count(n.a.a) == 1 and global(b.p, n.a) == null and right == left {
+        let whole = rewrite(b, n, glue(m, ["arg(", source_of(b, n.a.a), ", ", source_of(b, n.b), ")"]))
+        reject(b.src, n.at, glue(m, ["or takes two bools. For a default write ", whole]))
+    }
     if op == "||" and left.kind == T.Option and left.inner == right and right != b.p.bool_ty {
-        reject(b.src, n.at, glue(m, ["or takes two bools. For a default write (", source_of(b, n.a), " else ", source_of(b, n.b), ")"]))
+        let whole = rewrite(b, n, glue(m, ["(", source_of(b, n.a), " else ", source_of(b, n.b), ")"]))
+        reject(b.src, n.at, cat(m, "or takes two bools. For a default write ", whole))
     }
     if right == null {
         return
     }
     if op == "*" and left == b.p.str_ty and integer(right) {
-        reject(b.src, n.at, glue(m, ["str has no *. Write repeat(", source_of(b, n.a), ", ", source_of(b, n.b), ")"]))
+        reject(b.src, n.at, cat(m, "str has no *. ", repeated(b, n, n.a, n.b)))
+    }
+    if op == "-" or op == "/" or op == "%" {
+        // Python formats with "text" % value.
+        if left == b.p.str_ty and numeric(right) and n.a.kind != K.Str {
+            reject_text(b, n, n.a, right)
+        } else if right == b.p.str_ty and numeric(left) {
+            reject_text(b, n, n.b, left)
+        }
+        return
     }
     if op == "+" and (left == b.p.str_ty) != (right == b.p.str_ty) {
         reject(b.src, n.at, glue(m, ["operator '+' is not defined for str. Use concat(", source_of(b, n.a), ", ", source_of(b, n.b), "), or pass several values to print"]))
     }
+}
+
+// Text beside an operator that only numbers have.
+fn reject_text(b *Body, n *Node, side *Node, number *Type) {
+    let whole = rewrite(b, side, convert_number(b, side, number))
+    reject(b.src, n.at, glue(b.mem, ["operator '", n.name, "' is not defined for str. For its number, write ", whole]))
+}
+
+fn convert_number(b *Body, n *Node, want *Type) -> str => match want.kind == T.Float {
+    true => glue(b.mem, ["(", operand(b, n), ".to_float() else 0.0)"]),
+    false => glue(b.mem, ["(", operand(b, n), ".to_int() else 0)"])
 }
 
 // value else other, where the value cannot be missing.
@@ -1017,7 +1318,8 @@ fn check_default(b *Body, n *Node) {
     let m = b.mem
     let from = n.a
     if from.kind == K.Call and from.name == "arg" and expr_count(from.a) == 1 and global(b.p, from) == null {
-        reject(b.src, n.at, glue(m, ["arg gives a str, not an optional. Write arg(", source_of(b, from.a), ", ", source_of(b, n.b), ") for a default"]))
+        let whole = rewrite(b, n, glue(m, ["arg(", source_of(b, from.a), ", ", source_of(b, n.b), ")"]))
+        reject(b.src, n.at, glue(m, ["arg gives a str, not an optional. Write ", whole, " for a default"]))
     }
     let ty = probe(b, from).ty
     if from.kind == K.Index and ty != null and ty.kind != T.Option {

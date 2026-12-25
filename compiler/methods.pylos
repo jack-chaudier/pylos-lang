@@ -10,6 +10,7 @@ import "habits"
 import "library"
 import "load"
 import "program"
+import "repair"
 import "types"
 
 fn owner_name(ty *Type) -> str {
@@ -102,6 +103,7 @@ fn find_method(b *Body, n *Node) -> *Node {
     call.a = receiver
     // The receiver leads the arguments, and a message does not count it.
     call.number = 1
+    call.end = n.end
     let first = d.n.a
     if first != null {
         // Pass an address or a value, whichever the method declares.
@@ -158,6 +160,7 @@ fn unknown_type(p *Program, src *Source, n *Node, at int) {
     }
     let known = type_habit(n.name)
     if known != "" {
+        offer_word(src, at, n.name, known)
         reject(src, at, cat3(p.mem, msg, ". Write ", known))
     }
     reject(src, at, msg)
@@ -175,11 +178,11 @@ fn method_habit(owner str, name str) -> str => match owner {
         _ => ""
     },
     "List" => match name {
+        "length", "size" => "Write len(xs)",
         "append", "add" => "Use push",
         "peek", "top", "back" => "Use last",
         "get", "at" => "Write xs[i]",
         "contains", "includes", "has" => "Write count(xs[..], x) > 0",
-        "length", "size" => "Write len(xs)",
         _ => ""
     },
     "Heap" => match name {
@@ -190,19 +193,19 @@ fn method_habit(owner str, name str) -> str => match owner {
         _ => ""
     },
     "Map" => match name {
+        "length", "size" => "Write len(m)",
         "contains", "contains_key", "containsKey", "includes" => "Use has",
         "insert", "put", "add" => "Use set",
-        "length", "size" => "Write len(m)",
         _ => ""
     },
     "str" => match name {
+        "length", "size" => "Write len(s)",
         "index_of", "indexOf", "index" => "Use find",
         "includes" => "Use contains",
         "strip" => "Use trim",
         "startsWith", "startswith", "hasPrefix" => "Use starts_with",
         "endsWith", "endswith", "hasSuffix" => "Use ends_with",
         "charAt", "char_at", "at" => "Write s[i], which is a byte",
-        "length", "size" => "Write len(s)",
         "substring", "slice" => "Write s[start..end]",
         "lower", "toLowerCase" => "Use to_lower, which returns an owned str",
         "upper", "toUpperCase" => "Use to_upper, which returns an owned str",
@@ -229,6 +232,9 @@ fn unknown_method(b *Body, n *Node) {
             reject(b.src, n.at, cat5(m, ty.name, " may be none. Unwrap it first, as in if let x = ", source_of(b, n.a), " { ... x", cat(m, call, " ... }")))
         }
     } else if type_decl(ty) != null and type_decl(ty).n.kind == K.Enum and find_variant(type_decl(ty).n.a, n.name) != null {
+        if n.a.next == null {
+            rewrite(b, n, cat3(m, n.a.name, ".", n.name))
+        }
         reject(b.src, n.at, cat4(m, "'", n.a.name, ".", cat(m, n.name, "' has no fields. Write it without parentheses")))
     }
     let owner = owner_name(ty)
@@ -249,7 +255,7 @@ fn unknown_method(b *Body, n *Node) {
     }
     let other = method_habit(owner, n.name)
     if library and other != "" {
-        reject(b.src, n.at, cat3(m, msg, ". ", other))
+        reject(b.src, n.at, cat3(m, msg, ". ", offer_use(b, n, other)))
     }
     if n.name == "last" and (ty.kind == T.Slice or ty.kind == T.Array) {
         let one = operand(b, n.a)
@@ -284,7 +290,11 @@ fn unknown_method(b *Body, n *Node) {
             } else if ty != null and (owner_name(ty) == "List" or (ty.kind == T.Array and not array_literal(parts))) {
                 given = cat(m, given, "[..]")
             }
-            reject(b.src, n.at, cat5(m, msg, before, "join(", given, cat3(m, ", ", source_of(b, separator), ")")))
+            let call = cat5(m, "join(", given, ", ", source_of(b, separator), ")")
+            if before == ". Write " {
+                rewrite(b, n, call)
+            }
+            reject(b.src, n.at, cat4(m, msg, before, call, ", which returns an owned str"))
         }
     }
     let of_library = free_fn == null or standard(free_fn.src)
@@ -309,11 +319,18 @@ fn unknown_method(b *Body, n *Node) {
         if from != null and from.kind == T.Slice {
             given = operand(b, n.a)
         }
+        let known_place = given != "value" or n.a.kind == K.Name
         let plain_receiver = from != null and from.kind != T.Ptr
         if library and owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
             given = cat(m, given, "[..]")
         } else if plain_receiver and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.Ptr {
             given = cat(m, "&", given)
+        }
+        let more = arguments(b, n.a.next)
+        if known_place and more == "" {
+            rewrite(b, n, cat4(m, n.name, "(", given, ")"))
+        } else if known_place {
+            rewrite(b, n, cat5(m, n.name, "(", given, ", ", cat(m, more, ")")))
         }
         reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, given, rest)))
     }
@@ -329,5 +346,6 @@ fn unknown_method(b *Body, n *Node) {
     if library {
         library_consider(b.p, &g, owner)
     }
+    offer_guess(b.src, member_at(b, n), n.name, g.best)
     reject(b.src, n.at, cat(m, msg, did_you_mean(m, &g)))
 }

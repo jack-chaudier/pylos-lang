@@ -13,6 +13,7 @@ import "main"
 import "methods"
 import "parse"
 import "reach"
+import "repair"
 import "stmt"
 import "types"
 import "../target/bootstrap/embedded"
@@ -158,10 +159,7 @@ fn lower_from(p *Program, first *Decl) {
 }
 
 fn finish_errors(p *Program) {
-    if p.files.json {
-        stdout(json_report(p.mem, content(&p.reports)))
-    }
-    exit(1)
+    finish_log(p.log)
 }
 
 // Report an error, then check the declarations after the current one before
@@ -210,15 +208,11 @@ fn report(source *Source, position int, msg str) {
                 full = cat5(p.mem, full, " needed at ", display_text(p.mem, user.site.path), ":", number(p.mem, location(user.site, user.site_at)))
             }
         }
-        let report = diagnostic(src, at, full)
-        if src.json {
-            if p.errors > 0 {
-                push_byte(&p.reports, ',')
-            }
-            put(&p.reports, report)
-        } else {
-            stderr(cat(p.mem, report, "\n"))
+        // A repair in a generic function can depend on the types it was called with.
+        if generic {
+            source.fix = null
         }
+        record(p.log, src, at, full)
         p.errors += 1
     }
 }
@@ -325,9 +319,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     p.functions = buffer(mem)
     p.checked = extras.checked
     p.task = extras.task
-    p.reports = p.task.reports
+    p.log = p.task.log
     p.reported = p.task.reported
-    p.errors = p.task.errors
+    p.errors = p.log.count
     src = files
     while src != null {
         src.program = p as *byte

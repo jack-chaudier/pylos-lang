@@ -1,0 +1,215 @@
+// What check collects before it ends: the reports of one run, and the edits that make
+// the repairs they name. check --fix applies those to the file and checks it again.
+import "ast"
+import "core"
+import "families"
+import "native"
+
+// Text to put in place of what stands between two offsets.
+struct Edit {
+    from int
+    to int
+    text str
+    next *Edit
+}
+
+struct Log {
+    mem *Arena
+    json bool
+    // The file that check --fix may change, or null.
+    target *Source
+    // How many errors earlier rounds of check --fix repaired, or -1 without it.
+    fixed int
+    entries Buf
+    count int
+    // The edits for the target, in order and without overlaps, and how many reports
+    // they repair.
+    edits *Edit
+    repairs int
+}
+
+fn new_log(mem *Arena, json bool, fixed int) -> *Log {
+    let log = take(mem, sizeof(Log)) as *Log
+    log.mem = mem
+    log.json = json
+    log.fixed = fixed
+    log.entries = buffer(mem)
+    return log
+}
+
+// Whether an edit would lose a comment or repeat a message that was cut.
+fn exact(src *Source, from int, to int, text str) -> bool =>
+from >= 0 and from <= to and to <= len(src.text) and not has_part(src.text[from..to], "//") and
+not has_part(src.text[from..to], "/*") and not has_part(text, "...")
+
+// Say how to make the repair that the next message names. Without this a diagnostic has
+// no fix, so offer one only where the message gives the one thing to write.
+fn offer(src *Source, from int, to int, text str) {
+    if not exact(src, from, to, text) {
+        src.fix = null
+        return
+    }
+    let edit = take(src.mem, sizeof(Edit)) as *Edit
+    edit.from = from
+    edit.to = to
+    edit.text = text
+    src.fix = edit
+}
+
+// The same for one word that stands at an offset.
+fn offer_word(src *Source, at int, word str, text str) {
+    if at >= 0 and at + len(word) <= len(src.text) and src.text[at..at + len(word)] == word {
+        offer(src, at, at + len(word), text)
+    }
+}
+
+// The first character that is no space before an offset, and the word that it ends.
+fn left_of(s str, at int) -> str {
+    var end = at
+    while end > 0 and (s[end - 1] == ' ' or s[end - 1] == '\t') {
+        end -= 1
+    }
+    var from = end - 1
+    while from > 0 and wordy(s[from]) and wordy(s[from - 1]) {
+        from -= 1
+    }
+    return match end == 0 {
+        true => "",
+        false => s[from..end]
+    }
+}
+
+fn right_of(s str, at int) -> str {
+    var from = at
+    while from < len(s) and (s[from] == ' ' or s[from] == '\t') {
+        from += 1
+    }
+    if from == len(s) {
+        return ""
+    }
+    var end = from + 1
+    while end < len(s) and wordy(s[from]) and wordy(s[end]) {
+        end += 1
+    }
+    return s[from..end]
+}
+
+fn wordy(c byte) -> bool => c == '_' or (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+
+// Whether a comparison can stand between two offsets without parentheses.
+fn alone(src *Source, from int, to int) -> bool {
+    let s = src.text
+    let left = left_of(s, from)
+    let right = right_of(s, to)
+    let opened = match left {
+        "", "\n", "(", "[", "{", ",", ";", "return", "if", "while", "and", "or", "=>" => true,
+        "=" => from < 3 or not has_part("=!<>", s[from - 3..from - 2]),
+        ">" => len(left_of(s, from - 2)) > 0 and s[..from][len(s[..from]) - 3..len(s[..from]) - 1] == "=>",
+        _ => false
+    }
+    let closed = match right {
+        "", "\n", "\r", ")", "]", "}", "{", ",", ";", "and", "or" => true,
+        _ => false
+    }
+    return opened and closed
+}
+
+// Whether the text between two offsets is a whole statement.
+fn statement(src *Source, from int, to int) -> bool {
+    let left = left_of(src.text, from)
+    let right = right_of(src.text, to)
+    return (left == "" or left == "\n" or left == "{" or left == ";") and (right == "" or right == "\n" or right == "\r" or right == "}" or right == ";")
+}
+
+// Say how to repair a name that resembles another. A short name or one with a number
+// resembles too many to change it without looking.
+fn offer_guess(src *Source, at int, word str, best str) {
+    if len(word) < 4 or len(best) < 4 {
+        return
+    }
+    for c in best {
+        if c >= '0' and c <= '9' {
+            return
+        }
+    }
+    offer_word(src, at, word, best)
+}
+
+// Add an edit unless it touches one that is there.
+fn accept(log *Log, edit *Edit) {
+    var last *Edit = null
+    var next = log.edits
+    while next != null and next.from <= edit.from {
+        last = next
+        next = next.next
+    }
+    if (last != null and last.to >= edit.from) or (next != null and edit.to >= next.from) {
+        return
+    }
+    let item = take(log.mem, sizeof(Edit)) as *Edit
+    *item = *edit
+    item.next = next
+    if last == null {
+        log.edits = item
+    } else {
+        last.next = item
+    }
+    log.repairs += 1
+}
+
+// Keep a report for the end of the run.
+fn record(log *Log, src *Source, at int, msg str) {
+    if src == log.target and src.fix != null {
+        accept(log, src.fix)
+    }
+    let entry = diagnostic(src, at, msg)
+    if log.json and log.count > 0 {
+        push_byte(&log.entries, ',')
+    }
+    src.fix = null
+    put(&log.entries, entry)
+    if not log.json {
+        push_byte(&log.entries, '\n')
+    }
+    log.count += 1
+}
+
+fn edited(log *Log) -> str {
+    var out = buffer(log.mem)
+    var done = 0
+    var edit = log.edits
+    while edit != null {
+        put(&out, log.target.text[done..edit.from])
+        put(&out, edit.text)
+        done = edit.to
+        edit = edit.next
+    }
+    put(&out, log.target.text[done..])
+    return content(&out)
+}
+
+// The field that check --fix adds to its report.
+fn fixed_field(mem *Arena, fixed int) -> str => match fixed < 0 {
+    true => "",
+    false => cat(mem, ",\"fixed\":", number(mem, fixed))
+}
+
+// A round of check --fix that changed the file ends with this status and the number of
+// repairs on top of it.
+const repaired = 100
+
+// check --fix stops after this many, in case two repairs undo each other.
+const most_repairs = 100
+
+// Write the reports, or make the repairs they name, and end the run.
+fn finish_log(log *Log) {
+    if log.edits != null and native_replace(log.mem, log.target.path, edited(log)) {
+        exit((repaired + log.repairs) as i32)
+    }
+    if log.json {
+        stdout(cat3(log.mem, "{\"ok\":false,\"diagnostics\":[", content(&log.entries), cat3(log.mem, "]", fixed_field(log.mem, log.fixed), "}\n")))
+    } else {
+        stderr(content(&log.entries))
+    }
+    exit(1)
+}

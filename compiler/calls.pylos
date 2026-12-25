@@ -5,6 +5,7 @@ import "ast"
 import "body"
 import "checked"
 import "core"
+import "doc"
 import "enums"
 import "explain"
 import "expr"
@@ -14,6 +15,7 @@ import "library"
 import "methods"
 import "parse"
 import "program"
+import "repair"
 import "stmt"
 import "threads"
 import "trace"
@@ -128,6 +130,7 @@ fn unknown_function(b *Body, n *Node) {
     if given != "" {
         reject(b.src, n.at, cat3(m, prefix, ". ", given))
     }
+    called_method(b, n, prefix)
     var method = b.p.first
     while method != null {
         let dot = method_dot(method.n.name)
@@ -139,6 +142,9 @@ fn unknown_function(b *Body, n *Node) {
             var receiver = owner
             if takes_owner(method.n, owner) {
                 receiver = "value"
+                if n.a != null {
+                    rewrite(b, n, cat5(m, operand(b, n.a), ".", n.name, "(", cat(m, arguments(b, n.a.next), ")")))
+                }
             }
             reject(b.src, n.at, cat5(m, prefix, ", it is a method of ", owner, ". Call it as ", cat4(m, receiver, ".", n.name, "(...)")))
         }
@@ -148,6 +154,10 @@ fn unknown_function(b *Body, n *Node) {
     let instead = advice(n.name)
     if instead != "" {
         reject(b.src, n.at, cat3(m, prefix, ". ", instead))
+    }
+    let elsewhere_name = doc_foreign(doc_small(m, n.name))
+    if elsewhere_name != "" {
+        reject(b.src, n.at, cat3(m, prefix, ". ", elsewhere_name))
     }
     let habit = foreign(n.name)
     if habit != "" {
@@ -170,6 +180,7 @@ fn unknown_function(b *Body, n *Node) {
     if n.name == "fixed" or n.name == "pad" {
         reject(b.src, n.at, cat3(m, "'", n.name, "' describes how to write a value, so it works only as an argument of print, concat or Builder.add. For a string you own, write concat(fixed(x, 2)) or concat(pad(n, 8))"))
     }
+    offer_guess(b.src, n.at, n.name, g.best)
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
