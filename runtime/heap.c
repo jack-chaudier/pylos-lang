@@ -235,7 +235,9 @@ static _Noreturn void py_dead(const void *p, const char *file, int line, bool ke
     } else if (dead.index == PY_ENDED) {
         py_problem("use of memory from an arena that ended");
         py_describe(&dead);
-    } else if (by && !strstr(by, ".free")) {
+    } else if (by && strchr(by, '.') && !strstr(by, ".free")) {
+        // Only methods of a collection move its storage. Functions such as free_all free
+        // what the program gives them.
         py_problem("stale view");
         py_say_place("\n  the collection changed at ", py_marked(dead.gone, 0));
         py_say(", which can move its contents\n  Take a view or pointer again after a change, or use an index");

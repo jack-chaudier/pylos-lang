@@ -484,6 +484,28 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
         self.script(pre + 'fn drop[T](xs []T) => free_all(xs)\nfn str.free(s str) {\n    print("mine ")\n    free(s)\n}\ndrop([concat("a")])\nprintln()',
                     b"first 1\nmine \n")
 
+    def test_an_item_that_free_all_freed_is_freed_memory(self):
+        pre = 'import "std/list"\nimport "std/map"\nstruct R { s str }\nfn R.free(r *R) => free(r.s)\n'
+        for items, use in (("var xs = [concat(\"a\")]", "println(xs[0])"),
+                           ("var xs = [alloc(int, 1)]", "println(xs[0][0])"),
+                           ("var xs = [data(alloc(int, 1))]", "println(*xs[0])"),
+                           ("var o ?str = concat(\"a\")\nvar xs = [o]", "println(xs[0] else \"\")"),
+                           ("var xs = [R { s: concat(\"a\") }]", "println(xs[0].s)"),
+                           ("own xs = alloc(str, 1)\nxs[0] = concat(\"a\")", "println(xs[0])"),
+                           ("own xs List[str] = List.new()\nxs.push(concat(\"a\"))", "println(xs[0])"),
+                           ("own xs List[List[int]] = List.new()\nxs.push(List.new())\nxs[0].push(1)", "println(xs[0][0])")):
+            with self.subTest(items=items):
+                self.source.write_text(f"{pre}{items}\nfree_all(xs[..])\n{use}")
+                error = self.invoke("main.pylos", status=1).stderr.decode()
+                line = (pre + items).count("\n") + 2
+                self.assertIn(f"main.pylos:{line + 1}: runtime error: use of freed memory", error)
+                self.assertRegex(error, f"bytes allocated at main.pylos:[0-9]+( by List.push)?, freed at main.pylos:({line} by free_all|4\n)")
+        self.source.write_text(pre + 'own m Map[int, str] = Map.new()\nm.set(1, concat("a"))\nm.free_values()\nprintln(m.get(1) else "")')
+        self.assertRegex(self.invoke("main.pylos", status=1).stderr.decode(), "use of freed memory\n.*freed at main.pylos:7 by Map.free_values")
+        # A view of the list itself still dies when the list grows.
+        self.source.write_text(pre + "own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0])")
+        self.assertIn("stale view\n  the collection changed at main.pylos:8 by List.push", self.invoke("main.pylos", status=1).stderr.decode())
+
     def test_free_all_takes_items_that_own_something(self):
         pre = 'import "std/list"\nimport "std/map"\nstruct S { x int }\nvar xs List[str] = List.new()\nvar m Map[int, S] = Map.new()\n'
         declare = "S has nothing to free. Declare fn S.free, or remove this call"
