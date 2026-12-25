@@ -492,7 +492,9 @@ fn bind_kept(b *Body, name str, v Value, advice str, from *Node) {
 fn bind_owned(b *Body, n *Node, v Value) {
     let release = release(b, n, v)
     var place = v
-    if v.ty.kind == T.Option or allocation(v.ty) or standard(type_decl(v.ty).src) {
+    // A number, bool or thread has no declaration, and only a program gives it a free method.
+    let declared = type_decl(v.ty)
+    if v.ty.kind == T.Option or allocation(v.ty) or (declared != null and standard(declared.src)) {
         // A view of it dies with the block, like one of local storage. A copy of
         // a record that the program declares may still be good for something.
         place.origin = Origin.Local

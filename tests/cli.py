@@ -410,6 +410,33 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
         pre = 'import "std/map"\nstruct S { x int }\nvar m Map[int, S] = Map.new()\n'
         self.check(pre + "let a = m.entries_by_key()\nlet b = m.entries_by_value()", "operator '<' is not defined for S")
 
+    def test_own_calls_the_free_method_of_a_built_in_type(self):
+        for ty, value, shown in (("int", "3", "3"), ("bool", "true", "true"), ("float", "2.5", "2.5"), ("f32", "1.5", "1.5"),
+                                 ("u16", "9", "9"), ("byte", "7", None)):
+            show = "x" if shown else "x as int"
+            with self.subTest(ty=ty):
+                self.script(f"""fn {ty}.free(x {ty}) => println("freed ", {show})
+fn make() -> {ty} => {value}
+fn give() -> {ty} {{
+    own b = make()
+    return b
+}}
+fn maybe() -> ?{ty} => {value}
+if true {{
+    own a = make()
+    own c = give()
+}}
+if own o = maybe() {{ println("in") }}""", f"freed {shown or 7}\nfreed {shown or 7}\nin\nfreed {shown or 7}\n".encode())
+        pre = 'fn int.free(x int) => println("mine")\n'
+        self.script(pre + "fn work() => println(1)\nfn start() -> thread => spawn work()\nfn thread.free(x thread) => join(x)\n"
+                    "own t = start()", b"1\n")
+        # free(x) releases a slice, whatever its items have. A pointer to a type with the method goes to it.
+        self.script(pre + "own p = data(alloc(int, 1))", b"mine\n")
+        self.script(pre + "fn maybe() -> ?[]int => alloc(int, 2)\nown a = alloc(int, 1)\nif own b = maybe() { println(len(b)) }", b"2\n")
+        self.check(pre + "own a = [1, 2]", "[2]int has nothing to free. Write let a")
+        self.check(pre + "own a = 3", "this one is borrowed. Write let a")
+        self.check(pre + "own a = [3][0]", "this one is borrowed")
+
     def test_free_all_takes_items_that_own_something(self):
         pre = 'import "std/list"\nimport "std/map"\nstruct S { x int }\nvar xs List[str] = List.new()\nvar m Map[int, S] = Map.new()\n'
         self.assertEqual(self.check(pre + "free_all([1])", "int has nothing")["message"], "int has nothing to free, in free_all[int]")
