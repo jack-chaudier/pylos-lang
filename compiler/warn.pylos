@@ -70,7 +70,7 @@ fn warning_doc(code str) -> str => match code {
     "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
     "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
     "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
-    "byte-widen" => "// A warning of pylos check: a calculation in bytes, which wraps at 256, whose result becomes a wider integer after that.\n(d * 100) as int          // at most 255\n(d as int) * 100\n",
+    "byte-widen" => "// A warning of pylos check: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type.\n(a + b) as int            // at most 255\na as int + b as int       // the whole sum\n(a + b) as byte as int    // wraps, and says so\n",
     _ => ""
 }
 
@@ -708,23 +708,6 @@ fn warn_index(b *Body, n *Node, ty *Type, index Value) {
     warn(b, n.b, "const-index", cat3(b.mem, source_of(b, n.a), has, ", so this one stops the program"))
 }
 
-// An assignment to a place of a type.
-fn warn_assigned(b *Body, n *Node, ty *Type) {
-    var place = n.a
-    while place.kind == K.Field or place.kind == K.Index {
-        place = place.a
-    }
-    if place.kind != K.Name {
-        return
-    }
-    let root = find_binding(b, place.name)
-    // A type that the program wrote down is meant.
-    let sum = n.name == "+=" and (n.b.kind != K.Int or quoted(b, n.b))
-    if sum and n.a.kind == K.Name and ty == b.p.byte_ty and root.made != null and root.made.a == null and root.made.b.kind != K.Cast {
-        root.grown = n
-    }
-}
-
 fn capped(n int) -> int {
     if n > 256 {
         return 256
@@ -744,6 +727,13 @@ fn byte_most(b *Body, n *Node, depth int) -> int {
             return byte_most(b, item.made.b, depth + 1)
         }
         return 255
+    }
+    if n.kind == K.Call or n.kind == K.Method {
+        // Such as the value of a digit, which the function knows and this does not.
+        return 0
+    }
+    if n.kind == K.Cast and n.a.kind == K.Binary and (n.a.name == "&" or n.a.name == "%") {
+        return byte_most(b, n.a, depth)
     }
     if n.kind != K.Binary {
         return 255
@@ -768,9 +758,6 @@ fn byte_most(b *Body, n *Node, depth int) -> int {
                 return 25
             }
         }
-        if n.b.kind != K.Int and left == 255 {
-            return 256
-        }
         return left
     }
     if n.name == "%" and right > 0 and right < left {
@@ -785,42 +772,55 @@ fn byte_most(b *Body, n *Node, depth int) -> int {
     if n.name == ">>" and right < 8 {
         return left >> right
     }
+    if n.name == "<<" and n.b.kind == K.Int and right < 8 {
+        return capped(left << right)
+    }
     return left
 }
 
-// n is a cast to an integer that holds more than a byte.
-fn warn_wide(b *Body, n *Node) {
-    var x = n.a
-    var direct = true
-    if x.kind == K.Name {
-        direct = false
-        let item = find_binding(b, x.name)
-        if item == null or item.made == null {
-            return
-        }
-        if item.grown != null {
-            warn(b, item.grown, "byte-widen", cat3(b.mem, "this adds as bytes, which keep only 0 to 255, and ", x.name, " is read as a wider number later. Keep the sum in an int, as in var total int = 0 and total += value as int"))
-            return
-        }
-        if item.made.kind != K.Let or item.made.flag or item.made.a != null {
-            return
-        }
-        x = item.made.b
+// n converts a sum, product or shift of bytes to a type that could have held all of it.
+fn warn_wide(b *Body, n *Node, ty *Type) {
+    let m = b.mem
+    let x = n.a
+    if x.kind != K.Binary or (x.name != "+" and x.name != "*" and x.name != "<<") or byte_most(b, x, 0) <= 255 {
+        return
     }
-    if x.kind == K.Binary and (x.name == "+" or x.name == "-" or x.name == "*") and byte_most(b, x, 0) > 255 {
-        let text = cat5(b.mem, widened(b, x.a), " ", x.name, " ", widened(b, x.b))
-        var suggest *Edit = null
-        // A variable can have other uses, which want a byte.
-        if direct {
-            suggest = repair_of(b, x.at, x.end, text)
-        }
-        warn_at(b.p, b.src, x.at, x.end, "byte-widen", cat(b.mem, "this calculates in bytes, which keep only 0 to 255, before the conversion. Convert first, as in ", text), suggest)
+    var wide = ty.name
+    var after = ""
+    if ty.kind == T.Float {
+        wide = "int"
+        after = cat(m, " as ", ty.name)
     }
+    let text = widened(b, x, wide)
+    var remedy = text
+    if after != "" {
+        remedy = cat4(m, "(", text, ")", after)
+    }
+    let kept = cat4(m, "(", source_of(b, x), ") as byte as ", ty.name)
+    let msg = cat5(m, "this calculates in bytes, which wraps at 256, and converts only the result. Convert first, as in ", remedy, ", or write ", kept, " if it has to wrap")
+    // The conversion that stays around the new text changes nothing or goes to a float.
+    warn_at(b.p, b.src, x.at, x.end, "byte-widen", msg, repair_of(b, x.at, x.end, text))
 }
 
-fn widened(b *Body, n *Node) -> str {
+// A calculation with each of its bytes converted before it.
+fn widened(b *Body, n *Node, wide str) -> str {
+    let m = b.mem
     if n.kind == K.Int and not quoted(b, n) {
         return source_of(b, n)
     }
-    return cat3(b.mem, "(", operand(b, n), " as int)")
+    if n.kind == K.Binary and (n.name == "+" or n.name == "*" or n.name == "<<") {
+        var left = widened(b, n.a, wide)
+        if n.name != "+" and n.a.kind == K.Binary and (n.a.name == "+" or n.name == "<<" or n.a.name == "<<") {
+            left = cat3(m, "(", left, ")")
+        }
+        if n.name == "<<" {
+            return cat3(m, left, " << ", operand(b, n.b))
+        }
+        var right = widened(b, n.b, wide)
+        if n.b.kind == K.Binary and (n.b.name == "+" or n.b.name == "*" or n.b.name == "<<") {
+            right = cat3(m, "(", right, ")")
+        }
+        return cat5(m, left, " ", n.name, " ", right)
+    }
+    return cat3(m, operand(b, n), " as ", wide)
 }

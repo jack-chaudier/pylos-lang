@@ -8467,7 +8467,7 @@ class Warnings(Commands):
 
     def test_every_code_is_explained(self):
         codes = re.findall(r'^    "([a-z-]+)" => "// A warning', (ROOT / "compiler/warn.pylos").read_text(), re.M)
-        used = re.findall(r'"([a-z]+(?:-[a-z]+)*)", cat[2-5]?\(', (ROOT / "compiler/warn.pylos").read_text())
+        used = re.findall(r'"([a-z]+(?:-[a-z]+)+)", (?:cat|msg)', (ROOT / "compiler/warn.pylos").read_text())
         self.assertEqual(sorted(set(used)), sorted(codes))
         errors = re.findall(r"^\| `([a-z-]+)` \|", (ROOT / "docs/tooling.md").read_text().split("### Warnings")[0], re.M)
         self.assertTrue(errors and not set(errors) & set(codes))
@@ -8734,37 +8734,46 @@ let _ = spawn work(3)
 
     def test_byte_widen(self):
         self.code = "byte-widen"
-        warning, = self.warned("""let d = "7"[0] - '0'\nprintln((d * 100) as uint)\n""", 2)
-        edit, = warning["suggest"]["edits"]
-        self.assertEqual((edit["column"], edit["end_column"], edit["text"]), (10, 17, "(d as int) * 100"))
-        self.warned("""let d = "7"[0] - '0'\nprintln(((d as int) * 100) as uint)\n""")
-        self.warned("""fn f(s str) {
-    let d = s[0] - '0'
-    let n = d * 100
-    println(n as int)
-    println((s[0] + s[1]) as int, (s[0] - s[1]) as int)
-    var total = 'a'
-    total += 'b'
-    println(total as int)
-}
-""", 3, 5, 5, 7)
-        self.warned("""fn f(s str) {
-    let d = s[0] - '0'
-    println((d as int) * 100, (s[0] - '0') as int, (s[0] - 'a') as int, (s[0] + 1) as int)
-    println(((s[0] - '0') * 10 + s[1] - '0') as int, (d * 10) as int)
+        head = "struct C { r byte, g byte }\nfn f(a byte, b byte, c C, s str) {\n    println("
+        for wrong, first, out in (
+            ("(a + b) as int", "a as int + b as int", "300"),
+            ("(a * 2) as u32", "a as u32 * 2", "400"),
+            ("(a << 2) as uint", "a as uint << 2", "800"),
+            ("(a + b + c.r) as i32", "a as i32 + b as i32 + c.r as i32", "400"),
+            ("((a + b) * 2) as int", "(a as int + b as int) * 2", "600"),
+            ("(a * (b + 200)) as int", "a as int * (b as int + 200)", "60000"),
+            ("(s[0] + s[1]) as int + 1", "s[0] as int + s[1] as int", "196"),
+            ("(a + b) as float", "(a as int + b as int) as float", "300"),
+        ):
+            with self.subTest(wrong=wrong):
+                call = ")\n}\nf(200, 100, C { r: 100, g: 1 }, \"ab\")\n"
+                w, = self.warned(head + wrong + call, 3)
+                self.assertIn("Convert first, as in " + first + ", or write ", w["message"])
+                # Both of the forms that the message names, and the suggested edit.
+                edit, = w["suggest"]["edits"]
+                line = "    println(" + wrong
+                line = line[:edit["column"] - 1] + edit["text"] + line[edit["end_column"] - 1:]
+                kept = w["message"].split(", or write ")[1].split(" if it has")[0]
+                after = " + 1" if wrong.endswith("+ 1") else ""
+                for right in (line[12:], first + after, kept):
+                    self.warned(head + right + call)
+                    self.assertEqual(self.invoke("run", "main.pylos").stdout.decode() == out + "\n", right != kept, right)
+        self.warned("""fn hex(c byte) -> byte => if c.is_digit() { c - '0' } else { c - 'a' + 10 }
+fn f(s str, a byte, b byte) {
+    let digit = s[0] - '0'
+    let high = (len(s) & 15) as byte
+    println((high * 16 + (len(s) % 16) as byte) as int)
+    println((255 - a) as int, (a - b) as int, (s[0] - '0') as int, (s[0] - 'a') as int, (s[0] + 1) as int)
+    println(((s[0] - '0') * 10 + s[1] - '0') as int, (digit * 10) as int, (hex(a) * 16 + hex(b)) as int)
+    println((a >> 4) as int, (a / 2) as int, (a & 15) as int, ((a & 15) * 16) as int, ((a >> 4) + (b >> 4)) as int)
+    println((a % 10 + '0') as int, char('a' + digit), a + b == 3, (a + b) as byte as int)
+    // A checksum and a changed letter.
     var sum byte = 0
     for c in s { sum += c }
     println(sum as int)
     var c = 'a'
-    c += 1
+    c += 'A' - 'a'
     println(c as int)
-    println(s[0] * 3 == 9)
-}
-fn g(d byte) {
-    if d > 0 {
-        let d = d / 2
-        println((d + 1) as int)
-    }
 }
 """)
 

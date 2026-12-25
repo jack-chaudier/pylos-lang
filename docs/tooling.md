@@ -145,7 +145,7 @@ printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
 | `spawn-dropped` | A thread that nothing joins, so the end of the program stops it | `join(t)` |
 | `empty-range` | `for i in 5..0`, which runs no times | `5..0 by -1` |
 | `const-index` | A constant index that a fixed array does not have | An index from 0 to `len(xs) - 1` |
-| `byte-widen` | A calculation in bytes, which wraps at 256, whose result is then converted to a wider integer | `(d as int) * 100` |
+| `byte-widen` | A sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type | `a as int + b as int`, or `(a + b) as byte as int` if it has to wrap |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 

@@ -814,7 +814,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `spawn-dropped`: a thread that nothing joins, so the end of the program stops it.
 - `empty-range`: `for i in 5..0`, which runs no times.
 - `const-index`: a constant index that a fixed array does not have.
-- `byte-widen`: a calculation in bytes, which wraps at 256, whose result is then converted to a wider integer.
+- `byte-widen`: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type, as in `(a + b) as int`. If it has to wrap, `(a + b) as byte as int` says so.
 
 ## Limits
 

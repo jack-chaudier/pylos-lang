@@ -65,11 +65,9 @@ struct Binding {
     made *Node
     direct int
     inner int
-    // For warn.pylos: whether its name was used, the next variable with a thread, and what
-    // was added to a byte.
+    // For warn.pylos: whether its name was used, and the next variable with a thread.
     used bool
     also *Binding
-    grown *Node
     // For a var that starts as a copy of a list, map, heap or builder.
     copy *Copy
     // The last place that names it, if it was copied that way.

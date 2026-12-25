@@ -1174,8 +1174,8 @@ fn expr_cast(b *Body, n *Node) -> Value {
     }
     let v = value(b, n.a, context)
     let s = v.ty
-    if s == b.p.byte_ty and integer(t) and t.bits > 8 and warns(b) {
-        warn_wide(b, n)
+    if s == b.p.byte_ty and numeric(t) and t.bits > 8 and warns(b) {
+        warn_wide(b, n, t)
     }
     if s == t {
         return freeze(b, v)
