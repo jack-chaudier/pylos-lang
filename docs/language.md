@@ -497,7 +497,7 @@ assert(sum(5) == 10)
 
 ### Invalid memory use
 
-The compiler rejects the mistakes in the next section. A script or `pylos test` finds most others when the code runs. An optimized build does not look. [Memory checks](tooling.md#memory-checks) lists what they cover.
+The compiler rejects the mistakes in the next section. A script or `pylos test` finds most others when the code runs. An optimized build looks only with `--checked`. [Memory checks](tooling.md#memory-checks) lists what they cover.
 
 ### Mistakes that check finds
 
