@@ -3921,6 +3921,49 @@ m.set("k", concat("v"))
             ("let ys = alloc(str, 1)\nfree(ys)\nfree_all(ys)", "'ys' was freed on line 8", 3),
         ])
 
+    def test_a_pattern_of_a_match_may_not_be_evaluated(self):
+        for arms in ("0, xs[0] => println(0)\n_ => println(1)", "0 => println(0)\nxs[0] => println(1)\n_ => println(2)",
+                     "0, 1 / (n + xs[0]), xs[0] => println(0)\n_ => println(1)"):
+            with self.subTest(arms=arms):
+                self.source.write_text("let xs = alloc(int, 1)\nlet n = 0\nfree(xs)\nmatch n {\n" + arms + "\n}\n")
+                self.check(self.source.read_text())
+                for mode in ("--leaks", "--release", "--sanitize"):
+                    self.assertEqual(self.invoke("run", mode, "main.pylos").stdout, b"0\n")
+
+    def test_arena_blocks_follow_the_same_rules(self):
+        """A checked run stops at each of these too: free ends a value also in an arena."""
+        make = 'let s = concat("ab")\n'
+        self.rejects('import "std/list"\nfn first(s str) -> str => s[..1]\n', [
+            ("arena {\n" + make + "free(s)\nprintln(s) }", "'s' was freed on line 5. Move the free after the last use", 4),
+            ("arena {\n" + make + "free(s)\nfree(s) }", "'s' was already freed on line 5", 4),
+            ("arena {\n" + make + "defer free(s)\nfree(s) }", "the defer on line 5 frees 's' again", 4),
+            ("arena {\nvar xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0]) }", "'v' refers to 'xs', which List.push changed on line 7", 6),
+            # What lies outside the block. An arena block always runs.
+            (make + "arena { free(s) }\nprintln(s)", "'s' was freed on line 4", 3),
+            (make + "arena { defer free(s) }\nprintln(s)", "'s' was freed on line 4", 3),
+            (make + "defer free(s)\narena { free(s) }", "the defer on line 4 frees 's' again", 3),
+            ("own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\narena { xs.push(2) }\nprintln(v[0])", "'v' refers to 'xs', which List.push changed on line 6", 5),
+            ("fn f() -> str {\n" + make + "arena { free(s) }\nreturn s }", "'s' was freed on line 5 before the caller gets it", 4),
+            ("fn f() -> str {\n" + make + "defer free(s)\narena { return s } }", "'s' is freed by the defer on line 5 before the caller gets it", 4),
+            ("fn f(out **int) {\nvar x = 1\narena { *out = &x } }", "this stores a reference to 'x', local storage that ends with the function", 3),
+            # The memory of the arena leaves the block. One message says so.
+            ('var s = ""\narena {\ns = concat("ab")\nfree(s) }\nprintln(s)', "cannot keep memory of the arena in s", 3),
+            ("fn f() -> str {\narena {\n" + make + "free(s)\nreturn s } }", "cannot return memory of the arena", 5),
+            ("fn f() -> str {\narena {\n" + make + "defer free(s)\nreturn s } }", "cannot return memory of the arena", 5),
+            ("fn f(out *str) {\narena {\n" + make + "defer free(s)\n*out = s } }", "cannot keep memory of the arena in *out", 5),
+        ])
+        for code in [
+            'arena {\nvar s = concat("ab")\nfree(s)\ns = concat("cd")\nprintln(s) }',
+            "var i = 0\n" + make + "while i < 2 {\ni += 1\narena { if i == 2 { free(s); break } }\nprintln(s) }",
+            "fn f(s str) {\narena { if len(s) > 1 { free(s); return } }\nprintln(s) }\nf(concat(1, 2))",
+            "own xs List[int] = List.new()\narena {\nlet t = concat(1)\nxs.push(len(t))\nfree(t) }\nprintln(xs[0])",
+            "own s = concat(1)\narena { println(s) }",
+        ]:
+            with self.subTest(code=code):
+                self.source.write_text('import "std/list"\n' + code + "\n")
+                self.check(self.source.read_text())
+                self.invoke("run", "--leaks", "main.pylos")
+
     def test_a_certain_second_free_is_rejected(self):
         pre = """extern fn exit(code i32)
 fn stop() { println("bye"); exit(1) }
