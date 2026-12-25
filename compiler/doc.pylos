@@ -12,7 +12,7 @@ import "types"
 
 // Each entry is its comment and then its signature, as pylos doc prints it.
 // The one statement with an entry, because its name does not say what it releases.
-const arena_doc = "// Release everything that is allocated while the block runs, by it or by what it calls.\n// Nothing in it needs a free. A List, Map or Builder made before the block keeps its\n// storage outside, so collect results in one. Do not return or keep a str, slice or\n// pointer made inside.\narena { ... }\n"
+const arena_doc = "// Release everything that is allocated while the block runs, by it or by what it calls.\n// Nothing in it needs a free. A List, Map or Builder has its storage where it is itself:\n// in a variable with the arena that runs at the declaration, in an item or a field with\n// the memory that holds it. So collect results in one from before the block. Do not return\n// or keep a str, slice or pointer made inside.\narena { ... }\n"
 
 const builtin_docs = [
     "// Write the values to stdout in order, with no spaces, newline or {} placeholders.\n// Writes str, numbers, bool, pointers and the name of an enum's case. fixed and pad format one.\n// A byte needs c as int for its number or pad(\"\", 1, c) for its character. Records, arrays, slices,\n// optionals and enums with fields cannot be printed. A pipe or file gets a buffer at a time.\nprint(...)",

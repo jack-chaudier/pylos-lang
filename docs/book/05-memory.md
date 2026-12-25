@@ -168,7 +168,7 @@ println(lengths[0] + lengths[1])
 
 The map, the lists in it and the text from `concat` have no `free` and no `own`. All of it goes at the end of each pass, also after a `return`, `break` or `continue`.
 
-`lengths` was made outside, so it keeps its storage outside and lasts. Take results out like this, as plain values in a collection from outside. A `str` or slice made inside is gone after the block. The compiler rejects the clear cases, such as `return concat(longest, "")` in the arena, and a checked run reports the others.
+`lengths` is declared outside, so its storage is outside too and lasts. A `List`, `Map` or `Builder` has its storage where it is itself: in a variable with the arena that runs at the declaration, in an item or a field with the memory that holds it. So the lists in a map from outside last as well. Take results out like this, as plain values in a collection from outside. A `str` or slice made inside is gone after the block. The compiler rejects the clear cases, such as `return concat(longest, "")` in the arena, and a checked run reports the others.
 
 ## What the compiler cannot see
 

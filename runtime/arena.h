@@ -339,20 +339,39 @@ static inline void py_free(void *p, const char *file, int line) {
     if (!py_in_arena(p)) free(p);
     else py_block_hide(p);
 }
-/* A collection remembers where it was made, as the id of an arena or 1 for none. This
- * sends new memory there until py_home_leave. A zeroed one has 0 and stays where it first
- * grows, which the minus sign tells from the others. No two arenas have the same id, and
- * an inner one has the higher, so an arena that ended is never taken for another. */
-static inline int64_t py_home(void) { return py_inner ? py_inner->id : 1; }
+/* A collection has its storage where it is itself. Its home is the id of an arena or 1 for
+ * none, with a minus sign in a variable, whose declaration set it. Another one has 0 until
+ * it first grows, when the memory around it tells. This sends new memory to the home until
+ * py_home_leave. No two arenas have the same id, and an inner one has the higher, so an
+ * arena that ended is never taken for another. py_home_out gives the home of what is that
+ * many arenas further out. */
+static inline int64_t py_home_out(int count) {
+    py_arena *a = py_inner;
+    while (a && count--) a = a->outer;
+    return a ? a->id : 1;
+}
 PY_COLD _Noreturn void py_strayed(const char *file, int line) {
     py_fail(file, line, "growth of a collection whose arena ended or runs on another thread\n  Make it outside of that arena, so that it can outlive it");
 }
+/* The arena of this thread that this address belongs to, or null. */
+static py_arena *py_arena_around(const uint8_t *p) {
+    for (py_arena *a = py_inner; a; a = a->outer) {
+        for (py_chunk *c = a->chunks; c; c = c->next) if ((size_t)(p - (uint8_t *)c) < c->size) return a;
+    }
+    return NULL;
+}
 static inline int64_t py_home_enter(int64_t *home, const char *file, int line) {
-    int64_t was = (int64_t)py_now, id = *home < 0 ? -*home : *home;
+    int64_t was = (int64_t)py_now;
     py_arena *a = py_inner;
-    if (!id) *home = -py_home();
-    else while (a && a->id > id) a = a->outer;
-    if (id > 1 && (!a || a->id != id)) py_strayed(file, line);
+    if (*home) {
+        int64_t id = *home < 0 ? -*home : *home;
+        while (a && a->id > id) a = a->outer;
+        if (id > 1 && (!a || a->id != id)) py_strayed(file, line);
+    } else {
+        a = NULL;
+        if (py_in_arena(home) && !(a = py_arena_around((uint8_t *)home))) py_strayed(file, line);
+        *home = a ? a->id : 1;
+    }
     py_now = a;
     return was;
 }

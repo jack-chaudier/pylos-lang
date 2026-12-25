@@ -42,7 +42,7 @@ void py_threads(int change);
 typedef struct { struct py_region *region; } py_arena;
 void py_arena_open(py_arena *arena, const py_place *at);
 void py_arena_end(py_arena *arena);
-int64_t py_home(void);
+int64_t py_home_out(int count);
 int64_t py_home_enter(int64_t *home, const char *file, int line);
 void py_home_leave(int64_t was);
 #define py_arena_begin(arena, file, line) \

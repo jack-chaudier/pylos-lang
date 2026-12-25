@@ -399,7 +399,7 @@ fn str.replace(s str, from str, to str) -> str {
 struct Builder {
     _bytes []byte
     _count int
-    // Where the storage belongs, or 0 for a zeroed builder. See _enter.
+    // Where the storage belongs, or 0 while that is open. See _enter.
     _home int
 }
 
@@ -407,7 +407,7 @@ struct Builder {
 // Release it with free.
 fn Builder.new() -> Builder {
     let empty *byte = null
-    return Builder { _bytes: view(empty, 0), _count: 0, _home: _here() }
+    return Builder { _bytes: view(empty, 0), _count: 0, .. }
 }
 
 // Append text, taking what print takes, including several values, fixed and pad.
@@ -425,14 +425,15 @@ fn Builder.add(b *Builder, s str) {
         if b._count > 0 {
             memcpy(data(b._bytes), data(old), b._count as uint)
         }
-        memcpy(&b._bytes[b._count], data(s), len(s) as uint)
-        _outgrown(old)
         _leave(was)
-    } else {
-        memcpy(&b._bytes[b._count], data(s), len(s) as uint)
     }
+    memcpy(&b._bytes[b._count], data(s), len(s) as uint)
     b._count += len(s)
     if data(old) != data(b._bytes) {
+        // The text to add can lie in the old storage, so this comes last.
+        let was = _enter(&b._home)
+        _outgrown(old)
+        _leave(was)
         free(old)
     }
     _renew(&b._bytes)
@@ -458,18 +459,8 @@ fn Builder.view(b Builder) -> str => text(b._bytes[..b._count])
 // The result is owned, so free it.
 fn Builder.take(b *Builder) -> str {
     let s = b.view()
-    b._empty()
+    *b = Builder.new()
     return s
-}
-
-// Without storage, but where it was made.
-fn Builder._empty(b *Builder) {
-    let empty *byte = null
-    b._bytes = view(empty, 0)
-    b._count = 0
-    if b._home < 0 {
-        b._home = 0
-    }
 }
 
 // Empty the builder and keep its storage for the next text.
@@ -481,20 +472,18 @@ fn Builder.clear(b *Builder) {
 // Release the storage and leave an empty builder that can be used again.
 fn Builder.free(b *Builder) {
     free(b._bytes)
-    b._empty()
+    *b = Builder.new()
 }
 
 // Internal. A checked run moves storage that the program has a view of here, so that a
 // later use of the view is caught. Other builds leave the call out.
 fn _renew[T](items *[]T) {}
 
-// Internal. Where a collection that is made now keeps its storage: the number of the arena
-// that runs, or 1 outside of any.
-fn _here() -> int => 0
-
-// Internal. Memory that is allocated between these two goes to the home of a collection,
-// or, for a home of 0, to where the program is now. The home then becomes that place, with
-// a minus sign, so that free can forget it. A program without arenas leaves the calls out.
+// Internal. Memory that is allocated between these two goes to the home of a collection:
+// the number of an arena, or 1 outside of any. The compiler gives a collection in a
+// variable the home of the variable, with a minus sign. One in other memory has a home of
+// 0 until it first grows, and then gets that of the memory around it. A program without
+// arenas leaves the calls out.
 fn _enter(home *int) -> int => 0
 fn _leave(was int) {}
 

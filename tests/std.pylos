@@ -1675,10 +1675,6 @@ fn check_gathered(g *Gathered, until int) {
 test "a collection made outside an arena grows outside" {
     var g = Gathered { names: List.new(), counts: Map.new(), out: Builder.new(), json: JsonWriter.new() }
     defer free_gathered(&g)
-    // These lists have a home of their own, so that they do not start in an arena.
-    for i in 0..50 {
-        g.counts.set(i, List.new())
-    }
     g.json.array()
     for pass in 0..5 {
         arena {
@@ -1736,42 +1732,202 @@ test "a collection made in an arena needs no free" {
     assert(len(outer) == 300 and outer[299] == 99)
 }
 
-test "a zeroed collection stays where it first grows" {
-    let lists = alloc(List[int], 3)
-    defer free(lists)
-    let builders = alloc(Builder, 1)
-    defer free(builders)
-    let maps = alloc(Map[int, int], 1)
-    defer free(maps)
-    lists[0].push(1)
-    builders[0].add("one")
-    *maps[0].at(1) = 1
+struct Room {
+    name str,
+    lists [2]List[int],
+    inner Gathered
+}
+
+enum Shelf {
+    Books(count int, titles List[str]),
+    Notes(titles List[str], notes Builder),
+    Empty
+}
+
+fn new_room(name str) -> Room => Room { name, .. }
+
+fn fill_room(r *Room, n int) {
+    r.lists[0].push(n)
+    r.lists[1].push(-n)
+    r.inner.json.array()
+    gather(&r.inner, 200 * n)
+    r.inner.json.end()
+    free(r.inner.json.take())
+}
+
+fn check_room(r *Room, until int) {
+    assert(len(r.lists[0]) == until and r.lists[0][until - 1] == until - 1 and r.lists[1][until - 1] == 1 - until)
+    check_gathered(&r.inner, 200 * until)
+}
+
+fn free_room(r *Room) {
+    r.lists[0].free()
+    r.lists[1].free()
+    free_gathered(&r.inner)
+}
+
+// Use the memory that the last arena left.
+fn scribble() {
     arena {
-        for i in 0..100 {
-            lists[0].push(i)
-            lists[1].push(i)
-            builders[0].add(i)
-            *maps[0].at(i) = i
+        for size in [10, 1000, 100000] {
+            fill(alloc(int, size), -1)
         }
-        assert(len(lists[1]) == 100)
-        // Without storage it is as good as a zeroed one again.
-        lists[1].free()
-        let inner = alloc(List[int], 1)
-        arena {
-            inner[0].push(5)
-            assert(inner[0][0] == 5)
-            inner[0].free()
-        }
-        inner[0].push(6)
-        assert(inner[0][0] == 6)
     }
-    assert(len(lists[0]) == 101 and lists[0][100] == 99 and len(maps[0]) == 100 and builders[0].view().ends_with("9899"))
-    lists[1].push(7)
-    assert(lists[1][0] == 7)
+}
+
+test "a collection in memory keeps its storage where that memory is" {
+    var rooms List[Room] = List.new()
+    let more = data(alloc(Room, 1))
+    var by_name Map[str, Room] = Map.new()
+    var one = new_room("one")
+    var fixed_rooms = [new_room("a"); 2]
+    for pass in 0..3 {
+        arena {
+            if pass == 0 {
+                let made = new_room("made")
+                rooms.push(made)
+                // This one was in a variable of the block, without storage so far.
+                var other = new_room("other")
+                other.name = "changed"
+                rooms.push(other)
+                *more = new_room("more")
+                by_name.set("set", new_room("set"))
+            }
+            for i in 0..2 {
+                fill_room(&rooms[i], pass)
+                fill_room(&fixed_rooms[i], pass)
+            }
+            fill_room(more, pass)
+            fill_room(by_name.at("set"), pass)
+            fill_room(by_name.at("zero"), pass)
+            fill_room(&one, pass)
+            // A list in memory of this arena goes with it.
+            let short = data(alloc(Room, 1))
+            arena {
+                fill_room(short, 0)
+            }
+            scribble()
+            check_room(short, 1)
+        }
+        scribble()
+    }
+    assert(rooms[1].name == "changed")
+    for i in 0..2 {
+        check_room(&rooms[i], 3)
+        free_room(&rooms[i])
+        check_room(&fixed_rooms[i], 3)
+        free_room(&fixed_rooms[i])
+    }
+    check_room(more, 3)
+    free_room(more)
+    free(more)
+    for name in ["set", "zero"] {
+        check_room(by_name.at(name), 3)
+        free_room(by_name.at(name))
+    }
+    check_room(&one, 3)
+    free_room(&one)
+    rooms.free()
+    by_name.free()
+}
+
+fn start_over(r *Room, xs *List[int]) {
+    *r = new_room("again")
+    r.inner.out = Builder.new()
+    *xs = List.new()
+}
+
+test "a new collection in a variable takes the place of the old one" {
+    var room = new_room("outside")
+    var xs List[int] = List.new()
+    var shelf = Shelf.Empty
+    var nested [2][2]List[int] = [[List.new(); 2]; 2]
+    arena {
+        room = new_room("inside")
+        xs = List.new()
+        shelf = Shelf.Notes(List.new(), Builder.new())
+        nested[1] = [List.new(); 2]
+        nested[0][1] = List.new()
+        start_over(&room, &xs)
+        fill_room(&room, 0)
+        xs.push(5)
+        nested[1][1].push(6)
+        nested[0][1].push(7)
+        match shelf {
+            Shelf.Notes => {
+                shelf.titles.push("title")
+                shelf.notes.add("note")
+            }
+            _ => {}
+        }
+        var mine = new_room("mine")
+        var given = Shelf.Books(1, List.new())
+        arena {
+            mine = new_room("deeper")
+            start_over(&mine, &mine.lists[1])
+            fill_room(&mine, 0)
+            given = Shelf.Books(2, List.new())
+            given.titles.push("kept")
+        }
+        scribble()
+        check_room(&mine, 1)
+        assert(given.titles[0] == "kept")
+    }
+    scribble()
+    check_room(&room, 1)
+    free_room(&room)
+    assert(xs[0] == 5 and nested[1][1][0] == 6 and nested[0][1][0] == 7)
+    assert(shelf.titles[0] == "title" and shelf.notes.view() == "note")
+    xs.free()
+    nested[1][1].free()
+    nested[0][1].free()
+    shelf.titles.free()
+    shelf.notes.free()
+}
+
+fn some_list(n int) -> ?List[int] {
+    if n == 0 { return none }
+    return List.new()
+}
+
+test "a collection that if own takes belongs to its block" {
+    arena {
+        if own xs = some_list(1) {
+            for i in 0..100 { xs.push(i) }
+            arena {
+                for i in 100..200 { xs.push(i) }
+                let junk = alloc(int, 1000)
+                for i in 0..1000 { junk[i] = -1 }
+            }
+            assert(len(xs) == 200 and xs[150] == 150)
+        }
+    }
+}
+
+test "a freed collection still belongs where it was" {
+    let lists = alloc(List[int], 1)
+    let builders = alloc(Builder, 1)
+    var xs List[int] = List.new()
+    arena {
+        lists[0].push(1)
+        lists[0].free()
+        xs.push(1)
+        xs.free()
+        builders[0].add("one")
+        free(builders[0].take())
+        arena {
+            lists[0].push(2)
+            xs.push(2)
+            builders[0].add("two")
+        }
+    }
+    scribble()
+    assert(lists[0][0] == 2 and xs[0] == 2 and builders[0].view() == "two")
     lists[0].free()
-    lists[1].free()
     builders[0].free()
-    maps[0].free()
+    xs.free()
+    free(lists)
+    free(builders)
 }
 
 test "what a builder gives away belongs where the builder does" {

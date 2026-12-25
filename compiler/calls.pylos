@@ -1174,7 +1174,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         expire(b, n)
         return plain(b.p.void_ty, "")
     }
-    if (name == "_here" or name == "_enter" or name == "_leave" or name == "_outgrown") and standard(b.src) {
+    if (name == "_enter" or name == "_leave" or name == "_outgrown") and standard(b.src) {
         return home(b, n)
     }
     if not built_in(b, name) {

@@ -183,6 +183,11 @@ fn members(p *Program, d *Decl) -> *Member {
     var item = d.n.a
     var count = 0
     while item != null {
+        if item.name == "_home" and k == K.Struct and not p.arenas and standard(d.src) {
+            // Only a program with an arena has to know where a collection belongs.
+            item = item.next
+            continue
+        }
         var prev = first
         while prev != null {
             if prev.name == item.name {

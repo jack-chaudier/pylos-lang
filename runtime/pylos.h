@@ -570,6 +570,15 @@ static inline void *py_alloc_packet(size_t size, const char *file, int line) {
 #endif
 }
 #endif
+/* The home of a collection that was stored in a place says where its storage belongs. One
+ * with storage keeps its home. Any other takes that of the place: the id of an arena with
+ * a minus sign for a variable, and 0 for memory, where the first growth decides. The
+ * minus sign tells later that this is a variable. */
+static inline void py_home_set(int64_t *home, int64_t room, int64_t place) {
+    int64_t id = *home < 0 ? -*home : *home;
+    *home = !room || !id ? place : place < 0 ? -id : id;
+}
+static inline int64_t py_home_kept(int64_t old) { return old < 0 ? old : 0; }
 /* List.reserve calls this to grow its storage in place. Null means that it has to
  * move the items itself: always in a checked run, which has to notice old views. */
 void *py_grow(int64_t old, int64_t count, int64_t size) {

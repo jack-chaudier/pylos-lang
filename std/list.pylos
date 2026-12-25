@@ -8,7 +8,7 @@ extern fn py_grow(old int, count int, size int) -> *byte
 struct List[T] {
     _items []T
     _count int
-    // Where the storage belongs, or 0 for a zeroed list. See _enter.
+    // Where the storage belongs, or 0 while that is open. See _enter.
     _home int
 }
 
@@ -16,7 +16,7 @@ struct List[T] {
 // Release it with free.
 fn List.new[T]() -> List[T] {
     let empty *T = null
-    return List { _items: view(empty, 0), _count: 0, _home: _here() }
+    return List { _items: view(empty, 0), _count: 0, .. }
 }
 
 // Make room for capacity items without changing len.
@@ -129,13 +129,8 @@ fn List.view[T](xs List[T]) -> []T => xs._items[..xs._count]
 // Release the storage and leave an empty list that can be used again.
 // It does not free what the items own, so do that first, as in for s in xs { free(s) }.
 fn List.free[T](xs *List[T]) {
-    let empty *T = null
     free(xs._items)
-    xs._items = view(empty, 0)
-    xs._count = 0
-    if xs._home < 0 {
-        xs._home = 0
-    }
+    *xs = List.new()
 }
 
 // Set every item of a slice to one value.
@@ -180,13 +175,11 @@ fn free_all[T](xs []T) {
 // later use of the view is caught. Other builds leave the call out.
 fn _renew[T](items *[]T) {}
 
-// Internal. Where a collection that is made now keeps its storage: the number of the arena
-// that runs, or 1 outside of any.
-fn _here() -> int => 0
-
-// Internal. Memory that is allocated between these two goes to the home of a collection,
-// or, for a home of 0, to where the program is now. The home then becomes that place, with
-// a minus sign, so that free can forget it. A program without arenas leaves the calls out.
+// Internal. Memory that is allocated between these two goes to the home of a collection:
+// the number of an arena, or 1 outside of any. The compiler gives a collection in a
+// variable the home of the variable, with a minus sign. One in other memory has a home of
+// 0 until it first grows, and then gets that of the memory around it. A program without
+// arenas leaves the calls out.
 fn _enter(home *int) -> int => 0
 fn _leave(was int) {}
 

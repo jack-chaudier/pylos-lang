@@ -567,16 +567,27 @@ void py_arena_end(py_arena *arena) {
 }
 
 static const char py_strayed[] = "growth of a collection whose arena ended or runs on another thread\n  Make it outside of that arena, so that it can outlive it";
-/* A collection remembers where it was made, as the id of an arena or 1 for none. This
- * sends new memory there until py_home_leave. A zeroed one has 0 and stays where it first
- * grows, which the minus sign tells from the others. */
-int64_t py_home(void) { return py_inner ? py_inner->id : 1; }
-int64_t py_home_enter(int64_t *home, const char *file, int line) {
-    int64_t was = (int64_t)py_now, id = *home < 0 ? -*home : *home;
+/* A collection has its storage where it is itself. Its home is the id of an arena or 1 for
+ * none, with a minus sign in a variable, whose declaration set it. Another one has 0 until
+ * it first grows, when the memory around it tells. This sends new memory to the home until
+ * py_home_leave. py_home_out gives the home of what is that many arenas further out. */
+int64_t py_home_out(int count) {
     py_region *r = py_inner;
-    if (!id) *home = -py_home();
-    else while (r && r->id > id) r = r->outer;
-    if (id > 1 && (!r || r->id != id)) py_misused(file, line, py_strayed);
+    while (r && count--) r = r->outer;
+    return r ? r->id : 1;
+}
+int64_t py_home_enter(int64_t *home, const char *file, int line) {
+    int64_t was = (int64_t)py_now;
+    py_region *r = py_inner, *around = PY_INSIDE(home) && py_usable(home) ? py_find(home)->region : NULL;
+    if (*home) {
+        int64_t id = *home < 0 ? -*home : *home;
+        while (r && r->id > id) r = r->outer;
+        if (id > 1 && (!r || r->id != id)) py_misused(file, line, py_strayed);
+    } else {
+        while (r && r != around) r = r->outer;
+        if (r != around) py_misused(file, line, py_strayed);
+        *home = r ? r->id : 1;
+    }
     py_now = r;
     return was;
 }

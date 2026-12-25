@@ -469,6 +469,7 @@ fn bind_unwrapped(b *Body, n *Node, v Value) {
     if n.number == 1 {
         check_owned(b, n, n.a, v)
         item.storage = Storage.Local
+        give_home(b, item.ty, item.code, "-py_home_out(0)", "")
         bind_owned(b, n, item)
     } else {
         item.storage = Storage.Immutable
@@ -540,7 +541,13 @@ fn binding(b *Body, n *Node) {
         }
         return
     }
-    let held = arena_of(b, n.b)
+    if n.kind == K.Var {
+        give_home(b, place.ty, place.code, "-py_home_out(0)", "")
+    }
+    var held = arena_of(b, n.b)
+    if new_collection(b, n.b) {
+        held = b.scope.arena
+    }
     let from = n.b.kind
     if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
         bind_fixed(b, n.name, place, copy_advice(b, n, place.ty.kind))
@@ -667,7 +674,16 @@ fn assign(b *Body, n *Node) {
     if n.name != "=" {
         rhs = binary(b, n.at, n.name[..len(n.name) - 1], freeze(b, place), rhs)
     }
+    var home = ""
+    var old = ""
+    if collects(b, place.ty) {
+        home = home_of(b, n.a)
+        if home == "" {
+            old = temp(b, place.ty, place.code).code
+        }
+    }
     line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
+    give_home(b, place.ty, place.code, home, old)
     let stays = n.flag or n.name != "="
     store(b, n.a, place.ty, match stays {
         true => null,

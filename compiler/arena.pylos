@@ -159,11 +159,27 @@ fn arena_of(b *Body, n *Node) -> int {
     }
     return match d.n.name {
         // The functions whose result the reference calls owned.
-        "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "Map.entries",
-        "List.new", "Map.new", "Builder.new", "JsonWriter.new", "JsonWriter.pretty" => b.scope.arena,
+        "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "Map.entries" => b.scope.arena,
         // These give storage that lies where the collection does.
         "List.view", "Builder.view", "Builder.take", "JsonWriter.view", "JsonWriter.take", "str.trim" => arena_of(b, taken(call.a)),
         _ => 0
+    }
+}
+
+// Whether this makes an empty collection. It has no memory yet, and in a variable it will
+// get that of the arena around the variable.
+fn new_collection(b *Body, n *Node) -> bool {
+    if b.scope.arena == 0 or n.kind != K.Method {
+        return false
+    }
+    let call = method_call(b, n)
+    if call == null {
+        return false
+    }
+    let d = global(b.p, call)
+    return d != null and standard(d.src) and match d.n.name {
+        "List.new", "Map.new", "Builder.new", "JsonWriter.new", "JsonWriter.pretty" => true,
+        _ => false
     }
 }
 

@@ -3,6 +3,7 @@
 import "ast"
 import "body"
 import "core"
+import "enums"
 import "expr"
 import "types"
 import "../target/bootstrap/embedded"
@@ -92,9 +93,9 @@ fn expire(b *Body, n *Node) {
     }
 }
 
-// _here() in the library gives the arena that runs, and _enter(&xs._home) and _leave(was)
-// send new memory to the one that a collection belongs to. _outgrown(items) before the
-// _leave lets that arena use old storage again.
+// _enter(&xs._home) and _leave(was) in the library send new memory to the arena that a
+// collection belongs to, or for null to none. _outgrown(items) before the _leave lets that arena use old
+// storage again.
 fn home(b *Body, n *Node) -> Value {
     let p = b.p
     let m = b.mem
@@ -112,12 +113,112 @@ fn home(b *Body, n *Node) -> Value {
         return plain(p.void_ty, "")
     }
     if not p.arenas {
-        return plain(p.int_ty, "INT64_C(0)")
+        // It counts as a variable, so that the unused one leaves no trace in the program.
+        return temporary(p.int_ty, "INT64_C(0)")
     }
-    if n.name == "_here" {
-        return temp(b, p.int_ty, "py_home()")
+    if n.a.kind == K.Null {
+        return temp(b, p.int_ty, cat3(m, "py_home_enter(&(int64_t){1}, ", loc(b, n.at), ")"))
     }
     return temp(b, p.int_ty, cat5(m, "py_home_enter(", value(b, n.a, null).code, ", ", loc(b, n.at), ")"))
+}
+
+// Whether a value of this type has a collection of the library in it. A program without
+// arenas does not need to know.
+fn collects(b *Body, ty *Type) -> bool {
+    if ty.kind == T.Array {
+        return collects(b, ty.inner)
+    }
+    if not b.p.arenas or (ty.kind != T.Record and ty.kind != T.Tagged) {
+        return false
+    }
+    var field = ty.fields
+    while field != null and not (field.name == "_home" and standard(type_decl(ty).src)) and not collects(b, field.ty) {
+        field = field.next
+    }
+    return field != null
+}
+
+// The storage of a collection belongs where the collection is. After a value was stored in
+// a place, this gives each collection in it the home of the place, or that which was there
+// before if old names a copy of the previous value.
+fn give_home(b *Body, ty *Type, place str, home str, old str) {
+    if not collects(b, ty) {
+        return
+    }
+    let m = b.mem
+    if ty.kind == T.Array {
+        let i = fresh(b)
+        line(b, cat5(m, "for (int64_t ", i, " = 0; ", i, cat5(m, " < ", number(m, ty.count), "; ++", i, ") {")))
+        give_home(b, ty.inner, cat4(m, place, ".data[", i, "]"), home, part_of(b, old, cat3(m, ".data[", i, "]")))
+        line(b, "}")
+        return
+    }
+    if ty.kind == T.Record and member(ty, "_home") != null and standard(type_decl(ty).src) {
+        var where = home
+        if old != "" {
+            where = cat3(m, "py_home_kept(", old, ".f__home)")
+        }
+        line(b, cat5(m, "py_home_set(&", place, ".f__home, ", place, cat5(m, ".f_", ty.fields.name, ".len, ", where, ");")))
+        return
+    }
+    var field = ty.fields
+    while field != null {
+        let name = cat(m, ".f_", field.name)
+        if collects(b, field.ty) and ty.kind == T.Record {
+            give_home(b, field.ty, cat(m, place, name), home, part_of(b, old, name))
+        } else if collects(b, field.ty) {
+            // Only some cases of an enum have the field, and the old value may have had another.
+            line(b, cat3(m, "switch (", place, ".tag) {"))
+            var variant = ty.variants
+            var tag = 0
+            while variant != null {
+                if find_field(variant, field.name) != null {
+                    line(b, cat3(m, "case ", number(m, tag), ":"))
+                }
+                tag += 1
+                variant = variant.next
+            }
+            var given = home
+            if old != "" {
+                given = "0"
+            }
+            give_home(b, field.ty, cat(m, place, name), given, "")
+            line(b, "}")
+        }
+        field = field.next
+    }
+}
+
+fn part_of(b *Body, old str, part str) -> str {
+    if old == "" {
+        return ""
+    }
+    return cat(b.mem, old, part)
+}
+
+// The code for the home of a place that an assignment changes. A variable has that of the
+// arena that ran where it was declared. Memory has 0, so that the first growth decides. It
+// is "" behind a pointer, which can lead to either: only what is there tells.
+fn home_of(b *Body, place *Node) -> str {
+    var n = place
+    while n.kind == K.Field or n.kind == K.Index {
+        let ty = probe(b, n.a).ty
+        if ty == null or ty.kind == T.Ptr {
+            return ""
+        }
+        if n.kind == K.Index and ty.kind != T.Array {
+            return "0"
+        }
+        n = n.a
+    }
+    var s = b.scope
+    while s != null and n.kind == K.Name {
+        if local(s, n.name) != null {
+            return cat3(b.mem, "-py_home_out(", number(b.mem, b.scope.arena - s.arena), ")")
+        }
+        s = s.prev
+    }
+    return ""
 }
 
 // Reports from the library name the program's own call.

@@ -3129,8 +3129,6 @@ arena {
 
     def test_a_collection_does_not_outgrow_its_arena(self):
         self.source.write_text("""import "std/list"
-import "std/map"
-import "std/text"
 fn push(xs *List[int]) { xs.push(1) }
 fn made(n int) -> List[int] {
     arena {
@@ -3139,30 +3137,64 @@ fn made(n int) -> List[int] {
         return xs
     }
 }
-fn reset(b *Builder) { *b = Builder.new() }
 let op = arg(0)
 var xs List[int] = List.new()
-if op == "empty" { xs = made(0); xs.push(1) }
 if op == "full" { xs = made(8); xs.push(1) }
 if op == "room" { xs = made(7); xs.push(1) }
-if op == "map" {
-    var m Map[int, List[int]] = Map.new()
-    arena { m.at(1).push(1) }
-    println(m.at(1)[0])
-}
-if op == "builder" { var b = Builder.new(); arena { reset(&b) }; b.add("b") }
+if op == "items" { arena { let lists = alloc(List[int], 2); join(spawn push(&lists[1])) } }
 if op == "thread" { arena { var ys = made(0); join(spawn push(&ys)) } }
 if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[..]; join(spawn push(&ys)) } }
 """)
         grown = "growth of a collection whose arena ended or runs on another thread"
-        for op, line, message in (("empty", 15, grown), ("full", 16, grown), ("builder", 23, grown), ("thread", 4, grown),
-                                  ("room", 17, "use of memory from an arena that ended"), ("map", 21, "use of memory from an arena that ended"),
-                                  ("lent", 4, "resize of memory from an arena of another thread")):
+        for op, line, message in (("full", 12, grown), ("items", 2, grown), ("thread", 2, grown),
+                                  ("room", 13, "use of memory from an arena that ended"),
+                                  ("lent", 2, "resize of memory from an arena of another thread")):
             with self.subTest(op=op):
                 self.assertIn(f"main.pylos:{line}: runtime error: {message}", self.invoke("main.pylos", op, status=1).stderr.decode())
                 if message == grown:
                     error = self.invoke("run", "--release", "main.pylos", op, status=1).stderr.decode()
                     self.assertIn(f"runtime error: {message}\n  Make it outside of that arena", error)
+
+    def test_a_program_without_an_arena_does_not_pay_for_one(self):
+        size = 'import "std/list"\nimport "std/map"\nimport "std/text"\nprintln(sizeof(List[int]), " ", sizeof(Map[int, int]), " ", sizeof(Builder))\n'
+        self.source.write_text(size)
+        self.assertEqual(self.invoke("main.pylos").stdout, b"24 48 24\n")
+        code = self.invoke("emit-c", "main.pylos").stdout
+        self.assertNotIn(b"f__home", code)
+        self.assertNotIn(b"py_home_enter", code)
+        self.source.write_text(size + "arena { alloc(int, 1)[0] = 1 }")
+        self.assertEqual(self.invoke("main.pylos").stdout, b"32 56 32\n")
+
+    def test_a_collection_grows_where_it_lies(self):
+        self.source.write_text("""import "std/list"
+import "std/map"
+struct Group { name str, items List[int] }
+var groups Map[int, List[int]] = Map.new()
+let lists = alloc(List[int], 2)
+let records = alloc(Group, 2)
+var made List[Group] = List.new()
+for round in 0..2 {
+    arena {
+        let scratch = alloc(int, 8)
+        scratch[0] = round
+        groups.at(round).push(scratch[0] + 100)
+        lists[round].push(scratch[0] + 200)
+        records[round].items.push(scratch[0] + 300)
+        made.push(Group { name: "a", .. })
+        made[round].items.push(scratch[0] + 400)
+    }
+    arena { fill(alloc(int, 1000), -5) }
+}
+for e in groups { println(e.key, " ", e.value[0]) }
+for i in 0..2 { println(lists[i][0], " ", records[i].items[0], " ", made[i].items[0]) }
+for i in 0..2 { groups.at(i).free(); lists[i].free(); records[i].items.free(); made[i].items.free() }
+groups.free(); free(lists); free(records); made.free()
+""")
+        for mode in ([], ["run", "--leaks"], ["run", "--release"], ["run", "--sanitize"]):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"0 100\n1 101\n200 300 400\n201 301 401\n")
+        self.invoke("build", "main.pylos", "-o", "main")
+        self.assertEqual(self.invoke(exe=self.root / "main").stdout, b"0 100\n1 101\n200 300 400\n201 301 401\n")
 
     def test_memory_known_to_leave_an_arena_is_rejected(self):
         head = """import "std/io"
@@ -3200,11 +3232,9 @@ fn reset(xs *[]int) { *xs = [] }
             ("fn f() -> JsonDoc { arena { return json_parse(\"1\") } }", returned),
             ("fn f() -> str { arena { return \"a\".replace(\"a\", \"b\") } }", returned),
             ("fn f(m Map[int, int]) -> []MapEntry[int, int] { arena { return m.entries() } }", returned),
-            ("fn f() -> List[int] { arena { return List.new() } }", returned),
-            ("fn f() -> Map[int, int] { arena { return Map.new() } }", returned),
-            ("fn f() -> Builder { arena { return Builder.new() } }", returned),
-            ("fn f() -> JsonWriter { arena { return JsonWriter.new() } }", returned),
-            ("fn f() -> JsonWriter { arena { return JsonWriter.pretty() } }", returned),
+            ("fn f() -> Map[int, int] { arena { var m Map[int, int] = Map.new(); m.set(1, 2); return m } }", returned),
+            ("fn f() -> Builder { arena { var b = Builder.new(); b.add(1); return b } }", returned),
+            ("fn f() -> JsonWriter { arena { var w = JsonWriter.pretty(); w.add(1); return w } }", returned),
             ("fn f() -> List[int] { arena { var xs List[int] = List.new(); xs.push(1); return xs } }", returned),
             ("fn f() -> []int { arena { var xs List[int] = List.new(); xs.push(1); return xs[..] } }", returned),
             ("fn f() -> []int { arena { var xs List[int] = List.new(); xs.push(1); return xs.view() } }", returned),
@@ -3231,10 +3261,10 @@ fn reset(xs *[]int) { *xs = [] }
             ("fn f() -> str { arena { own s = concat(1); arena { return s } } }", returned),
             # Assigned to a place from outside.
             ("var s = \"\"\narena { s = concat(1) }", kept("s") + text),
-            ("var xs List[int] = List.new()\narena { xs = List.new() }", kept("xs") + "Make the List before the arena and fill it inside"),
-            ("var m Map[int, int] = Map.new()\narena { m = Map.new() }", "Make the Map before"),
-            ("var b = Builder.new()\narena { b = Builder.new() }", "Make the Builder before"),
-            ("var w = JsonWriter.new()\narena { w = JsonWriter.new() }", "Make the JsonWriter before"),
+            ("var xs List[int] = List.new()\narena { var ys List[int] = List.new(); ys.push(1); xs = ys }", kept("xs") + "Make the List before the arena and fill it inside"),
+            ("var m Map[int, int] = Map.new()\narena { var n Map[int, int] = Map.new(); n.set(1, 2); m = n }", "Make the Map before"),
+            ("var b = Builder.new()\narena { var c = Builder.new(); c.add(1); b = c }", "Make the Builder before"),
+            ("var w = JsonWriter.new()\narena { var v = JsonWriter.new(); v.add(1); w = v }", "Make the JsonWriter before"),
             ("var s = \"\"\narena { s = io_read(\"x\") else { panic(\"x\") } }", kept("s")),
             ("var pair = [\"\"; 2]\narena { pair[1] = concat(1) }", kept("pair[1]")),
             ("let xs = alloc(str, 2)\narena { xs[1] = concat(1) }", kept("xs[1]")),
@@ -3246,7 +3276,7 @@ fn reset(xs *[]int) { *xs = [] }
             ("own xs List[str] = List.new()\narena { own s = concat(1); xs.push(s) }", "'s' is freed at the end of its block, and xs lasts longer"),
             ("own xs List[int] = List.new()\narena { xs = List.new() }", "keeps its first value"),
             ("fn f(out *str) { arena { *out = concat(1) } }", kept("*out")),
-            ("fn f(n *Node) { arena { n.names = List.new() } }", kept("n.names")),
+            ("fn f(n *Node) { arena { var xs List[str] = List.new(); n.names = xs } }", kept("n.names")),
             ("arena { var s = \"\"; arena { s = concat(1) } }", kept("s")),
             ("var m Map[int, str] = Map.new()\narena { *m.at(1) = concat(1) }", kept("*m.at(1)")),
             # Stored in a collection from outside.
@@ -3254,7 +3284,7 @@ fn reset(xs *[]int) { *xs = [] }
             ("var xs List[str] = List.new()\narena { xs.insert(0, concat(1)) }", stored("xs")),
             ("var xs List[str] = List.new()\nxs.push(\"\")\narena { let s = concat(1); xs[0] = s[1..] }", kept("xs[0]")),
             ("var m Map[int, []int] = Map.new()\narena { m.set(1, alloc(int, 1)) }", stored("m")),
-            ("var xs List[List[int]] = List.new()\narena { xs.push(List.new()) }", stored("xs") + "Make the List before"),
+            ("var xs List[List[int]] = List.new()\narena { var ys List[int] = List.new(); ys.push(1); xs.push(ys) }", stored("xs") + "Make the List before"),
             ("fn f(xs *List[str]) { arena { xs.push(concat(1)) } }", stored("xs")),
             ("fn f(n *Node) { arena { n.names.push(concat(1)) } }", stored("n.names")),
             ("var m Map[int, List[str]] = Map.new()\narena { m.at(1).push(concat(1)) }", stored("m.at(1)")),
@@ -3297,6 +3327,12 @@ fn reset(xs *[]int) { *xs = [] }
             "own xs List[int] = List.new()\narena { own ys = alloc(int, 1); xs.push(ys[0]) }",
             "fn f() -> List[int] { own xs List[int] = List.new(); arena { xs.push(1); return xs } }",
             "fn f() -> str { own s = concat(1); arena { own t = concat(2); return s } }",
+            # A new collection has no memory yet. It gets that of the place it is stored in.
+            "fn f() -> List[int] { arena { return List.new() } }",
+            "var xs List[int] = List.new()\narena { xs = List.new(); xs.push(1) }",
+            "fn f(n *Node) { arena { n.names = List.new() } }",
+            "var xs List[List[int]] = List.new()\narena { xs.push(List.new()); xs[0].push(1) }",
+            "var m Map[int, List[int]] = Map.new()\narena { m.set(1, List.new()); m.at(1).push(1) }",
             # Memory from outside.
             "fn f(s str) -> str { arena { let t = s[..]; return t.trim() } }",
             "fn f(b *Builder) -> str { arena { b.add(concat(1)); return b.take() } }",
