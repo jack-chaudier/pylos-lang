@@ -43,8 +43,9 @@ jobs:
       - run: make -j4 check
       - run: make sanitize
       # These systems have a clang, which compiles checked runs when CC is not set.
+      # One system is enough to test them with GCC as well.
       - name: Test checked runs with GCC too
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         env:
           CC: gcc
         run: |
