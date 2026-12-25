@@ -4,7 +4,7 @@ A source file and a compiler are enough for a local feedback loop. This page wri
 
 ```sh
 pylos check --json examples/words.pylos
-pylos fmt --check examples/words.pylos
+pylos fmt --check examples/words.pylos    # shows the first line that would change
 pylos test examples/words.pylos
 printf 'a b\nc\n' | pylos examples/words.pylos
 ```

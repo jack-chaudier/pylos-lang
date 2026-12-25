@@ -5146,8 +5146,20 @@ fn long(n int) {
         expected = b'fn f(x int) -> int { return x + 1 }\n'
         self.assertEqual(self.invoke("fmt", "-", data=src).stdout, expected)
         self.source.write_bytes(src)
-        self.invoke("fmt", "--check", "main.pylos", status=1)
-        self.invoke("fmt", "main.pylos", "--check", status=1)
+        error = ("would reformat main.pylos, first at line 1\n- fn f(x int)->int{return x+1}\n"
+                 "+ fn f(x int) -> int { return x + 1 }\nRun pylos fmt main.pylos\n")
+        self.assertEqual(self.invoke("fmt", "--check", "main.pylos", status=1).stderr.decode(), error)
+        self.assertEqual(self.invoke("fmt", "main.pylos", "--check", status=1).stderr.decode(), error)
+        for code, line, change in (
+            ("let a = 1\nlet b = [1,2]\n", "2", "- let b = [1,2]\n+ let b = [1, 2]"),
+            ("let a = 1 \n", "1, which has spaces, tabs or \\r at its end", "- let a = 1 \n+ let a = 1"),
+            ("let a = 1", "1, which has no line break at its end", "- let a = 1\n+ let a = 1"),
+            ("let a = 1\n\n\nlet b = 2\n", "3, an empty line to remove", "- \n+ let b = 2"),
+            ("let a = 1\n\n", "2, an empty line to remove", "- \n+ "),
+        ):
+            with self.subTest(code=code):
+                error = self.invoke("fmt", "--check", "-", data=code.encode(), status=1).stderr.decode()
+                self.assertEqual(error, f"would reformat -, first at line {line}\n{change}\nRun pylos fmt -\n")
         # A file that cannot be formatted does not keep the others from it.
         for name in ("a", "z"):
             (self.root / f"{name}.pylos").write_bytes(src)
