@@ -1,0 +1,441 @@
+// Follow what a name refers to, so that a mistake with memory is an error before the
+// program runs. A report has to be true each time its line is reached. Where a
+// condition, a loop, an assignment or a call leaves a doubt, say nothing. A checked run
+// still looks.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "enums"
+import "expr"
+import "methods"
+import "program"
+import "stmt"
+import "trace"
+import "types"
+
+// How a pointer, slice or str depends on a variable, its root.
+enum Tie {
+    None,
+    // It is the memory that the root refers to.
+    Same,
+    // It starts somewhere in that memory.
+    Inside,
+    // It is a view of the items of the root, a collection.
+    Items,
+    // It points to the value for a key of the root, a Map.
+    Entry
+}
+
+struct Bond {
+    tie Tie
+    root *Binding
+    // When the value was taken from the root. That is a place in the source, the
+    // innermost loop around it, and how much could have changed through pointers before.
+    at int
+    loop *Scope
+    epoch int
+}
+
+// What a function does to a variable somewhere in its body.
+enum Deed {
+    // Assigns to it as a whole, or takes the text out of a Builder.
+    Set,
+    // Takes its address.
+    Lend,
+    // Calls a method on it.
+    Call
+}
+
+struct Event {
+    name str
+    at int
+    method str
+    next *Event
+}
+
+const event_slots = 64
+const ever = 0x7fff_ffff_ffff_ffff
+
+fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0 }
+
+fn innermost_loop(b *Body) -> *Scope {
+    var s = b.scope
+    while s != null and not s.loop {
+        s = s.prev
+    }
+    return s
+}
+
+fn link_to(b *Body, tie Tie, root *Binding, at int) -> Bond {
+    return Bond { tie: tie, root: root, at: at, loop: innermost_loop(b), epoch: b.epoch }
+}
+
+// Keep the events of a name with the last one in the source first.
+fn add_event(b *Body, deed Deed, n *Node, at int, method str) {
+    let item = take(b.mem, sizeof(Event)) as *Event
+    *item = Event { name: n.name, at: at, method: method, next: null }
+    var slot = &b.events[deed as int * event_slots + bucket(n.name, event_slots)]
+    while *slot != null and (*slot).at > at {
+        slot = &(*slot).next
+    }
+    item.next = *slot
+    *slot = item
+}
+
+fn gather(b *Body, first *Node) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        let named = n.a != null and n.a.kind == K.Name
+        if k == K.Assign and named {
+            add_event(b, Deed.Set, n.a, n.a.at, "")
+        } else if k == K.Unary and n.name == "&" and named {
+            add_event(b, Deed.Lend, n.a, n.at, "")
+        } else if k == K.Method and named {
+            add_event(b, Deed.Call, n.a, n.at, n.name)
+            if n.name == "take" {
+                add_event(b, Deed.Set, n.a, n.at, "")
+            }
+        }
+        gather(b, n.a)
+        gather(b, n.b)
+        gather(b, n.c)
+        gather(b, n.d)
+        n = n.next
+    }
+}
+
+// The statements of the function, test or script that a body belongs to.
+fn whole_body(b *Body) -> *Node {
+    if b.script {
+        return b.p.script
+    }
+    return b.p.current.n.c
+}
+
+// The events of all names in the same slot. Look at the names.
+fn events(b *Body, deed Deed, name str) -> *Event {
+    if len(b.events) == 0 {
+        let count = event_slots * 3
+        b.events = view(take(b.mem, count * sizeof(*Event)) as **Event, count)
+        gather(b, whole_body(b))
+    }
+    return b.events[deed as int * event_slots + bucket(name, event_slots)]
+}
+
+// Whether the source does this to a name between two places. A name can stand for
+// several variables, so this may be true of another one.
+fn does(b *Body, deed Deed, name str, from int, to int) -> bool {
+    var item = events(b, deed, name)
+    while item != null and item.at > from {
+        if item.name == name and item.at < to {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
+// Whether something other than its name may lead to a variable, and change it.
+fn shared(b *Body, item *Binding) -> bool {
+    if item.v.storage != Storage.Local {
+        return false
+    }
+    if not item.sharing {
+        item.sharing = true
+        item.is_shared = does(b, Deed.Lend, item.name, item.at, ever)
+        var call = events(b, Deed.Call, item.name)
+        while call != null and call.at > item.at and not item.is_shared {
+            if call.name == item.name and item.v.ty.kind != T.Ptr {
+                let d = method(b, item.v.ty, call.method)
+                item.is_shared = d != null and not standard(d.src) and d.n.a != null and d.n.a.a.kind == K.Ptr
+            }
+            call = call.next
+        }
+    }
+    return item.is_shared
+}
+
+// Whether a variable keeps the value it was declared with.
+fn keeps_first(b *Body, item *Binding) -> bool {
+    return item.v.storage != Storage.Local or (not does(b, Deed.Set, item.name, item.at, ever) and not shared(b, item))
+}
+
+// Whether the root of a link still refers to what it did when the link was made.
+fn still(b *Body, link *Bond, at int, loop *Scope, epoch int) -> bool {
+    let root = link.root
+    // In another loop, a later line may have run before.
+    var end = ever
+    if link.loop == loop {
+        end = at
+    }
+    if root.v.storage == Storage.Local and does(b, Deed.Set, root.name, link.at, end) {
+        return false
+    }
+    if allocation(root.v.ty) and (link.tie == Tie.Same or link.tie == Tie.Inside) {
+        return not shared(b, root)
+    }
+    // A call can exchange a collection that it reaches through a pointer for another.
+    return (root.v.ty.kind != T.Ptr and not shared(b, root)) or (link.loop == loop and link.epoch == epoch)
+}
+
+fn still_now(b *Body, link *Bond, at int) -> bool => still(b, link, at, innermost_loop(b), b.epoch)
+
+// The variable that is a collection of the library or a pointer to one, or null.
+fn library_collection(b *Body, first *Node) -> *Binding {
+    var n = first
+    if n != null and n.kind == K.Unary and (n.name == "&" or n.name == "*") {
+        n = n.a
+    }
+    if n == null or n.kind != K.Name {
+        return null
+    }
+    let item = find_binding(b, n.name)
+    if item == null or item.v.ty == null {
+        return null
+    }
+    let ty = pointee(item.v.ty)
+    if ty.kind != T.Record or not standard(type_decl(ty).src) {
+        return null
+    }
+    return match owner_name(ty) {
+        "List", "Map", "Builder", "JsonWriter" => item,
+        _ => null
+    }
+}
+
+fn bond_to_items(b *Body, n *Node, tie Tie) -> Bond {
+    let root = library_collection(b, n)
+    if root == null {
+        return unlinked(b)
+    }
+    return link_to(b, tie, root, n.at)
+}
+
+fn piece_of(link Bond) -> Bond {
+    var part = link
+    if part.tie == Tie.Same {
+        part.tie = Tie.Inside
+    }
+    return part
+}
+
+// What a pointer, slice or str refers to.
+fn link_of(b *Body, n *Node) -> Bond {
+    let k = n.kind
+    if k == K.Name {
+        let item = find_binding(b, n.name)
+        if item == null or item.v.ty == null or not allocation(item.v.ty) {
+            return unlinked(b)
+        }
+        if item.link.tie != Tie.None and keeps_first(b, item) {
+            return item.link
+        }
+        return link_to(b, Tie.Same, item, n.at)
+    }
+    if k == K.Slice {
+        let ty = probe(b, n.a).ty
+        if ty != null and (ty.kind == T.Str or ty.kind == T.Slice) {
+            return piece_of(link_of(b, n.a))
+        }
+        if ty != null and ty.kind == T.Array {
+            return place_in(b, n.a)
+        }
+        return bond_to_items(b, n.a, Tie.Items)
+    }
+    if k == K.Unary and n.name == "&" {
+        return place_in(b, n.a)
+    }
+    if k == K.Cast and n.b.kind == K.Ptr {
+        return link_of(b, n.a)
+    }
+    if k == K.Call and built_in(b, n) {
+        return match n.name {
+            "text", "data" => link_of(b, n.a),
+            "view" => piece_of(link_of(b, n.a)),
+            _ => unlinked(b)
+        }
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return unlinked(b)
+    }
+    return result_of(b, call)
+}
+
+fn result_of(b *Body, call *Node) -> Bond {
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return unlinked(b)
+    }
+    if standard(d.src) {
+        match d.n.name {
+            "List.view", "Builder.view", "JsonWriter.view" => return bond_to_items(b, call.a, Tie.Items)
+            "Map.at" => return bond_to_items(b, call.a, Tie.Entry)
+            _ => {}
+        }
+    }
+    var item = call.a
+    for i in 0..expr_count(d.n.a) {
+        if item == null {
+            break
+        }
+        if returns_parameter(b.p, d, i) {
+            return piece_of(link_of(b, item))
+        }
+        item = item.next
+    }
+    return unlinked(b)
+}
+
+// What memory a place is in.
+fn place_in(b *Body, n *Node) -> Bond {
+    if n.kind == K.Unary and n.name == "*" {
+        return link_of(b, n.a)
+    }
+    if n.kind != K.Field and n.kind != K.Index {
+        return unlinked(b)
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null {
+        return unlinked(b)
+    }
+    if n.kind == K.Index and elements(b, ty).method != null {
+        return bond_to_items(b, n.a, Tie.Items)
+    }
+    if allocation(ty) {
+        return piece_of(link_of(b, n.a))
+    }
+    return place_in(b, n.a)
+}
+
+// What a call releases if it is free(x) or the free of a collection.
+fn released(b *Body, n *Node) -> Bond {
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return unlinked(b)
+    }
+    if call.name == "free" and built_in(b, call) {
+        return link_of(b, call.a)
+    }
+    let d = global(b.p, call)
+    if d != null and standard(d.src) and d.n.name[method_dot(d.n.name) + 1..] == "free" {
+        return bond_to_items(b, call.a, Tie.Items)
+    }
+    return unlinked(b)
+}
+
+// Whether a call, with its arguments, runs a function that the program declares.
+fn calls_own(b *Body, first *Node) -> bool {
+    var n = first
+    while n != null {
+        var call = n
+        if n.kind == K.Method {
+            call = method_call(b, n)
+        }
+        if call == null or call.kind == K.Spawn {
+            return true
+        }
+        if call.kind == K.Call and not built_in(b, call) {
+            let d = global(b.p, call)
+            if d == null or not standard(d.src) or d.n.name == "sort_by" {
+                return true
+            }
+        }
+        if calls_own(b, n.a) or calls_own(b, n.b) or calls_own(b, n.c) or calls_own(b, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Note what a deferred call will free.
+fn note_defer(b *Body, item *Cleanup, n *Node) {
+    item.at = n.at
+    item.link = released(b, n)
+    item.user = calls_own(b, n)
+}
+
+fn note_own(b *Body, item *Cleanup, n *Node, ty *Type) {
+    let name = node(b.src, K.Name, n.at)
+    name.name = n.name
+    item.at = n.at
+    item.owned = true
+    if allocation(ty) and free_method(b, pointee(ty)) == null {
+        item.link = link_of(b, name)
+    } else {
+        // A free method of the program may do anything.
+        item.link = bond_to_items(b, name, Tie.Items)
+        item.user = item.link.tie == Tie.None
+    }
+}
+
+fn of_items(link *Bond) -> bool => link.tie == Tie.Items or link.tie == Tie.Entry
+
+// The deferred call that will surely free what a link refers to, or null.
+fn pending(b *Body, link *Bond, at int) -> *Cleanup {
+    var user = false
+    var s = b.scope
+    while s != null {
+        var item = s.defers
+        while item != null {
+            let same = item.link.tie != Tie.None and item.link.root == link.root and of_items(&item.link) == of_items(link)
+            if same and not item.skip {
+                let root = link.root
+                let open = root.v.storage == Storage.Local and does(b, Deed.Set, root.name, item.link.at - 1, ever)
+                // What runs before this one could put another value there.
+                let reached = user and (root.v.ty.kind == T.Ptr or shared(b, root))
+                if not open and not (reached and of_items(link)) and still_now(b, link, at) {
+                    return item
+                }
+            }
+            user = user or item.user
+            item = item.next
+        }
+        s = s.prev
+    }
+    return null
+}
+
+// Reject a returned value, or a part of a returned record or enum case, that a deferred
+// call frees before the caller has it.
+fn check_returned(b *Body, n *Node) {
+    if n == null or owned(b, n) != null {
+        return
+    }
+    var part = first_part(b, n)
+    if part != null {
+        while part != null {
+            check_returned(b, part_value(n, part))
+            part = part.next
+        }
+        return
+    }
+    var link = link_of(b, n)
+    if link.tie == Tie.None {
+        return
+    }
+    let item = pending(b, &link, n.at)
+    if item == null {
+        return
+    }
+    let m = b.mem
+    let root = link.root.name
+    if item.owned {
+        reject_return(b, n, link.root)
+    }
+    var subject = cat3(m, "this refers to '", root, "', which")
+    if n.kind == K.Name and n.name == root {
+        subject = cat3(m, "'", root, "'")
+    }
+    let how = cat4(m, " is freed by the defer on line ", number(m, location(b.src, item.at)), " before the caller gets it. ", "Return a copy, or remove that defer and let the caller free ")
+    reject(b.src, n.at, cat3(m, subject, how, root))
+}

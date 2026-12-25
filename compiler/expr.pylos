@@ -1797,6 +1797,9 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
             item = instantiate_at(b, n.at, d, found.args)
         }
         enter_library(b, n, d)
+        if not standard(d.src) {
+            b.epoch += 1
+        }
         call = cat5(m, "pyf_", item.symbol, "(", code, ")")
     }
     let here = leave_library(b, d, n.at)

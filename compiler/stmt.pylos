@@ -8,6 +8,7 @@ import "enums"
 import "expr"
 import "habits"
 import "items"
+import "lifetime"
 import "methods"
 import "program"
 import "reach"
@@ -35,8 +36,9 @@ fn defer_call(b *Body, n *Node) {
     mark(b, n.at)
     run_call(b, n.a, true)
     line(b, "}")
-    add_cleanup(b, content(&b.out))
+    let item = add_cleanup(b, content(&b.out))
     b.out = saved
+    note_defer(b, item, n.a)
 }
 
 fn add_cleanup(b *Body, code str) -> *Cleanup {
@@ -598,6 +600,10 @@ fn binding(b *Body, n *Node) {
     if new_collection(b, n.b) {
         held = b.scope.arena
     }
+    var link = unlinked(b)
+    if allocation(place.ty) and not n.flag {
+        link = link_of(b, n.b)
+    }
     let from = n.b.kind
     if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
         bind_fixed(b, n.name, place, copy_advice(b, n, place.ty.kind))
@@ -625,6 +631,12 @@ fn binding(b *Body, n *Node) {
     let other = stored(b, n.b)
     if other != null and kept.keeper == null and not n.flag {
         hold_value(b, kept, other, false)
+    }
+    let item = local(b.scope, n.name)
+    item.at = n.at
+    item.link = link
+    if item.release != null {
+        note_own(b, item.release, n, item.v.ty)
     }
 }
 
@@ -766,6 +778,9 @@ fn assign(b *Body, n *Node) {
     if n.name == "=" {
         link_place(b, n.a, n.b, false, null)
     }
+    if n.a.kind != K.Name {
+        b.epoch += 1
+    }
 }
 
 // A caller sees only eight bits of a status, so 256 would look like success.
@@ -786,7 +801,7 @@ fn reject_return(b *Body, n *Node, item *Binding) {
     if item.v.ty == b.ret or (b.ret.kind == T.Option and b.ret.inner == item.v.ty) {
         instead = cat(m, item.name, " itself or a copy")
     }
-    reject(b.src, n.a.at, cat5(m, "this refers to '", item.name, "', which is freed here. Return ", instead, cat3(m, ", or declare ", item.name, " with let")))
+    reject(b.src, n.at, cat5(m, "this refers to '", item.name, "', which is freed here. Return ", instead, cat3(m, ", or declare ", item.name, " with let")))
 }
 
 // Whether a value can be an owned name or a record with one, by a path of its own.
@@ -890,7 +905,7 @@ fn return_value(b *Body, n *Node) {
         if v.origin == Origin.Local and owned(b, n.a) == null {
             let keeper = refers_to(b, n.a)
             if keeper != null {
-                reject_return(b, n, keeper)
+                reject_return(b, n.a, keeper)
             }
             reject(b.src, n.a.at, "cannot return a reference to local storage")
         }
@@ -906,6 +921,9 @@ fn return_value(b *Body, n *Node) {
         if found != null {
             let name = found.name
             reject(b.src, n.a.at, cat5(b.mem, "this refers to '", name, "', which is freed here. Store a copy of ", name, cat3(b.mem, " instead, or declare ", name, " with let")))
+        }
+        if b.ret.kind != T.Void {
+            check_returned(b, n.a)
         }
     }
     cleanup(b, null)

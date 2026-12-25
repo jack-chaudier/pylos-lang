@@ -3457,6 +3457,77 @@ fn put(xs *List[str], s str) { xs.push(s) }
         self.source.write_text(pre + 'own xs List[str] = List.new()\nput(&xs, concat("a"))\n')
         self.assertIn(b"main.pylos:5: leak: ", self.invoke("run", "--leaks", "main.pylos", status=1).stderr)
 
+    def rejects(self, pre, cases):
+        """Check programs that each have one mistake. The line counts from the end of pre."""
+        for code, message, line in cases:
+            with self.subTest(code=code):
+                found = self.check(pre + code, message)
+                self.assertEqual(found["line"], pre.count("\n") + line)
+
+    def accepts(self, pre, cases):
+        for code in cases:
+            with self.subTest(code=code):
+                self.check(pre + code)
+
+    def test_a_return_of_what_a_defer_frees_is_rejected(self):
+        pre = """import "std/list"
+import "std/map"
+import "std/text"
+struct Row { s str, n int }
+struct Two { s str, t str }
+enum Found { Text(s str), Nothing }
+fn skip(s str) -> str => s[1..]
+fn swap(s *str) { *s = "" }
+fn move(from *List[int], to *List[int]) { *to = *from; *from = List.new() }
+"""
+        make = 'let s = concat("a", 1)\ndefer free(s)\n'
+        items = "var xs List[int] = List.new()\ndefer xs.free()\nxs.push(1)\n"
+        self.rejects(pre, [
+            ("fn f() -> str { " + make + "return s }", "'s' is freed by the defer on line 11 before the caller gets it. "
+             "Return a copy, or remove that defer and let the caller free s", 3),
+            ("fn f() -> str { " + make + "return s[..1] }", "this refers to 's', which is freed by the defer on line 11", 3),
+            ("fn f() -> str { " + make + "return s.trim() }", "this refers to 's'", 3),
+            ("fn f() -> str { " + make + "return skip(s) }", "this refers to 's'", 3),
+            ("fn f() -> str { " + make + "let t = s[1..]\nif len(t) > 1 { return t }\nreturn \"\" }", "this refers to 's'", 4),
+            ("fn f() -> str { " + make + "var t = s\nprintln(t)\nreturn t }", "this refers to 's'", 5),
+            ("fn f() -> ?str { " + make + "return s }", "'s' is freed by the defer", 3),
+            ("fn f() -> Row { " + make + "return Row { s: s, n: 1 } }", "'s' is freed by the defer", 3),
+            ("fn f() -> Found { " + make + "return Found.Text(s[1..]) }", "this refers to 's'", 3),
+            ("fn f(s str) -> str { defer free(s)\nreturn s.trim() }", "this refers to 's'", 2),
+            ("fn f() -> *int { let a = alloc(int, 2)\ndefer free(a)\nreturn &a[1] }", "this refers to 'a'", 3),
+            ("fn f() -> *int { let p = data(alloc(Row, 1))\ndefer free(p)\nreturn &p.n }", "this refers to 'p'", 3),
+            ("fn f() -> []int { " + items + "return xs[..] }", "this refers to 'xs', which is freed by the defer on line 11", 4),
+            ("fn f() -> *int { " + items + "let p = &xs[0]\nreturn p }", "this refers to 'xs'", 5),
+            ("fn f() -> str { var b = Builder.new()\ndefer b.free()\nb.add(1)\nreturn b.view() }", "this refers to 'b'", 4),
+            ("fn f() -> *int { var m Map[int, int] = Map.new()\ndefer m.free()\nreturn m.at(1) }", "this refers to 'm'", 3),
+            # An own variable has the rule built in, also inside a record.
+            ('fn f() -> Row { own s = concat("a")\nreturn Row { s: s[1..], n: 1 } }', "this refers to 's', which is freed here. "
+             "Store a copy of s instead, or declare s with let", 2),
+            ("fn f[T](x T) -> []T { let a = alloc(T, 1)\ndefer free(a)\nreturn a }\nprintln(len(f(1)), len(f(true)))", "'a' is freed by the defer", 3),
+        ])
+        self.accepts(pre, [
+            # The defer frees what the variable holds by then.
+            'fn f() -> str { var s = concat("a")\ndefer free(s)\nlet old = s\ns = concat("b")\nreturn old }',
+            'fn f(c bool) -> str { var s = concat("a")\ndefer free(s)\nlet old = s\nif c { s = concat("b") }\nreturn old }',
+            'fn f() -> str { var s = concat("a")\ndefer free(s)\nlet old = s\nswap(&s)\nreturn old }',
+            # Another variable, a defer in another block, a copy and a number.
+            'fn f() -> str { let t = concat("b")\n' + make + "return t }",
+            'fn f(c bool) -> str { let s = concat("a")\nif c { defer free(s)\nprintln(s)\nreturn "" }\nreturn s }',
+            "fn f() -> str { " + make + "return concat(s[1..]) }",
+            "fn f() -> int { " + make + "return len(s) + s[0] as int }",
+            "fn f() -> bool { " + make + 'return s == "a" }',
+            "fn f(t str, c bool) -> str { " + make + "return match c { true => s, false => t } }",
+            'fn f() -> str { let s = concat("a")\ndefer free(s)\nif true { let s = concat("b")\nreturn s }\nreturn "" }',
+            # An own variable in the same record hands over all of the memory.
+            'fn f() -> Two { own s = concat("a")\nreturn Two { s: s, t: s[1..] } }',
+            # What the collection held is no longer in it, or may not be.
+            "fn f() -> str { var b = Builder.new()\ndefer b.free()\nb.add(1)\nlet v = b.view()\nprintln(b.take())\nreturn v }",
+            "fn f(to *List[int]) -> []int { " + items + "defer move(&xs, to)\nreturn xs[..] }",
+            "fn f(to *List[int]) -> []int { " + items + "let v = xs[..]\nmove(&xs, to)\nreturn v }",
+            # An empty list owns nothing, and the list itself may be empty.
+            "fn f() -> List[int] { var xs List[int] = List.new()\ndefer xs.free()\nreturn xs }",
+        ])
+
     def test_elements_of_a_collection_are_not_in_its_record(self):
         source = """import "std/list"
 struct Box { xs List[int] }

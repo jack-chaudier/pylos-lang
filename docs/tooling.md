@@ -214,7 +214,7 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 ## Memory checks
 
-`pylos FILE` and `pylos test FILE` check how the program uses memory, and stop at the first mistake they find. `build`, `emit-c`, `--release` and `--sanitize` leave these checks out.
+`pylos FILE` and `pylos test FILE` check how the program uses memory, and stop at the first mistake they find. `build`, `emit-c`, `--release` and `--sanitize` leave these checks out. Mistakes that are certain from the text of one function are errors before the program runs, also in `check` and `build`. The reference [lists them](language.md#mistakes-that-check-finds).
 
 `--checked` optimizes and keeps them, for a service that should stop at a mistake instead of continuing with wrong data, or for a test that is slow without optimization:
 

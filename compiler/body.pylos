@@ -6,6 +6,7 @@ import "enums"
 import "expr"
 import "habits"
 import "library"
+import "lifetime"
 import "parse"
 import "program"
 import "threads"
@@ -77,6 +78,13 @@ struct Binding {
     part bool
     // The let that has to become a var before the item can change, or "".
     fixed str
+    // Where it is declared, for let and var, and what its first value refers to. See
+    // lifetime.pylos.
+    at int
+    link Bond
+    // Whether shared has an answer yet, and the answer.
+    sharing bool
+    is_shared bool
     next *Binding
 }
 
@@ -125,6 +133,12 @@ struct Cleanup {
     code str
     // Whether the return being lowered hands the value to the caller instead.
     skip bool
+    // Where the call is, what it frees, whether own made it, and whether it runs a
+    // function of the program.
+    at int
+    link Bond
+    owned bool
+    user bool
     next *Cleanup
 }
 
@@ -220,6 +234,10 @@ struct Body {
     threads *Thread
     handed *Handed
     search int
+    // What the function does to its variables, once something asks. See lifetime.pylos.
+    events []*Event
+    // Counts the calls and assignments so far that could change something through a pointer.
+    epoch int
 }
 
 fn enter(b *Body, loop bool) {

@@ -497,7 +497,18 @@ assert(sum(5) == 10)
 
 ### Invalid memory use
 
-The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions whose every result it can trace to one parameter or to storage nobody may free. A script or `pylos test` finds most other mistakes when the code runs. An optimized build looks only with `--checked`. [Memory checks](tooling.md#memory-checks) lists what they cover.
+The compiler rejects the mistakes in the next section. A script or `pylos test` finds most others when the code runs. An optimized build does not look. [Memory checks](tooling.md#memory-checks) lists what they cover.
+
+### Mistakes that check finds
+
+`check`, and so every build and run, rejects a mistake with memory when the text of one function shows that it happens each time the line runs:
+
+- `free` of borrowed storage, such as `free("literal")`, `free(arg(0))` or `free(xs[1..])`.
+- `return` of an address or view of local storage, such as `return &x` or `return a[..]` for a fixed array `a`.
+- `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
+- The misuse of an [owned binding](#owned-bindings).
+
+It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program.
 
 ### Owned bindings
 

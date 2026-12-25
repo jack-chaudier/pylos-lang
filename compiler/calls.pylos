@@ -899,6 +899,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     put(&out, ")")
     put(&b.out, content(&late))
     enter_library(b, n, d)
+    if not standard(d.src) or d.n.name == "sort_by" or d.n.name == "Builder.take" {
+        b.epoch += 1
+    }
     if n.kind == K.Spawn {
         if d.ty.kind != T.Void {
             reject(b.src, n.at, "spawn expects a function returning void")
