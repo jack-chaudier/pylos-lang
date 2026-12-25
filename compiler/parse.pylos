@@ -1025,6 +1025,11 @@ fn parse_choice(p *Parser) -> *Node {
             if parse_record_body(p) != "" or parse_word(p) == "elif" {
                 parse_error(p, one_value)
             }
+            let end = p.i
+            if parse_separators(p) and parse_word(p) == "else" {
+                offer(p.src, p.tokens[end].start, p.tokens[end].start + 1, "")
+                fail(p.src, p.tokens[end].start, "this ends the if before its else. Remove the ';'")
+            }
             fail(p.src, at, "an if that gives a value needs an else, as in if n < 0 { -1 } else { 1 }")
         }
         parse_lines(p)

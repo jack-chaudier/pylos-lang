@@ -5962,6 +5962,7 @@ println(stale(&xs))
         places = []
         for line, column, message in (
             ("let x = if a { 1 }", 13, missing),
+            ("let x = if a { 1 }; else { 2 }", 23, "this ends the if before its else. Remove the ';'"),
             ("return if a { 1 } else if a { 2 }", 28, missing),
             ("let x = if a { return 1 } else { 2 }", 20, branch),
             ("let x = if a { 1 } else { }", 31, branch),
@@ -6458,6 +6459,8 @@ fn long(n int) {
              "let xs = [1]\nfor i, x in xs { print(i, x) }"),
             ("for { break }",
              "while true { break }"),
+            ("let n = if true { 1 }; else { 2 }",
+             "let n = if true { 1 } else { 2 }"),
             ("fn f() -> ?[]int => none\nfor x in f() else [] { print(x) }",
              "fn f() -> ?[]int => none\nfor x in (f() else []) { print(x) }"),
             ("let o ?int = 1\nif let Some(v) = o { print(v) }",
