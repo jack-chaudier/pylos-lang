@@ -10472,6 +10472,7 @@ class Warnings(Commands):
         self.assertEqual([(w["code"], w["line"]) for w in report["warnings"]], [(self.code, n) for n in lines], report)
         for w in report["warnings"]:
             self.assertIn(message, w["message"])
+            self.assertLess((w["line"], w["column"]), (w["end_line"], w["end_column"]), w)
         strict = self.invoke("check", "--strict", "--json", "main.pylos", status=int(bool(lines)))
         self.assertEqual(json.loads(strict.stdout), {**report, "ok": not lines})
         return report["warnings"]
@@ -10701,8 +10702,8 @@ p.xs.free()
              'let l = m.at("a")\nl.push(1)\nprintln(m)', '{"a": [1]}'),
             (items, 'var l = m.get("a") else List.new()\nl.push(1)\nprintln(m)', 5, 'write let l = m.at("a"), or store the copy back with m.set("a", l)',
              'var l = m.get("a") else List.new()\nl.push(1)\nm.set("a", l)\nprintln(m)', '{"a": [1]}'),
-            ("own m Map[int, int] = Map.new()\n", "var c = m\nc.set(1, 1)\nprintln(len(m))", 3, "does not count a key that this set adds", "let c = &m\nc.set(1, 1)\nprintln(len(m))", "1"),
-            ("own m Map[int, int] = Map.new()\nm.set(1, 1)\n", "var c = m\nlet _ = c.remove(1)\nprintln(len(m))", 4, "shares its items, so this remove changes them", "let c = &m\nlet _ = c.remove(1)\nprintln(len(m))", "0"),
+            ("own m Map[int, int] = Map.new()\n", "var c = m\nc.set(1, 1)\nprintln(len(m))", 3, "c is a copy of m that shares its entries. If this set adds a key, the original does not count it. To change the original, write let c = &m", "let c = &m\nc.set(1, 1)\nprintln(len(m))", "1"),
+            ("own m Map[int, int] = Map.new()\nm.set(1, 1)\n", "var c = m\nlet _ = c.remove(1)\nprintln(len(m))", 4, "shares its entries, so this remove changes them", "let c = &m\nlet _ = c.remove(1)\nprintln(len(m))", "0"),
             ("own h Heap[int] = Heap.new()\nh.push(1)\n", "var g = h\nlet _ = g.pop()\nprintln(len(h))", 4, "shares its items, so this pop changes them", "let g = &h\nlet _ = g.pop()\nprintln(len(h))", "0"),
             ("own b = Builder.new()\n", 'var c = b\nc.add("x")\nprintln(b.view())', 3, "does not get what this add adds", 'let c = &b\nc.add("x")\nprintln(b.view())', "x"),
         ):

@@ -865,10 +865,14 @@ fn copied_fault(b *Body, copy *Copy) -> str {
     let head = cat3(m, copy.item.name, " is a copy of ", from)
     let method = copy.resized.name
     if type_decl(copy.ty).n.name == "Heap" or method == "remove" or method == "clear" {
-        return cat5(m, head, " that shares its items, so this ", method, " changes them and leaves the length of the original as it was", "")
+        let shared = match type_decl(copy.ty).n.name == "Map" {
+            true => " that shares its entries, so this ",
+            false => " that shares its items, so this "
+        }
+        return cat4(m, head, shared, method, " changes them and leaves the length of the original as it was")
     }
     if method == "set" or method == "at" {
-        return cat4(m, head, ", which does not count a key that this ", method, " adds")
+        return cat4(m, head, " that shares its entries. If this ", method, " adds a key, the original does not count it")
     }
     return cat5(m, head, " with a length of its own, so the original does not get what this ", method, " adds", "")
 }
@@ -978,7 +982,7 @@ fn warn_ending(b *Body) {
     while kept != null {
         if kept.v.ty.kind == T.Thread {
             if not kept.used {
-                warn(b, kept.made, "spawn-dropped", cat5(m, "nothing joins this thread, so the end of the program stops it, finished or not. Write join(", kept.name, "), or let _ = ", source_of(b, kept.made.b), " if it may be stopped"))
+                warn_at(b.p, b.src, kept.made.at, kept.made.b.end, "spawn-dropped", cat5(m, "nothing joins this thread, so the end of the program stops it, finished or not. Write join(", kept.name, "), or let _ = ", source_of(b, kept.made.b), " if it may be stopped"), null)
             }
         } else {
             var puts = Puts { name: kept.name, put: null, used: false, id: b.id }
