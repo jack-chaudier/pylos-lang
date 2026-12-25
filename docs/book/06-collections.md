@@ -95,7 +95,7 @@ not    1
 
 `pad` lines up the columns. A negative width puts the spaces after the text.
 
-`sort_by` takes the name of a function that says whether its first argument comes before its second. Here a word comes first when it has the larger count. Sorting is stable, so words with equal counts keep their order. For plain numbers or strings in ascending order, `sort(xs)` needs no function.
+`sort_by` takes the name of a function that says whether its first argument comes before its second. Here a word comes first when it has the larger count. Sorting is stable, so words with equal counts keep their order. `counts.entries_by_value()` copies and sorts in one call, with equal counts in ascending order of their words. For plain numbers or strings in ascending order, `sort(xs)` needs no function.
 
 The keys are views into `input`. The map does not copy them, so `input` must live at least as long as the map. Here the map is freed when `report` ends, before `main` frees the text.
 
