@@ -289,6 +289,7 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     p.files = files
     p.bodies = bodies
     p.entry = entry
+    reject_endless(p, null)
     lower_from(p, p.first)
     if p.errors > 0 {
         keep_warnings(p)

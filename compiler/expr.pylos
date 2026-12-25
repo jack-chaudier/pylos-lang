@@ -1453,7 +1453,7 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
         if ty.kind == T.Tagged {
             also = cat5(b.mem, ". To test only the case, write value == ", owner_name(ty), ".", ty.variants.name, "")
         }
-        reject(b.src, at, cat4(b.mem, msg, ". ", incomparable(b, ty, "", null), also))
+        reject(b.src, at, cat4(b.mem, msg, ". ", incomparable(b, ty), also))
     }
     if ty.kind == T.Option {
         reject(b.src, at, cat(b.mem, msg, ". Unwrap it with (value else default) or if let x = value { }"))
@@ -1547,7 +1547,7 @@ numeric(ty) or ty.kind == T.Bool or ty.kind == T.Ptr or ty.kind == T.Enum or ty.
 // Records are equal when each field is. The first that differs ends the comparison.
 fn compare_records(b *Body, at int, op str, left Value, right Value) -> Value {
     let m = b.mem
-    if incomparable(b, left.ty, "", null) != "" {
+    if incomparable(b, left.ty) != "" {
         expr_unsupported(b, at, op, left.ty)
     }
     let x = freeze(b, left)

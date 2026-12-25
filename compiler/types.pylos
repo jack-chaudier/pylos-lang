@@ -60,6 +60,9 @@ struct Type {
     align int
     height int
     visiting bool
+    // Twice the number of the look for endless types that came here last, and one more
+    // after it saw everything in this one.
+    looked int
     src *Source
     at int
 }
@@ -172,6 +175,7 @@ struct Program {
     float_ty *Type
     scalars *Type
     aggregates *Type
+    looks int
     type_id int
     names []*Decl
     instances []*Decl
@@ -826,6 +830,9 @@ fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl
     }
     p.args = saved
     p.making = outer
+    if p.looks > 0 and d.n.kind != K.Fn {
+        reject_endless(p, item.ty)
+    }
     item.pending = false
     return item
 }
@@ -1085,6 +1092,61 @@ fn layout_error(p *Program, t *Type, msg str) {
     fatal(p.first != null and p.first.src.json, msg)
 }
 
+// Types that hold themselves by value have no size. Everything that walks through what a
+// type holds relies on this having looked first: at the types of all declarations before any body, and
+// at each instance of a generic one that a body makes. The types from the latest one to the
+// last one are the ones to look at.
+fn reject_endless(p *Program, last *Type) {
+    p.looks += 1
+    var found = false
+    var t = p.aggregates
+    while t != null and not found {
+        found = endless(p, t, null)
+        if t == last {
+            break
+        }
+        t = t.next
+    }
+    if not found {
+        return
+    }
+    // Blame a type that holds itself, not one that holds such a type.
+    t = p.aggregates
+    while t != null {
+        p.looks += 1
+        if endless(p, t, t) {
+            // Later bodies can use it too, so leave it without its fields.
+            t.fields = null
+            endless_error(p, t, t)
+        }
+        t = t.next
+    }
+}
+
+// Whether a type holds a given one by value, or with null any type that holds itself.
+fn endless(p *Program, t *Type, given *Type) -> bool {
+    if t.looked >= 2 * p.looks {
+        return t.looked == 2 * p.looks and (given == null or t == given)
+    }
+    t.looked = 2 * p.looks
+    var found = false
+    if t.kind == T.Array {
+        found = endless(p, t.inner, given)
+    } else if t.kind == T.Record or t.kind == T.Tagged or t.kind == T.Option {
+        var f = t.fields
+        while f != null and not found {
+            found = endless(p, f.ty, given)
+            f = f.next
+        }
+    }
+    t.looked += 1
+    return found
+}
+
+fn endless_error(p *Program, t *Type, root *Type) {
+    layout_error(p, root, cat3(p.mem, "recursive or excessively nested value type '", t.name, "', use a pointer to break cycles"))
+}
+
 fn too_large(p *Program, t *Type) {
     layout_error(p, t, cat3(p.mem, "type '", t.name, "' is too large for the 64-bit C backend"))
 }
@@ -1098,7 +1160,7 @@ fn layout(p *Program, t *Type, depth int, root *Type, out *Buf) {
         return
     }
     if t.visiting or depth > 128 {
-        layout_error(p, root, cat3(p.mem, "recursive or excessively nested value type '", t.name, "', use a pointer to break cycles"))
+        endless_error(p, t, root)
     }
     if t.size != 0 {
         if t.kind == T.Array {

@@ -60,23 +60,27 @@ fn placed_part(b *Body, path str) -> str {
 
 // Why two values of a type cannot be compared, or "" if they can. The path leads to the
 // type from the operands.
-fn incomparable(b *Body, ty *Type, path str, up *Outer) -> str {
+fn incomparable(b *Body, ty *Type) -> str {
+    var all *Passed = null
+    return incomparable_part(b, ty, "", &all)
+}
+
+fn incomparable_part(b *Body, ty *Type, path str, all **Passed) -> str {
     let m = b.mem
-    if equatable(ty) or around(up, ty) {
+    if equatable(ty) or passed(b, all, ty) {
         return ""
     }
-    var next = Outer { ty: ty, up: up }
     if ty.kind == T.Option {
-        return incomparable(b, ty.inner, path, &next)
+        return incomparable_part(b, ty.inner, path, all)
     }
     if ty.kind == T.Slice or ty.kind == T.Array {
-        return incomparable(b, ty.inner, cat(m, path, "[]"), &next)
+        return incomparable_part(b, ty.inner, cat(m, path, "[]"), all)
     }
     if is_map(ty) {
-        return incomparable(b, ty.args.next.ty, cat(m, path, "[]"), &next)
+        return incomparable_part(b, ty.args.next.ty, cat(m, path, "[]"), all)
     }
     if has_elements(b, ty) {
-        return incomparable(b, elements(b, ty).result, path, &next)
+        return incomparable_part(b, elements(b, ty).result, path, all)
     }
     if ty.kind != T.Record and ty.kind != T.Tagged {
         if path == "" {
@@ -98,7 +102,7 @@ fn incomparable(b *Body, ty *Type, path str, up *Outer) -> str {
     }
     f = ty.fields
     while f != null {
-        let reason = incomparable(b, f.ty, cat3(m, path, ".", f.name), &next)
+        let reason = incomparable_part(b, f.ty, cat3(m, path, ".", f.name), all)
         if reason != "" {
             return reason
         }
@@ -133,7 +137,7 @@ fn equality(b *Body, at int, x Value, y Value) -> str {
 }
 
 fn compare_whole(b *Body, at int, op str, left Value, right Value) -> Value {
-    if incomparable(b, left.ty, "", null) != "" {
+    if incomparable(b, left.ty) != "" {
         expr_unsupported(b, at, op, left.ty)
     }
     let same = equality(b, at, freeze(b, left), freeze(b, right))

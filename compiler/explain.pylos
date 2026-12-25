@@ -74,7 +74,7 @@ fn showable(ty *Type) -> bool {
 }
 
 // Whether a side of a comparison can be shown.
-fn comparable(b *Body, ty *Type) -> bool => ty == null or unshown(b, ty, "", null) == ""
+fn comparable(b *Body, ty *Type) -> bool => ty == null or unshown(b, ty) == ""
 
 // The comparison may have ended before it read every string of a record. Test the
 // others for freed memory before the failure is written.

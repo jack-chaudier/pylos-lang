@@ -11,18 +11,25 @@ import "methods"
 import "reach"
 import "types"
 
-// The types around the one that is being looked at.
-struct Outer {
+// The types that a look through what a type holds came to.
+struct Passed {
     ty *Type
-    up *Outer
+    next *Passed
 }
 
-fn around(up *Outer, ty *Type) -> bool {
-    var item = up
-    while item != null and item.ty != ty {
-        item = item.up
+// Whether the look was here before. Once is enough, because the first reason ends it.
+fn passed(b *Body, all **Passed, ty *Type) -> bool {
+    var item = *all
+    while item != null {
+        if item.ty == ty {
+            return true
+        }
+        item = item.next
     }
-    return item != null
+    item = take(b.mem, sizeof(Passed)) as *Passed
+    *item = Passed { ty: ty, next: *all }
+    *all = item
+    return false
 }
 
 // A List, Builder or other collection of the library, which stands for its elements.
@@ -40,12 +47,17 @@ fn is_json(ty *Type) -> bool => ty.kind == T.Tagged and ty.decl != null and ty.d
 // Whether a pointer leads to something with parts. Any other pointer shows its address.
 fn followed(b *Body, ty *Type) -> bool {
     let to = ty.inner
-    return (to.kind == T.Record or to.kind == T.Tagged or to.kind == T.Slice or to.kind == T.Array) and unshown(b, to, "", null) == ""
+    return (to.kind == T.Record or to.kind == T.Tagged or to.kind == T.Slice or to.kind == T.Array) and unshown(b, to) == ""
 }
 
 // Why a value of this type has no text, or "" if it has one. The path leads to it
 // from the value that the program prints.
-fn unshown(b *Body, ty *Type, path str, up *Outer) -> str {
+fn unshown(b *Body, ty *Type) -> str {
+    var all *Passed = null
+    return unshown_part(b, ty, "", &all)
+}
+
+fn unshown_part(b *Body, ty *Type, path str, all **Passed) -> str {
     let m = b.mem
     if ty.kind == T.Thread {
         if path == "" {
@@ -54,31 +66,30 @@ fn unshown(b *Body, ty *Type, path str, up *Outer) -> str {
         return cat3(m, ". Its part '", path[1..], "' is a thread, which has no text")
     }
     if ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option {
-        return unshown(b, ty.inner, path, up)
+        return unshown_part(b, ty.inner, path, all)
     }
-    if (ty.kind != T.Record and ty.kind != T.Tagged) or around(up, ty) {
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(b, all, ty) {
         return ""
     }
-    var next = Outer { ty: ty, up: up }
     if is_map(ty) {
-        return unshown(b, ty.args.next.ty, path, &next)
+        return unshown_part(b, ty.args.next.ty, path, all)
     }
     if has_elements(b, ty) {
-        return unshown(b, elements(b, ty).result, path, &next)
+        return unshown_part(b, elements(b, ty).result, path, all)
     }
     var f = ty.fields
     var visible = f == null
     while f != null {
         if not internal(ty, f.name) {
             visible = true
-            let reason = unshown(b, f.ty, cat3(m, path, ".", f.name), &next)
+            let reason = unshown_part(b, f.ty, cat3(m, path, ".", f.name), all)
             if reason != "" {
                 return reason
             }
         }
         f = f.next
     }
-    if not visible and path == "" and up == null and ty.kind == T.Record {
+    if not visible and path == "" and ty.kind == T.Record {
         let items = one_by_one(b, ty)
         if items != "" {
             return items

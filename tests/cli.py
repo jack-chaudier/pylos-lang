@@ -7804,6 +7804,38 @@ h.free()""", b"139\n23\n")
         self.check(code, "Write hs.at(0) for a pointer to the value itself")
         self.check(code.replace("hs.get(0) else return", "hs.at(0)"))
 
+    def test_types_that_hold_themselves_are_rejected(self):
+        # Nothing may walk through such a type before it is rejected, or the compiler never ends.
+        uses = ("fn f(x A) {}", "fn f(x *A) { println(*x) }", "fn f(x *A, y *A) -> bool => *x == *y", "fn f(x *A, y *A) { assert(*x == *y) }",
+                "fn f(x *A) { var y = *x; y.v += 1; println(y.v) }", "fn f(xs []A) { for x in xs { println(x.v) } }", "fn f(m *Map[int, A]) { let x = m.get(1); println(x) }",
+                "fn f(xs *List[A]) { for x in xs { x.v = 1 } }", "fn f(x A) { x.v = 1 }", 'println("hi")')
+        for types, line in (("struct A { v int, next ?A }", "?A"), ("struct A { v int, b B }\nstruct B { a A }", "B"), ("struct A { v int, next [2]A }", "[2]A"),
+                            ("struct A { v int, b B }\nenum B { Leaf, Pair(a ?A) }", "?A"), ("struct G[T] { v int, next ?G[T], t T }\nstruct A { v int, g G[int] }", "?G[int]")):
+            for use in uses:
+                with self.subTest(types=types, use=use):
+                    found = self.check(types + "\n" + use, f"recursive or excessively nested value type '{line}', use a pointer to break cycles")
+                    self.assertEqual((found["file"], found["line"]), ("main.pylos", 2 if types.endswith("A }") and "B {" in types or "enum" in types else 1))
+        # An instance that only bodies have is reported once, and the rest is still checked.
+        self.source.write_text("struct G[T] { v int, next ?G[T], t T }\nfn f() { let p = null as *G[int]; println(p) }\n"
+                               "fn g(n int) { let p = null as *G[int]; println(*p, n + true) }\nfn h() -> int => true\n")
+        found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+        self.assertEqual([(item["line"], item["message"][:9]) for item in found], [(1, "recursive"), (4, "expected ")])
+        # Memory between the two makes an end possible. Each of these prints, compares and copies.
+        for types, value, shown in (
+            ("struct A { v int, next *A }", "A { v: 1, next: null }", "A { v: 1, next: null }"),
+            ("struct A { v int, next ?*A }", "A { v: 1, next: none }", "A { v: 1, next: none }"),
+            ("struct A { v int, kids []A }", "A { v: 1, kids: [] }", "A { v: 1, kids: [] }"),
+            ("struct A { v int, kids List[A] }", "A { v: 1, kids: List.new() }", "A { v: 1, kids: [] }"),
+            ("struct A { v int, kids Map[int, A] }", "A { v: 1, kids: Map.new() }", "A { v: 1, kids: {} }"),
+            ("struct A { v int, b []B }\nstruct B { a A }", "A { v: 1, b: [] }", "A { v: 1, b: [] }"),
+            ("struct A { v int, b List[B] }\nstruct B { a ?A }", "A { v: 1, b: List.new() }", "A { v: 1, b: [] }"),
+            ("struct A { v int, b B }\nenum B { Leaf, Pair(a []A, b []B) }", "A { v: 1, b: B.Pair([], []) }", "A { v: 1, b: B.Pair([], []) }"),
+            ("struct G[T] { v int, next []G[T], t T }\nstruct A { v int, g G[int] }", "A { v: 1, g: G { v: 2, next: [], t: 3 } }", "A { v: 1, g: G { v: 2, next: [], t: 3 } }"),
+        ):
+            with self.subTest(types=types):
+                self.script(types + "\nfn same(x A, y A) -> bool {\n    let copy = x\n    return copy == y\n}\n"
+                            f"var x = {value}\nvar y = {value}\nprintln(x, same(x, y))\ny.v = 2\nvar xs = [x]\nvar ys = [y]\nprintln(xs[..] == ys[..], x == y)", f"{shown}true\nfalsefalse\n".encode())
+
     def test_followed_hints_work(self):
         # Each program gets the hint. The second one follows it to the letter.
         words = 'fn make() -> [2]str => ["a", "b"]\nvar ws = ["a", "b"]\n'

@@ -1057,7 +1057,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
         }
         let ty = item.v.ty
         if whole(b, ty) {
-            let reason = unshown(b, ty, "", null)
+            let reason = unshown(b, ty)
             if reason != "" {
                 reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, reason))
             }
