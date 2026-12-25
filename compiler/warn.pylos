@@ -65,7 +65,7 @@ fn repair_of(b *Body, from int, to int, text str) -> *Edit {
 
 // What pylos doc says about the code of a warning, or "".
 fn warning_doc(code str) -> str => match code {
-    "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nlet _ = save(path)        // ignores a bool that tells of a failure\n",
+    "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nown big = s.to_upper()    // a result that has to be freed\nif not save(path) { println(\"not saved\") }\nlet _ = save(path)        // ignores what it returns\n",
     "collection-copy" => "// A warning of pylos check: a copy of a List, Map, Heap or Builder that grows or shrinks while the original is still used. A copy has a length of its own but the same items.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\n",
     "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
     "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
@@ -100,57 +100,94 @@ fn keep_warnings(p *Program) {
 // A function that is looked through for what it does besides returning a value.
 struct Effects {
     p *Program
+    // Its declaration and its first statement.
+    n *Node
     first *Node
-    // Whether to look for writes to files, which report failure with a bool, and not for
-    // anything that outlasts the call.
-    failing bool
     fuel int
 }
 
 // Whether calling a function of the program only makes its result, so that a call as a
 // statement does nothing. False when that is not certain.
-fn only_calculates(p *Program, d *Decl) -> bool => effect_known(p, d, false)
+fn only_calculates(p *Program, d *Decl) -> bool => effect_known(p, d, 1)
 
 // Whether the bool of a function of the program tells that a file could not be written.
-fn tells_failure(p *Program, d *Decl) -> bool => d.n.b != null and d.n.b.name == "bool" and effect_known(p, d, true)
+fn tells_failure(p *Program, d *Decl) -> bool => d.n.b != null and d.n.b.name == "bool" and effect_known(p, d, 4)
 
-fn effect_known(p *Program, d *Decl, failing bool) -> bool {
+fn effect_known(p *Program, d *Decl, bit int) -> bool {
     if d.n.flag or d.n.b == null {
         return false
-    }
-    var bit = 1
-    if failing {
-        bit = 4
     }
     if (d.effects & bit) == 0 {
         // A recursive call finds no answer here yet, which counts as no.
         d.effects |= bit
         let first = body_of(d.n)
-        var e = Effects { p: p, first: first, failing: failing, fuel: 1000 }
-        if writes_files(&e, first) or (not failing and harmless(&e, first)) {
+        var e = Effects { p: p, n: d.n, first: first, fuel: 1000 }
+        let known = match bit {
+            1 => harmless(&e, first),
+            _ => gives_failure(&e, first)
+        }
+        if known {
             d.effects |= bit * 2
         }
     }
     return (d.effects & bit * 2) != 0
 }
 
-// Whether a call among these statements writes to a file and gives a bool.
-fn writes_files(e *Effects, first *Node) -> bool {
+// Whether what these statements return is the bool of a call that writes to a file, or
+// false after such a call failed.
+fn gives_failure(e *Effects, first *Node) -> bool {
     var n = first
-    while e.failing and n != null and e.fuel > 0 {
+    while n != null and e.fuel > 0 {
         e.fuel -= 1
-        if n.kind == K.Call and n.name != "io_exists" {
-            let d = find(e.p, n.src, n.name, null, -1)
-            if d != null and d.n.kind == K.Fn and ((d.src.id == "<std/io>" and d.n.b != null and d.n.b.name == "bool") or (not standard(d.src) and tells_failure(e.p, d))) {
-                return true
-            }
+        if n.kind == K.Return and n.a != null and writes_file(e, n.a) {
+            return true
         }
-        if writes_files(e, n.a) or writes_files(e, n.b) or writes_files(e, n.c) or writes_files(e, n.d) {
+        if n.kind == K.If and n.a != null and n.a.kind == K.Unary and writes_file(e, n.a) and gives_false(n.b) {
+            return true
+        }
+        if n.kind != K.Expr and (gives_failure(e, n.a) or gives_failure(e, n.b) or gives_failure(e, n.c) or gives_failure(e, n.d)) {
             return true
         }
         n = n.next
     }
     return false
+}
+
+fn gives_false(first *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Return {
+            return n.a != null and n.a.kind == K.Bool and not n.a.flag
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether a condition is the bool of a call that writes to a file, alone, negated or
+// joined with others.
+fn writes_file(e *Effects, n *Node) -> bool {
+    if n.kind == K.Unary {
+        return writes_file(e, n.a)
+    }
+    if n.kind == K.Binary {
+        return (n.name == "&&" or n.name == "||") and (writes_file(e, n.a) or writes_file(e, n.b))
+    }
+    if n.kind == K.Name {
+        let made = declared(e, n.name, false)
+        return made != null and made.b.kind == K.Call and writes_file(e, made.b)
+    }
+    if n.kind != K.Call or n.name == "io_exists" {
+        return false
+    }
+    let d = find(e.p, n.src, n.name, null, -1)
+    if d == null or d.n.kind != K.Fn {
+        return false
+    }
+    if standard(d.src) {
+        return d.src.id == "<std/io>" and d.n.b != null and d.n.b.name == "bool"
+    }
+    return tells_failure(e.p, d)
 }
 
 fn harmless(e *Effects, first *Node) -> bool {
@@ -174,20 +211,103 @@ fn harmless(e *Effects, first *Node) -> bool {
     return true
 }
 
-// The let or var that declares a name somewhere in these statements, or null.
-fn declaring(first *Node, name str) -> *Node {
+// What the statements of a function say about a name.
+struct NameUse {
+    name str
+    // The let or var that declares it, and how many there are.
+    made *Node
+    count int
+    // Whether it is also the name of something else, such as an item of a loop, and
+    // whether it gets another value.
+    other bool
+    assigned bool
+}
+
+fn count_uses(e *Effects, u *NameUse, first *Node) {
     var n = first
     while n != null {
-        if (n.kind == K.Let or n.kind == K.Var) and n.name == name {
-            return n
+        e.fuel -= 1
+        if e.fuel < 0 {
+            u.other = true
+            return
         }
-        for part in [n.a, n.b, n.c, n.d] {
-            let found = declaring(part, name)
-            if found != null {
-                return found
+        let k = n.kind
+        if n.name == u.name {
+            if k == K.Let or k == K.Var {
+                u.made = n
+                u.count += 1
+            } else if k == K.Param or k == K.Range or k == K.Each or k == K.If or k == K.While or k == K.Arm or k == K.Case or k == K.Variant or k == K.Match or k == K.Switch {
+                u.other = true
             }
         }
+        if (k == K.Each and n.c != null and n.c.name == u.name) or ((k == K.Arm or k == K.Case) and occurs(n.a, u.name)) {
+            u.other = true
+        }
+        if k == K.Assign and n.name == "=" and n.a.kind == K.Name and n.a.name == u.name {
+            u.assigned = true
+        }
+        count_uses(e, u, n.a)
+        count_uses(e, u, n.b)
+        count_uses(e, u, n.c)
+        count_uses(e, u, n.d)
         n = n.next
+    }
+}
+
+// Whether a name occurs among these expressions or statements.
+fn occurs(first *Node, name str) -> bool {
+    var n = first
+    while n != null {
+        if n.name == name or occurs(n.a, name) or occurs(n.b, name) or occurs(n.c, name) or occurs(n.d, name) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// The let or var that alone declares a name in the function and gives it its only value,
+// or null. With any, one of several will do, and later values too.
+fn declared(e *Effects, name str, any bool) -> *Node {
+    var u = NameUse { name: name, made: null, count: 0, other: false, assigned: false }
+    count_uses(e, &u, e.n.a)
+    count_uses(e, &u, e.first)
+    if u.other or (not any and (u.count != 1 or u.assigned or u.made.flag)) {
+        return null
+    }
+    return u.made
+}
+
+// The literal or allocation that made the place, where that is certain, or null. What an
+// item or a field got from somewhere else can belong to the caller. For an item of an
+// allocation it is the type.
+fn origin(e *Effects, x *Node) -> *Node {
+    if x.kind == K.Name {
+        let made = declared(e, x.name, false)
+        if made == null {
+            return null
+        }
+        return made.b
+    }
+    if x.kind != K.Index and x.kind != K.Field {
+        return null
+    }
+    let whole = origin(e, x.a)
+    if whole == null {
+        return null
+    }
+    if x.kind == K.Index {
+        if (whole.kind == K.Alloc and x.a.kind == K.Name) or whole.kind == K.Array or whole.kind == K.Repeat {
+            return whole.a
+        }
+        return null
+    }
+    var field = whole.a
+    while whole.kind == K.Record and field != null {
+        if field.name == x.name {
+            return field.a
+        }
+        field = field.next
     }
     return null
 }
@@ -195,21 +315,55 @@ fn declaring(first *Node, name str) -> *Node {
 // Whether an assignment changes only a variable of the function or memory that it made.
 fn own_place(e *Effects, place *Node) -> bool {
     if place.kind == K.Name {
+        return declared(e, place.name, true) != null
+    }
+    if place.kind == K.Unary and place.name == "*" and place.a.kind == K.Method and place.a.name == "at" {
+        return own_collection(e, place.a.a)
+    }
+    if place.kind != K.Index and place.kind != K.Field {
+        return false
+    }
+    if place.kind == K.Index and own_collection(e, place.a) {
         return true
     }
-    var x = place
-    while x.kind == K.Field or x.kind == K.Index {
-        x = x.a
-    }
-    if x.kind != K.Name {
+    let whole = origin(e, place.a)
+    if whole == null {
         return false
     }
-    let made = declaring(e.first, x.name)
-    if made == null or made.flag {
+    if place.kind == K.Field {
+        return whole.kind == K.Record or whole.kind == K.Named
+    }
+    return ((whole.kind == K.Alloc or cloned(whole)) and place.a.kind == K.Name) or whole.kind == K.Array or whole.kind == K.Repeat
+}
+
+fn cloned(n *Node) -> bool => n.kind == K.Call and n.name == "clone"
+
+// Whether an argument is a variable with memory that the function allocated.
+fn own_memory(e *Effects, n *Node) -> bool {
+    if n == null or n.kind != K.Name {
         return false
     }
-    let k = made.b.kind
-    return k == K.Array or k == K.Repeat or k == K.Record or k == K.Alloc
+    let made = origin(e, n)
+    return made != null and (made.kind == K.Alloc or cloned(made))
+}
+
+// Whether a receiver is a collection that the function made and gives no other value.
+fn own_collection(e *Effects, receiver *Node) -> bool {
+    if receiver == null or receiver.kind != K.Name {
+        return false
+    }
+    let made = declared(e, receiver.name, false)
+    if made == null or made.b.kind != K.Method or made.b.a.kind != K.Name {
+        return false
+    }
+    let makes = match made.b.name {
+        "new", "from", "pretty" => true,
+        _ => false
+    }
+    return makes and match made.b.a.name {
+        "List", "Map", "Heap", "Builder", "JsonWriter" => true,
+        _ => false
+    }
 }
 
 fn harmless_call(e *Effects, n *Node) -> bool {
@@ -217,8 +371,13 @@ fn harmless_call(e *Effects, n *Node) -> bool {
     if d == null or (standard(d.src) and intrinsic(n.name)) {
         return match n.name {
             "len", "argc", "arg", "concat", "data", "view", "text", "hash_of", "char", "time", "fixed", "pad" => true,
+            "free" => own_memory(e, n.a),
             _ => false
         }
+    }
+    if standard(d.src) and d.n.b == null {
+        // These change the slice that they get.
+        return (n.name == "fill" or n.name == "sort" or n.name == "reverse") and own_memory(e, n.a)
     }
     return harmless_decl(e, d, null)
 }
@@ -249,19 +408,23 @@ fn harmless_decl(e *Effects, d *Decl, receiver *Node) -> bool {
     if not standard(d.src) {
         return only_calculates(e.p, d)
     }
-    if d.src.id == "<std/io>" or d.src.id == "<std/sort>" {
+    return calculates(d) or (d.n.a != null and d.n.a.a.kind == K.Ptr and own_collection(e, receiver))
+}
+
+// Whether a function of the library only makes its result. One without a result changes
+// what it is given, and one with a pointer can.
+fn calculates(d *Decl) -> bool {
+    if d.src.id == "<std/io>" or d.src.id == "<std/sort>" or d.n.b == null {
         return false
     }
-    // A method with a pointer changes its receiver, such as a list.
-    let first = d.n.a
-    if first == null or first.a.kind != K.Ptr {
-        return true
+    var given = d.n.a
+    while given != null {
+        if given.a.kind == K.Ptr {
+            return false
+        }
+        given = given.next
     }
-    if receiver == null or receiver.kind != K.Name {
-        return false
-    }
-    let made = declaring(e.first, receiver.name)
-    return made != null and made.kind == K.Var
+    return true
 }
 
 // Whether a value of this type is or holds a collection of the library.
@@ -399,18 +562,21 @@ fn warn_dropped(b *Body, n *Node, ty *Type) {
         call = method_call(b, n)
     }
     let d = global(b.p, call)
-    if d == null or d.n.kind != K.Fn or d.n.flag {
+    if d == null or d.n.kind != K.Fn {
         return
     }
     let text = source_of(b, n)
-    // A T of a generic function is an item, as from xs.pop(). Not wanting it is no mistake.
-    let made = gives_owned(d.n.name) and ty.kind != T.Option and not type_parameter(d.n, d.n.b)
-    if (standard(d.src) and (made or (ty.kind == T.Str and d.n.b.name == "str"))) or (not standard(d.src) and only_calculates(b.p, d)) {
-        var keep = "let"
-        if made {
-            keep = "own"
+    let pure = match standard(d.src) {
+        true => calculates(d),
+        false => only_calculates(b.p, d)
+    }
+    if pure {
+        var remedy = cat5(m, "let result = ", text, " and use result, or let _ = ", text, " if losing it is meant")
+        // Losing what own would free leaks it.
+        if (allocation(ty) or free_in(b.p, b.viewer, ty) != null) and borrowed_part(b, n) == null {
+            remedy = cat3(m, "own result = ", text, " and use result, or leave the call out")
         }
-        warn(b, n, "unused-result", cat5(m, "nothing uses the ", ty.name, " that this returns, and it does nothing else. Write ", keep, cat3(m, " result = ", text, ", or leave the call out")))
+        warn(b, n, "unused-result", cat4(m, "nothing uses the ", ty.name, " that this returns, and it does nothing else. Write ", remedy))
     } else if not standard(d.src) and tells_failure(b.p, d) {
         warn(b, n, "unused-result", cat5(m, "nothing uses the bool that tells whether this worked. Write if not ", text, cat3(m, " { ... }, or let _ = ", text, " to ignore it"), "", ""))
     }

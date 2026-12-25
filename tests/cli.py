@@ -8498,16 +8498,60 @@ fn shown(n int) -> str {
     return b.take()
 }
 fn P.next(p P) -> P => P { n: p.n + 1 }
+fn middle(xs []int) -> int {
+    let ys = clone(xs)
+    defer free(ys)
+    sort(ys)
+    var grid = [[0; 2]; 2]
+    grid[1][0] = ys[0]
+    var ps = [P { n: 1 }, P { n: 2 }]
+    ps[1].n += grid[1][0]
+    return ys[len(ys) / 2]
+}
+fn tally(xs []int) -> List[int] {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    for x in xs { *m.at(x) += 1 }
+    var out List[int] = List.new()
+    for k, v in m { out.push(k * v) }
+    return out
+}
 """
-        calls = ["twice(3)", "sum(ys[..])", "squares(3)", "shown(3)", "p.next()"]
+        calls = ["twice(3)", "sum(ys[..])", "squares(3)", "shown(3)", "p.next()", "middle(ys[..])", "tally(ys[..])", "p.n.abs()", "max(p.n, 3)", "clone(ys[..])"]
+        owned = {"squares(3)", "shown(3)", "tally(ys[..])", "clone(ys[..])"}
         head = own + "var ys = [1, 2]\nlet p = P { n: 1 }\n"
         n = head.count("\n")
-        self.warned(head + "\n".join(calls) + "\n", *range(n + 1, n + 6), message="and it does nothing else")
-        self.warned(head + "".join(f"let r{i} = {c}\nlet _ = {c}\n" for i, c in enumerate(calls)))
+        found = self.warned(head + "\n".join(calls) + "\n", *range(n + 1, n + 1 + len(calls)), message="and it does nothing else")
+        for call, w in zip(calls, found):
+            self.assertIn(f"Write {'own' if call in owned else 'let'} result = {call} and use result", w["message"])
+            self.assertEqual("let _ = " in w["message"], call not in owned)
+        # The advice ends the warning, and nothing leaks.
+        self.warned(head + "".join(f"{'own' if c in owned else 'let'} r{i} = {c}\n" for i, c in enumerate(calls)))
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
+        self.warned(head + "".join(f"let _ = {c}\n" for c in calls if c not in owned))
         # The bool tells whether the file was written.
         save = 'fn save(s str) -> bool => io_write("f", s)\nfn log(s str) -> bool {\n    if not save(s) { return false }\n    return true\n}\n'
         self.warned(save + 'save("a")\nlog("a")\n', 6, 7, message="Write if not ")
         self.warned(save + 'if not save("a") { println("no") }\nlet _ = log("a")\n')
+        # This bool says something else, because a failure ends the program.
+        self.warned("""fn record(path str, score int, best *int) -> bool {
+    if not io_append(path, "x") { die("cannot write ", path) }
+    if score <= *best { return false }
+    *best = score
+    return true
+}
+var best = 0
+record("f", 3, &best)
+""")
+        # What the caller has changes, although no parameter is a pointer.
+        for body in ("fill(xs, P { n: 0 })", "reverse(xs)", "for x in xs { x.n = 1 }", "let ys = xs\n    ys[0].n = 1",
+                     "var v = V { xs: xs }\n    v.xs[0].n = 1", "var pair = [&xs[0], &xs[1]]\n    pair[0].n = 1",
+                     "var ys = clone(xs)\n    free(ys)\n    ys = xs\n    ys[0].n = 1", "var l = List.from([&xs[0]])\n    l[0].n = 1\n    l.free()",
+                     "if len(xs) > 9 {\n        var ys = [P { n: 1 }]\n        ys[0].n = 2\n    } else {\n        let ys = xs\n        ys[0].n = 2\n    }",
+                     "for i in 0..1 {\n        let p = &xs[i]\n        p.n = 0\n    }", "if false { free_all([concat(1)]) }", "let t = spawn idle()\n    join(t)"):
+            with self.subTest(body=body):
+                self.warned("struct P { n int }\nstruct V { xs []P }\nfn idle() {}\nfn f(xs []P) -> int {\n    " + body
+                            + "\n    return len(xs)\n}\nvar ps = [P { n: 1 }, P { n: 2 }]\nf(ps[..])\nidle()\n")
         # Each of these does something else, so its result may not matter.
         self.warned("""struct P { n int, xs List[int] }
 extern fn abs(n i32) -> i32
