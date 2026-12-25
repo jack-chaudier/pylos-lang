@@ -1757,8 +1757,42 @@ test "find and replace take linear time in repetitive text" {
 struct Visit { cost int, node int }
 
 fn Visit.before(a Visit, b Visit) -> bool => a.cost < b.cost or (a.cost == b.cost and a.node < b.node)
-fn int.before(a int, b int) -> bool => a > b
-fn str.before(a str, b str) -> bool => a < b
+
+enum Rank { Low, High }
+
+fn Rank.before(a Rank, b Rank) -> bool => a as int > b as int
+
+struct Both[A, B] { left A, right B }
+
+fn Both.before[A, B](a Both[A, B], b Both[A, B]) -> bool => a.left < b.left
+
+test "sort, min, max and clamp ask the method before" {
+    var visits = [Visit { cost: 3, node: 1 }, Visit { cost: 1, node: 2 }, Visit { cost: 3, node: 0 }]
+    sort(visits[..])
+    assert(visits[0].node == 2 and visits[1].node == 0 and visits[2].node == 1)
+    assert(min(visits[0], visits[1]) == visits[0] and max(visits[0], visits[1]) == visits[1])
+    assert(clamp(visits[2], visits[0], visits[1]) == visits[1])
+    var levels = [Rank.Low, Rank.High, Rank.Low]
+    sort(levels[..])
+    assert(levels[0] == Rank.High and levels[1] == Rank.Low and max(levels[0], levels[1]) == Rank.Low)
+    // Equal items keep their order, with a generic record too.
+    own pairs List[Both[str, int]] = List.new()
+    for i in 0..500 { pairs.push(Both { left: "é→a"[i % 6..i % 6 + 1], right: i }) }
+    sort(pairs[..])
+    for i in 1..len(pairs) {
+        let a = pairs[i - 1]
+        let b = pairs[i]
+        assert(a.left < b.left or (a.left == b.left and a.right < b.right))
+    }
+    var pointers = [&visits[2], &visits[0]]
+    sort_by(pointers[..], nearer)
+    var none_at_all []Visit = []
+    sort(none_at_all)
+    sort(visits[..1])
+    assert(pointers[0].node == 2 and visits[0].node == 2)
+}
+
+fn nearer(a *Visit, b *Visit) -> bool => a.cost < b.cost
 
 struct Queue { waiting Heap[Visit], names Heap[str] }
 
@@ -1794,9 +1828,11 @@ test "a heap agrees with a sorted list when pushes and pops mix" {
             h.push((hash_of(i) % 90) as int)
             model.push((hash_of(i) % 90) as int)
             sort(model[..])
-        } else {
-            let next = model.pop() else -1
+        } else if len(model) > 0 {
+            let next = model.remove(0)
             assert((h.peek() else -1) == next and (h.pop() else -1) == next)
+        } else {
+            assert(h.peek() == none and h.pop() == none)
         }
         assert(len(h) == len(model))
     }
@@ -1821,7 +1857,7 @@ test "a heap of text, in a record and in arenas" {
     arena {
         var inner Heap[int] = Heap.new()
         for i in 0..100 { inner.push(i) }
-        assert(inner.pop() == 99)
+        assert(inner.pop() == 0)
     }
 }
 

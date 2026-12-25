@@ -1138,7 +1138,44 @@ fn expr_cast(b *Body, n *Node) -> Value {
     return result
 }
 
-fn expr_binary(b *Body, n *Node, hint *Type) -> Value {
+// What < and <= mean in the library for items that have only a method before: a.before(b),
+// and a.before(b) or not b.before(a). Any other comparison is n itself.
+fn ordered(b *Body, n *Node) -> *Node {
+    if not standard(b.src) or n.kind != K.Binary or (n.name != "<" and n.name != "<=") {
+        return n
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null or has_less(ty) or method_in(b.p, b.viewer, ty, "before") == null or b.src.id == "<std/map>" {
+        return n
+    }
+    let first = asks_before(b, n, n.a, n.b)
+    if n.name == "<" {
+        return first
+    }
+    let either = node(b.src, K.Binary, n.at)
+    either.name = "||"
+    either.a = first
+    either.b = wrap(b, "!", asks_before(b, n, n.b, n.a))
+    return either
+}
+
+// Whether < is defined for a type.
+fn has_less(ty *Type) -> bool => numeric(ty) or ty.kind == T.Str
+
+fn asks_before(b *Body, n *Node, x *Node, y *Node) -> *Node {
+    let call = node(b.src, K.Method, n.at)
+    call.name = "before"
+    call.a = node(b.src, x.kind, x.at)
+    *call.a = *x
+    call.a.next = y
+    return call
+}
+
+fn expr_binary(b *Body, given *Node, hint *Type) -> Value {
+    let n = ordered(b, given)
+    if n.kind == K.Method {
+        return expr(b, n, hint)
+    }
     let op = n.name
     let m = b.mem
     if op == "&&" or op == "||" {

@@ -223,12 +223,14 @@ fn pass_order(b *Body, n *Node, sort_by *Decl) -> *Decl {
     return instantiate_at(b, n.at, sort_by, args)
 }
 
-// sort_with(xs, order) and a Heap ask a method of the program which of two items comes
-// first. Report one that does not fit where the program calls the library.
+// The library orders items by <, or by their method before. sort_with(xs, order) asks
+// that of the order. Report a method that is missing or does not fit where the program calls
+// the library.
 fn check_order(b *Body, n *Node, d *Decl) {
     let name = d.n.name
     let sorts = name == "sort_with"
-    if not standard(d.src) or not (sorts or name == "Heap.push" or name == "Heap.pop") {
+    let heap = name == "Heap.push" or name == "Heap.pop"
+    if not standard(d.src) or not (sorts or heap or name == "sort" or name == "min" or name == "max" or name == "clamp") {
         return
     }
     let m = b.mem
@@ -248,11 +250,18 @@ fn check_order(b *Body, n *Node, d *Decl) {
         owner = type_argument(args, "O").ty
     }
     let kind = pointee(owner).kind
+    let less = not sorts and has_less(item)
+    if less and (not heap or method_in(b.p, b.viewer, item, "before") == null) {
+        return
+    }
+    if less {
+        reject(b.src, n.at, cat5(m, "a Heap orders ", item.name, " by <, and does not ask ", item.name, ".before. For another order, put the item in a struct that has the method"))
+    }
     if kind == T.Slice or kind == T.Array or kind == T.Option or kind == T.Ptr or (sorts and kind != T.Record and kind != T.Enum and kind != T.Tagged) {
         if sorts {
             reject(b.src, n.at, cat(m, "sort_with takes a record with a method before, as in struct ByTotal { totals Map[str, int] }, found ", owner.name))
         }
-        reject(b.src, n.at, cat3(m, "a Heap asks its items which comes first, and ", item.name, " cannot have a method. Put it in a struct"))
+        reject(b.src, n.at, cat4(m, name, " needs items that have an order, and ", item.name, " cannot have one. Put it in a struct with a method before"))
     }
     let title = cat(m, owner_name(pointee(owner)), ".before")
     var shape = cat5(m, title, "(a ", item.name, ", b ", cat(m, item.name, ") -> bool"))
@@ -260,8 +269,19 @@ fn check_order(b *Body, n *Node, d *Decl) {
         shape = cat5(m, title, "(order ", owner.name, ", a ", cat4(m, item.name, ", b ", item.name, ") -> bool"))
     }
     var f = method_in(b.p, b.viewer, owner, "before")
+    if f == null and not standard(b.src) {
+        // Name the import when another file declares it.
+        f = use(b.p, b.src, title, type_decl(pointee(owner)), n.at, false)
+    }
     if f == null {
-        reject(b.src, n.at, cat5(m, name, " asks ", title, " whether a comes before b, and there is none. Declare fn ", shape))
+        shape = cat3(m, "Declare fn ", shape, ", which says whether a comes before b")
+        if sorts {
+            reject(b.src, n.at, cat4(m, name, " needs an order, and ", title, cat(m, " is not declared. ", shape)))
+        }
+        if name == "sort" {
+            shape = cat(m, shape, ", or write sort_by(xs, first)")
+        }
+        reject(b.src, n.at, cat5(m, name, " needs items that have an order, and ", item.name, " has none. ", shape))
     }
     if f.n.kind == K.Fn and f.n.d != null {
         var found *TypeArg = null

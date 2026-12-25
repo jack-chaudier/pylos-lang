@@ -35,7 +35,8 @@ fn int.abs(n int) -> int {
 }
 
 // The smaller of a and b, or a when neither is smaller.
-// For numbers and str, which compares by bytes. A str result borrows the argument. With
+// For numbers, str, which compares by bytes, and types with a method before, as in sort,
+// where it is the one that comes first. A str result borrows the argument. With
 // floats, a NaN in a gives NaN and a NaN in b gives a.
 fn min[T](a T, b T) -> T {
     if b < a {
@@ -45,7 +46,8 @@ fn min[T](a T, b T) -> T {
 }
 
 // The larger of a and b, or a when neither is larger.
-// For numbers and str, which compares by bytes. A str result borrows the argument. With
+// For numbers, str, which compares by bytes, and types with a method before, as in sort,
+// where it is the one that comes last. A str result borrows the argument. With
 // floats, a NaN in a gives NaN and a NaN in b gives a.
 fn max[T](a T, b T) -> T {
     if a < b {

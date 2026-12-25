@@ -31,6 +31,7 @@ fn assert_part(b *Body, call *Node, shown *Node, wanted bool) {
         n = n.a
         want = not want
     }
+    n = ordered(b, n)
     if n.kind == K.Binary and ((want and n.name == "&&") or (not want and n.name == "||")) {
         assert_part(b, call, n.a, want)
         assert_part(b, call, n.b, want)

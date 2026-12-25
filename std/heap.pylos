@@ -3,9 +3,9 @@
 import "std/list"
 
 // A priority queue that owns its storage, so release it with free.
-// The item to come out first is found by a method that the program declares, such as
-// fn Task.before(a Task, b Task) -> bool => a.cost < b.cost, which is false for equal items.
-// For Heap[int], declare fn int.before.
+// The smallest number or str comes out first. Other items need a method before, such as
+// fn Task.before(a Task, b Task) -> bool => a.cost < b.cost, which says whether a comes out
+// before b. It must be false for equal items. For the largest number first, push -x.
 struct Heap[T] {
     // No item comes before the one at half its index, counted from one.
     _items List[T]
@@ -24,7 +24,7 @@ fn Heap.push[T](h *Heap[T], item T) {
     var at = len(xs) - 1
     while at > 0 {
         let above = (at - 1) / 2
-        if not item.before(xs[above]) { break }
+        if not (item < xs[above]) { break }
         xs[at] = xs[above]
         at = above
     }
@@ -43,8 +43,8 @@ fn Heap.pop[T](h *Heap[T]) -> ?T {
     var at = 0
     while 2 * at + 1 < len(xs) {
         var below = 2 * at + 1
-        if below + 1 < len(xs) and xs[below + 1].before(xs[below]) { below += 1 }
-        if not xs[below].before(last) { break }
+        if below + 1 < len(xs) and xs[below + 1] < xs[below] { below += 1 }
+        if not (xs[below] < last) { break }
         xs[at] = xs[below]
         at = below
     }

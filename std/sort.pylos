@@ -1,9 +1,11 @@
 // Stable sorting in place.
 
 // Sort a slice ascending in place, keeping equal items in their order.
-// Works on numbers and str, which sorts by bytes, so "Z" comes before "a". bool and enum
-// have no order. Pass a List or array as xs[..]. Every float NaN goes to the end. While it
-// runs, it takes memory for as many items again.
+// A str sorts by bytes, so "Z" comes before "a". Items other than numbers and str need a
+// method before, such as fn Task.before(a Task, b Task) -> bool => a.cost < b.cost, which
+// says whether a comes before b and is false for equal items. Pass a List or array as
+// xs[..]. Every float NaN goes to the end. While it runs, it takes memory for as many items
+// again.
 fn sort[T](xs []T) {
     // Only a NaN is not <= itself.
     var count = 0

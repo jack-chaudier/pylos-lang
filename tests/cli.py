@@ -779,7 +779,7 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         pre = 'import "std/sort"\nstruct R { n int }\nvar xs = [2, 3, 1]\n'
         call = "\nsort_with(xs[..], R { n: 1 })"
         form = "sort_with needs R.before in the form fn R.before(order R, a int, b int) -> bool"
-        found = self.check(pre + call, "sort_with asks R.before whether a comes before b, and there is none. Declare fn R.before(order R, a int, b int) -> bool")
+        found = self.check(pre + call, "sort_with needs an order, and R.before is not declared. Declare fn R.before(order R, a int, b int) -> bool, which says whether a comes before b")
         self.assertEqual((found["file"], found["line"], found["column"]), ("main.pylos", 5, 1))
         for method in ("(a int, b int) -> bool => true", "(r *R, a int, b int) -> bool => true", "(r R, a str, b str) -> bool => true",
                        "(r R, a int, b int) -> int => 1", "(r R, a int) -> bool => true", "(r R, a int, b int, c int) -> bool => true",
@@ -806,44 +806,67 @@ fn arrange(xs []int, n int) { sort_with(xs, R { n }) }""")
         self.source.write_text(pre + "fn R.before(r R, a int, b int) -> bool { panic(\"no order\") }\nsort_with(xs[..], R { n: 1 })")
         self.assertEqual(self.invoke("main.pylos", status=1).stderr, b"main.pylos:4: panic: no order\n  called from main.pylos:5\n")
 
+    def test_an_order_is_less_or_a_method_before(self):
+        pre = "struct S { n int }\nlet a = S { n: 1 }\nvar xs = [a]\n"
+        for call, name in (("min(a, a)", "min"), ("max(a, a)", "max"), ("clamp(a, a, a)", "clamp"), ("sort(xs[..])", "sort")):
+            with self.subTest(call=call):
+                found = self.check(pre + "\n" + call, f"{name} needs items that have an order, and S has none. Declare fn S.before(a S, b S) -> bool")
+                self.assertEqual((found["line"], found["column"]), (5, 1))
+                self.check(pre + "fn S.before(a S) -> bool => true\n" + call, f"{name} needs S.before in the form fn S.before(a S, b S) -> bool")
+        for ty, value in (("bool", "true"), ("*S", "&s"), ("E", "E.A")):
+            with self.subTest(ty=ty):
+                self.check(f"struct S {{ n int }}\nenum E {{ A, B }}\nvar s = S {{ n: 1 }}\nlet m = min({value}, {value})", f"and {ty} has none. Declare fn {ty.strip('*')}.before(a {ty}, b {ty}) -> bool")
+        self.check("let m = min([1][..], [2][..])", "[]int cannot have one")
+        # In 1.0 the numbers of a program with this method sorted by <, and still do.
+        self.script("fn int.before(a int, b int) -> bool => a > b\nvar xs = [2, 3, 1]\nsort(xs[..])\nfor x in xs { print(x) }\nprintln(max(1, 2))", b"1232\n")
+        # The program itself keeps its <, and a Map does not guess which value is largest.
+        before = pre + "fn S.before(a S, b S) -> bool => a.n < b.n\n"
+        self.check(before + "println(a < a)", "operator '<' is not defined for S. Compare its fields")
+        self.check(before + "own m Map[int, S] = Map.new()\nlet e = m.entries_by_value()", "Map.entries_by_value needs values that have an order, and S has none")
+        self.source.write_text(before + "println(clamp(a, S { n: 3 }, S { n: 2 }).n)")
+        self.assertIn(b"assertion failed: not (high < low), in clamp", self.invoke("main.pylos", status=1).stderr)
+
     def test_a_heap_needs_items_with_a_fitting_method(self):
         pre = 'import "std/heap"\nstruct S { n int }\n'
         make = "own h Heap[S] = Heap.new()\n"
         for call in ("push(S { n: 1 })", "pop()"):
             name = call[:call.index("(")]
-            found = self.check(pre + make + "h." + call, f"Heap.{name} asks S.before whether a comes before b, and there is none. Declare fn S.before(a S, b S) -> bool")
+            found = self.check(pre + make + "h." + call, f"Heap.{name} needs items that have an order, and S has none. Declare fn S.before(a S, b S) -> bool, which says whether a comes before b")
             self.assertEqual((found["file"], found["line"]), ("main.pylos", 4))
         for method in ("(a S) -> bool => true", "(a S, b S) -> int => 1", "(a *S, b *S) -> bool => true", "(a int, b int) -> bool => true"):
             with self.subTest(method=method):
                 self.check(pre + "fn S.before" + method + "\n" + make + "h.push(S { n: 1 })", "Heap.push needs S.before in the form fn S.before(a S, b S) -> bool")
-        for code, rule in (("own h Heap[int] = Heap.new()\nh.push(1)", "Declare fn int.before(a int, b int) -> bool"),
+        for code, rule in (("own h Heap[int] = Heap.new()\nfn int.before(a int, b int) -> bool => a > b\nh.push(1)",
+                            "a Heap orders int by <, and does not ask int.before. For another order, put the item in a struct that has the method"),
                            ("own h Heap[*S] = Heap.new()\nh.push(null)", "Declare fn S.before(a *S, b *S) -> bool"),
-                           ("own h Heap[[]int] = Heap.new()\nh.push([1])", "[]int cannot have a method. Put it in a struct"),
+                           ("own h Heap[[]int] = Heap.new()\nh.push([1])", "[]int cannot have one. Put it in a struct with a method before"),
                            (make + "h.push(1)", "Declare fn S.before"), (make + "h.add(S { n: 1 })", "Use push"), (make + "let n = h.top()", "Use peek"),
-                           ("fn str.before(a str, b str) -> bool => a < b\nown h Heap[str] = Heap.new()\narena { h.push(concat(\"a\")) }", "cannot store memory of the arena in h"),
-                           ("fn str.before(a str, b str) -> bool => a < b\nown h Heap[str] = Heap.new()\nif true {\n    own s = concat(\"a\")\n    h.push(s)\n}", "'s' is freed")):
+                           ("own h Heap[str] = Heap.new()\narena { h.push(concat(\"a\")) }", "cannot store memory of the arena in h"),
+                           ("own h Heap[str] = Heap.new()\nif true {\n    own s = concat(\"a\")\n    h.push(s)\n}", "'s' is freed")):
             with self.subTest(code=code):
                 self.check(pre + code, rule)
         self.check("own h PriorityQueue[int] = Heap.new()", "unknown type 'PriorityQueue'. Write Heap")
-        self.script("fn str.before(a str, b str) -> bool => a > b\nown h Heap[str] = Heap.new()\nh.push(\"a\")\nh.push(\"b\")\nprintln(h.pop() else \"\", len(h))", b"b1\n")
+        self.script('own h Heap[str] = Heap.new()\nh.push("b")\nh.push("a")\nprintln(h.pop() else "", len(h), h.peek() else "")', b"a1b\n")
         # Two files that order the same type in their own way each get what they declare.
-        self.files(low="""import "std/heap"
-fn int.before(a int, b int) -> bool => a < b
-fn lowest(xs []int) -> int {
-    own h Heap[int] = Heap.new()
+        low = """import "s"
+fn S.before(a S, b S) -> bool => a.n < b.n
+fn lowest(xs []S) -> int {
+    own h Heap[S] = Heap.new()
     for x in xs { h.push(x) }
-    return h.pop() else 0
-}""")
-        self.script("""import "std/heap"
-import "low"
-fn highest(xs []int) -> int {
-    own h Heap[int] = Heap.new()
-    for x in xs { h.push(x) }
-    return h.pop() else 0
-}
-println(lowest([2, 1, 3]), highest([2, 1, 3]))""", b"11\n")
-        self.files(high=self.root.joinpath("low.pylos").read_text().replace("a < b", "a > b").replace("lowest", "highest"))
-        self.script('import "low"\nimport "high"\nprintln(lowest([2, 1, 3]), highest([2, 1, 3]))', b"13\n")
+    let first = h.pop() else return 0
+    let same = min(xs[0], min(xs[1], xs[2]))
+    assert(same == first)
+    var ys = clone(xs)
+    defer free(ys)
+    sort(ys)
+    assert(ys[0] == first)
+    return first.n
+}"""
+        self.files(s="struct S { n int }", low=low, high=low.replace("a.n < b.n", "a.n > b.n").replace("lowest", "highest"))
+        three = "([S { n: 2 }, S { n: 1 }, S { n: 3 }])"
+        self.script(f'import "s"\nimport "low"\nimport "high"\nprintln(lowest{three}, highest{three})', b"13\n")
+        self.files(caller=f'import "s"\nfn call() {{ println(min(S {{ n: 1 }}, S {{ n: 2 }}).n) }}')
+        self.check('import "caller"\nimport "low"\ncall()', "'S.before' is in low.pylos. Add import \"low\"")
         # A program's own Heap comes first.
         self.script("""import "std/heap"
 struct Heap { n int }
@@ -874,7 +897,7 @@ let keys = alloc(int, 2)
             ("sort_by(keys, rows)", no_name), ("sort_by(rows, busier(rows[0], rows[1]))", no_name),
             ("var m Map[int, int] = Map.new()\nsort_by(m, busier)", "expected a slice, found Map[int, int]. Pass m.entries(), a copy to free"),
             ("var m Map[int, int] = Map.new()\nsort_by(m.view(), busier)", "expected a slice, found MapView[int, int]. Pass m.entries(), a copy to free"),
-            ("sort(rows)", "operator '<=' is not defined for Row. Use sort_by(xs, first) with a fn first(a Row, b Row) -> bool, in sort[Row]"),
+            ("sort(rows)", "sort needs items that have an order, and Row has none. Declare fn Row.before(a Row, b Row) -> bool, which says whether a comes before b, or write sort_by(xs, first)"),
             ("sort_by(rows, busyer)", "unknown function 'busyer', did you mean 'busier'?"),
             ("var xs List[Row] = List.new()\nsort_by(xs, busier)", "expected a slice, found List[Row]. Slice it with xs[..]"),
             ("let f = busier", "unknown name 'busier', functions are not values. Call it with parentheses"),
