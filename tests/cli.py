@@ -8327,6 +8327,19 @@ let _ = spawn work(3)
                 self.warned(head + call + "\n}\n", 5)
         self.warned(head + 'println("{", n, "} {} {m} {n: 1} {u.age} { n } {n")\nprintln("n = ", n, u.name)\nlet s = "{n}"\nprintln(s)\n}\n')
 
+    def test_divide_first(self):
+        self.code = "divide-first"
+        entries = self.warned("fn f(a int, b int) {\n    println(a / b * 100)\n    println((a - 32) / 9 * 5)\n}\n", 2, 3)
+        self.assertIn("Write a * 100 / b, or (a / b) * 100 if that is meant", entries[0]["message"])
+        self.assertIn("Write (a - 32) * 5 / 9, or", entries[1]["message"])
+        self.warned("""const page = 4096
+fn f(a int, b int, x float) {
+    println(a / page * page, a / page * 16)
+    println(a * 100 / b, (a / b) * 100, a / b * b, a / gcd(a, b) * b)
+    println(a / 8 * 8, a / 32 * 4, a / 60 * 3600, a / b * 2, x / 3.0 * 100.0)
+}
+""")
+
 
 class Parallel(unittest.TestSuite):
     """Run tests on every core. Each has its own directory and run cache.

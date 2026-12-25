@@ -1254,6 +1254,9 @@ fn expr_binary(b *Body, given *Node, hint *Type) -> Value {
         }
     }
     let sides = operands(b, n, want)
+    if op == "*" and warns(b) {
+        warn_divide(b, n, sides)
+    }
     return binary(b, n.at, op, sides.left, sides.right)
 }
 

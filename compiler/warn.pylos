@@ -71,6 +71,7 @@ fn warning_doc(code str) -> str => match code {
     "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
     "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
     "brace-in-string" => "// A warning of pylos check: the name of a variable or its field in braces, in a string that is printed or joined. Strings have no interpolation.\nprintln(\"hello {name}\")   // prints the braces\nprintln(\"hello \", name)\n",
+    "divide-first" => "// A warning of pylos check: a division of integers whose result is multiplied by a constant. It loses the remainder first.\ndone / total * 100        // 0 until all of it is done\ndone * 100 / total\n(done / total) * 100      // the same as the first, and meant\n",
     _ => ""
 }
 
@@ -521,4 +522,30 @@ fn warn_braces(b *Body, n *Node) {
             open = -1
         }
     }
+}
+
+// a / b * c loses the remainder first. n is the product. Some of these are meant, such as
+// a / gcd(a, b) * b and i / 32 * 4. A percentage never is, nor a ratio like * 5 / 9.
+fn warn_divide(b *Body, n *Node, sides Operands) {
+    let left = n.a
+    if n.name != "*" or left.kind != K.Binary or left.name != "/" or not integer(sides.left.ty) or left.at != n.at {
+        return
+    }
+    let factor = sides.right.exact else {
+        return
+    }
+    var divisor ?int = none
+    if left.b.kind == K.Int {
+        divisor = left.b.number as int
+    } else if left.b.kind == K.Name {
+        divisor = lookup(b, left.b).exact
+    }
+    let by = divisor else 0
+    if factor < 1 or by < 0 or (by == 0 and factor < 10) or (by > 0 and (by % factor == 0 or factor % by == 0)) {
+        return
+    }
+    let top = operand(b, left.a)
+    let below = operand(b, left.b)
+    let more = operand(b, n.b)
+    warn(b, n, "divide-first", cat5(b.mem, "this drops the remainder before it multiplies. Write ", cat5(b.mem, top, " * ", more, " / ", below), ", or (", cat5(b.mem, top, " / ", below, ") * ", more), " if that is meant"))
 }

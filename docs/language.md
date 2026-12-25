@@ -777,6 +777,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `empty-range`: `for i in 5..0`, which runs no times.
 - `const-index`: a constant index that a fixed array does not have.
 - `brace-in-string`: `{name}` in a string that is printed or joined, where `name` is a variable.
+- `divide-first`: `done / total * 100` on integers, which loses the remainder first.
 
 ## Limits
 
