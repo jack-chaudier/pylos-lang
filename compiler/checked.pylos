@@ -55,8 +55,8 @@ fn check_named(b *Body, name str) -> str => match b.where {
     _ => cat3(b.mem, "(", name, ")(")
 }
 
-// The same, and give the variable of C that says whether the address is outside of the heap,
-// where the check cannot say if there is memory.
+// The same, and give the variable of C that holds the place of the check when the address is
+// outside of the heap, where the check cannot say if there is memory, and is null otherwise.
 fn check_far(b *Body, code str, at int) -> str {
     if not sited(b.p) or not b.emit or b.where != "" {
         check_live(b, code, at)
@@ -64,7 +64,7 @@ fn check_far(b *Body, code str, at int) -> str {
     }
     let far = fresh(b)
     b.check_start = b.out.size
-    line(b, cat3(b.mem, "bool ", far, " = false;"))
+    line(b, cat3(b.mem, "const py_place *", far, " = NULL;"))
     line(b, cat5(b.mem, "py_live_far(", code, ", ", far, cat3(b.mem, ", ", loc(b, at), ");")))
     b.check_end = b.out.size
     return far
@@ -72,7 +72,7 @@ fn check_far(b *Body, code str, at int) -> str {
 
 // The C compiler leaves out a read whose value it does not need. A program without
 // optimization has that read and stops at a wild pointer. So read there for certain, where
-// the program reads this place.
+// the program reads this place, and say where that is right before, for the report.
 fn touch(b *Body, v Value) {
     if v.storage == Storage.Indirect or v.storage == Storage.Local {
         touch_at(b, v.far, v.code)
@@ -81,7 +81,7 @@ fn touch(b *Body, v Value) {
 
 fn touch_at(b *Body, far str, code str) {
     if far != "" {
-        line(b, cat5(b.mem, "if (", far, ") PY_TOUCH(&", code, ");"))
+        line(b, cat5(b.mem, "if (", far, cat3(b.mem, ") PY_TOUCH(", far, ", &"), code, ");"))
         b.check_end = -1
     }
 }
@@ -128,7 +128,7 @@ fn check_item(b *Body, slice str, index str, at int) -> str {
     }
     let far = fresh(b)
     b.check_start = b.out.size
-    line(b, cat3(m, "bool ", far, " = false;"))
+    line(b, cat3(m, "const py_place *", far, " = NULL;"))
     line(b, cat5(m, "py_live_item(", item, ", ", slice, cat5(m, ", ", seen.name, ", ", far, cat3(m, ", ", loc(b, at), ");"))))
     b.check_end = b.out.size
     return far

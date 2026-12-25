@@ -5688,8 +5688,11 @@ let low = 64
             with self.subTest(case=case):
                 plain = self.invoke("run", "main.pylos", str(i), status={0: "", 1: "", -signal.SIGSEGV: "", 128 + signal.SIGSEGV: ""})
                 checked = subprocess.run([self.root / "main", str(i)], capture_output=True)
-                said = re.sub(rb"\n  called from .*", b"", plain.stderr)
-                self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (plain.returncode, plain.stdout, said))
+                said, told = re.sub(rb"\n  called from .*", b"", plain.stderr), checked.stderr
+                if "alloc(" in case:
+                    # Where the heap is differs from run to run, and arm64 reports that address.
+                    said, told = (re.sub(rb" at 0x[0-9a-f]+", b" at 0x", report) for report in (said, told))
+                self.assertEqual((checked.returncode, checked.stdout, told), (plain.returncode, plain.stdout, said))
                 self.assertEqual(plain.returncode == 0, case.startswith("let p = low as *Rec; let n") or "q = &" in case)
 
     def test_optimized_checks_see_what_another_thread_frees(self):
