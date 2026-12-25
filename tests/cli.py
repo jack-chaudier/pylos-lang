@@ -1592,8 +1592,6 @@ println(len(s))''')
             part, rest = (ROOT / "runtime" / name).read_text().split("!defined(PY_ASAN)\n")[1].split("#else\n", 1)
             declared += part
             code = "\n".join(re.findall("^#(?:define _X|include).*", rest, re.M)) + "\n" + code
-        # Strict C hides this name.
-        declared = declared.replace("#define MAP_ANONYMOUS 0x1000\n", "")
         # Give each structure a second name and compare the layouts.
         pattern = re.compile(r"^(?:typedef )?struct (\w*) ?\{ (.*) \} ?(\w*);\n", re.M)
         self.assertEqual(len(pattern.findall(declared)), 9)
@@ -1653,6 +1651,42 @@ println(len(s))''')
                 self.assertEqual(result.stdout, b"" if status else b"0\n")
                 if status:
                     self.assertIn(b"main.pylos:3: runtime error: this system does not give an arena its memory in the way that Pylos expects. Please report this", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "linux", "a library that is loaded first, for calls that fail")
+    def test_a_system_whose_memory_differs_is_noticed(self):
+        (self.root / "calls.c").write_text("""#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <unistd.h>
+static int is(char kind) { const char *s = getenv("CALLS"); return s && *s == kind; }
+void *mmap(void *at, size_t size, int prot, int flags, int fd, off_t from) {
+    void *(*real)(void *, size_t, int, int, int, off_t) = dlsym(RTLD_NEXT, "mmap");
+    // k: what is mapped again keeps its contents. n: nothing can be reserved.
+    if (is('k') && flags & MAP_FIXED) return at;
+    if (is('n') && prot == PROT_NONE) return MAP_FAILED;
+    return real(at, size, prot, flags, fd, from);
+}
+int pipe(int ends[2]) { return is('p') ? -1 : pipe2(ends, 0); }
+""")
+        self.invoke("-shared", "-fPIC", "calls.c", "-o", "calls.so", exe="cc")
+        self.source.write_text("""fn main() {
+    for i in 1..4 {
+        arena {
+            let xs = alloc(int, 1000000)
+            println(xs[999999])
+            xs[999999] = i
+        }
+    }
+}""")
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        self.invoke("-std=c11", "-O1", "-w", "-DPY_PROBE=2", "main.c", "-o", "main", "-lm", "-lpthread", exe="cc")
+        for kind in "-npk":
+            with self.subTest(kind=kind):
+                env = {"LD_PRELOAD": str(self.root / "calls.so"), "CALLS": kind}
+                result = self.invoke(exe=self.root / "main", status=int(kind == "k"), **env)
+                self.assertEqual(result.stdout, b"" if kind == "k" else b"0\n0\n0\n")
+                self.assertEqual(b"this system does not give an arena its memory" in result.stderr, kind == "k")
 
     @unittest.skipUnless(sys.platform == "linux", "the way in which macOS gives memory back")
     def test_memory_that_is_mapped_again_is_zero_and_hidden(self):

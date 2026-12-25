@@ -11,6 +11,7 @@
 #define MAP_FAILED ((void *)-1)
 void *mmap(void *, size_t, int, int, int, long long);
 int mprotect(void *, size_t, int);
+int munmap(void *, size_t);
 int pipe(int *);
 long read(int, void *, size_t);
 int close(int);
@@ -188,8 +189,10 @@ static bool py_block_apart(const uint8_t *p) {
 
 /* The numbers for macOS above are copies, so ask that system once whether they do what they
  * should: memory that is reserved, opened and given back has to be there, take a write and
- * read as zero. read reports memory that cannot be written, where a plain write would stop
- * the program without a reason. Without room or a pipe there is no answer. */
+ * read as zero, also where it was written to before. read reports memory that cannot be
+ * written, where a plain write would stop the program without a reason. If the first mmap or
+ * the pipe fails, there is no answer. Then this is false, and arenas get their memory from C,
+ * which needs none of the numbers. A reservation would mostly fail in the same way. */
 #if defined(__APPLE__) || defined(PY_PROBE)
 #ifdef PY_PROBE
 #undef PROT_WRITE
@@ -200,18 +203,22 @@ static bool py_probe(const int ends[2], uint8_t *p) {
     for (size_t i = 1; i < PY_GRAIN; ++i) if (p[i]) return false;
     return true;
 }
-static void py_range_test(const char *file, int line) {
+static bool py_range_test(const char *file, int line) {
     int ends[2];
-    if (pipe(ends)) return;
+    if (pipe(ends)) return false;
     uint8_t *p = mmap(NULL, PY_GRAIN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    bool works = p == MAP_FAILED || (!mprotect(p, PY_GRAIN, PROT_READ | PROT_WRITE) && py_probe(ends, p) &&
-        mmap(p, PY_GRAIN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == p && py_probe(ends, p));
+    bool there = p != MAP_FAILED;
+    bool works = !there || (!mprotect(p, PY_GRAIN, PROT_READ | PROT_WRITE) && py_probe(ends, p) &&
+        memset(p, 1, PY_GRAIN) && mmap(p, PY_GRAIN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == p &&
+        py_probe(ends, p));
     close(ends[0]);
     close(ends[1]);
+    if (there) munmap(p, PY_GRAIN);
     if (!works) py_fail(file, line, "this system does not give an arena its memory in the way that Pylos expects. Please report this, and leave out arena blocks until it is fixed");
+    return there;
 }
 #else
-#define py_range_test(file, line) ((void)0)
+#define py_range_test(file, line) true
 #endif
 
 /* Reserve addresses, which takes no memory. A limit on them counts these, so take only a
@@ -220,7 +227,7 @@ PY_COLD void py_range_reserve(const char *file, int line) {
     size_t size = (size_t)1 << 38;
     (void)file, (void)line;
     py_range.tried = true;
-    py_range_test(file, line);
+    if (!py_range_test(file, line)) return;
 #ifdef __linux__
     struct rlimit limit;
     if (!getrlimit(RLIMIT_AS, &limit)) while (size > limit.rlim_cur / 8) size /= 2;
