@@ -7896,6 +7896,39 @@ println(floats == floats, chain(1000) == chain(1000), chain(1000) == chain(1001)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(f"main.pylos:37: runtime error: {reason}\n".encode(), result.stderr)
 
+    def test_printing_and_equality_use_the_library_s_own_methods(self):
+        code = """fn List.view[T](l List[T]) -> str => "mine"
+fn List.len[T](l List[T]) -> int => 0
+fn Map.get[K, V](m Map[K, V], k K) -> ?V => none
+fn Map.has[K, V](m Map[K, V], k K) -> bool => false
+fn Map.view[K, V](m Map[K, V]) -> []K => []
+fn Map.len[K, V](m Map[K, V]) -> int => 0
+fn Map.entries[K, V](m Map[K, V]) -> []K => []
+fn Map._slot[K, V](m Map[K, V], k K) -> int => 0
+fn Builder.view(b Builder) -> str => "mine"
+fn Heap.view[T](h Heap[T]) -> []T => []
+struct R { h Heap[int] }
+struct P { v int }
+fn P.before(a P, b P) -> bool => true
+fn P.free(p P) { println("freed") }
+own l List[int] = List.from([1, 2, 3])
+println(l, l == [1, 2, 3], l == l, l.view(), l.len())
+own a Map[str, int] = Map.new()
+a.set("k", 2)
+own c Map[str, int] = Map.new()
+c.set("k", 2)
+println(a, a == c, a.get("k"), a.has("k"), a.len())
+own b = Builder.new()
+b.add("text")
+println(b, b == "text", b.view())
+println(P { v: 1 } == P { v: 1 }, [P { v: 1 }] == [P { v: 2 }])
+var h Heap[int] = Heap.new()
+h.push(3)
+println(R { h })
+h.free()
+"""
+        self.script(code, b"[1, 2, 3]truetruemine0\n{\"k\": 2}truenonefalse0\ntexttruemine\ntruefalse\nR { h: Heap { .. } }\n")
+
     def test_followed_hints_work(self):
         # Each program gets the hint. The second one follows it to the letter.
         words = 'fn make() -> [2]str => ["a", "b"]\nvar ws = ["a", "b"]\n'

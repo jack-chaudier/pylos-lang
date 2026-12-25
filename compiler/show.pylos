@@ -65,7 +65,11 @@ fn follow(b *Body, ty *Type, message str) {
 
 // A List, Builder or other collection of the library, which stands for its elements.
 fn has_elements(b *Body, ty *Type) -> bool {
-    return ty.kind == T.Record and standard(type_decl(ty).src) and elements(b, ty).method != null
+    if ty.kind != T.Record or not standard(type_decl(ty).src) {
+        return false
+    }
+    let d = elements(b, ty).method
+    return d != null and standard(d.src)
 }
 
 fn is_map(ty *Type) -> bool => ty.generic != null and ty.generic.n.name == "Map" and standard(ty.generic.src)

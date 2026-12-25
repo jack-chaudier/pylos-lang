@@ -1682,6 +1682,15 @@ fn method(b *Body, ty *Type, name str) -> *Decl {
     return find(b.p, b.src, cat3(b.mem, owner_name(ty), ".", name), type_decl(ty), -1)
 }
 
+// The method that a type of the library has there, whatever a program calls its own.
+fn library_method(b *Body, ty *Type, name str) -> *Decl {
+    let d = type_decl(ty)
+    if d == null or not standard(d.src) {
+        return null
+    }
+    return find(b.p, d.src, cat3(b.mem, owner_name(ty), ".", name), d, -1)
+}
+
 // Find a method that a loop, an index or len can call by itself, on a record or
 // a pointer to one. Nothing is lowered. A null method means there is none.
 fn accessor(b *Body, ty *Type, name str) -> Accessor {
@@ -1691,7 +1700,10 @@ fn accessor(b *Body, ty *Type, name str) -> Accessor {
     if owner.kind != T.Record {
         return found
     }
-    let d = method(b, owner, name)
+    var d = library_method(b, owner, name)
+    if d == null {
+        d = method(b, owner, name)
+    }
     if d == null or expr_count(d.n.a) != 1 {
         return found
     }
