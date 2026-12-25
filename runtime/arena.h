@@ -51,13 +51,22 @@ static struct {
     uint8_t *apart;
     size_t top, ready, low;
     char lock;
+    bool tried;
 } py_range = {.base = (uint8_t *)((uintptr_t)1 << 63)};
-static inline bool py_in_arena(const void *p) {
+static inline bool py_in_range(const void *p) {
     size_t size = __atomic_load_n(&py_range.size, __ATOMIC_RELAXED);
     return (size_t)((const uint8_t *)p - __atomic_load_n(&py_range.base, __ATOMIC_RELAXED)) < size;
 }
+/* A chunk that finds no room in the range comes from C. These are the ones in use, in the
+ * order of their addresses. Few programs ever have one. */
+typedef struct { uint8_t *at; size_t size; bool apart; } py_other;
+static struct { py_other *list; size_t count, room; } py_others;
+static bool py_in_other(const void *p);
+static inline bool py_in_arena(const void *p) {
+    return py_in_range(p) || (__builtin_expect(__atomic_load_n(&py_others.count, __ATOMIC_RELAXED), 0) && py_in_other(p));
+}
 
-/* Memory from the range. What lies from fresh on is still zero. */
+/* Memory of an arena. What lies from fresh on is still zero. */
 typedef struct py_chunk {
     struct py_chunk *next;
     size_t size;
@@ -101,13 +110,81 @@ static void py_range_lock(void) {
 }
 static void py_range_unlock(void) { __atomic_clear(&py_range.lock, __ATOMIC_RELEASE); }
 
-/* Reserve addresses, which takes no memory. A limit on them can refuse, and at least
- * half of it is left for everything else. */
+/* The chunk from C that has this address, or null. The lock is held. */
+static py_other *py_other_at(const void *p) {
+    size_t low = 0, high = py_others.count;
+    while (low < high) {
+        size_t at = (low + high) / 2;
+        py_other *other = &py_others.list[at];
+        if ((size_t)((const uint8_t *)p - other->at) < other->size) return other;
+        if ((const uint8_t *)p < other->at) high = at;
+        else low = at + 1;
+    }
+    return NULL;
+}
+__attribute__((noinline)) static bool py_in_other(const void *p) {
+    py_range_lock();
+    bool found = py_other_at(p);
+    py_range_unlock();
+    return found;
+}
+PY_COLD py_chunk *py_other_take(size_t size) {
+    uint8_t *p = NULL;
+    size_t at;
+    if (py_others.count == py_others.room) {
+        size_t room = 2 * py_others.room + 16;
+        py_other *list = realloc(py_others.list, room * sizeof(*list));
+        if (!list) return NULL;
+        py_others.list = list;
+        py_others.room = room;
+    }
+    if (!(p = calloc(1, size))) return NULL;
+    for (at = py_others.count; at && py_others.list[at - 1].at > p; --at) py_others.list[at] = py_others.list[at - 1];
+    py_others.list[at] = (py_other){p, size, false};
+    __atomic_store_n(&py_others.count, py_others.count + 1, __ATOMIC_RELAXED);
+    return (py_chunk *)p;
+}
+PY_COLD void py_other_give(py_chunk *c) {
+    py_range_lock();
+    py_other *other = py_other_at(c), *end = py_others.list + py_others.count - 1;
+    for (; other < end; ++other) *other = other[1];
+    __atomic_store_n(&py_others.count, py_others.count - 1, __ATOMIC_RELAXED);
+    py_range_unlock();
+    PY_SHOW(c, c->size);
+    free(c);
+}
+/* Note whether a chunk holds a single block. */
+static void py_chunk_mark(py_chunk *c, bool apart) {
+    if (py_in_range(c)) {
+        __atomic_store_n(&py_range.apart[((uint8_t *)c - py_range.base) / PY_GRAIN], apart, __ATOMIC_RELAXED);
+        return;
+    }
+    py_range_lock();
+    py_other_at(c)->apart = apart;
+    py_range_unlock();
+}
+/* Whether this block in an arena is the only one in its chunk. */
+static bool py_block_apart(const uint8_t *p) {
+    if (py_in_range(p)) {
+        size_t at = (size_t)(p - py_range.base);
+        return at % PY_GRAIN == sizeof(py_chunk) && __atomic_load_n(&py_range.apart[at / PY_GRAIN], __ATOMIC_RELAXED);
+    }
+    py_range_lock();
+    py_other *other = py_other_at(p);
+    bool apart = other->apart && p == other->at + sizeof(py_chunk);
+    py_range_unlock();
+    return apart;
+}
+
+/* Reserve addresses, which takes no memory. A limit on them counts these, so take only a
+ * small part of it. */
 PY_COLD bool py_range_reserve(void) {
     size_t size = (size_t)1 << 38;
+    if (py_range.tried) return false;
+    py_range.tried = true;
 #ifdef __linux__
     struct rlimit limit;
-    if (!getrlimit(RLIMIT_AS, &limit)) while (size > limit.rlim_cur / 2) size /= 2;
+    if (!getrlimit(RLIMIT_AS, &limit)) while (size > limit.rlim_cur / 8) size /= 2;
 #endif
     for (; size >= PY_GRAIN * 16; size /= 2) {
         size_t sizes = size / PY_GRAIN * (sizeof(uint32_t) + 1);
@@ -184,12 +261,13 @@ static py_chunk *py_chunk_take(size_t room, size_t size, const char *file, int l
     if (size < least) size = least;
     py_range_lock();
     c = (py_chunk *)py_run_take(size / PY_GRAIN);
-    if (!c && size > least) c = (py_chunk *)py_run_take((size = least) / PY_GRAIN);
+    if (!c && size > least && (c = (py_chunk *)py_run_take(least / PY_GRAIN))) size = least;
+    if (!c && !(c = py_other_take(size))) c = py_other_take(size = least);
     py_range_unlock();
-    if (!c) py_fail(file, line, "out of memory for an arena, or a limit leaves it too few addresses");
+    if (!c) py_fail(file, line, "out of memory");
     PY_HIDE(c, size);
     PY_SHOW(c, sizeof(*c));
-    PY_SCAN(c, size);
+    if (py_in_range(c)) PY_SCAN(c, size);
     c->size = size;
     c->fresh = (uint8_t *)(c + 1);
     return c;
@@ -197,6 +275,10 @@ static py_chunk *py_chunk_take(size_t room, size_t size, const char *file, int l
 /* Memory that goes back to the system reads as zero afterwards. */
 static void py_chunk_give(py_chunk *c) {
     size_t size = c->size;
+    if (!py_in_range(c)) {
+        py_other_give(c);
+        return;
+    }
     PY_UNSCAN(c, size);
 #ifdef __APPLE__
     bool gone = mmap(c, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED;
@@ -257,7 +339,7 @@ __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room
     *used = p < c->fresh;
     if (apart) {
         if (c->fresh < p + room) c->fresh = p + room;
-        __atomic_store_n(&py_range.apart[((uint8_t *)c - py_range.base) / PY_GRAIN], 1, __ATOMIC_RELAXED);
+        py_chunk_mark(c, true);
         return p;
     }
     py_arena_note(a);
@@ -331,7 +413,7 @@ static inline void py_arena_begin(py_arena *a, const char *file, int line) {
 }
 /* Keep an ended or outgrown chunk for later if that is little, or return its memory. */
 static void py_chunk_leave(py_chunk *c) {
-    py_range.apart[((uint8_t *)c - py_range.base) / PY_GRAIN] = 0;
+    py_chunk_mark(c, false);
     PY_HIDE(c + 1, c->size - sizeof(*c));
     if (py_idle_size + c->size <= PY_IDLE) {
         py_idle_size += c->size;
@@ -424,9 +506,9 @@ static inline void py_home_leave(int64_t was) { py_now = (py_arena *)was; }
  * block of their size. A sanitized program keeps them, to notice every later use. */
 __attribute__((noinline)) static void py_arena_outgrown(uint8_t *p, size_t bytes) {
     py_arena *a = py_now;
-    size_t room = PY_ROOM(bytes), at = (size_t)(p - py_range.base);
+    size_t room = PY_ROOM(bytes);
     if (PY_FRONT || !a || !py_in_arena(p) || room < 32) return;
-    if (at % PY_GRAIN == sizeof(py_chunk) && __atomic_load_n(&py_range.apart[at / PY_GRAIN], __ATOMIC_RELAXED)) {
+    if (py_block_apart(p)) {
         py_chunk *c = (py_chunk *)p - 1;
         if (c->next) c->next->before = c->before;
         if (c->before) c->before->next = c->next;

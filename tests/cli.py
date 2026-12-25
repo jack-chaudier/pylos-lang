@@ -3534,7 +3534,7 @@ arena {
     let large = alloc(int, 4000000)
     large[3999999] = 1
     println(large[3999999])
-    if argc() > 0 { alloc(int, 200000000)[0] = 1 }
+    if argc() > 0 { alloc(int, 300000000)[0] = 1 }
 }
 """)
         self.invoke("build", "main.pylos")
@@ -3545,7 +3545,7 @@ arena {
                 self.assertEqual((result.returncode, result.stdout), (0, b"101000\n1\n"), result.stderr)
                 result = subprocess.run([self.root / "build/main", "x"], capture_output=True, preexec_fn=limited, timeout=45)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn(b"main.pylos:20: runtime error: out of memory for an arena, or a limit leaves it too few addresses", result.stderr)
+                self.assertIn(b"main.pylos:20: runtime error: out of memory\n", result.stderr)
         # A checked run cannot reserve its range here, so it leaves the memory to C.
         limited = self.invoke("-c", 'ulimit -v 900000; exec "$0" main.pylos', PYLOS, exe="/bin/sh")
         self.assertEqual(limited.stdout, b"101000\n1\n")
@@ -3610,6 +3610,52 @@ arena {
         _, status, usage = os.wait4(os.posix_spawn(self.root / "build/main", ["main"], os.environ), 0)
         self.assertEqual(status, 0)
         self.assertLess(usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024), 60 << 20)
+
+    def test_a_limit_on_addresses_leaves_room_beside_and_in_arenas(self):
+        import resource
+        limited = lambda: resource.setrlimit(resource.RLIMIT_AS, (1_000_000_000, 1_000_000_000))
+        self.source.write_text("""import "std/list"
+extern fn realloc(p *byte, n uint) -> *byte
+fn fill_blocks(n int) -> int {
+    arena {
+        // More than the range of the arenas has room for, in small blocks and in large ones.
+        var xs List[[]int] = List.new()
+        var sum = 0
+        for i in 0..n {
+            let ys = alloc(int, 1 + i % 100 * (i % 100))
+            ys[len(ys) - 1] = i
+            xs.push(ys)
+        }
+        for i, ys in xs { sum += (ys[len(ys) - 1] == i and (i % 100 == 0 or ys[0] == 0 or len(ys) == 1)) as int }
+        return sum
+    }
+}
+arena { println(alloc(byte, 1)[0] as int) }
+for _ in 0..3 {
+    let b = alloc(byte, 800000000)
+    println(b[len(b) - 1] as int)
+    free(b)
+    arena {
+        let c = alloc(byte, 700000000)
+        println(c[len(c) - 1] as int)
+    }
+    let lists = alloc(List[int], 1)
+    arena {
+        let d = alloc(byte, 300000000)
+        d[7] = 1
+        for i in 0..100 { lists[0].push(i) }
+        println(realloc(data(d), 400000000)[7] as int)
+        free(d)
+    }
+    assert(lists[0][99] == 99)
+    lists[0].free()
+    free(lists)
+    println(fill_blocks(12000))
+}
+""")
+        self.invoke("build", "main.pylos")
+        result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited, timeout=45)
+        self.assertEqual((result.returncode, result.stdout), (0, b"0\n" + b"0\n0\n1\n12000\n" * 3), result.stderr)
 
     def test_arena_is_only_a_word_before_a_block(self):
         self.script("""fn arena(n int) -> int => n
