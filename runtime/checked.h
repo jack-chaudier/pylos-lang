@@ -72,7 +72,7 @@ typedef struct py_block {
     struct py_block *next[];
 } py_block;
 #define PY_EXPIRED ((uint32_t)1 << 31)
-#define PY_COUNTED(count) (((uint32_t)(count) + 1) << 1 & ~PY_EXPIRED)
+#define PY_COUNTED(count) (((uint32_t)(count) % 0x3fffffff + 1) << 1)
 
 /* Whether a block starts here that is in use, and then what its note says. */
 #define PY_NOTED(p) (PY_INSIDE(p) && !(PY_OFFSET(p) & 15) && PY_MARK(p) & PY_FIRST)

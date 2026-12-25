@@ -27,7 +27,7 @@ fn Heap.new[T]() -> Heap[T] => Heap { _items: List.new(), .. }
 fn Heap.push[T](h *Heap[T], item T) {
     _check_count(h._items[..], h._changes)
     h._items.push(item)
-    h._changes += 1
+    _changed(h._changes)
     _note_count(h._items[..], h._changes)
     let xs = h._items[..]
     var at = len(xs) - 1
@@ -47,7 +47,7 @@ fn Heap.push[T](h *Heap[T], item T) {
 fn Heap.pop[T](h *Heap[T]) -> ?T {
     _check_count(h._items[..], h._changes)
     let last = h._items.pop() else return none
-    h._changes += 1
+    _changed(h._changes)
     _note_count(h._items[..], h._changes)
     let xs = h._items[..]
     if len(xs) == 0 { return last }
@@ -85,3 +85,6 @@ fn Heap.free[T](h *Heap[T]) {
 // copy of the heap has another one. Other builds leave the calls out.
 fn _note_count[T](items []T, count int) {}
 fn _check_count[T](items []T, count int) {}
+
+// Internal. Add one to that number, which only a checked run reads.
+fn _changed(changes int) {}

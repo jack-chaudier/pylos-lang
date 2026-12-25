@@ -1324,6 +1324,13 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         shared_count(b, n)
         return plain(b.p.void_ty, "")
     }
+    if name == "_changed" and standard(b.src) {
+        // Only a checked run reads the number of changes.
+        if b.p.checked {
+            line(b, cat3(b.mem, "++(", value(b, n.a, b.p.int_ty).code, ");"))
+        }
+        return plain(b.p.void_ty, "")
+    }
     if (name == "_enter" or name == "_leave" or name == "_outgrown") and standard(b.src) {
         return home(b, n)
     }

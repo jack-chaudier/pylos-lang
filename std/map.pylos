@@ -107,7 +107,7 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
         m._entries[m._end].key = key
         m._end += 1
         m._count += 1
-        m._changes += 1
+        _changed(m._changes)
         m._slots[slot] = m._end
         _note_count(m._entries, m._changes)
         _note_count(m._slots, m._changes - (m._end - m._count))
@@ -171,7 +171,7 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
     }
     m._slots[gap as int] = 0
     m._count -= 1
-    m._changes += 1
+    _changed(m._changes)
     _note_count(m._entries, m._changes)
     let gone = m._slots[2 * len(m._entries)..]
     var first = index
@@ -285,7 +285,7 @@ fn Map.clear[K, V](m *Map[K, V]) {
         memset(data(m._entries) as *byte, 0, (m._end * sizeof(MapEntry[K, V])) as uint)
         memset(data(m._slots) as *byte, 0, (len(m._slots) * sizeof(int)) as uint)
     }
-    m._changes += 1
+    _changed(m._changes)
     m._count = 0
     m._end = 0
     _note_count(m._entries, m._changes)
@@ -335,3 +335,6 @@ fn _outgrown[T](items []T) {}
 // map has another one. Other builds leave the calls out.
 fn _note_count[T](items []T, count int) {}
 fn _check_count[T](items []T, count int) {}
+
+// Internal. Add one to that number, which only a checked run reads.
+fn _changed(changes int) {}

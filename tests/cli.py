@@ -9386,6 +9386,19 @@ println(len(deep), " ", i, " ", ring.contains("kids: ...") and not ring.contains
             with self.subTest(mode=mode):
                 self.assertEqual(self.invoke("run", mode, "main.pylos", str(depth), str(nested)).stdout.decode(), f"{depth + 1004}\n{24 * nested + 2} 2000 true\n")
 
+    def test_only_a_checked_run_counts_the_changes_of_a_map(self):
+        self.source.write_text("own m Map[int, int] = Map.new()\nm.set(1, 2)\nlet x = m.remove(1)\nm.clear()\nvar h Heap[int] = Heap.new()\nh.push(1)\nlet y = h.pop()\nh.free()\nprintln(sizeof(Map[int, int]), sizeof(Heap[int]))\n")
+        self.assertNotRegex(self.invoke("emit-c", "main.pylos").stdout.decode(), r"\+\+[^;]*f__changes|f__changes\)? \+?=")
+        for mode in ("--checked", "--release"):
+            self.assertEqual(self.invoke("run", mode, "main.pylos").stdout, b"5632\n")
+        # Every number of changes has a mark of its own, and none of them is nothing.
+        header = (ROOT / "runtime/checked.h").read_text()
+        macros = "\n".join(line for line in header.split("\n") if line.startswith(("#define PY_COUNTED", "#define PY_EXPIRED")))
+        (self.root / "count.c").write_text(f"#include <stdint.h>\n{macros}\nint main(void) {{\n    for (int64_t near = 1; near < (int64_t)1 << 34; near *= 2)\n"
+                                           "        for (int64_t n = near - 1; n < near + 3; ++n)\n            if (!PY_COUNTED(n) || PY_COUNTED(n) & (PY_EXPIRED | 1) || PY_COUNTED(n) == PY_COUNTED(n + 1)) return 1;\n    return 0;\n}\n")
+        subprocess.run([*os.environ.get("CC", "cc").split(), "count.c", "-o", "count"], cwd=self.root, check=True)
+        subprocess.run([self.root / "count"], check=True)
+
     def test_a_script_returns_its_status(self):
         self.source.write_text("""struct T { n int }
 fn T.free(t *T) { println("free ", t.n) }
