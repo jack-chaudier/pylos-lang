@@ -36,7 +36,7 @@ Change `..=` to `..` and predict which line disappears. A call to `println` adds
 
 ## Choose an exit code
 
-Use `fn main` when your caller needs a status code. Once a file has a `main`, every statement goes inside a function. A zero exit code signals success.
+A program can also start in a function `main`, which returns the status code for its caller. A file of statements does that with `return 2`. Once a file has a `main`, every statement goes inside a function. A zero exit code signals success.
 
 ```pylos
 fn main() -> int {

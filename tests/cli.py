@@ -5751,7 +5751,6 @@ println(stale(&xs))
             # Messages that named no repair.
             ('println("-" * 3)', '''str has no *. Write pad("", 3, '-')'''),
             ('println("n" + 3)', 'Use concat("n", 3), or pass several values to print'),
-            ("return 1", "a script has no status. Put the code in fn main() -> int, or stop with die(\"why\")"),
             ("fn f() { return 1 }", "expected void, found int. For a result, write -> int after the parameters of f"),
             ("let x = match 1 { 1 => { 2 }, _ => 3 }", "use match as a statement and assign to a var declared before it"),
             ("let a = 1 if true else 2", "write if true { 1 } else { 2 }"),
@@ -7516,6 +7515,49 @@ match arg(0) {
                 with self.subTest(case=case, mode=mode):
                     self.assertIn(shown, self.invoke("run", *mode, "main.pylos", str(case), status=1).stderr.decode())
         self.assertIn(b":23: runtime error: use of freed memory", self.invoke("main.pylos", "7", status=1).stderr)
+
+    def test_a_script_returns_its_status(self):
+        self.source.write_text("""struct T { n int }
+fn T.free(t *T) { println("free ", t.n) }
+fn say(s str) { println(s) }
+fn code(n int) -> ?int => match n < 6 { true => n, _ => none }
+defer say("deferred")
+own t = T { n: 1 }
+if argc() == 0 { return }
+let n = arg(0).to_int() else return 9
+for i in 0..3 {
+    own u = T { n: 10 + i }
+    if i == n { return n + 3 }
+    arena {
+        let xs = alloc(int, 10)
+        if n == 5 { return len(xs) }
+    }
+}
+match n {
+    6 => return code(n) else 44,
+    7 => return match arg(1) { "a" => 5, _ => die("no") },
+    8 => return say("void"),
+    9 => return 0 - n,
+    10 => return panic("stop"),
+    _ => {}
+}
+println("end")
+""")
+        end, loop = "free 1\ndeferred\n", "free 10\nfree 11\nfree 12\n"
+        for args, status, out in (((), 0, end), (("x",), 9, end), (("1",), 4, "free 10\nfree 11\n" + end), (("5",), 10, "free 10\n" + end),
+                                  (("6",), 44, loop + end), (("7", "a"), 5, loop + end), (("8",), 0, f"{loop}void\n{end}"), (("9",), 1, loop),
+                                  (("10",), 1, loop), (("11",), 0, f"{loop}end\n{end}")):
+            for mode in (["--leaks"], ["--release"], ["--sanitize"]):
+                with self.subTest(args=args, mode=mode):
+                    result = self.invoke("run", *mode, "main.pylos", *args, status=status)
+                    self.assertEqual(result.stdout.decode(), out)
+                    if args == ("9",):
+                        self.assertIn(b"main.pylos:21: runtime error: exit status -9 is outside 0..=255", result.stderr)
+        for code, message in (("return 256", "exit status 256 is outside 0..=255. Return 1 for a failure"), ('return "a"', "expected int, found str"),
+                              ("let n ?int = 1\nreturn n", "expected int, found ?int. Unwrap it"), ("fn f() { return 1 }", "expected void, found int"),
+                              ('test "t" { return 1 }', "expected void, found int"), ("return 0\nprintln(1)", "unreachable")):
+            with self.subTest(code=code):
+                self.check(code, message)
 
     def test_whole_values_reach_every_stream(self):
         self.source.write_text("""struct P { x int, tags []str }

@@ -10,6 +10,7 @@ import "habits"
 import "items"
 import "methods"
 import "program"
+import "reach"
 import "threads"
 import "repair"
 import "trace"
@@ -844,6 +845,12 @@ fn return_each(b *Body, n *Node) {
     match_statement(b, all)
 }
 
+// Whether an expression is a call that has no value, or none that is known.
+fn returns_nothing(b *Body, n *Node) -> bool {
+    let ty = probe(b, n).ty
+    return (n.kind == K.Call or n.kind == K.Method) and (ty == null or ty.kind == T.Void)
+}
+
 fn return_value(b *Body, n *Node) {
     note_return(b, n)
     let paths = n.a != null and (n.a.kind == K.Match or (n.a.kind == K.Default and not is_die(b, n.a.b)))
@@ -852,7 +859,17 @@ fn return_value(b *Body, n *Node) {
         return
     }
     var code = "return;"
-    if b.ret.kind == T.Void {
+    if b.script and n.a != null and not returns_nothing(b, n.a) {
+        // The status of the program, which the C function of the script leaves in a variable.
+        let status = freeze(b, value(b, n.a, b.p.int_ty))
+        check_status(b, n, status)
+        if not b.p.script_status {
+            b.p.script_status = true
+            part(b.p.prototypes, "py_script_status")
+            put(b.p.prototypes, "static int py_script_status;\n")
+        }
+        code = cat3(b.mem, "py_script_status = (int)", status.code, ";\nreturn;")
+    } else if b.ret.kind == T.Void {
         if n.a != null {
             let v = expr(b, n.a, null)
             if v.ty != b.ret {

@@ -187,6 +187,8 @@ struct Program {
     current *Decl
     scripted bool
     scripting bool
+    // Whether the script ends with a status of its own somewhere.
+    script_status bool
     test_id int
     log *Log
     reported *Report

@@ -1237,9 +1237,6 @@ fn check_declared(b *Body, n *Node) {
 
 // A result where none is declared.
 fn reject_result(b *Body, n *Node, ty *Type) {
-    if b.script {
-        reject(b.src, n.a.at, "a script has no status. Put the code in fn main() -> int, or stop with die(\"why\")")
-    }
     let d = b.p.current
     if d == null or d.n.kind != K.Fn or ty.kind == T.Void {
         return

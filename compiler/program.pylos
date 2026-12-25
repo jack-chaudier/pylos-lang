@@ -464,7 +464,11 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     put(&made, content(&init))
     part(&made, "")
     put(&made, content(&entry))
-    put(&made, cat3(mem, "return py_finish(", finishing(p, "0"), ");\n}\n"))
+    var status = "0"
+    if p.script_status {
+        status = "py_script_status"
+    }
+    put(&made, cat3(mem, "return py_finish(", finishing(p, status), ");\n}\n"))
     put(&out, reached(mem, content(&made)))
     return content(&out)
 }

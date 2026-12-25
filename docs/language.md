@@ -4,7 +4,7 @@ For a hands-on introduction, start with [The Book of Pylos](book/README.md). Thi
 
 ## From script to program
 
-A file can contain declarations and top-level statements. A bare `return` among the statements ends the script. To take control of the process exit code, move those statements into `fn main() -> int`. Main takes no parameters and may return `void`, `i32` or `int`. A status is 0 to 255, and any other stops the program with an error. One given to C's `exit` is not checked. Use either an explicit main or top-level statements in a file.
+A file can contain declarations and top-level statements. A `return` among the statements ends the script. `return 2` gives the program that status, and a bare `return` 0. `fn main() -> int` does the same for a program that is a function. Main takes no parameters and may return `void`, `i32` or `int`. A status is 0 to 255, and any other stops the program with an error. One given to C's `exit` is not checked. Use either an explicit main or top-level statements in a file.
 
 ```pylos
 import "std/math"

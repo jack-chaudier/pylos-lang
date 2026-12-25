@@ -104,7 +104,7 @@ fn family(mem *Arena, full str, syntax bool) -> str {
     if has_any(msg, [" arguments, got ", " argument, got ", " takes variable arguments", " has no fields. Write it without"]) or begins_any(msg, ["get takes only the key", "'' expects "]) {
         return "argument-count"
     }
-    if has_part(msg, "on every path") or begins_any(msg, ["expected a return value", "a script has no status"]) {
+    if has_part(msg, "on every path") or begins(msg, "expected a return value") {
         return "return"
     }
     if begins_any(msg, ["unreachable statement", "loop control outside"]) {

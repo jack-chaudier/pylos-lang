@@ -49,7 +49,7 @@ fn main() -> int {
 }
 ```
 
-A file has either top-level statements or `fn main`, which returns nothing or an `int` status from 0 to 255. Functions cannot see top-level variables, only `const`, also an array.
+A file has either top-level statements, which `return 2` ends with that status, or `fn main`, which returns nothing or an `int` status from 0 to 255. Functions cannot see top-level variables, only `const`, also an array.
 
 ## Syntax
 
