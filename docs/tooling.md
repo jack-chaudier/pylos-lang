@@ -81,6 +81,7 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 - `end_line` and `end_column` are where the word, number, literal or sign at the position ends.
 - `code` is the family of the error, from the table below. A message can change in any release, and a code keeps its meaning. A later version can add codes.
 - `fix` is there only when the message names the one thing to write. Its `edits` give the text to put between two positions, as in `{"edits":[{"line":1,"column":9,"end_line":1,"end_column":13,"text":"none"}]}`. Positions count in the file as it was checked, so apply one fix and check again, or apply several from the last to the first where they do not overlap. A variable that resembles another has no fix, because the program could pass and mean something else.
+- `suggest` has the same shape and stands in place of `fix` where the repair makes a copy, allocates or lets a call change a variable. Read the program before you apply it. `--fix` never does.
 - A failure without a source position, such as a missing entry file, has null values for `file`, `line`, `column`, `end_line` and `end_column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
 

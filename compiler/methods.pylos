@@ -285,21 +285,43 @@ fn unknown_method(b *Body, n *Node) {
             parts = separator
             separator = n.a
         }
-        if parts != null and separator != null {
-            var before = ". Write "
-            var given = operand(b, parts)
+        if parts != null {
             let ty = probe(b, parts).ty
+            var how = Spread { before: "", given: operand(b, parts) }
+            var item *Type = null
             if ty != null and method(b, ty, "to_list") != null {
-                before = cat3(m, ". Write own parts = ", source_of(b, parts), ".to_list(), then ")
-                given = "parts[..]"
-            } else if ty != null and (owner_name(ty) == "List" or (ty.kind == T.Array and not array_literal(parts))) {
-                given = cat(m, given, "[..]")
+                let name = free_name(b, "parts", "copied")
+                how = Spread { before: cat5(m, "own ", name, " = ", source_of(b, parts), ".to_list() and "), given: cat(m, name, "[..]") }
+                item = b.p.str_ty
+            } else if ty != null and (owner_name(ty) == "List" or ty.kind == T.Array or ty.kind == T.Slice) {
+                how = as_items(b, parts, ty)
+                item = ty.inner
+                if owner_name(ty) == "List" and ty.args != null {
+                    item = ty.args.ty
+                }
             }
-            let call = cat5(m, "join(", given, ", ", source_of(b, separator), ")")
-            if before == ". Write " {
+            if item == null {
+                reject(b.src, n.at, cat(m, msg, ". join(parts, separator) takes a slice of str"))
+            }
+            if item != b.p.str_ty {
+                reject(b.src, n.at, cat4(m, msg, ". join(parts, separator) takes only str items, and these are ", item.name, ". Add them to a Builder in a loop"))
+            }
+            var between = "\", \""
+            if separator != null {
+                between = source_of(b, separator)
+                if separator.kind == K.Int and between[0] == '\'' and between != "'\"'" {
+                    between = cat3(m, "\"", between[1..len(between) - 1], "\"")
+                }
+            }
+            let call = cat5(m, "join(", how.given, ", ", between, ")")
+            if how.before == "" and kept(b.src.text, n.at) {
                 rewrite(b, n, call)
+                unsure(b.src)
+                reject(b.src, n.at, cat4(m, msg, ". Write ", call, ", which returns an owned str"))
             }
-            reject(b.src, n.at, cat4(m, msg, before, call, ", which returns an owned str"))
+            // Within another expression nothing would free the result.
+            let name = free_name(b, "line", "joined")
+            reject(b.src, n.at, cat5(m, cat4(m, msg, ". Write ", how.before, "own "), name, " = ", call, cat(m, ", and use ", name)))
         }
     }
     let of_library = free_fn == null or standard(free_fn.src)
@@ -307,7 +329,7 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat4(m, msg, ". For the values, write ", written(b, n.a), ".free_values()"))
     }
     // These built-ins take nothing that could be the receiver.
-    let applies = n.name != "time" and n.name != "argc" and n.name != "stdin" and n.name != "arg"
+    let applies = n.name != "time" and n.name != "argc" and n.name != "stdin" and n.name != "arg" and (n.name != "join" or owner == "thread")
     var takes = free_fn != null and free_fn.n.kind == K.Fn
     if takes and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
         // Name a function for slices only where the receiver is one or gives one.

@@ -122,11 +122,18 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         need_slice(b, n, v, cat4(m, "expected ", want.name, ", found ", got.name))
     }
     if (got.kind == T.Array or got.kind == T.Slice) and owner_name(want) == "List" and standard(type_decl(want).src) {
-        var given = source_of(b, n)
-        if got.kind == T.Array and not array_literal(n) {
-            given = cat(m, operand(b, n), "[..]")
+        let msg = cat4(m, "expected ", want.name, ", found ", got.name)
+        let item = type_argument(want.args, "T")
+        if item != null and item.ty != got.inner {
+            reject(b.src, n.at, cat4(m, msg, ". List.from copies items as they are, and these are ", got.inner.name, cat3(m, ", so add each as ", item.ty.name, " in a loop")))
         }
-        reject(b.src, n.at, cat5(m, cat4(m, "expected ", want.name, ", found ", got.name), ". For a list with a copy of the items, write ", rewrite(b, n, cat3(m, "List.from(", given, ")")), "", ""))
+        let how = as_items(b, n, got)
+        let made = cat3(m, "List.from(", how.given, ")")
+        if how.before == "" {
+            rewrite(b, n, made)
+            unsure(b.src)
+        }
+        reject(b.src, n.at, cat4(m, msg, ". For a list with a copy of the items, write ", how.before, made))
     }
     if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
         let other = nothing(got)
@@ -218,6 +225,53 @@ fn operand(b *Body, n *Node) -> str {
         return cat3(b.mem, "(", text, ")")
     }
     return text
+}
+
+// The first of these names that a hint can declare here.
+fn free_name(b *Body, first str, second str) -> str {
+    if find_binding(b, first) == null and find(b.p, b.src, first, null, -1) == null {
+        return first
+    }
+    return second
+}
+
+// Whether an array has a place that a slice of it can refer to and change.
+fn has_place(b *Body, n *Node) -> bool {
+    var x = n
+    while x.kind == K.Field or x.kind == K.Index {
+        let ty = probe(b, x.a).ty
+        if ty == null or ty.kind == T.Ptr or ty.kind == T.Slice or (x.kind == K.Index and ty.kind == T.Record) {
+            return ty != null
+        }
+        x = x.a
+    }
+    if x.kind != K.Name {
+        return x.kind == K.Unary and x.name == "*"
+    }
+    let item = find_binding(b, x.name)
+    return item != null and writable(item.v)
+}
+
+// How a hint passes a value as a slice, and the declaration that has to come before.
+struct Spread {
+    before str
+    given str
+}
+
+fn as_items(b *Body, n *Node, ty *Type) -> Spread {
+    let m = b.mem
+    if array_literal(n) or ty == null or ty.kind == T.Slice {
+        return Spread { before: "", given: source_of(b, n) }
+    }
+    if ty.kind == T.Array and has_place(b, n) or (ty.kind != T.Array and n.kind != K.Call and n.kind != K.Method) {
+        return Spread { before: "", given: cat(m, operand(b, n), "[..]") }
+    }
+    let name = free_name(b, "parts", "copied")
+    var word = "var "
+    if ty.kind != T.Array {
+        word = "own "
+    }
+    return Spread { before: cat4(m, word, name, " = ", cat(m, source_of(b, n), " and ")), given: cat(m, name, "[..]") }
 }
 
 // How to write an operand as another number type.

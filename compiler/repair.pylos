@@ -12,6 +12,8 @@ struct Edit {
     from int
     to int
     text str
+    // Whether check --fix may make it without a look at the program.
+    sure bool
     next *Edit
 }
 
@@ -76,7 +78,15 @@ fn offer(src *Source, from int, to int, text str) {
     edit.from = from
     edit.to = to
     edit.text = text
+    edit.sure = true
     src.fix = edit
+}
+
+// Leave the repair to who reads the message, because the program can mean something else.
+fn unsure(src *Source) {
+    if src.fix != null {
+        src.fix.sure = false
+    }
 }
 
 // The same for one word that stands at an offset.
@@ -182,7 +192,7 @@ fn accept(log *Log, edit *Edit) {
 
 // Keep a report for the end of the run.
 fn record(log *Log, src *Source, at int, msg str) {
-    if src == log.target and src.fix != null {
+    if src == log.target and src.fix != null and src.fix.sure {
         accept(log, src.fix)
     }
     let entry = take(log.mem, sizeof(Entry)) as *Entry

@@ -72,6 +72,9 @@ fn call_arity(b *Body, n *Node, want int) {
     let got = expr_count(n.a)
     if got != want {
         let m = b.mem
+        if n.name == "arg" {
+            reject(b.src, n.at, cat3(m, "'arg' expects 1 or 2 arguments, got ", cat(m, number(m, got), ". Write arg(i), or arg(i, default)"), ""))
+        }
         let unit = match want {
             1 => " argument, got ",
             _ => " arguments, got "
@@ -260,6 +263,9 @@ fn check_order(b *Body, n *Node, d *Decl) {
     let m = b.mem
     if sorts and n.a != null and n.a.next != null and n.a.next.kind == K.Name and lookup(b, n.a.next).ty == null {
         let f = global(b.p, n.a.next)
+        if f != null and f.n.kind == K.Fn and expr_count(f.n.a) != 2 {
+            reject(b.src, n.a.next.at, "sort_with takes a record with a method before, not a function. Declare the method, as in fn ByTotal.before(order ByTotal, a str, b str) -> bool, and pass the record")
+        }
         if f != null and f.n.kind == K.Fn {
             reject(b.src, n.a.next.at, cat5(m, "sort_with takes a record with a method before. To sort by a function, write sort_by(", source_of(b, n.a), ", ", f.n.name, ")"))
         }
@@ -337,8 +343,28 @@ fn check_order(b *Body, n *Node, d *Decl) {
         fits = a != null and a.ty == item
     }
     if not fits or a.next == null or a.next.ty != item or a.next.next != null {
+        if sorts and changes_order(b, f, owner, item) {
+            let given = n.a.next
+            let what = cat3(m, title, " changes its order, so it takes a pointer. Write ", "")
+            if has_place(b, given) {
+                let place = rewrite(b, given, cat(m, "&", operand(b, given)))
+                unsure(b.src)
+                reject(b.src, given.at, cat5(m, what, "sort_with(", source_of(b, n.a), ", ", cat(m, place, ")")))
+            }
+            let order = free_name(b, "order", "ordering")
+            reject(b.src, given.at, cat5(m, what, "var ", order, cat3(m, " = ", source_of(b, given), " and "), cat5(m, "sort_with(", source_of(b, n.a), ", &", order, ")")))
+        }
         reject(b.src, n.at, cat4(m, name, " needs ", title, cat(m, " in the form fn ", shape)))
     }
+}
+
+// Whether a method before has the right form but for a pointer to its order.
+fn changes_order(b *Body, f *Decl, owner *Type, item *Type) -> bool {
+    let a = f.params
+    if f.ty != b.p.bool_ty or a == null or a.ty.kind != T.Ptr or a.ty.inner != owner {
+        return false
+    }
+    return a.next != null and a.next.ty == item and a.next.next != null and a.next.next.ty == item and a.next.next.next == null
 }
 
 // The library finds a key by its hash. Say so where the program uses the map.
@@ -962,6 +988,28 @@ struct Piece {
 // A program may have its own function named fixed or pad.
 fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name == name and find(b.p, b.src, name, null, -1) == null
 
+fn has_own(b *Body, name str) -> bool {
+    let d = find(b.p, b.src, name, null, -1)
+    return find_binding(b, name) != null or (d != null and not standard(d.src))
+}
+
+// How to write a byte as its character. The program's own char or pad comes before the
+// built-in one, so without them it is "". pad works only among values to write.
+fn character_of(b *Body, shown str, among bool) -> str {
+    let m = b.mem
+    if not has_own(b, "char") {
+        return cat3(m, "char(", shown, ")")
+    }
+    if has_own(b, "pad") {
+        return ""
+    }
+    let filled = cat3(m, "pad(\"\", 1, ", shown, ")")
+    if among {
+        return filled
+    }
+    return cat3(m, "concat(", filled, ")")
+}
+
 // A lone byte could mean a character or a number, so show how to write each.
 fn reject_byte(b *Body, n *Node) {
     let m = b.mem
@@ -970,7 +1018,11 @@ fn reject_byte(b *Body, n *Node) {
     if loop != "" {
         reject(b.src, n.at, loop)
     }
-    reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write char(", shown, ") for the character, or ", cat(m, operand(b, n), " as int for the number")))
+    var character = character_of(b, shown, true)
+    if character != "" {
+        character = cat(m, character, " for the character, or ")
+    }
+    reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write ", character, operand(b, n), " as int for the number"))
 }
 
 // Lower the values to write, in order.

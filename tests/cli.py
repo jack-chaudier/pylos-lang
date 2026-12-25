@@ -578,9 +578,9 @@ println(s, n)
         self.assertEqual(self.invoke("emit-c", "main.pylos").stdout, found)
         self.check("own s = join(1, 2, 3)", "'join' expects 2 arguments, got 3")
         pre = 'own w = "a b".words().to_list()\n'
-        for code, rule in ((pre + 'own s = w.join(", ")', 'Write join(w[..], ", ")'), (pre + 'own s = ",".join(w)', 'Write join(w[..], ",")'),
-                           (pre + 'own s = "a".words().join("")', 'Write own parts = "a".words().to_list(), then join(parts[..], "")'),
-                           ('let s = ", ".join(["a"])', 'Write join(["a"], ", ")'),
+        for code, rule in ((pre + 'own s = w.join(", ")', 'Write join(w[..], ", "), which returns an owned str'), (pre + 'own s = ",".join(w)', 'Write join(w[..], ","), which returns an owned str'),
+                           (pre + 'own s = "a".words().join("")', 'Write own parts = "a".words().to_list() and own line = join(parts[..], "")'),
+                           ('let s = ", ".join(["a"])', 'Write own line = join(["a"], ", ")'),
                            (pre + 'own s = join(w, ",")', "Slice it with [..]"), (pre + 'own s = join([1], ",")', "expected str, found int"),
                            (pre + "join(w[..])", "expected thread, found []str"), (pre + 'fn f() -> str { arena { return join(["a"], "") } }', "cannot return memory of the arena"),
                            ('println("-".repeat(3))', """Write pad("", 3, '-')"""), ('println(repeat("-", 3))', """write pad("", n, '-')""")):
@@ -897,7 +897,7 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         form = "sort_with needs R.before in the form fn R.before(order R, a int, b int) -> bool"
         found = self.check(pre + call, "sort_with needs an order, and R.before is not declared. Declare fn R.before(order R, a int, b int) -> bool, which says whether a comes before b")
         self.assertEqual((found["file"], found["line"], found["column"]), ("main.pylos", 5, 1))
-        for method in ("(a int, b int) -> bool => true", "(r *R, a int, b int) -> bool => true", "(r R, a str, b str) -> bool => true",
+        for method in ("(a int, b int) -> bool => true", "(r *R, a int, b str) -> bool => true", "(r R, a str, b str) -> bool => true",
                        "(r R, a int, b int) -> int => 1", "(r R, a int) -> bool => true", "(r R, a int, b int, c int) -> bool => true",
                        "() -> bool => true", "[T](r R, a T, b T) -> int => 1", "[T, U](r R, a T, b T) -> bool => true"):
             with self.subTest(method=method):
@@ -5424,7 +5424,7 @@ println(stale(&xs))
             (total + "var xs = [1]\nprintln(total(xs))", "Slice it with xs[..]", total + "var xs = [1]\nprintln(total(xs[..]))"),
             ("const A [1]int = [1]\nA[0] = 2", "'A' is a const. Copy it into a var",
              "const A [1]int = [1]\nvar a = A\na[0] = 2"),
-            (text + 'let s = ",".join(["a"])', 'Write join(["a"], ",")', text + 'let s = join(["a"], ",")\nassert(s == "a")'),
+            (text + 'let s = ",".join(["a"])', 'Write own line = join(["a"], ",")', text + 'let s = join(["a"], ",")\nassert(s == "a")'),
             ('let s = "a"\ns.push("b", 1)', "str has no method 'push'", 'let s = "a"'),
             ("fn f(x int) -> ?int {\n    return Some(x)\n}", "write x instead of Some(x)",
              "fn f(x int) -> ?int {\n    return x\n}"),
@@ -7631,6 +7631,73 @@ h.free()""", b"139\n23\n")
         self.check(code, "Write hs.at(0) for a pointer to the value itself")
         self.check(code.replace("hs.get(0) else return", "hs.at(0)"))
 
+    def test_followed_hints_work(self):
+        # Each program gets the hint. The second one follows it to the letter.
+        words = 'fn make() -> [2]str => ["a", "b"]\nvar ws = ["a", "b"]\n'
+        order = "struct O { n int }\nfn O.before(o *O, a int, b int) -> bool {\n    o.n += 1\n    return a < b\n}\nvar xs = [3, 1, 2]\n"
+        joined = "join(parts, separator) takes only str items, and these are int. Add them to a Builder in a loop"
+        for before, wrong, hint, right, out in (
+            ('fn char(n int) -> str => "x"\nlet s = "abc"\n', "println(s[0])", 'Write pad("", 1, s[0]) for the character', 'println(pad("", 1, s[0]))', "a\n"),
+            ('var char = 3\nlet s = "abc"\n', "println(s[0], char)", 'Write pad("", 1, s[0]) for the character', 'println(pad("", 1, s[0]), char)', "a3\n"),
+            ('let char = "abc"[0]\n', "println(char)", 'Write pad("", 1, char) for the character', 'println(pad("", 1, char))', "a\n"),
+            ('fn char(n int) -> str => "x"\nfn pad(n int) -> int => n\nlet s = "abc"\n', "println(s[0])", "s[0] is a character or a number. Write s[0] as int for", "println(s[0] as int)", "97\n"),
+            ('let s = "abc"\n', "println(s[0])", "Write char(s[0]) for the character", "println(char(s[0]))", "a\n"),
+            ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "write var parts = make() and List.from(parts[..])",
+             "var parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
+            ("let parts = [1, 2]\n", "own xs List[int] = parts\nprintln(xs)", "write var copied = parts and List.from(copied[..])",
+             "var copied = parts\nown xs List[int] = List.from(copied[..])\nprintln(xs)", "[1, 2]\n"),
+            ("var a = [1, 2]\n", "own xs List[float] = a\nprintln(xs)", "List.from copies items as they are, and these are int, so add each as float in a loop",
+             "own xs List[float] = List.new()\nfor x in a { xs.push(x as float) }\nprintln(xs)", "[1, 2]\n"),
+            (words, "println(ws.join())", 'Write own line = join(ws[..], ", "), and use line', 'own line = join(ws[..], ", ")\nprintln(line)', "a, b\n"),
+            (words, "println(ws.join(','))", 'Write own line = join(ws[..], ","), and use line', 'own line = join(ws[..], ",")\nprintln(line)', "a,b\n"),
+            (words, 'println(",".join(make()))', 'Write var parts = make() and own line = join(parts[..], ","), and use line',
+             'var parts = make()\nown line = join(parts[..], ",")\nprintln(line)', "a,b\n"),
+            ("var ns = [1, 2]\n", 'println(ns.join("-"))', joined, 'own b = Builder.new()\nfor i, n in ns {\n    if i > 0 { b.add("-") }\n    b.add(n)\n}\nprintln(b)', "1-2\n"),
+            (order + "var o = O { n: 0 }\n", "sort_with(xs[..], o)", "O.before changes its order, so it takes a pointer. Write sort_with(xs[..], &o)", "sort_with(xs[..], &o)\nprintln(xs, o.n > 0)", "[1, 2, 3]true\n"),
+            (order, "sort_with(xs[..], O { n: 0 })", "Write var order = O { n: 0 } and sort_with(xs[..], &order)", "var order = O { n: 0 }\nsort_with(xs[..], &order)\nprintln(xs)", "[1, 2, 3]\n"),
+            ("struct O { k int }\nfn older(a int, b int) -> bool => a > b\nvar xs = [1, 3]\n", "sort_with(xs[..], older)", "To sort by a function, write sort_by(xs[..], older)", "sort_by(xs[..], older)\nprintln(xs)", "[3, 1]\n"),
+            ("struct O { k int }\nfn older(o O, a int, b int) -> bool => a * o.k > b * o.k\nvar xs = [1, 3]\n", "sort_with(xs[..], older)",
+             "takes a record with a method before, not a function. Declare the method, as in fn ByTotal.before(order ByTotal, a str, b str) -> bool, and pass the record",
+             "fn O.before(order O, a int, b int) -> bool => older(order, a, b)\nsort_with(xs[..], O { k: 1 })\nprintln(xs)", "[3, 1]\n"),
+            ("", "println(arg())", "'arg' expects 1 or 2 arguments, got 0. Write arg(i), or arg(i, default)", 'println(arg(0, "none"))', "none\n"),
+        ):
+            with self.subTest(wrong=wrong, before=before):
+                self.check(before + wrong, hint)
+                self.source.write_text(before + right)
+                self.invoke("check", "--strict", "main.pylos")
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout.decode(), out)
+        # A hint with one edit suggests it, and check --fix does not make it.
+        for wrong, right, out in (
+            (words + 'own s = ws.join(",")\nprintln(s)', words + 'own s = join(ws[..], ",")\nprintln(s)', "a,b\n"),
+            (words + "own s = '-'.join(ws)\nprintln(s)", None, None),
+            (words + "fn f(ws []str) -> str => ws.join('-')\nown s = f(ws[..])\nprintln(s)", words + 'fn f(ws []str) -> str => join(ws, "-")\nown s = f(ws[..])\nprintln(s)', "a-b\n"),
+            (words + "println(ws.join())", None, None),
+            (words + 'own s = make().join("")\nprintln(s)', None, None),
+            ("var a = [1, 2]\nown xs List[int] = a\nprintln(xs)", "var a = [1, 2]\nown xs List[int] = List.from(a[..])\nprintln(xs)", "[1, 2]\n"),
+            ("let a = [1, 2]\nown xs List[int] = a\nprintln(xs)", None, None),
+            ("var a = [1, 2]\nown xs List[float] = a\nprintln(xs)", None, None),
+            (order + "var o = O { n: 0 }\nsort_with(xs[..], o)\nprintln(xs)", order + "var o = O { n: 0 }\nsort_with(xs[..], &o)\nprintln(xs)", "[1, 2, 3]\n"),
+            (order + "sort_with(xs[..], O { n: 0 })", None, None),
+            ('fn char(n int) -> str => "x"\nlet s = "abc"\nown t str = s[0]\nprintln(t)', 'fn char(n int) -> str => "x"\nlet s = "abc"\nown t str = concat(pad("", 1, s[0]))\nprintln(t)', "a\n"),
+            ('fn char(n int) -> str => "x"\nprintln(chr(97))', 'fn char(n int) -> str => "x"\nprintln(pad("", 1, 97))', "a\n"),
+        ):
+            with self.subTest(wrong=wrong):
+                self.source.write_text(wrong)
+                found = json.loads(self.invoke("check", "--json", "main.pylos", status={1: "error"}).stdout)["diagnostics"][0]
+                self.assertNotIn("fix", found)
+                self.assertEqual("suggest" in found, right is not None, found)
+                if right is not None:
+                    self.invoke("check", "--fix", "main.pylos", status=1)
+                    self.assertEqual(self.source.read_text(), wrong)
+                    edit, = found["suggest"]["edits"]
+                    lines = wrong.split("\n")
+                    at, end = (sum(len(line) + 1 for line in lines[:edit[line] - 1]) + edit[column] - 1
+                               for line, column in (("line", "column"), ("end_line", "end_column")))
+                    self.assertEqual(wrong[:at] + edit["text"] + wrong[end:], right)
+                    self.source.write_text(right)
+                    self.invoke("check", "--strict", "main.pylos")
+                    self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout.decode(), out)
+
     def test_whole_values_reach_every_stream(self):
         self.source.write_text("""struct P { x int, tags []str }
 fn stop(p P) -> int { panic("bad ", p, [1]) }
@@ -7757,7 +7824,7 @@ println(first, " ", mode("fast"), " ", arg(-1, "no"), " ", len(arg(2, "")))
             for args, out in (([], b"w1 fast no 0\n"), (["a"], b"a fast no 0\n"), (["", "\u03c0", "xyz"], b" \xcf\x80 no 3\n")):
                 with self.subTest(modes=modes, args=args):
                     self.assertEqual(self.invoke(*modes, "main.pylos", *args).stdout, out)
-        for code, rule in (("let s = arg()", "'arg' expects 1 argument, got 0"), ('let s = arg(0, "a", "b")', "'arg' expects 2 arguments, got 3"),
+        for code, rule in (("let s = arg()", "'arg' expects 1 or 2 arguments, got 0"), ('let s = arg(0, "a", "b")', "'arg' expects 1 or 2 arguments, got 3"),
                            ("let n = arg(0, 5)", "expected str, found int"), ('let s = arg("a", "b")', "expected int, found str"),
                            ('own s = arg(0, "a")', "this one is borrowed"), ('own s = arg(0, concat("a"))', "this one is borrowed"),
                            ('free(arg(0, "a"))', "cannot free borrowed storage"),
