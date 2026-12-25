@@ -990,12 +990,24 @@ fn has_own(b *Body, name str) -> bool {
     return find_binding(b, name) != null or (d != null and not standard(d.src))
 }
 
-// How to write a byte as its character. The program's own char or pad comes before the
-// built-in one, so without them it is "". pad works only among values to write.
-fn character_of(b *Body, shown str, among bool) -> str {
+// How to write a byte as its character at a place in the source. The program's own char or
+// pad comes before the built-in one. Then a byte of a str is still a slice of it, which
+// needs no memory, but the result is "" for any other. pad works only among values to write.
+fn character_of(b *Body, n *Node, at int, among bool) -> str {
     let m = b.mem
+    let shown = source_of(b, n)
+    let s = b.src.text
     if not has_own(b, "char") {
         return cat3(m, "char(", shown, ")")
+    }
+    let owns = not among and owned_there(s, at)
+    if n.kind == K.Index and not owns and probe(b, n.a).ty == b.p.str_ty and inert(b, n.b) {
+        let from = source_of(b, n.b)
+        var to = cat(m, operand(b, n.b), " + 1")
+        if n.b.kind == K.Int {
+            to = decimal(m, n.b.number + 1)
+        }
+        return cat5(m, operand(b, n.a), "[", from, "..", cat(m, to, "]"))
     }
     if has_own(b, "pad") {
         return ""
@@ -1004,7 +1016,13 @@ fn character_of(b *Body, shown str, among bool) -> str {
     if among {
         return filled
     }
-    return cat3(m, "concat(", filled, ")")
+    let made = cat3(m, "concat(", filled, ")")
+    if kept(s, at) {
+        return made
+    }
+    // Within another expression nothing would free the text.
+    let name = free_name(b, "letter", "character")
+    return cat5(m, "own ", name, " = ", made, cat(m, ", and use ", name))
 }
 
 // A lone byte could mean a character or a number, so show how to write each.
@@ -1015,7 +1033,7 @@ fn reject_byte(b *Body, n *Node) {
     if loop != "" {
         reject(b.src, n.at, loop)
     }
-    var character = character_of(b, shown, true)
+    var character = character_of(b, n, n.at, true)
     if character != "" {
         character = cat(m, character, " for the character, or ")
     }

@@ -7966,14 +7966,35 @@ enum Shown { None, One(h Heap[int]) }
 
     def test_followed_hints_work(self):
         # Each program gets the hint. The second one follows it to the letter.
+        own_char = 'fn char(n int) -> str => "x"\n'
         words = 'fn make() -> [2]str => ["a", "b"]\nvar ws = ["a", "b"]\n'
         order = "struct O { n int }\nfn O.before(o *O, a int, b int) -> bool {\n    o.n += 1\n    return a < b\n}\nvar xs = [3, 1, 2]\n"
         joined = "join(parts, separator) takes only str items, and these are int. Add them to a Builder in a loop"
         for before, wrong, hint, right, out in (
-            ('fn char(n int) -> str => "x"\nlet s = "abc"\n', "println(s[0])", 'Write pad("", 1, s[0]) for the character', 'println(pad("", 1, s[0]))', "a\n"),
-            ('var char = 3\nlet s = "abc"\n', "println(s[0], char)", 'Write pad("", 1, s[0]) for the character', 'println(pad("", 1, s[0]), char)', "a3\n"),
+            ('fn char(n int) -> str => "x"\nlet s = "abc"\n', "println(s[0])", "Write s[0..1] for the character", "println(s[0..1])", "a\n"),
+            ('var char = 3\nlet s = "abc"\n', "println(s[0], char)", "Write s[0..1] for the character", "println(s[0..1], char)", "a3\n"),
             ('let char = "abc"[0]\n', "println(char)", 'Write pad("", 1, char) for the character', 'println(pad("", 1, char))', "a\n"),
-            ('fn char(n int) -> str => "x"\nfn pad(n int) -> int => n\nlet s = "abc"\n', "println(s[0])", "s[0] is a character or a number. Write s[0] as int for", "println(s[0] as int)", "97\n"),
+            ('fn char(n int) -> str => "x"\nfn pad(n int) -> int => n\nlet c = "abc"[0]\n', "println(c)", "c is a character or a number. Write c as int for", "println(c as int)", "97\n"),
+            (own_char + 'let s = "abc"\n', "let x str = s[0]\nprintln(x)", "expected str, found byte. Write s[0..1]", "let x str = s[0..1]\nprintln(x)", "a\n"),
+            (own_char + 'let s = "abc"\nlet i = 1\n', "println(str(s[i + 1]))", "For the character write s[i + 1..(i + 1) + 1]", "println(s[i + 1..(i + 1) + 1])", "c\n"),
+            (own_char + 'let s = "abc"\n', "own x str = s[0]\nprintln(x)", 'Write concat(pad("", 1, s[0]))', 'own x str = concat(pad("", 1, s[0]))\nprintln(x)', "a\n"),
+            (own_char + 'let c = "abc"[0]\n', "let x str = c\nprintln(x)", 'Write own letter = concat(pad("", 1, c)), and use letter',
+             'own letter = concat(pad("", 1, c))\nlet x str = letter\nprintln(x)', "a\n"),
+            (own_char + 'let letter = "abc"[0]\n', "let x str = letter\nprintln(x)", 'Write own character = concat(pad("", 1, letter)), and use character',
+             'own character = concat(pad("", 1, letter))\nlet x str = character\nprintln(x)', "a\n"),
+            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "write own parts = make() and List.from(parts[..])",
+             "own parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
+            ("fn front(xs []int) -> []int => xs[..1]\nvar a = [1, 2]\n", "own xs List[int] = front(a[..])\nprintln(xs)", "write List.from(front(a[..]))",
+             "own xs List[int] = List.from(front(a[..]))\nprintln(xs)", "[1]\n"),
+            ("let parts = 1\nlet copied = 2\nfn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "write var copied2 = make() and List.from(copied2[..])",
+             "var copied2 = make()\nown xs List[int] = List.from(copied2[..])\nprintln(xs, parts + copied)", "[1, 2]3\n"),
+            (order + "let order = 1\nlet ordering = 2\nlet o = O { n: 0 }\n", "sort_with(xs[..], o)", "Write var ordering2 = o and sort_with(xs[..], &ordering2)",
+             "var ordering2 = o\nsort_with(xs[..], &ordering2)\nprintln(xs, order + ordering)", "[1, 2, 3]3\n"),
+            (words + "let line = 1\nlet joined = 2\nlet joined2 = 3\n", "println(ws.join())", 'Write own joined3 = join(ws[..], ", "), and use joined3',
+             'own joined3 = join(ws[..], ", ")\nprintln(joined3, line + joined + joined2)', "a, b6\n"),
+            ('fn many() -> []str {\n    var a = ["a", "b"]\n    return clone(a[..])\n}\n',
+             'println(many().join("-"))', 'Write own parts = many() and own line = join(parts[..], "-"), and use line',
+             'own parts = many()\nown line = join(parts[..], "-")\nprintln(line)', "a-b\n"),
             ('let s = "abc"\n', "println(s[0])", "Write char(s[0]) for the character", "println(char(s[0]))", "a\n"),
             ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "write var parts = make() and List.from(parts[..])",
              "var parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),

@@ -847,17 +847,19 @@ fn write_character(b *Body, n *Node, text str) -> str {
     if text == "" {
         return ""
     }
-    rewrite(b, n, text)
-    if has_own(b, "char") {
-        unsure(b.src)
+    if not begins(text, "own ") {
+        rewrite(b, n, text)
+        if has_own(b, "char") {
+            unsure(b.src)
+        }
     }
     return cat(b.mem, "Write ", text)
 }
 
 // The two texts that a byte can have.
-fn text_of_byte(b *Body, n *Node, shown str, place str) -> str {
+fn text_of_byte(b *Body, n *Node, given *Node, place str) -> str {
     let number = glue(b.mem, ["concat(", place, " as int)"])
-    let character = character_of(b, shown, among_values(b.src.text, n.at))
+    let character = character_of(b, given, n.at, among_values(b.src.text, n.at))
     if character == "" {
         return glue(b.mem, ["For its number write ", number])
     }
@@ -870,8 +872,14 @@ fn kept(s str, at int) -> bool {
     while end > 0 and (s[end - 1] == ' ' or s[end - 1] == '\t') {
         end -= 1
     }
-    if left_of(s, at) == "return" or (end > 1 and s[end - 2..end] == "=>") {
-        return true
+    return left_of(s, at) == "return" or (end > 1 and s[end - 2..end] == "=>") or owned_there(s, at)
+}
+
+// Whether it goes to an own variable.
+fn owned_there(s str, at int) -> bool {
+    var end = at
+    while end > 0 and (s[end - 1] == ' ' or s[end - 1] == '\t') {
+        end -= 1
     }
     var from = end
     while from > 0 and s[from - 1] != '\n' and s[from - 1] != ';' and s[from - 1] != '{' {
@@ -899,13 +907,13 @@ fn called_elsewhere(b *Body, n *Node) -> str {
     let of_byte = ty == b.p.byte_ty
     let text = ty == b.p.str_ty
     return match n.name {
-        "chr" => write_character(b, n, character_of(b, one, among_values(b.src.text, n.at))),
+        "chr" => write_character(b, n, character_of(b, first, n.at, among_values(b.src.text, n.at))),
         "ord" => match text {
             true => cat(m, "Write ", rewrite(b, n, cat(m, operand(b, first), "[0] as int"))),
             false => cat(m, "A character is a number already. Write ", rewrite(b, n, cat(m, operand(b, first), " as int")))
         },
         "str", "string", "String", "itoa", "to_string" => match true {
-            of_byte => text_of_byte(b, n, one, operand(b, first)),
+            of_byte => text_of_byte(b, n, first, operand(b, first)),
             text => glue(m, ["It is a str already. For an owned copy, write concat(", one, ")"]),
             _ => glue(m, ["print takes numbers as they are. For an owned str, write concat(", one, ")"])
         },
@@ -1101,7 +1109,7 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
                 return glue(m, ["It is a str already. For an owned copy, write concat(", place, ")"])
             }
             if ty == b.p.byte_ty {
-                return text_of_byte(b, n, place, place)
+                return text_of_byte(b, n, n.a, place)
             }
             return glue(m, ["Write ", rewrite(b, n, glue(m, ["concat(", source_of(b, n.a), ")"])), ", which returns an owned str"])
         }
@@ -1198,7 +1206,7 @@ fn convert_text(b *Body, n *Node, want *Type, got *Type) -> str {
     let m = b.mem
     let text = b.p.str_ty
     if want == text and got == b.p.byte_ty {
-        return write_character(b, n, character_of(b, source_of(b, n), false))
+        return write_character(b, n, character_of(b, n, n.at, false))
     }
     if want == text and (numeric(got) or got.kind == T.Bool) {
         return glue(m, ["Write ", rewrite(b, n, glue(m, ["concat(", source_of(b, n), ")"])), ", which returns an owned str"])

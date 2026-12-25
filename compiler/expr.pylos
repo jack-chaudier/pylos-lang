@@ -227,12 +227,19 @@ fn operand(b *Body, n *Node) -> str {
     return text
 }
 
-// The first of these names that a hint can declare here.
+// The first of these names that a hint can declare here. The second gets a number if it is
+// taken too.
 fn free_name(b *Body, first str, second str) -> str {
-    if find_binding(b, first) == null and find(b.p, b.src, first, null, -1) == null {
-        return first
+    var name = first
+    var tried = 1
+    while find_binding(b, name) != null or find(b.p, b.src, name, null, -1) != null {
+        name = second
+        if tried > 1 {
+            name = cat(b.mem, second, number(b.mem, tried))
+        }
+        tried += 1
     }
-    return second
+    return name
 }
 
 // Whether an array has a place that a slice of it can refer to and change.
@@ -260,15 +267,19 @@ struct Spread {
 
 fn as_items(b *Body, n *Node, ty *Type) -> Spread {
     let m = b.mem
-    if array_literal(n) or ty == null or ty.kind == T.Slice {
+    // Something has to free a new slice after its items are copied.
+    let made = ty != null and ty.kind != T.Array and not array_literal(n) and borrowed_part(b, n) == null
+    if array_literal(n) or ty == null or (ty.kind == T.Slice and not made) {
         return Spread { before: "", given: source_of(b, n) }
     }
     if ty.kind == T.Array and has_place(b, n) or (ty.kind != T.Array and n.kind != K.Call and n.kind != K.Method) {
         return Spread { before: "", given: cat(m, operand(b, n), "[..]") }
     }
     let name = free_name(b, "parts", "copied")
-    var word = "var "
-    if ty.kind != T.Array {
+    var word = "let "
+    if ty.kind == T.Array {
+        word = "var "
+    } else if made {
         word = "own "
     }
     return Spread { before: cat4(m, word, name, " = ", cat(m, source_of(b, n), " and ")), given: cat(m, name, "[..]") }
