@@ -326,6 +326,8 @@ fn doc_foreign(word str) -> str => match word {
     "null_check", "unwrap", "expect" => "Write let x = f() else die(\"reason\")",
     "foreach" => "Write for x in xs",
     "assert_eq" => "Write assert(a == b)",
+    "to_string", "tostring", "repr", "itoa" => "Write println(x), which takes any value. For a str, write own s = concat(x)",
+    "equals", "eq" => "Write a == b, which compares any two values of a type",
     "null" => "Write none, or null for a pointer",
     "short" => "The type is i16",
     "unsigned" => "The type is uint",

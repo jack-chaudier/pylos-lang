@@ -97,7 +97,7 @@ fn takes_owner(n *Node, owner str) -> bool {
 
 // What to write for a name that programs expect to find, or "".
 fn advice(name str) -> str => match name {
-    "exit" => "Return a status from fn main() -> int, stop with die(\"reason\") for status 1, or declare extern fn exit(status i32)",
+    "exit" => "Return a status from fn main() -> int, or with return 1 in a script. Elsewhere stop with die(\"reason\") for status 1, or declare extern fn exit(status i32)",
     "add_int" => "Write b.add(n)",
     "add_float" => "Write b.add(fixed(x, places))",
     "format_int" => "Write own s = concat(n). print takes a number as it is",
@@ -107,7 +107,7 @@ fn advice(name str) -> str => match name {
     "write_file" => "Write if not io_write(path, s) { ... }",
     "printf" => "Write print(\"n = \", n), which takes the values in order and no placeholders",
     "format", "sprintf" => "Write own s = concat(\"n = \", n)",
-    "str", "string", "String" => "print and concat take numbers as they are. For a str, write own s = concat(x)",
+    "str", "string", "String" => "print and concat take any value as it is. For a str, write own s = concat(x)",
     "int", "float", "int64", "float64" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str",
     "chr" => "Write char(c), where c is a byte",
     "ord" => "Write s[0] as int, or 'a' as int for a character",
@@ -125,7 +125,12 @@ fn unknown_function(b *Body, n *Node) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
     if n.name == "exit" {
-        reject(b.src, n.at, cat3(m, prefix, ". ", advice(n.name)))
+        // exit() alone means that all went well.
+        var status = "0"
+        if n.a != null {
+            status = source_of(b, n.a)
+        }
+        reject(b.src, n.at, cat3(m, prefix, ". ", leave_with(b, status)))
     }
     let named = find(b.p, b.src, n.name, null, -1)
     if named != null and (named.n.kind == K.Struct or named.n.kind == K.Enum) {

@@ -237,7 +237,10 @@ fn unknown_method(b *Body, n *Node) {
             ty = ty.inner
         }
         if ty.kind == T.Option {
-            let known = optional_method(b, n)
+            var known = optional_method(b, n)
+            if known == "" and printed(b, n) {
+                known = method_anywhere(b, n, ty)
+            }
             if known != "" {
                 reject(b.src, n.at, cat3(m, ty.name, " may be none. ", known))
             }
@@ -257,6 +260,10 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat(m, "w.add takes a str, number, bool or Json, not ", label))
     }
     let msg = cat4(m, label, " has no method '", n.name, "'")
+    let anywhere = method_anywhere(b, n, ty)
+    if anywhere != "" {
+        reject(b.src, n.at, cat3(m, msg, ". ", anywhere))
+    }
     let home = type_decl(ty)
     // A type of the program can have the name of one of the library.
     let library = home == null or standard(home.src)

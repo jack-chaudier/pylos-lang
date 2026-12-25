@@ -6277,13 +6277,15 @@ println(stale(&xs))
             ("List.at", "Write xs[i]", []),
             ("str.len", "Write len(x)", []),
             ("short", "The type is i16", []),
-            ("exit", 'Return a status from fn main() -> int, stop with die("reason") for status 1, or declare extern', ["die"]),
+            ("exit", 'Return a status from fn main() -> int, or with return 1 in a script. Elsewhere stop with die("reason") for status 1, or declare extern', ["die"]),
             ("os.Exit", "Return a status from fn main() -> int", ["die"]),
             ("upper", "On a str: Write own t = s.to_upper()", ["byte.to_upper", "str.to_upper"]),
             ("toUpperCase", "On a str: Write own t = s.to_upper()", ["byte.to_upper", "str.to_upper"]),
             ("strings.Join", 'Write own s = join(parts, ", ")', ["join", "join"]),
             ("repeat", 'For a character n times, write pad("", n, ', ["pad"]),
             ("strlen", "Write len(s)", ["len"]),
+            ("toString", "Write println(x), which takes any value", ["println"]),
+            ("equals", "Write a == b, which compares any two values of a type", []),
             ("substr", "Write s[start..end]", []),
             ("HashMap", "Use Map", ["Map"]),
             ("PriorityQueue", "The type is Heap", ["Heap"]),
@@ -6367,11 +6369,11 @@ println(stale(&xs))
             ("let a = aloc(int, 2)", "did you mean 'alloc'?"),
             ("pritnln(1)", "did you mean 'println'?"),
             ("fn total() -> int => 1\nprintln(totl())", "did you mean 'total'?"),
-            ('println("a" + "b")', "concat(a, b)"),
+            ('println("a" + "b")', 'Write "a", "b"'),
             ("println(\"a\" == 'a')", "double quotes"),
             ("var total = 0\nfn f() { total += 1 }", "top-level variable"),
             ("fn f() {}\nlet g = f", "functions are not values"),
-            ("exit(3)", "fn main() -> int"),
+            ("exit(3)", "Write return 3 to end the script"),
             ("fn f() -> int { match 1 { 1 => 2, _ => 3 } }", "Write return before"),
             ("fn f() { for i in 0..3 { match i { 0 => return, _ => {}, 1 => {} } } }", "unreachable arm"),
             ("enum E { A, B }\nfn f(e E) { match e { E.A => {} } }", "non-exhaustive"),
@@ -6672,6 +6674,12 @@ println(stale(&xs))
                 self.check(wrong, message)
                 self.check(repaired)
 
+    def follow(self, source, out):
+        # What a hint leads to compiles, warns about nothing and leaks nothing.
+        self.source.write_text(source)
+        self.invoke("check", "--strict", "main.pylos")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout.decode(), out)
+
     def test_a_missing_function_names_the_code_to_write(self):
         head = 'import "std/io"\nimport "std/text"\nvar b = Builder.new()\n'
         unknown = "unknown function '{}'. Write {}".format
@@ -6684,8 +6692,8 @@ println(stale(&xs))
              'own s = io_read("f") else { panic("no") }\nprint(s)', "hi"),
             ('print(parse_int("+07"))', unknown("parse_int", 'let n = s.to_int() else { ... }'),
              'let n = "+07".to_int() else { panic("no") }\nprint(n)', "7"),
-            ("print(format_int(-5))", unknown("format_int", "own s = concat(n). print takes a number as it is"), "own s = concat(-5)\nprint(s)", "-5"),
-            ("print(format_float(0.5, 2))", unknown("format_float", "own s = concat(fixed(x, places)). print takes fixed(x, places) as it is"),
+            ("print(format_int(-5))", unknown("format_int", "-5").replace("Write", "print, concat and add take it as it is. Write"), "print(-5)", "-5"),
+            ("print(format_float(0.5, 2))", unknown("format_float", "fixed(0.5, 2)"),
              "print(fixed(0.5, 2))", "0.50"),
             ("b.add_int(-7)", method("add_int", "b.add(n)"), "b.add(-7)", "-7"),
             ("b.add_float(2.5, 0)", method("add_float", "b.add(fixed(x, places))"), "b.add(fixed(2.5, 0))", "2"),
@@ -6908,7 +6916,7 @@ println(stale(&xs))
             ('import "std/math"\nlet n = max([1, 2])', "'max' expects 2 arguments, got 1. For a whole slice, start with var best = xs[0] and write best = max(best, x) in a loop"),
             # Messages that named no repair.
             ('println("-" * 3)', '''str has no *. Write pad("", 3, '-')'''),
-            ('println("n" + 3)', 'Write own s = concat("n", 3), or pass several values to print'),
+            ('println("n" + 3)', 'print takes several values. Write "n", 3'),
             ("fn f() { return 1 }", "expected void, found int. For a result, write -> int after the parameters of f"),
             ("let x = match 1 { 1 => { 2 }, _ => 3 }", "use match as a statement and assign to a var declared before it"),
             ("let a = 1 if true else 2", "write if true { 1 } else { 2 }"),
@@ -6964,7 +6972,8 @@ println(stale(&xs))
             ('println(arg(0) else "x")', 'arg gives a str, not an optional. Write arg(0, "x") for a default'),
             ("var xs = [1]\nprintln(xs[1] else 0)", "Test it, as in if 1 < len(xs) { xs[1] } else { 0 }"),
             ("go find(1)", "a thread starts with let t = spawn f(x) and ends with join(t)"),
-            ("os.Exit(1)", "Return a status from fn main() -> int, or stop with die(\"why\")"),
+            ("os.Exit(1)", "Write return n to end the script with that status, or die(\"reason\")"),
+            ("fn main() { os.Exit(1) }", "Return a status from fn main() -> int, or with return 1 in a script"),
             ("println(sys.argv[1])", "Write arg(i) for an argument and argc() for their number"),
             ('println(fmt.Sprintf("a"))', "unknown name 'fmt'. Write own s = concat("),
             ('println(strings.Contains("ab", "a"))', "unknown name 'strings'. A str has methods, as in s.contains(part)"),
@@ -9398,13 +9407,28 @@ fn cyclic() -> List[N] {
             ("struct O { k int }\nfn older(o O, a int, b int) -> bool => a * o.k > b * o.k\nvar xs = [1, 3]\n", "sort_with(xs[..], older)",
              "takes a record with a method before, not a function. Declare the method, as in fn ByTotal.before(order ByTotal, a str, b str) -> bool, and pass the record",
              "fn O.before(order O, a int, b int) -> bool => older(order, a, b)\nsort_with(xs[..], O { k: 1 })\nprintln(xs)", "[3, 1]\n"),
+            # print takes any value, and == compares any two of a type.
+            ("own xs = List.from([1, 2])\n", "println(xs.to_string())", "print, concat and add take it as it is. Write xs", "println(xs)", "[1, 2]\n"),
+            ("struct P { x int }\nlet p = P { x: 1 }\n", "println(repr(p), str(p))", "print, concat and add take it as it is. Write p", "println(p, p)", "P { x: 1 }P { x: 1 }\n"),
+            ("let o ?int = 1\n", "println(o.toString())", "print, concat and add take it as it is. Write o", "println(o)", "1\n"),
+            ("let n = 3\n", 'println("n = " + str(n))', "Write a comma in place of +, and n here", 'println("n = ", n)', "n = 3\n"),
+            ("let n = 3\n", 'println("n = " + n)', 'print takes several values. Write "n = ", n', 'println("n = ", n)', "n = 3\n"),
+            ("let n = 3\n", 'println("n = " + n + ", " + (n + 1) + "!")', 'Write "n = ", n, ", ", n + 1, "!"', 'println("n = ", n, ", ", n + 1, "!")', "n = 3, 4!\n"),
+            ('let a = "x"\nlet n = 1\n', "let s = a + a + n\nprintln(s)", "Write own s = concat(a, a, n)", "own s = concat(a, a, n)\nprintln(s)", "xx1\n"),
+            ("", "println(1)\nexit()", "Write return 0 to end", "println(1)\nreturn 0", "1\n"),
+            ("let n = 3\n", "let s = str(n)\nprintln(len(s))", "Write own s = concat(n)", "own s = concat(n)\nprintln(len(s))", "1\n"),
+            ("let n = 13\n", "println(n.to_string().len())", "Write own s = concat(n) in a line before this one, and s here", "own s = concat(n)\nprintln(len(s))", "2\n"),
+            ("let x = 2.5\n", "println(x.toFixed(2))", "Write fixed(x, 2)", "println(fixed(x, 2))", "2.50\n"),
+            ("", "println(format_float(2.5, 2))", "Write fixed(2.5, 2)", "println(fixed(2.5, 2))", "2.50\n"),
+            ("", "dbg([1, 2])", "Write println([1, 2])", "println([1, 2])", "[1, 2]\n"),
+            ("own xs = List.from([1])\n", "if xs.equals([1]) { println(1) }", "Write xs == [1]", "if xs == [1] { println(1) }", "1\n"),
+            ("own xs = List.from([1])\n", "if !xs.equals([1]) { println(1) }\nprintln(2)", "Write (xs == [1])", "if !(xs == [1]) { println(1) }\nprintln(2)", "2\n"),
+            ("", "println(1)\nexit(0)", "Write return 0 to end the script with that status", "println(1)\nreturn 0", "1\n"),
             ("", "println(arg())", "'arg' expects 1 or 2 arguments, got 0. Write arg(i), or arg(i, default)", 'println(arg(0, "none"))', "none\n"),
         ):
             with self.subTest(wrong=wrong, before=before):
                 self.check(before + wrong, hint)
-                self.source.write_text(before + right)
-                self.invoke("check", "--strict", "main.pylos")
-                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout.decode(), out)
+                self.follow(before + right, out)
         # A hint with one edit suggests it, and check --fix does not make it.
         for wrong, right, out in (
             (words + 'own s = ws.join(",")\nprintln(s)', words + 'own s = join(ws[..], ",")\nprintln(s)', "a,b\n"),
@@ -9433,9 +9457,7 @@ fn cyclic() -> List[N] {
                     at, end = (sum(len(line) + 1 for line in lines[:edit[line] - 1]) + edit[column] - 1
                                for line, column in (("line", "column"), ("end_line", "end_column")))
                     self.assertEqual(wrong[:at] + edit["text"] + wrong[end:], right)
-                    self.source.write_text(right)
-                    self.invoke("check", "--strict", "main.pylos")
-                    self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout.decode(), out)
+                    self.follow(right, out)
 
     def test_the_advice_of_pylos_doc_for_a_heap_works(self):
         shown = self.invoke("doc", "before").stdout.decode()

@@ -5,6 +5,7 @@ import "body"
 import "calls"
 import "core"
 import "enums"
+import "equal"
 import "expr"
 import "families"
 import "lex"
@@ -14,6 +15,7 @@ import "parse"
 import "program"
 import "recover"
 import "repair"
+import "show"
 import "types"
 
 fn glue(mem *Arena, parts []str) -> str {
@@ -1105,13 +1107,48 @@ fn as_number(b *Body, n *Node, name str, from *Type) -> str {
     return whole
 }
 
-// A number or bool as text. print takes it as it is.
+// Whether a call is by itself an argument of print or concat.
+fn printed(b *Body, n *Node) -> bool => among_values(b.src.text, n.at) and whole_argument(b.src, n.at, n.end)
+
+// A value as text. print takes any value as it is.
 fn as_text(b *Body, n *Node, value *Node) -> str {
     let given = source_of(b, value)
-    if among_values(b.src.text, n.at) {
+    if printed(b, n) {
         return glue(b.mem, ["print, concat and add take it as it is. Write ", rewrite(b, n, given)])
     }
+    let joined = left_of(b.src.text, n.at) == "+" or right_of(b.src.text, n.end) == "+"
+    if joined and among_values(b.src.text, n.at) {
+        return glue(b.mem, ["print, concat and add take several values, each as it is. Write a comma in place of +, and ", given, " here"])
+    }
     return owned_value(b, n, glue(b.mem, ["concat(", given, ")"]), "s")
+}
+
+// A method that other languages have on every value, as in x.to_string() and a.equals(b).
+fn method_anywhere(b *Body, n *Node, ty *Type) -> str {
+    let own = find(b.p, b.src, n.name, null, -1)
+    if ty == null or ty == b.p.byte_ty or ty.kind == T.Str and n.name[0] != 'e' or (own != null and not standard(own.src)) {
+        return ""
+    }
+    let given = n.a.next
+    return match n.name {
+        "to_string", "toString", "to_str", "String", "string", "str", "inspect", "__str__" => match given == null and unshown(b, ty) == "" {
+            true => as_text(b, n, n.a),
+            false => ""
+        },
+        "equals", "equal", "eq", "isEqual", "is_equal", "__eq__" => match given != null and given.next == null and incomparable(b, ty) == "" {
+            true => cat(b.mem, "Write ", fitted(b, n, glue(b.mem, [operand(b, n.a), " == ", operand(b, given)]))),
+            false => ""
+        },
+        _ => ""
+    }
+}
+
+// The end of a script or a program with a status, for exit(n).
+fn leave_with(b *Body, status str) -> str {
+    if not b.script {
+        return advice("exit")
+    }
+    return glue(b.mem, ["Write return ", status, " to end the script with that status, or die(\"reason\") for status 1 with a message"])
 }
 
 // assert_eq(a, b). The types that == takes are those whose text it compares elsewhere.
@@ -1175,10 +1212,22 @@ fn called_elsewhere(b *Body, n *Node) -> str {
             true => cat(m, "Write ", fitted(b, n, cat(m, operand(b, first), "[0] as int"))),
             false => cat(m, "A character is a number already. Write ", as_number(b, n, "int", ty))
         },
-        "str", "string", "String", "itoa", "to_string" => match true {
+        "str", "string", "String", "itoa", "to_string", "repr", "format_int" => match true {
             of_byte => text_of_byte(b, n, first, operand(b, first)),
             text => glue(m, ["It is a str already. For a copy, write own t = concat(", one, ")"]),
             _ => as_text(b, n, first)
+        },
+        "dbg", "debug", "pprint", "dump", "var_dump", "echo", "puts" => match second {
+            "" => cat(m, "Write ", restate(b, n, glue(m, ["println(", one, ")"]))),
+            _ => glue(m, ["Write println(", one, ", \" \", ", second, ")"])
+        },
+        "format_float" => match second != "" and printed(b, n) {
+            true => cat(m, "Write ", rewrite(b, n, glue(m, ["fixed(", one, ", ", second, ")"]))),
+            false => ""
+        },
+        "format", "sprintf" => match printed(b, n) {
+            true => "print takes several values. Pass each by itself, as in println(\"n = \", n)",
+            false => ""
         },
         "int", "float" => match text {
             true => glue(m, ["Write ", operand(b, first), ".to_", n.name, "(), which gives a ?", n.name]),
@@ -1225,7 +1274,7 @@ fn foreign_module(name str, item str) -> str => match name {
     },
     "console" => "Write println(\"n = \", n), or eprintln for standard error",
     "os", "sys", "process" => match item {
-        "Exit", "exit", "_exit" => "Return a status from fn main() -> int, or stop with die(\"why\")",
+        "Exit", "exit", "_exit" => advice("exit"),
         "Args", "argv", "args" => "Write arg(i) for an argument and argc() for their number",
         "Getenv", "getenv", "environ", "env", "LookupEnv" => "Write io_env(name), which gives a ?str",
         "ReadFile", "Open", "open" => "Write own s = io_read(path) else { ... }",
@@ -1402,6 +1451,13 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
             }
             return as_text(b, n, n.a)
         }
+    }
+    if ty.kind == T.Float and (n.name == "toFixed" or n.name == "to_fixed") and n.a.next != null {
+        let shown = glue(m, ["fixed(", source_of(b, n.a), ", ", given, ")"])
+        if printed(b, n) {
+            return cat(m, "Write ", rewrite(b, n, shown))
+        }
+        return owned_value(b, n, glue(m, ["concat(", shown, ")"]), "s")
     }
     if ty.kind == T.Str {
         return match n.name {
@@ -1623,9 +1679,25 @@ fn check_operator(b *Body, n *Node) {
         }
         return
     }
-    if op == "+" and (left == b.p.str_ty) != (right == b.p.str_ty) {
-        reject(b.src, n.at, glue(m, ["operator '+' is not defined for str. Write own s = concat(", source_of(b, n.a), ", ", source_of(b, n.b), "), or pass several values to print"]))
+    if op == "+" and (left == b.p.str_ty or right == b.p.str_ty) {
+        let values = joined_values(b, n)
+        if printed(b, n) {
+            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. print takes several values. Write ", rewrite(b, n, values)))
+        }
+        reject(b.src, n.at, glue(m, ["operator '+' is not defined for str. Write own s = concat(", values, "), or pass several values to print"]))
     }
+}
+
+// The values that + was meant to join, with commas. A sum of numbers among them stays.
+fn joined_values(b *Body, n *Node) -> str {
+    if n.kind == K.Binary and n.name == "+" {
+        let left = probe(b, n.a).ty
+        let right = probe(b, n.b).ty
+        if left == null or right == null or left == b.p.str_ty or right == b.p.str_ty {
+            return glue(b.mem, [joined_values(b, n.a), ", ", joined_values(b, n.b)])
+        }
+    }
+    return source_of(b, n)
 }
 
 // Text beside an operator that only numbers have.
