@@ -377,7 +377,7 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
                 return doc_show(mem, asked, "")
             }
             // Keywords and most types have no entry of their own.
-            if file == "" and (parse_keyword(name) or scalar_name(name)) {
+            if file == "" and (parse_keyword(name) or name == "arena" or scalar_name(name)) {
                 stdout(cat(mem, name, " is part of the language, not the library. Run pylos guide.\n"))
                 return 0
             }

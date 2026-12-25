@@ -1668,3 +1668,172 @@ test "the patterns of an arm run in order until one is equal" {
         _ => assert(false)
     }
 }
+
+struct Link {
+    value int
+    next *Link
+}
+
+fn chain(n int) -> *Link {
+    var head *Link = null
+    for i in 0..n {
+        let link = data(alloc(Link, 1))
+        assert(link.value == 0 and link.next == null)
+        *link = Link { value: i, next: head }
+        head = link
+    }
+    return head
+}
+
+fn total(first *Link) -> int {
+    var sum = 0
+    var link = first
+    while link != null {
+        sum += link.value
+        link = link.next
+    }
+    return sum
+}
+
+fn leave_arena(log *int, how int) -> int {
+    for i in 0..3 {
+        arena {
+            defer trace(log, 1)
+            let p = data(alloc(int, 1))
+            *p = how
+            defer trace(log, *p)
+            if how == 2 {
+                continue
+            }
+            if how == 3 {
+                break
+            }
+            if how == 4 {
+                return *p + total(chain(10))
+            }
+            let value = upto(how - 5) else return -1
+            trace(log, len(value))
+        }
+        trace(log, 9)
+    }
+    return 0
+}
+
+test "every way out of an arena runs its deferred calls first" {
+    var log = 0
+    assert(leave_arena(&log, 2) == 0 and log == 212121)
+    log = 0
+    assert(leave_arena(&log, 3) == 0 and log == 31)
+    log = 0
+    assert(leave_arena(&log, 4) == 49 and log == 41)
+    log = 0
+    assert(leave_arena(&log, 1) == -1 and log == 11)
+    log = 0
+    assert(leave_arena(&log, 7) == 0 and log == 271927192719)
+}
+
+fn nested(n int) -> int {
+    if n == 0 {
+        return 0
+    }
+    arena {
+        let xs = alloc(int, 10)
+        xs[9] = n
+        let rest = nested(n - 1)
+        let ys = alloc(int, 10)
+        assert(xs[9] == n and ys[9] == 0)
+        return rest + xs[9]
+    }
+}
+
+test "arenas nest, also through calls and recursion" {
+    assert(nested(1000) == 500500)
+    arena {
+        let kept = chain(100)
+        for i in 0..100 {
+            arena {
+                assert(total(chain(i)) == i * (i - 1) / 2)
+            }
+            assert(total(kept) == 4950)
+        }
+        assert(total(chain(100)) + total(kept) == 9900)
+    }
+}
+
+test "an arena holds blocks of any size, zeroed again on each pass" {
+    for pass in 0..20 {
+        arena {
+            for size in [0, 1, 7, 100, 5000, 16000, 20000, 70000, 3000000] {
+                let bytes = alloc(byte, size)
+                for i in 0..size by 97 {
+                    assert(bytes[i] == 0)
+                    bytes[i] = 0xff
+                }
+                if size > 0 {
+                    assert(bytes[size - 1] == 0 or (size - 1) % 97 == 0)
+                    bytes[size - 1] = 0xff
+                }
+                if pass % 2 == 0 {
+                    free(bytes)
+                }
+            }
+            let long = concat(pad("x", 3000), pass)
+            let short = concat("a", pass, "b")
+            assert(long[2999] == 'x' and len(short) >= 3)
+            free(short)
+        }
+    }
+}
+
+fn arena_worker(out *int, from []int) {
+    let own = alloc(int, 1)
+    arena {
+        own[0] = from[0]
+        *out = total(chain(own[0])) + alloc(int, 1)[0]
+    }
+    *out += own[0]
+    free(own)
+}
+
+test "threads have arenas of their own" {
+    arena {
+        let from = alloc(int, 1)
+        from[0] = 1000
+        var out = [0; 4]
+        var workers [4]thread = [spawn arena_worker(&out[0], from); 4]
+        for i in 1..4 {
+            workers[i] = spawn arena_worker(&out[i], from)
+        }
+        for worker in workers {
+            join(worker)
+        }
+        assert(out[0] == 500500 and out[3] == 500500)
+    }
+}
+
+struct arena {
+    arena int
+}
+
+fn arena.twice(arena arena) -> int => 2 * arena.arena
+
+fn arena_named(arena int) -> int {
+    let xs = [arena, 1]
+    return match arena {
+        1 => arena { arena: xs[1] }.twice(),
+        _ => (arena { arena: arena }).twice()
+    }
+}
+
+test "arena is still a name" {
+    var arena = arena { arena: 1 }
+    arena.arena = 3
+    arena = arena { arena: 4 }
+    arena {
+        arena.arena += arena_named(1)
+    }
+    if arena.arena == 6 {
+        arena.arena -= 1
+    }
+    assert(arena.arena == 5 and arena_named(2) == 4)
+}

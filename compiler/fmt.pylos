@@ -188,6 +188,10 @@ fn short_end(tokens []Token, word int, open int) -> int {
         if tok.kind != TK.Symbol {
             continue
         }
+        // An arena block goes over several lines, like the loops above.
+        if i == open + 2 and s == "{" and tokens[i - 1].kind == TK.Ident and tokens[i - 1].value == "arena" {
+            return -1
+        }
         // A block inside follows an else or starts a statement.
         let inner = s == "{" and i > open and (tokens[i - 1].value == "{" or tokens[i - 1].value == "else")
         if (s == ";" and depth == 1) or inner {
@@ -264,6 +268,34 @@ fn stray(tokens []Token, i int) -> bool {
     not (next.kind == TK.Ident and next.value == "else")
 }
 
+// Whether a word is the start of an arena block. Other uses of the name arena are not
+// followed by a brace, or are records, which start with the name of a field.
+fn opens_arena(src *Source, tokens []Token, frame *Frame, prev Previous, fresh bool) -> bool {
+    if src.text[tokens[0].start..tokens[0].end] != "arena" {
+        return false
+    }
+    let left = prev.spelling
+    let first = left == "" or left == "{" or left == ";" or left == "=>" or (fresh and prev.operand)
+    let block = frame.group == Group.Root or frame.group == Group.Block or (frame.group == Group.Match and left == "=>")
+    if not first or not block {
+        return false
+    }
+    var words = ["", "", ""]
+    var count = 0
+    for i in 1..len(tokens) {
+        let kind = tokens[i].kind
+        if count == 3 or kind == TK.Eof {
+            break
+        }
+        if (kind == TK.Newline and count > 0) or kind == TK.LineComment or kind == TK.BlockComment {
+            continue
+        }
+        words[count] = src.text[tokens[i].start..tokens[i].end]
+        count += 1
+    }
+    return words[0] == "{" and words[2] != ":"
+}
+
 fn format_source(src *Source) -> str {
     let tokens = lex(src)
     var out = buffer(src.mem)
@@ -282,6 +314,8 @@ fn format_source(src *Source) -> str {
     var ended = true
     // Whether the header being read goes on after an if.
     var linked = false
+    // Whether the next brace starts a block that is a statement, which always expands.
+    var alone = false
     // What the closing brace before this token closed.
     var closed = Group.Root
     for i in 0..len(tokens) {
@@ -348,7 +382,6 @@ fn format_source(src *Source) -> str {
 
         let frame = &stack[depth]
         var pattern = false
-        var alone = false
         if group == Group.Match and not closing {
             // A line break or a comma ends an arm, but commas join its patterns.
             if fresh and (prev.operand or left == "return") {
@@ -356,6 +389,10 @@ fn format_source(src *Source) -> str {
             }
             pattern = s == "," and not frame.arrow
             frame.arrow = s == "=>" or (frame.arrow and s != "," and s != ";")
+        }
+        if opens_arena(src, tokens[i..], frame, prev, fresh) {
+            frame.header = Group.Block
+            alone = true
         }
         if s == "{" and frame.header == Group.Root and frame.matches == 0 and (group == Group.Root or group == Group.Block) and
         (ended or left == ";" or left == "{") {
@@ -393,6 +430,7 @@ fn format_source(src *Source) -> str {
                 frame.chain = stack[depth].flat
                 linked = false
             }
+            alone = false
             if open == Group.Parens and prev.operand {
                 stack[depth].line = line
             }

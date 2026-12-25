@@ -329,6 +329,20 @@ fn hand_over(b *Body, n *Node, skip bool) {
     }
 }
 
+// The release goes through the same list as deferred calls. It is the first in the
+// block's own scope, so it runs last.
+fn begin_arena(b *Body, n *Node) {
+    let m = b.mem
+    let name = fresh(b)
+    line(b, cat4(m, "py_arena ", name, ";\npy_arena_begin(&", cat5(m, name, ", ", loc(b, n.at), ");", "")))
+    let saved = b.out
+    b.out = buffer(m)
+    mark(b, n.at)
+    line(b, cat3(m, "py_arena_end(&", name, ");"))
+    add_cleanup(b, content(&b.out))
+    b.out = saved
+}
+
 fn cleanup(b *Body, stop *Scope) {
     var s = b.scope
     while s != stop {
@@ -1252,9 +1266,12 @@ fn statements(b *Body, first *Node) -> bool {
             exits = true
         } else if k == K.If {
             exits = branches(b, n)
-        } else if k == K.Block {
+        } else if k == K.Block or k == K.Arena {
             line(b, "{")
             enter(b, false)
+            if k == K.Arena {
+                begin_arena(b, n)
+            }
             exits = statements(b, n.b)
             mark(b, n.at)
             leave(b)

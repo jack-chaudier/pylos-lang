@@ -404,6 +404,45 @@ A record literal names each field exactly once, or ends with `..`, as in `Point 
 
 Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice ranges and null dereferences are checked in optimized builds too. A view cannot outlive its storage. Never free a literal, a program argument from `arg`, a subslice or stack memory. A function may free a slice it was passed when it owns the allocation. Avoid copying large arrays onto the stack. Memory management is manual.
 
+### Arena blocks
+
+An arena block owns the memory that is allocated while it runs, so nothing in it needs a `free`.
+
+```pylos
+struct Node {
+    value int
+    next *Node
+}
+
+fn sum(n int) -> int {
+    arena {
+        var head *Node = null
+        for i in 0..n {
+            let node = data(alloc(Node, 1))
+            *node = Node { value: i, next: head }
+            head = node
+        }
+        var total = 0
+        while head != null {
+            total += head.value
+            head = head.next
+        }
+        return total
+    }
+}
+
+assert(sum(5) == 10)
+```
+
+- What the block or anything it calls allocates on the same thread belongs to it. All of it is released together when the block ends, also through `return`, `break` or `continue`. A return value is computed first and a `defer` in the block runs before the release.
+- `free` still works inside the block and is not needed. An optimized program then keeps the memory until the block ends.
+- Memory belongs to the innermost block that runs, also when that block is in a calling function.
+- A thread started inside the block does not share it, and what the thread allocates is ordinary memory. The thread may use memory of the arena if it is joined before the block ends. It cannot free or resize it.
+- Using the memory after the block ended is a mistake like any use of freed memory. A script or `pylos test` reports it. Memory that a C function allocates, also with `realloc` of null, is not part of the arena.
+- `arena` is a name everywhere else. It starts a block only as the first word of a statement with `{` on the same line.
+
+### Invalid memory use
+
 The compiler rejects obvious invalid frees such as `free("literal")` and returning a direct address or view into local storage. It follows some `let` aliases, match arms and calls to functions whose every result it can trace to one parameter or to storage nobody may free. A script or `pylos test` finds most other mistakes when the code runs. An optimized build does not look. [Memory checks](tooling.md#memory-checks) lists what they cover.
 
 ### Owned bindings

@@ -123,6 +123,9 @@ size_t pthread_get_stacksize_np(pthread_t);
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE 1
 #endif
+#ifdef PY_ARENAS
+#define _DEFAULT_SOURCE 1 // for the flags of mmap
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -422,8 +425,14 @@ static inline py_spare *py_enter(void *top) {
 #endif
     return spare;
 }
+#ifdef PY_ARENAS
+static void py_arena_rest(void);
+#endif
 static inline void py_leave(py_spare *spare) {
     stack_t none = {0};
+#ifdef PY_ARENAS
+    py_arena_rest();
+#endif
     if (!spare) return;
     none.ss_size = sizeof(spare->stack);
     none.ss_flags = SS_DISABLE;
@@ -489,10 +498,22 @@ bool py_usable(const void *p);
 void *py_alloc(size_t size, int64_t count, const char *file, int line);
 void *py_resize(void *old, size_t size, const char *file, int line);
 void py_free(void *p, const char *file, int line);
+void *py_alloc_packet(size_t size, const char *file, int line);
 #define py_alloc_text(size, file, line) py_alloc(1, size, file, line)
+#else
+/* A program with an arena block also gets runtime/arena.h, which defines these. New
+ * memory comes from the arena py_now, or from C while that is null. */
+#ifdef PY_ARENAS
+struct py_arena;
+static _Thread_local struct py_arena *py_now;
+static inline bool py_in_arena(const void *p);
+static void *py_arena_take(size_t bytes, bool clear, const char *file, int line);
+static inline void py_free(void *p, const char *file, int line);
+static inline void *py_resize(void *old, size_t size, const char *file, int line);
 #else
 #define py_free(p, file, line) free(p)
 #define py_resize(old, size, file, line) realloc(old, size)
+#endif
 /* Up to this size, malloc and memset are faster than glibc's calloc, which does not
  * reuse the blocks that a thread has just freed. A larger block can come from the
  * system, already zeroed. */
@@ -513,6 +534,9 @@ __attribute__((noinline, malloc)) static void *py_clear(size_t bytes) {
 static inline void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_fail(file, line, "invalid allocation size");
+#ifdef PY_ARENAS
+    if (__builtin_expect(py_now != NULL, 0)) return py_arena_take(size * (size_t)count, true, file, line);
+#endif
 #ifdef PY_SANITIZED
     // A sanitizer has its own allocator, where the rest gains nothing.
     void *p = calloc(count ? (size_t)count : 1, size);
@@ -525,15 +549,33 @@ static inline void *py_alloc(size_t size, int64_t count, const char *file, int l
 }
 /* Room for text that is written at once, so there is no need to clear it. */
 static inline void *py_alloc_text(int64_t size, const char *file, int line) {
+#ifdef PY_ARENAS
+    if (__builtin_expect(py_now != NULL, 0)) return py_arena_take((size_t)size, false, file, line);
+#endif
     void *p = malloc(size ? (size_t)size : 1);
     if (!p) py_fail(file, line, "out of memory");
     return p;
+}
+/* The arguments of a new thread, which can outlive the arena that starts it. */
+static inline void *py_alloc_packet(size_t size, const char *file, int line) {
+#ifdef PY_ARENAS
+    struct py_arena *now = py_now;
+    py_now = NULL;
+    void *p = py_alloc(size, 1, file, line);
+    py_now = now;
+    return p;
+#else
+    return py_alloc(size, 1, file, line);
+#endif
 }
 #endif
 /* List.reserve calls this to grow its storage in place. Null means that it has to
  * move the items itself: always in a checked run, which has to notice old views. */
 void *py_grow(int64_t old, int64_t count, int64_t size) {
 #ifndef PY_CHECKED
+#ifdef PY_ARENAS
+    if (py_in_arena((void *)old) || (!old && py_now)) return NULL;
+#endif
     if (size && count <= INT64_MAX / size) return realloc((void *)old, (size_t)(count * size));
 #endif
     (void)old, (void)count, (void)size;
@@ -628,7 +670,12 @@ __attribute__((noinline)) static void py_out_send(py_out *out, const void *text,
     }
     if (out->room - out->spilled < size) {
         out->room = 2 * (out->spilled + size);
+#ifdef PY_CHECKED
         uint8_t *grown = py_resize(out->spill, out->room, out->path, out->line);
+#else
+        // Never from an arena, which would keep each size until it ends.
+        uint8_t *grown = realloc(out->spill, out->room);
+#endif
         if (!grown) py_fail(out->path, out->line, "out of memory");
         out->spill = grown;
     }
@@ -966,6 +1013,13 @@ static inline py_str py_concat_int(int64_t n, const char *file, int line) {
 /* Text on the heap already belongs to the caller. */
 static inline py_str py_out_take(py_out *out) {
     py_str s = py_out_text(out);
+#ifdef PY_ARENAS
+    if (out->spill && py_now) {
+        uint8_t *own = memcpy(py_alloc_text(s.len, out->path, out->line), s.data, (size_t)s.len);
+        free(out->spill);
+        return (py_str){own, s.len};
+    }
+#endif
     if (out->spill) {
         uint8_t *fit = py_resize(out->spill, (size_t)s.len, out->path, out->line);
         return (py_str){fit ? fit : s.data, s.len};

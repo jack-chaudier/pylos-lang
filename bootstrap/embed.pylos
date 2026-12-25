@@ -25,6 +25,7 @@ fn embed(name str, path str) {
 embed("runtime_header", "runtime/pylos.h")
 embed("trace_header", "runtime/trace.h")
 embed("test_header", "runtime/test.h")
+embed("arena_header", "runtime/arena.h")
 embed("checked_header", "runtime/checked.h")
 embed("heap_source", "runtime/heap.c")
 embed("std_json", "std/json.pylos")

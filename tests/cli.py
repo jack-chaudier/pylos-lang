@@ -1036,7 +1036,7 @@ println(len(s))''')
     @unittest.skipUnless(sys.platform == "darwin", "Apple's headers")
     def test_runtime_declarations_match_apple_headers(self):
         declared, code = "", "#include <stddef.h>\n"
-        for name in ("pylos.h", "test.h"):
+        for name in ("pylos.h", "test.h", "arena.h"):
             part, rest = (ROOT / "runtime" / name).read_text().split("!defined(PY_ASAN)\n")[1].split("#else\n", 1)
             declared += part
             code = "\n".join(re.findall("^#(?:define _X|include).*", rest, re.M)) + "\n" + code
@@ -1077,14 +1077,17 @@ println(len(s))''')
                       f'    clang -std=c11 -fsyntax-only -Wno-everything -Werror=implicit-function-declaration {flags} "$f" || exit 1;;\n'
                       'esac; done\nexec cc "$@"\n')
         cc.chmod(0o755)
-        self.source.write_text('import "std/io"\nimport "std/json"\nimport "std/list"\nimport "std/map"\nimport "std/sort"\nimport "std/text"\n'
-                               "fn work(out *int) { *out = 1 }\nfn got() -> int {\n    var n = 0\n    join(spawn work(&n))\n"
-                               "    let xs = alloc(int, 3)\n    free(xs)\n    return n\n}\n"
-                               'println(got())\ntest "one" { assert(got() == 1) }')
-        for command in (["run"], ["run", "--release"], ["run", "--leaks"], ["test"], ["build"]):
-            with self.subTest(command=command):
-                result = self.invoke(*command, "main.pylos", CC=str(cc), PYLOS_CACHE="off")
-                self.assertEqual(result.stderr, b"")
+        code = ('import "std/io"\nimport "std/json"\nimport "std/list"\nimport "std/map"\nimport "std/sort"\nimport "std/text"\n'
+                "fn work(out *int) { *out = 1 }\nfn got() -> int {\n    var n = 0\n    join(spawn work(&n))\n"
+                "    let xs = alloc(int, 3)\n    free(xs)\n    return n\n}\n"
+                'println(got())\ntest "one" { assert(got() == 1) }')
+        # Only a program with an arena block has the memory of arenas.
+        for source in (code, code.replace("    let xs = alloc(int, 3)\n    free(xs)\n", "    arena { alloc(int, 3)[0] = n }\n")):
+            self.source.write_text(source)
+            for command in (["run"], ["run", "--release"], ["run", "--leaks"], ["test"], ["test", "--release"], ["build"]):
+                with self.subTest(command=command, arena=source != code):
+                    result = self.invoke(*command, "main.pylos", CC=str(cc), PYLOS_CACHE="off")
+                    self.assertEqual(result.stderr, b"")
 
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing
@@ -2787,7 +2790,7 @@ println("before")
                 self.assertIn(detail.replace("LINE", str(first + i)), result.stderr.decode())
         # Nothing of this reaches the C of other builds.
         code = self.invoke("emit-c", "main.pylos").stdout
-        for name in (b"py_live", b"py_lend", b"py_renew", b"py_here", b"mprotect"):
+        for name in (b"py_live", b"py_lend", b"py_renew", b"py_here", b"mprotect", b"py_arena_begin"):
             self.assertNotIn(name, code)
 
     def test_checked_runs_accept_correct_programs(self):
@@ -3030,6 +3033,182 @@ if arg(0) == "free" {
             for mode in ("--debug", "--release"):
                 with self.subTest(compiler=compiler, mode=mode):
                     self.assertEqual(self.invoke("run", mode, "main.pylos", CC=compiler).stdout, b"nan nan nan nan\n")
+
+    def test_checked_runs_follow_memory_of_arenas(self):
+        self.source.write_text("""struct Named { s str, xs []int }
+fn make() -> Named {
+    arena {
+        let made = Named { s: concat("a", 1), xs: alloc(int, 3) }
+        return made
+    }
+}
+fn keep(out *[]int, xs []int) { *out = xs }
+fn drop(xs []int) { free(xs) }
+fn many(out *[]int) { arena { keep(out, alloc(int, 1000000)) } }
+let op = arg(0)
+if op == "read" { println(make().s) }
+if op == "write" { let made = make(); made.xs[1] = 2 }
+if op == "free" { let made = make(); free(made.xs) }
+if op == "view" {
+    var kept []int = []
+    arena {
+        let xs = alloc(int, 100)
+        keep(&kept, xs[4..])
+    }
+    println(kept[1])
+}
+if op == "large" { var kept []int = []; many(&kept); println(kept[500000]) }
+if op == "inside" { arena { let xs = alloc(int, 1); free(xs); println(xs[0]) } }
+if op == "twice" { arena { let xs = alloc(int, 1); free(xs); free(xs) } }
+if op == "inner" { arena { let xs = alloc(int, 1); arena { free(xs) }; println(xs[0]) } }
+if op == "thread" { arena { let xs = alloc(int, 1); join(spawn drop(xs)) } }
+if op == "past" {
+    arena {
+        let bytes = alloc(byte, 5)
+        data(bytes)[6] = 1 as byte
+    }
+}
+""")
+        ended = "use of memory from an arena that ended\n  {} bytes allocated at main.pylos:{}, released when the arena that began at main.pylos:{} ended\n"
+        cases = {
+            "read": (12, ended.format(3, 4, 3)),
+            "write": (13, ended.format(24, 4, 3)),
+            "free": (14, ended.format(24, 4, 3).replace("use of", "free of")),
+            "view": (21, ended.format(800, 18, 17)),
+            "large": (23, ended.format(8000000, 10, 10)),
+            "inside": (24, "use of freed memory\n  8 bytes allocated at main.pylos:24, freed at main.pylos:24\n"),
+            "twice": (25, "second free of the same memory\n"),
+            "inner": (26, "use of freed memory\n"),
+            "thread": (9, "free of memory from an arena of another thread\n  8 bytes allocated at main.pylos:27\n  That arena began at main.pylos:27\n"),
+            "past": (29, "write past the end of allocated memory\n  5 bytes allocated at main.pylos:30. The write came earlier\n"),
+        }
+        for op, (line, message) in cases.items():
+            with self.subTest(op=op):
+                self.assertIn(f"main.pylos:{line}: runtime error: {message}", self.invoke("main.pylos", op, status=1).stderr.decode())
+                # The others only stay in the memory that they own.
+                if op not in ("thread", "past"):
+                    stopped = 134 if sys.platform == "darwin" else 1
+                    error = self.invoke("run", "--sanitize", "main.pylos", op, status=stopped).stderr
+                    self.assertIn(b"use-after-poison", error)
+                    self.assertIn(b"main.pylos:%d" % line, error)
+
+    def test_arena_memory_is_never_a_leak(self):
+        self.source.write_text("""extern fn realloc(p *byte, n uint) -> *byte
+struct C {}
+extern fn C.free(p *byte)
+fn fill(n int) -> int {
+    arena {
+        let xs = alloc(int, n)
+        var bytes = data(alloc(byte, 100))
+        bytes[99] = 7
+        alloc(byte, 100)[0] = 1
+        bytes = realloc(bytes, 50000)
+        let more = bytes[99] as int
+        C.free(bytes)
+        return len(xs) + more
+    }
+}
+fn work() { println(fill(2)) }
+test "kept" { assert(fill(5) == 12) }
+test "leaky" { arena { join(spawn leak()) } }
+fn leak() { alloc(int, 1)[0] = 1 }
+fn main() {
+    println(fill(1))
+    arena { join(spawn work()) }
+    arena {
+        let outside = realloc(null, 8)
+        C.free(outside)
+    }
+}
+""")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"8\n9\n")
+        for mode in ("--debug", "--release", "--sanitize"):
+            self.assertEqual(self.invoke("run", mode, "main.pylos", ASAN_OPTIONS="detect_leaks=1" if sys.platform == "linux" else "").stdout, b"8\n9\n")
+        self.assertEqual(self.invoke("test", "main.pylos", status=1).stdout,
+                         b"leaked: leaky\n  main.pylos:19: leak: 8 bytes in 1 block, never freed\n1 passed, 1 leaked\n")
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS does not limit the address space")
+    def test_arenas_in_a_loop_keep_their_size(self):
+        import resource
+        self.source.write_text("""fn fill(i int) -> int {
+    arena {
+        let xs = alloc(int, 100)
+        let large = alloc(byte, 30000 * (1 + i % 2))
+        xs[99] = 1
+        return xs[99] + large[29999] as int
+    }
+}
+fn down(n int) -> int {
+    if n == 0 { return 0 }
+    arena { alloc(int, 1)[0] = n; return 1 + down(n - 1) }
+}
+var sum = 0
+for i in 0..100000 { sum += fill(i) }
+println(sum + down(1000))
+arena {
+    let large = alloc(int, 4000000)
+    large[3999999] = 1
+    println(large[3999999])
+    if argc() > 0 { alloc(int, 200000000)[0] = 1 }
+}
+""")
+        self.invoke("build", "main.pylos")
+        for limit in (300_000_000, 2_000_000_000):
+            with self.subTest(limit=limit):
+                limited = lambda: resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+                result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited, timeout=45)
+                self.assertEqual((result.returncode, result.stdout), (0, b"101000\n1\n"), result.stderr)
+                result = subprocess.run([self.root / "build/main", "x"], capture_output=True, preexec_fn=limited, timeout=45)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b"main.pylos:20: runtime error: out of memory for an arena, or a limit leaves it too few addresses", result.stderr)
+        # A checked run cannot reserve its range here, so it leaves the memory to C.
+        limited = self.invoke("-c", 'ulimit -v 900000; exec "$0" main.pylos', PYLOS, exe="/bin/sh")
+        self.assertEqual(limited.stdout, b"101000\n1\n")
+        self.assertIn(b"does not check memory", limited.stderr)
+
+    def test_an_arena_block_always_expands(self):
+        for line, expected in (
+            ("arena { println(1) }", "arena {\n    println(1)\n}\n"),
+            ("arena\n{ println(1) }", "arena\n{\n    println(1)\n}\n"),
+            ("arena { { println(1) } }", "arena {\n    {\n        println(1)\n    }\n}\n"),
+            ("{ arena { println(1) } }", "{\n    arena {\n        println(1)\n    }\n}\n"),
+            ("fn f() -> int { arena { return 1 } }", "fn f() -> int {\n    arena {\n        return 1\n    }\n}\n"),
+            ("for i in 0..2 { arena { println(1) } }", "for i in 0..2 {\n    arena {\n        println(1)\n    }\n}\n"),
+            ("if 1 < 2 { println(2) } else { arena { println(1) } }",
+             "if 1 < 2 {\n    println(2)\n} else {\n    arena {\n        println(1)\n    }\n}\n"),
+            ("match 1 { 1 => arena { println(1) }, _ => { arena { println(2) } }, }",
+             "match 1 {\n    1 => arena {\n        println(1)\n    },\n    _ => {\n        arena {\n            println(2)\n        }\n    },\n}\n"),
+            ("arena { if 1 < 2 { println(1) } }", "arena {\n    if 1 < 2 { println(1) }\n}\n"),
+            # A record with that name stays as it was.
+            ("struct arena { x int }\nfn f() -> arena { return arena { x: 1 } }", "struct arena { x int }\nfn f() -> arena { return arena { x: 1 } }\n"),
+        ):
+            with self.subTest(line=line):
+                self.source.write_text(line)
+                self.invoke("fmt", "main.pylos")
+                self.assertEqual(self.source.read_text(), expected)
+                self.invoke("check", "main.pylos")
+
+    def test_arena_is_only_a_word_before_a_block(self):
+        self.script("""fn arena(n int) -> int => n
+fn go(arena []int) -> int {
+    arena[0] = 4
+    return arena[0]
+}
+println(arena(1), go([1]))
+arena(2)
+arena { println(arena(3)) }
+""", b"14\n3\n")
+        self.check("enum arena { One, Two }\nlet x = arena.One\nif x == arena.Two { println(1) }")
+        self.check("struct A { arena int }\nvar a = A { arena: 1 }\na.arena += 1\nprintln(a.arena)")
+        self.check("var arena = 1\narena = 2\narena += 1\nif arena > 2 { println(arena) }\nfor arena in 0..2 { println(arena) }")
+        self.check("struct arena[T] { x T }\nlet a = arena { x: 1 }\nprintln(a.x)")
+        self.check("arena\n\n// Later.\n{ println(1) }")
+        self.check("arena {\n    println(1)\n", "never closed")
+        self.check("arena { println(1) } else { }", "expected")
+        self.check("fn f() -> int {\n    arena { println(1) }\n}", "must return int on every path")
+        self.check("fn f() -> int {\n    arena { return 1 }\n    println(1)\n}", "unreachable statement")
+        self.check("arena { break }", "loop control outside a loop")
+        self.check("arena { let x = 1 }\nprintln(x)", "unknown name 'x'")
 
     def test_checked_memory_is_shared_by_threads(self):
         self.source.write_text("""struct Job {
@@ -4178,6 +4357,22 @@ fn long(n int) {
 
     def test_formatting_keeps_meaning_and_layout(self):
         cases = [
+            ("fn f(){arena{defer g();h()}}", "fn f() {\n    arena {\n        defer g()\n        h()\n    }\n}\n"),
+            ("arena {}\nmatch n{0=>arena{f()},_=>g()}", "arena {}\nmatch n {\n    0 => arena {\n        f()\n    },\n    _ => g()\n}\n"),
+            # An arena block never stays on one line, also not inside a block that could.
+            ("arena { f() }", "arena {\n    f()\n}\n"),
+            ("if x { arena { f() } }", "if x {\n    arena {\n        f()\n    }\n}\n"),
+            ("if x { f() }; arena { g() }", "if x { f() }\narena {\n    g()\n}\n"),
+            ("for i in 0..2 { arena {} }", "for i in 0..2 {\n    arena {}\n}\n"),
+            # As a name it does not spread anything.
+            ("if x { arena.f() }", "if x { arena.f() }\n"),
+            ("if arena { f() }", "if arena { f() }\n"),
+            ("while x { p = arena { a: 1 } }", "while x { p = arena { a: 1 } }\n"),
+            ("struct arena { x int }", "struct arena { x int }\n"),
+            ("arena{ // all\nf()}", "arena { // all\n    f()\n}\n"),
+            # A type can have the name.
+            ("let v=match n{0=>arena{x:1},_=>arena{x:2}}", "let v = match n {\n    0 => arena { x: 1 },\n    _ => arena { x: 2 }\n}\n"),
+            ("let v =\narena{x:1}\nf(\narena{x:1})", "let v =\narena { x: 1 }\nf(\n    arena { x: 1 })\n"),
             ("fn main(){var x=add(1,2);if x>0{x+=1}else{x=0}}",
              "fn main() {\n    var x = add(1, 2)\n    if x > 0 { x += 1 } else { x = 0 }\n}\n"),
             ('#! /usr/bin/env pylos\r\nfn main(){let s="a  b"// keep\n/* nested /* c */ */return}\n',

@@ -95,7 +95,7 @@ fn expire(b *Body, n *Node) {
 // Reports from the library name the program's own call.
 fn enter_library(b *Body, n *Node, d *Decl) {
     var by = c_quote(b.mem, d.n.name)
-    if replaced(b.p, d) {
+    if b.p.checked and replaced(b.p, d) {
         by = "NULL"
     } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag {
         return
@@ -122,12 +122,15 @@ fn freeing(b *Body, code str, at int) -> str {
     if b.p.checked {
         return cat5(b.mem, "py_free(", code, ", ", loc(b, at), ")")
     }
+    if b.p.arenas {
+        return cat3(b.mem, "py_free(", code, ", \"\", 0)")
+    }
     return cat3(b.mem, "free(", code, ")")
 }
 
-// C's own free and realloc cannot handle memory from a checked alloc, so a
-// declaration of either one gets py_c_free or py_c_realloc.
+// C's own free and realloc cannot handle memory from a checked alloc or an arena, so
+// a declaration of either one gets py_c_free or py_c_realloc.
 fn replaced(p *Program, d *Decl) -> bool {
     let name = d.n.name[method_dot(d.n.name) + 1..]
-    return p.checked and d.n.flag and (name == "free" or name == "realloc")
+    return (p.checked or p.arenas) and d.n.flag and (name == "free" or name == "realloc")
 }

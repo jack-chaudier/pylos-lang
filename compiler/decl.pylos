@@ -421,7 +421,7 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
         parameter_list(out, d.params, false)
         put(out, ", ")
     }
-    put(out, cat3(m, "const char *file, int line) {\n", packet, " *v = py_alloc(sizeof(*v), 1, \"spawn\", 0);\n"))
+    put(out, cat3(m, "const char *file, int line) {\n", packet, " *v = py_alloc_packet(sizeof(*v), \"spawn\", 0);\n"))
     f = d.params
     while f != null {
         let i = number(m, f.index)

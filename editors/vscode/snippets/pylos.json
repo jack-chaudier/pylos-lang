@@ -181,6 +181,15 @@
     ],
     "description": "Call a function at scope exit"
   },
+  "Arena": {
+    "prefix": "arena",
+    "body": [
+      "arena {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Release everything a block allocates at its end"
+  },
   "Array": {
     "prefix": "array",
     "body": [

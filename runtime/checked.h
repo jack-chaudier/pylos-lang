@@ -32,11 +32,18 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line);
 void py_expire(const void *p, int64_t bytes);
 void py_revive(const void *p, int64_t bytes);
 void *py_alloc(size_t size, int64_t count, const char *file, int line);
+void *py_alloc_packet(size_t size, const char *file, int line);
 void *py_resize(void *old, size_t size, const char *file, int line);
 void py_free(void *p, const char *file, int line);
 void py_c_free(void *p);
 void *py_c_realloc(void *old, size_t size);
 void py_threads(int change);
+/* An arena block that runs. The heap keeps the rest. */
+typedef struct { struct py_region *region; } py_arena;
+void py_arena_open(py_arena *arena, const py_place *at);
+void py_arena_end(py_arena *arena);
+#define py_arena_begin(arena, file, line) \
+    do { static const py_place site = {"arena", file, line}; py_arena_open(arena, &site); } while (0)
 bool py_leaked(py_place *first, const char **text);
 
 /* The heap asks the program these. The message can have several lines. */

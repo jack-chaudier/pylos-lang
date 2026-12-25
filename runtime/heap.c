@@ -33,14 +33,29 @@
 /* The place of a block is a file and a line. For code in the library it is py_here,
  * with the line zero. While a block is in use, note says whether it was lent.
  * Afterwards it is the line that freed it. gone is set after that, and next
- * continues the queue or the list of ready slots. */
+ * continues the queue or the list of ready slots. The region is the arena that owns
+ * the block, and index is its place there, or PY_ENDED once the arena released it. */
 typedef struct py_block {
     // A write that runs past the block before this one reaches the size first.
     uint64_t size : 48, check : 16;
     const void *made, *gone;
     uint32_t made_line, note;
+    struct py_region *region;
+    uint64_t index;
     struct py_block *next[];
 } py_block;
+#define PY_ENDED UINT64_MAX
+/* An arena that runs, with the blocks it owns. The others came from C, when the range
+ * was used up. No two regions have the same id, and an inner one has the higher. */
+typedef struct py_region {
+    struct py_region *outer;
+    int64_t id;
+    const py_place *at;
+    const void *thread;
+    py_block **blocks;
+    void **others;
+    size_t count, room, other_count, other_room;
+} py_region;
 /* The first top slots of a span had a block, and taken ones have one now or wait
  * in the queue. For a later span of a large block, next is the first one. No span
  * has the number 0, which ends a list. */
@@ -64,6 +79,9 @@ static struct {
     char lock;
 } py_heap = {.base = (uint8_t *)((uintptr_t)1 << 63), .cursor = 1};
 PY_OWN const py_place *py_here;
+/* The innermost arena of this thread, whose address also tells threads apart, and the
+ * one that new memory belongs to. */
+static PY_OWN py_region *py_inner, *py_now;
 
 #define PY_OFFSET(p) ((size_t)((const uint8_t *)(p) - py_heap.base))
 #define PY_MARK(p) (py_heap.marks[PY_OFFSET(p) >> 4])
@@ -169,7 +187,10 @@ static void py_problem(const char *problem) {
 static void py_describe(const py_block *block) {
     py_say("\n  %llu bytes", (unsigned long long)block->size);
     py_say_place(" allocated at ", py_marked(block->made, block->made_line));
-    if (block->gone) py_say_place(", freed at ", py_marked(block->gone, block->note));
+    if (!block->gone) return;
+    py_place at = py_marked(block->gone, block->note);
+    if (block->index != PY_ENDED) py_say_place(", freed at ", at);
+    else py_say(", released when the arena that began at %s:%d ended", at.file, at.line);
 }
 static _Noreturn void py_overrun(const py_block *block, const char *file, int line) {
     py_problem("write past the end of allocated memory");
@@ -208,6 +229,9 @@ static _Noreturn void py_dead(const void *p, const char *file, int line, bool ke
     } else if (!dead.gone) {
         py_problem("access outside allocated memory");
         py_say(py_unknown);
+    } else if (dead.index == PY_ENDED) {
+        py_problem("use of memory from an arena that ended");
+        py_describe(&dead);
     } else if (by && !strstr(by, ".free")) {
         py_problem("stale view");
         py_say_place("\n  the collection changed at ", py_marked(dead.gone, 0));
@@ -365,6 +389,34 @@ static void py_give(py_block *block) {
     py_unlock();
 }
 
+/* Make room for one more pointer in a list. */
+static void py_extend(void *list, size_t count, size_t *room, const char *file, int line) {
+    void *old;
+    if (count < *room) return;
+    *room = 2 * count + 16;
+    memcpy(&old, list, sizeof(old));
+    old = realloc(old, *room * sizeof(old));
+    if (!old) py_misused(file, line, "out of memory");
+    memcpy(list, &old, sizeof(old));
+}
+static void py_own_other(void *p, const char *file, int line) {
+    if (!py_now) return;
+    py_extend(&py_now->others, py_now->other_count, &py_now->other_room, file, line);
+    py_now->others[py_now->other_count++] = p;
+}
+/* Take memory from C out of the arena of this thread that owns it, and return that
+ * arena. It is probably recent. */
+static py_region *py_disown_other(const void *p) {
+    for (py_region *r = py_inner; r; r = r->outer) {
+        for (size_t i = r->other_count; i--;) {
+            if (r->others[i] != p) continue;
+            r->others[i] = r->others[--r->other_count];
+            return r;
+        }
+    }
+    return NULL;
+}
+
 void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_misused(file, line, "invalid allocation size");
@@ -374,6 +426,7 @@ void *py_alloc(size_t size, int64_t count, const char *file, int line) {
         // Without room in the range, memory comes from C and is not checked.
         void *p = calloc(count ? (size_t)count : 1, size);
         if (!p) py_misused(file, line, "out of memory");
+        py_own_other(p, file, line);
         return p;
     }
     block->size = bytes;
@@ -381,6 +434,13 @@ void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (block->made) memset(block + 1, 0, room);
     block->note = 0;
     block->made_line = py_mark_place(&block->made, file, line);
+    block->region = py_now;
+    block->index = 0;
+    if (py_now) {
+        py_extend(&py_now->blocks, py_now->count, &py_now->room, file, line);
+        block->index = py_now->count;
+        py_now->blocks[py_now->count++] = block;
+    }
     py_mark_used(block + 1, bytes);
     return block + 1;
 }
@@ -389,7 +449,7 @@ static _Noreturn void py_not_whole(const void *p, const char *file, int line) {
     py_block dead = {0};
     py_find_dead(p, &dead);
     if (dead.gone) {
-        py_problem("second free of the same memory");
+        py_problem(dead.index == PY_ENDED ? "free of memory from an arena that ended" : "second free of the same memory");
         py_describe(&dead);
     } else if (py_usable(p)) {
         const py_block *block = py_find(p);
@@ -413,18 +473,18 @@ static void py_not_static(const void *p, const char *file, int line) {
 #else
 #define py_not_static(p, file, line) ((void)0)
 #endif
-void py_free(void *p, const char *file, int line) {
-    if (!p) return;
-    if (!PY_INSIDE(p)) {
-        py_not_static(p, file, line);
-        free(p);
-        return;
-    }
-    // Of two threads that free a block at once, one finds it gone.
-    if (!py_whole(p) || !(__atomic_exchange_n(&PY_MARK(p), 0, __ATOMIC_ACQ_REL) & PY_FIRST)) py_not_whole(p, file, line);
-    py_block *block = (py_block *)p - 1;
-    py_intact(block, file, line);
-    if (py_spilled(block)) py_overrun(block, file, line);
+/* An arena belongs to one thread, and it alone may free or resize its memory. */
+static void py_own_region(const py_block *block, const char *what, const char *file, int line) {
+    if (!block->region || block->region->thread == &py_inner) return;
+    py_problem(what);
+    py_say(" of memory from an arena of another thread");
+    py_describe(block);
+    py_say_place("\n  That arena began at ", (py_place){NULL, block->region->at->file, block->region->at->line});
+    py_misused(file, line, py_text);
+}
+/* Mark a block as gone and queue it. Its first mark is cleared already. */
+static void py_retire(py_block *block, const void *gone, uint32_t line) {
+    uint8_t *p = (uint8_t *)(block + 1);
     size_t slot = PY_SPAN_OF(p)->slot;
     if (slot < PY_SPAN) {
         memset(&PY_MARK(p), 0, PY_ROOM(block->size) >> 4);
@@ -432,22 +492,95 @@ void py_free(void *p, const char *file, int line) {
         py_release(&PY_MARK(block), slot >> 4);
         py_release((uint8_t *)block + PY_PAGE, slot - PY_PAGE);
     }
-    const void *gone;
-    block->note = py_mark_place(&gone, file, line);
+    block->note = line;
     __atomic_store_n(&block->gone, gone, __ATOMIC_RELEASE);
     py_give(block);
 }
+void py_free(void *p, const char *file, int line) {
+    if (!p) return;
+    if (!PY_INSIDE(p)) {
+        py_not_static(p, file, line);
+        py_disown_other(p);
+        free(p);
+        return;
+    }
+    py_block *block = (py_block *)p - 1;
+    if (py_whole(p)) {
+        py_intact(block, file, line);
+        py_own_region(block, "free", file, line);
+    }
+    // Of two threads that free a block at once, one finds it gone.
+    if (!py_whole(p) || !(__atomic_exchange_n(&PY_MARK(p), 0, __ATOMIC_ACQ_REL) & PY_FIRST)) py_not_whole(p, file, line);
+    if (py_spilled(block)) py_overrun(block, file, line);
+    py_region *region = block->region;
+    if (region) {
+        py_block *last = region->blocks[--region->count];
+        region->blocks[last->index = block->index] = last;
+    }
+    const void *gone;
+    line = (int)py_mark_place(&gone, file, line);
+    py_retire(block, gone, (uint32_t)line);
+}
+/* A block for the owner of another one, which it replaces. */
+static void *py_alloc_beside(const py_block *block, size_t size, const char *file, int line) {
+    py_region *now = py_now;
+    py_own_region(block, "resize", file, line);
+    py_now = block->region;
+    void *p = py_alloc(1, (int64_t)size, file, line);
+    py_now = now;
+    return p;
+}
+/* The arguments of a new thread, which can outlive the arena that starts it. */
+void *py_alloc_packet(size_t size, const char *file, int line) {
+    py_region *now = py_now;
+    py_now = NULL;
+    void *p = py_alloc(1, (int64_t)size, file, line);
+    py_now = now;
+    return p;
+}
+
+void py_arena_open(py_arena *arena, const py_place *at) {
+    static int64_t ids = 2;
+    py_region *r = calloc(1, sizeof(*r));
+    if (!r) py_misused(at->file, at->line, "out of memory");
+    r->outer = py_inner;
+    r->id = __atomic_fetch_add(&ids, 1, __ATOMIC_RELAXED);
+    r->at = at;
+    r->thread = &py_inner;
+    arena->region = py_inner = py_now = r;
+}
+void py_arena_end(py_arena *arena) {
+    py_region *r = arena->region;
+    py_inner = py_now = r->outer;
+    for (size_t i = 0; i < r->count; ++i) {
+        py_block *block = r->blocks[i];
+        py_intact(block, r->at->file, r->at->line);
+        if (py_spilled(block)) py_overrun(block, r->at->file, r->at->line);
+        block->index = PY_ENDED;
+        __atomic_store_n(&PY_MARK(block + 1), 0, __ATOMIC_RELEASE);
+        py_retire(block, r->at, 0);
+    }
+    for (size_t i = 0; i < r->other_count; ++i) free(r->others[i]);
+    free(r->blocks);
+    free(r->others);
+    free(r);
+}
+
 void *py_resize(void *old, size_t size, const char *file, int line) {
     if (old && !PY_INSIDE(old)) {
         py_not_static(old, file, line);
+        py_region *now = py_now, *owner = py_disown_other(old);
         old = realloc(old, size + !size);
         if (!old) py_misused(file, line, "out of memory");
+        py_now = owner;
+        py_own_other(old, file, line);
+        py_now = now;
         return old;
     }
     if (old && !py_whole(old)) py_not_whole(old, file, line);
     if (old) py_intact((py_block *)old - 1, file, line);
     size_t kept = old ? ((py_block *)old - 1)->size : 0;
-    void *fresh = py_alloc(1, (int64_t)size, file, line);
+    void *fresh = old ? py_alloc_beside((py_block *)old - 1, size, file, line) : py_alloc(1, (int64_t)size, file, line);
     if (kept) memcpy(fresh, old, kept < size ? kept : size);
     py_free(old, file, line);
     return fresh;
@@ -464,7 +597,8 @@ void py_c_free(void *p) {
 }
 void *py_c_realloc(void *old, size_t size) {
     py_place at = py_called();
-    return py_resize(old, size, at.file, at.line);
+    // C's realloc of null is its malloc, which an arena does not own either.
+    return old ? py_resize(old, size, at.file, at.line) : py_alloc_packet(size, at.file, at.line);
 }
 
 /* A program took a view of this storage or a pointer into it. */
@@ -489,7 +623,7 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line) {
     if (!block->note || block->size != (size_t)bytes || block->made_line || strcmp(py_marked(block->made, 0).function, "List.reserve") == 0 ||
         copied + block->size > ((uint64_t)64 << 20) + 256 * changes) return;
     copied += block->size;
-    py_block *fresh = (py_block *)py_alloc(1, bytes, file, line) - 1;
+    py_block *fresh = (py_block *)py_alloc_beside(block, (size_t)bytes, file, line) - 1;
     memcpy(fresh + 1, old, block->size);
     if (PY_INSIDE(fresh)) fresh->made = block->made;
     old = fresh + 1;

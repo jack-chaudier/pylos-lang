@@ -935,6 +935,15 @@ fn parse_struct(p *Parser, name str) -> bool {
     return false
 }
 
+// Whether the token after this one is an opening brace, maybe on a later line.
+fn brace_follows(p *Parser) -> bool {
+    var i = p.i + 1
+    while p.tokens[i].kind == TK.Newline {
+        i += 1
+    }
+    return p.tokens[i].kind == TK.Symbol and p.tokens[i].value == "{"
+}
+
 fn parse_statement(p *Parser) -> *Node {
     parse_enter(p)
     let t = p.tokens[p.i]
@@ -1036,6 +1045,12 @@ fn parse_statement(p *Parser) -> *Node {
             n.kind = K.Each
             n.b = parse_block(p)
         }
+    } else if t.kind == TK.Ident and t.value == "arena" and brace_follows(p) {
+        // The word is a name everywhere else, and no statement starts with a record.
+        p.i += 1
+        p.src.arenas = true
+        n.kind = K.Arena
+        n.b = parse_block(p)
     } else {
         parse_habit(p)
         if parse_word(p) == "fn" {

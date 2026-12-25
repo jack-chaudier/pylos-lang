@@ -298,6 +298,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     src = files
     while src != null {
         src.program = p as *byte
+        p.arenas = p.arenas or src.arenas
         src = src.next
     }
     signatures(p, files, &prototypes)
@@ -313,7 +314,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     while d != null and not d.spawned {
         d = d.next
     }
-    let headers = len(runtime_header) + len(trace_header) + len(test_header) + len(checked_header)
+    let headers = len(runtime_header) + len(trace_header) + len(test_header) + len(checked_header) + len(arena_header)
     reserve(&out, headers + bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
     // Reports can also name the runtime and the code around the program's own.
     let generated = "#line 1 \"<generated>\"\n"
@@ -332,12 +333,17 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     if tests {
         put(&out, "#define PY_TESTS 1\n")
     }
+    if p.arenas and not p.checked {
+        put(&out, "#define PY_ARENAS 1\n")
+    }
     if imported(p, "std/io") {
         put(&out, "#define PY_FOLDERS 1\n")
     }
     put(&out, runtime_header)
     if p.checked {
         put(&out, checked_header)
+    } else if p.arenas {
+        put(&out, arena_header)
     }
     push_byte(&out, '\n')
     if traced {

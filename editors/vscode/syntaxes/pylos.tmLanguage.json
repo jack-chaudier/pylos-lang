@@ -180,6 +180,10 @@
           "match": "\\b(?:if|else|for|while|in|by|return|defer|break|continue|match|as|spawn|alloc|sizeof|try|yield)\\b"
         },
         {
+          "name": "keyword.control.pylos",
+          "match": "\\barena\\b(?=\\s*\\{)"
+        },
+        {
           "name": "storage.type.variable.pylos",
           "match": "\\b(?:let|var)\\b|:="
         },
