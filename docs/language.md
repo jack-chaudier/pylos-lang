@@ -406,7 +406,7 @@ Indexing arrays, slices and strings uses an `int` index. Invalid indices, slice 
 
 ### Arena blocks
 
-An arena block owns the memory that is allocated while it runs, so nothing in it needs a `free`.
+An arena block owns the memory that is allocated while it runs, so nothing in it needs a `free`. Only a collection from outside keeps its storage outside, as below.
 
 ```pylos
 struct Node {
@@ -435,10 +435,10 @@ assert(sum(5) == 10)
 ```
 
 - What the block or anything it calls allocates on the same thread belongs to it. All of it is released together when the block ends, also through `return`, `break` or `continue`. A return value is computed first and a `defer` in the block runs before the release.
-- `free` still works inside the block and is not needed. An optimized program then keeps the memory until the block ends.
+- `free` still works inside the block and is not needed, except for storage that lies outside, such as the text that `take()` gives from a `Builder` or `JsonWriter` made before the block. An optimized program then keeps the memory until the block ends.
 - Memory belongs to the innermost block that runs, also when that block is in a calling function.
 - A `List`, `Map` or `Builder` has its storage where it is itself: in a variable with the arena that runs at the declaration, in an item or a field with the memory that holds it. So a collection that was made outside the block can collect results in it and outlive it, also in a value of a `Map` or an item of `alloc(List[int], n)`. One made inside goes with the arena. Storage outside every arena is ordinary memory, and still needs its `free`.
-- A collection gets its place when it first needs storage, and keeps it from then on, also after `free` and `take`. A list that grew in a variable of the block is still in the arena when it is then stored outside. What `b.take()` gives lies where the builder does. A type of your own that grows with `alloc` gets memory of the arena that runs.
+- A collection gets its place when it first needs storage, and keeps it from then on, also after `free` and `take`. A list that grew in a variable of the block is still in the arena when it is then stored outside. What `b.take()` gives lies where the builder does, and outside every arena it needs its `free`. A type of your own that grows with `alloc` gets memory of the arena that runs.
 - A collection that grows after its arena ended, or on a thread other than the one that runs its arena, stops the program, also an optimized one.
 - A thread started inside the block does not share it, and what the thread allocates is ordinary memory. The thread may use memory of the arena if it is joined before the block ends. It cannot free or resize it.
 - Using the memory after the block ended is a mistake like any use of freed memory. A script or `pylos test` reports it. Memory that a C function allocates, also with `realloc` of null, is not part of the arena.

@@ -1943,6 +1943,10 @@ test "what a builder gives away belongs where the builder does" {
     }
     assert(s.ends_with("9899") and b.view() == "more")
     free(s)
+    arena {
+        // Without this free, the run reports a leak.
+        free(b.take())
+    }
 }
 
 test "the rest of the library works in an arena" {
