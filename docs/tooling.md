@@ -137,6 +137,7 @@ printf 'let name = "Ada"\nprintln("hello {name}")\n' | pylos check --json -
 | `brace-in-string` | `{name}` in a string that is printed or joined, where `name` is a variable | `println("hello ", name)` |
 | `divide-first` | `done / total * 100` on integers, which loses the remainder first | `done * 100 / total` |
 | `byte-widen` | A calculation in bytes, which wraps at 256, whose result is then converted to a wider integer | `(d as int) * 100` |
+| `shadow` | A second variable in an inner block with the name of a `var` that never changes and is read after the block | `total = total + n`, or another name |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 

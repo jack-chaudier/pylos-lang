@@ -73,6 +73,7 @@ fn warning_doc(code str) -> str => match code {
     "brace-in-string" => "// A warning of pylos check: the name of a variable or its field in braces, in a string that is printed or joined. Strings have no interpolation.\nprintln(\"hello {name}\")   // prints the braces\nprintln(\"hello \", name)\n",
     "divide-first" => "// A warning of pylos check: a division of integers whose result is multiplied by a constant. It loses the remainder first.\ndone / total * 100        // 0 until all of it is done\ndone * 100 / total\n(done / total) * 100      // the same as the first, and meant\n",
     "byte-widen" => "// A warning of pylos check: a calculation in bytes, which wraps at 256, whose result becomes a wider integer after that.\n(d * 100) as int          // at most 255\n(d as int) * 100\n",
+    "shadow" => "// A warning of pylos check: a variable in an inner block with the name of an outer var that never changes and is read after the block.\nvar total = 0\nfor n in xs {\n    let total = total + n // a second total\n    total = total + n     // changes the first\n}\nprintln(total)\n",
     _ => ""
 }
 
@@ -433,6 +434,19 @@ fn warn_ending(b *Body) {
         }
         item = item.also
     }
+    var other = b.hidden
+    while other != null {
+        if other.read and not other.outer.changed {
+            let at = other.made.at
+            let name = other.outer.name
+            var change = cat3(b.mem, name, " = ", source_of(b, other.made.b))
+            if other.made.flag {
+                change = cat(b.mem, name, " = ...")
+            }
+            warn_at(b.p, b.src, at, at + 3, "shadow", cat5(b.mem, "this is a second variable ", name, ", and the first, which is read after this block, never changes. To change the first, write ", change, ". Otherwise use another name"), null)
+        }
+        other = other.also
+    }
 }
 
 fn warn_range(b *Body, n *Node, lo Value, hi Value) {
@@ -551,6 +565,37 @@ fn warn_divide(b *Body, n *Node, sides Operands) {
     warn(b, n, "divide-first", cat5(b.mem, "this drops the remainder before it multiplies. Write ", cat5(b.mem, top, " * ", more, " / ", below), ", or (", cat5(b.mem, top, " / ", below, ") * ", more), " if that is meant"))
 }
 
+// Remember that a new variable takes the name of an outer var that nothing has changed
+// yet. If that one is read after the block, this was most likely meant to change it.
+fn warn_hidden(b *Body, item *Binding) {
+    var s = b.scope.prev
+    var outer *Binding = null
+    while s != null and outer == null {
+        outer = local(s, item.name)
+        s = s.prev
+    }
+    if outer == null or outer.changed or outer.made == null or outer.made.kind != K.Var or outer.v.ty != item.v.ty {
+        return
+    }
+    let pair = take(b.mem, sizeof(Hidden)) as *Hidden
+    *pair = Hidden { outer: outer, made: item.made, scope: b.scope, read: false, next: outer.hidden, also: b.hidden }
+    outer.hidden = pair
+    b.hidden = pair
+}
+
+// A variable is read whose name was declared again in inner blocks.
+fn read_hidden(b *Body, outer *Binding, at int) {
+    var pair = outer.hidden
+    while pair != null {
+        var s = b.scope
+        while s != null and s != pair.scope {
+            s = s.prev
+        }
+        pair.read = pair.read or (s == null and at > pair.made.at)
+        pair = pair.next
+    }
+}
+
 // An assignment to a place of a type.
 fn warn_assigned(b *Body, n *Node, ty *Type) {
     var place = n.a
@@ -561,6 +606,7 @@ fn warn_assigned(b *Body, n *Node, ty *Type) {
         return
     }
     let root = find_binding(b, place.name)
+    root.changed = true
     // A type that the program wrote down is meant.
     let sum = n.name == "+=" and (n.b.kind != K.Int or quoted(b, n.b))
     if sum and n.a.kind == K.Name and ty == b.p.byte_ty and root.made != null and root.made.a == null and root.made.b.kind != K.Cast {

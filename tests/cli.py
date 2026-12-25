@@ -8376,6 +8376,48 @@ fn g(d byte) {
 }
 """)
 
+    def test_shadow(self):
+        self.code = "shadow"
+        entry, = self.warned("fn f(xs []int) {\n    var total = 0\n    for x in xs {\n        let total = total + x\n    }\n    println(total)\n}\n", 4)
+        self.assertIn("write total = total + x. Otherwise use another name", entry["message"])
+        self.warned("fn f(xs []int) {\n    var total = 0\n    for x in xs {\n        var total = x\n        total += 1\n    }\n    println(total)\n}\n", 4)
+        self.warned("""fn half(n int) -> ?int => if n % 2 == 0 { n / 2 } else { none }
+fn f(xs []int, n int) {
+    var total = 0
+    for x in xs { total = total + x }
+    println(total)
+    if let n = half(n) { println(n) }
+    println(n)
+    // The outer one changes, so it is a variable of its own.
+    var i = 0
+    for x in xs {
+        var i = x
+        while i > 0 { i -= 1 }
+    }
+    while i < 3 { i += 1 }
+    // Nothing reads the outer one after the block, or it never could change.
+    var last = 0
+    println(last)
+    if n > 1 {
+        let last = 5
+        println(last)
+    }
+    let line = "a"
+    if n > 1 {
+        let line = "b"
+        println(line)
+    }
+    println(line)
+    // Another type is another thing.
+    var word = 1
+    if n > 1 {
+        let word = "b"
+        println(word)
+    }
+    println(word)
+}
+""")
+
 
 class Parallel(unittest.TestSuite):
     """Run tests on every core. Each has its own directory and run cache.

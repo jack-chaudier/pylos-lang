@@ -1079,6 +1079,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
         if root != null {
             forget(b, root)
             root.exposed = true
+            root.changed = true
         }
         var result = plain(pointer(b.p, ty), cat3(b.mem, "(&(", v.code, "))"))
         if v.storage == Storage.Local {
