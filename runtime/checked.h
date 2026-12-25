@@ -44,16 +44,9 @@ extern PY_OWN const py_place *py_site;
 #define PY_MARK(p) (py_marks[PY_OFFSET(p) >> 4])
 #define PY_INSIDE(p) (PY_OFFSET(p) < py_extent)
 #define PY_HALF(p) (4 << (PY_OFFSET(p) >> 3 & 1))
-#if defined(PY_HEAP) || !defined(PY_SITES)
+/* Before main, py_reserve sets these for good. */
 extern __attribute__((visibility("hidden"))) uint8_t *py_base, *py_marks;
 extern __attribute__((visibility("hidden"))) size_t py_extent;
-#else
-/* Before main, py_reserve sets these for good. No store of the program changes a mark, only
- * the heap does. The C compiler can then look once at the mark of what is used twice, with
- * no call between. */
-extern __attribute__((visibility("hidden"))) const uint8_t *const py_base, *restrict const py_marks;
-extern __attribute__((visibility("hidden"))) const size_t py_extent;
-#endif
 void py_reserve(void);
 /* The place of a block is a file and a line. For code in the library it is py_here,
  * with the line zero. While a block is in use, the first bit of note says whether it was
@@ -122,8 +115,11 @@ static inline __attribute__((always_inline)) bool py_unused(const void *p) {
     __asm__("" : "+r"(p));
     return !(PY_MARK(p) & PY_HALF(p));
 }
-/* Only an access outside of the range can fault. The C compiler keeps the store of the site
- * before it, because the pointer could lead to py_site as well. */
+/* Only an access outside of the range can fault, and a report of that names py_site. This
+ * assumes that the C compiler keeps the store before the access. It does so because it has to
+ * expect that the pointer leads to py_site, which needs -fno-strict-aliasing, and no compiler
+ * that can tell the two apart. An asm that states the order would do without the assumption,
+ * but costs up to 7% more instructions. */
 #define PY_FAST_LIVE(p, site, slow) \
     if (__builtin_expect(PY_INSIDE(p), 1)) { \
         if (__builtin_expect(!(PY_MARK(p) & PY_USED), 0) && py_unused(p)) slow; \
