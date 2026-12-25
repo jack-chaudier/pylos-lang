@@ -19,6 +19,19 @@ fn List.new[T]() -> List[T] {
     return List { _items: view(empty, 0), _count: 0, .. }
 }
 
+// A list with a copy of the items of a slice, as in own xs = List.from([1, 2, 3]).
+// Release it with free. Pass an array in a var as xs[..]. A str, slice or pointer in the
+// list still borrows what it did before.
+fn List.from[T](items []T) -> List[T] {
+    var xs List[T] = List.new()
+    if len(items) > 0 {
+        _grow(&xs, len(items))
+        memmove(data(xs._items) as *byte, data(items) as *byte, (len(items) * sizeof(T)) as uint)
+        xs._count = len(items)
+    }
+    return xs
+}
+
 // Make room for capacity items without changing len.
 // It never shrinks. A list that has storage at least doubles it, so this can also come
 // before every batch. Growing moves the items, so earlier views and pointers into them die.
@@ -74,6 +87,16 @@ fn List.pop[T](xs *List[T]) -> ?T {
     }
     xs._count -= 1
     return xs._items[xs._count]
+}
+
+// A copy of the last item, or none when the list is empty.
+// The item stays in the list, so a str, slice or pointer in it is still borrowed. To change
+// the last item, write xs[len(xs) - 1].
+fn List.last[T](xs List[T]) -> ?T {
+    if xs._count == 0 {
+        return none
+    }
+    return xs._items[xs._count - 1]
 }
 
 // Put an item before position at, or at the end when at equals len.

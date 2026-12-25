@@ -404,6 +404,15 @@ fn str.to_list(s str) -> int => 5
 fn to_list(n int) -> int => n
 var xs List[int] = List.new()
 println(xs.to_list(), "a".to_list(), to_list(6))""", b'mine56\n'),
+                ("""fn List.from(n int) -> List[int] {
+    var xs List[int] = List.new()
+    xs.push(n)
+    return xs
+}
+fn List.last[T](xs List[T], back int) -> T => xs[len(xs) - 1 - back]
+own xs = List.from(6)
+xs.push(7)
+println(xs.last(1), len(xs))""", b'62\n'),
                 ("""fn count(s str) -> int => 8
 fn List.count(xs List[int], x int) -> str => "own"
 struct Bag { count int }
@@ -499,6 +508,22 @@ println(s, n)
                            ('println("-".repeat(3))', """write pad("", n, '-')"""), ('println(repeat("-", 3))', """write pad("", n, '-')""")):
             with self.subTest(code=code):
                 self.check(code, rule)
+
+    def test_a_list_is_made_from_a_slice(self):
+        pre = 'import "std/list"\nvar a = [1, 2]\n'
+        for code, rule in (("var xs List[int] = [1, 2, 3]", "expected List[int], found [3]int. For a list with a copy of the items, write List.from([1, 2, 3])"),
+                           ("var xs List[int] = a", "write List.from(a[..])"), ("fn f(b []int) -> List[int] => b[1..]", "write List.from(b[1..])"),
+                           ("own xs = List.from(a)", "Slice it with a[..]"), ("println(a.last() else 0)", "Write a[len(a) - 1], which stops"),
+                           ("fn f(b []int) -> int => b.last() else 0", "Write b[len(b) - 1], which stops"),
+                           ("own xs = List.from([1])\nlet n = xs.peek()", "Use last"),
+                           ('own xs = List.from(["a"])\nown s = xs.last() else return', "this one is borrowed"),
+                           ("fn f() -> List[int] { arena { return List.from([1]) } }", "cannot return memory of the arena")):
+            with self.subTest(code=code):
+                self.check(pre + code, rule)
+        self.source.write_text(pre + "let xs = List.from(a[..])\nprintln(xs.last() else 0)")
+        result = self.invoke("run", "--leaks", "main.pylos", status=1)
+        self.assertEqual(result.stdout, b"2\n")
+        self.assertIn(b"16 bytes", result.stderr)
 
     def test_count_needs_a_slice_of_items_with_equality(self):
         pre = 'import "std/list"\nenum F { A(x int), B }\nvar xs List[int] = List.new()\n'
@@ -3411,8 +3436,8 @@ if op == "items" { arena { let lists = alloc(List[int], 2); join(spawn push(&lis
 if op == "thread" { arena { var ys = made(0); join(spawn push(&ys)) } }
 if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[..]; join(spawn push(&ys)) } }
 """)
-        ended = "growth of a collection whose arena ended, in _grow (<std/list>:40)\n  Make it outside of that arena, so that it can outlive it\n"
-        thread = "growth of a collection in an arena of another thread, in _grow (<std/list>:40)\n  That arena began at main.pylos:{}. Only the thread that runs it can add to the collection\n  Fill one that this thread makes, or make this one outside of every arena\n"
+        ended = "growth of a collection whose arena ended, in _grow (<std/list>:53)\n  Make it outside of that arena, so that it can outlive it\n"
+        thread = "growth of a collection in an arena of another thread, in _grow (<std/list>:53)\n  That arena began at main.pylos:{}. Only the thread that runs it can add to the collection\n  Fill one that this thread makes, or make this one outside of every arena\n"
         grown = (ended, thread.format(14), thread.format(15))
         for op, line, message in (("full", 12, grown[0]), ("items", 2, grown[1]), ("thread", 2, grown[2]),
                                   ("room", 13, "use of memory from an arena that ended"),
@@ -3426,7 +3451,7 @@ if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[
                                             r"  If it ended, make the List outside of that arena, so that it can outlive it\n"
                                             r"  If another thread runs it, only that thread can add to the List\n$")
                     traced = self.invoke("run", "--sanitize", "main.pylos", op, status=1).stderr.decode()
-                    self.assertIn(f"main.pylos:{line}: runtime error: growth of a List whose arena ended or runs on another thread, in _grow (<std/list>:40)\n  If it ended,", traced)
+                    self.assertIn(f"main.pylos:{line}: runtime error: growth of a List whose arena ended or runs on another thread, in _grow (<std/list>:53)\n  If it ended,", traced)
 
     def test_a_program_without_an_arena_does_not_pay_for_one(self):
         size = 'import "std/list"\nimport "std/map"\nimport "std/text"\nprintln(sizeof(List[int]), " ", sizeof(Map[int, int]), " ", sizeof(Builder))\n'

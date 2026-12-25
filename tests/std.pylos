@@ -924,6 +924,41 @@ test "fill and clone take slices of any type" {
     assert(len(rows) == 2 and rows[0][0] == 1 and rows[0][1] == 2 and rows[1][1] == 0)
 }
 
+struct Wide { a int, b str, c [3]float }
+
+test "a list from a slice has a copy of its items" {
+    own xs = List.from([1, 2, 3])
+    assert(len(xs) == 3 and xs[2] == 3)
+    xs.push(4)
+    assert(len(xs) == 4 and xs.last() == 4 and xs.pop() == 4 and xs.last() == 3)
+    own copy = List.from(xs[1..])
+    copy[0] = 9
+    assert(xs[1] == 2 and copy[0] == 9 and len(copy) == 2)
+    own none_at_all List[str] = List.from([])
+    assert(len(none_at_all) == 0 and none_at_all.last() == none)
+    none_at_all.push("é")
+    assert((none_at_all.last() else "") == "é")
+    own bytes = List.from(['a', 'b'])
+    assert(text(bytes[..]) == "ab")
+    own wide = List.from([Wide { a: 1, b: "x", c: [1.0; 3] }, Wide { a: 2, b: "y", c: [2.5; 3] }])
+    let end = wide.last() else panic("empty")
+    assert(end.a == 2 and end.b == "y" and end.c[2] == 2.5 and wide[0].b == "x")
+    own names = List.from([concat("n", 1), concat("n", 2)])
+    defer free_all(names[..])
+    let p = &names
+    assert((p.last() else "") == "n2")
+    var total = 0
+    arena {
+        for i in 0..100 {
+            var some = List.from([i, i + 1])
+            some.push(i + 2)
+            total += some.last() else 0
+        }
+        xs.push(total)
+    }
+    assert(xs.last() == 5150)
+}
+
 test "pieces, words and lines collect into a list" {
     own fields = "a,,b,".split(",").to_list()
     assert(len(fields) == 4 and fields[0] == "a" and fields[1] == "" and fields[2] == "b" and fields[3] == "")

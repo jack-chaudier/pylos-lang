@@ -103,6 +103,13 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
     if got.kind == T.Array and want.kind == T.Slice and got.inner == want.inner {
         need_slice(b, n, v, cat4(m, "expected ", want.name, ", found ", got.name))
     }
+    if (got.kind == T.Array or got.kind == T.Slice) and owner_name(want) == "List" and standard(type_decl(want).src) {
+        var given = source_of(b, n)
+        if got.kind == T.Array and not array_literal(n) {
+            given = cat(m, operand(b, n), "[..]")
+        }
+        reject(b.src, n.at, cat5(m, cat4(m, "expected ", want.name, ", found ", got.name), ". For a list with a copy of the items, write List.from(", given, ")", ""))
+    }
     if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
         let other = nothing(got)
         if other != "" {

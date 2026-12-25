@@ -158,6 +158,7 @@ fn method_habit(owner str, name str) -> str => match owner {
     "List" => match name {
         "append", "add" => "Use push",
         "get" => "Write xs[i]",
+        "peek", "top", "back" => "Use last",
         "length", "size" => "Write len(xs)",
         _ => ""
     },
@@ -209,6 +210,10 @@ fn unknown_method(b *Body, n *Node) {
     let other = method_habit(owner, n.name)
     if other != "" {
         reject(b.src, n.at, cat3(m, msg, ". ", other))
+    }
+    if n.name == "last" and (ty.kind == T.Slice or ty.kind == T.Array) {
+        let one = operand(b, n.a)
+        reject(b.src, n.at, cat5(m, msg, ". Write ", one, "[len(", cat(m, one, ") - 1], which stops the program when it is empty")))
     }
     let instead = advice(n.name)
     if owner == "Builder" and instead != "" {
