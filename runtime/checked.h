@@ -29,17 +29,136 @@ extern PY_OWN const py_place *py_site;
     do { static const py_place site = {NULL, file, line}; py_site = &site; PY_BARRIER; } while (0)
 #define PY_BARRIER __asm__ volatile("" ::: "memory")
 
-bool py_usable(const void *p);
+/* A freed block waits in a queue before its address can come back, so an old pointer does
+ * not reach new data. In the range that starts at py_base and has py_extent bytes, one mark
+ * for every 16 bytes says whether they are in use. The mark of memory that is not in use is
+ * zero. A block starts with the first two. Where a part of it expired, PY_PARTS replaces
+ * PY_USED, and PY_HALF then says for each 8 bytes whether they are in use. A block may end
+ * with PY_FRONT, where only the first 8 are in use, and one without any bytes has PY_EMPTY. */
+#define PY_USED 1
+#define PY_FIRST 2
+#define PY_PARTS 28
+#define PY_FRONT 20
+#define PY_EMPTY 16
+#define PY_OFFSET(p) ((size_t)((const uint8_t *)(p) - py_base))
+#define PY_MARK(p) (py_marks[PY_OFFSET(p) >> 4])
+#define PY_INSIDE(p) (PY_OFFSET(p) < py_extent)
+#define PY_HALF(p) (4 << (PY_OFFSET(p) >> 3 & 1))
+#if defined(PY_HEAP) || !defined(PY_SITES)
+extern __attribute__((visibility("hidden"))) uint8_t *py_base, *py_marks;
+extern __attribute__((visibility("hidden"))) size_t py_extent;
+#else
+/* Before main, py_reserve sets these for good. No store of the program changes a mark, only
+ * the heap does. The C compiler can then look once at the mark of what is used twice, with
+ * no call between. */
+extern __attribute__((visibility("hidden"))) const uint8_t *const py_base, *restrict const py_marks;
+extern __attribute__((visibility("hidden"))) const size_t py_extent;
+#endif
+void py_reserve(void);
+/* The place of a block is a file and a line. For code in the library it is py_here,
+ * with the line zero. While a block is in use, the first bit of note says whether it was
+ * lent, the last one whether a part of it expired, and the others the number of items that
+ * a Heap has in it, plus one, or nothing.
+ * Afterwards it is the line that freed it. gone is set after that, and next
+ * continues the queue or the list of ready slots. The region is the arena that owns
+ * the block, and index is its place there, or PY_ENDED once the arena released it. */
+typedef struct py_block {
+    // A write that runs past the block before this one reaches the size first.
+    uint64_t size : 48, check : 16;
+    const void *made, *gone;
+    uint32_t made_line, note;
+    struct py_region *region;
+    uint64_t index;
+    struct py_block *next[];
+} py_block;
+#define PY_EXPIRED (UINT32_C(1) << 31)
+#define PY_COUNTED(count) (((uint32_t)(count) + 1) << 1)
+
+/* Goes up whenever memory that was in use no longer is. */
+extern uint64_t py_epoch;
+bool py_all_live(const void *p, int64_t bytes);
+/* Stop unless memory is in use. An optimized program has the check in its own code. */
 void py_live(const void *p, const char *file, int line);
 void py_live_text(py_str s, const char *file, int line);
 void py_live_for_c(const void *p, const char *file, int line);
-void py_lend(const void *p);
-void py_lend_inside(const void *p);
 void py_renew(void *slot, int64_t bytes, const char *file, int line);
-void py_expire(const void *p, int64_t bytes);
-void py_revive(const void *p, int64_t bytes);
+_Noreturn __attribute__((cold)) void py_dead(const void *p, const char *file, int line, bool key);
 void py_note_count(const void *p, int64_t count, const char *file, int line);
 void py_check_count(const void *p, int64_t count, const char *file, int line);
+extern PY_OWN uint64_t py_changes; // calls of py_renew
+#ifdef PY_SITES
+static __attribute__((constructor)) void py_reserve_first(void) { py_reserve(); }
+static __attribute__((noinline, cold)) void py_slow_for_c(const void *p, const py_place *site) {
+    py_live_for_c(p, site->file, site->line);
+}
+/* Only an access outside of the range can fault. The C compiler keeps the store of the site
+ * before it, because the pointer could lead to py_site as well. */
+#define PY_FAST_LIVE(p, site, slow) \
+    if (__builtin_expect(PY_INSIDE(p), 1)) { \
+        uint8_t mark = PY_MARK(p); \
+        if (__builtin_expect(!(mark & PY_USED), 0) && !(mark & PY_HALF(p))) slow; \
+    } else { \
+        py_site = site; \
+    }
+static inline __attribute__((always_inline)) void py_fast_live(const void *p, const py_place *site) {
+    PY_FAST_LIVE(p, site, py_dead(p, site->file, site->line, false))
+}
+static inline __attribute__((always_inline)) void py_fast_for_c(const void *p, const py_place *site) {
+    PY_FAST_LIVE(p, site, py_slow_for_c(p, site))
+}
+static inline __attribute__((always_inline)) void py_fast_text(py_str s, const py_place *site) {
+    if (!s.len) return;
+    PY_FAST_LIVE(s.data, site, py_dead(s.data, site->file, site->line, true))
+    const uint8_t *last = s.data + s.len - 1;
+    PY_FAST_LIVE(last, site, py_dead(last, site->file, site->line, true))
+}
+/* What a loop knows of a slice that it uses again and again: when all of it was in use, and
+ * how many checks of an item come before the next look at all of it, which takes longer. */
+typedef struct { uint64_t epoch; int left; } py_seen;
+#ifdef PY_THREADS
+#define PY_EPOCH __atomic_load_n(&py_epoch, __ATOMIC_RELAXED)
+#else
+#define PY_EPOCH py_epoch
+#endif
+static inline __attribute__((always_inline)) void py_fast_item(const void *p, const void *data, int64_t bytes, py_seen *seen, const py_place *site) {
+    if (seen->epoch == PY_EPOCH) return;
+    py_fast_live(p, site);
+    if (--seen->left) return;
+    uint64_t now = PY_EPOCH;
+    if (py_all_live(data, bytes)) seen->epoch = now;
+    seen->left = 32;
+}
+/* Whether a block starts here that is in use, and then what its note says. */
+#define PY_NOTED(p) (PY_INSIDE(p) && !(PY_OFFSET(p) & 15) && PY_MARK(p) & PY_FIRST)
+#define PY_NOTE_OF(p) (((py_block *)(uintptr_t)(p))[-1].note)
+static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int64_t bytes, const py_place *site) {
+    const uint8_t *old;
+    memcpy(&old, slot, sizeof(old));
+    // Storage that was not lent stays where it is.
+    if (!PY_INSIDE(old) || (PY_NOTED(old) && !(PY_NOTE_OF(old) & 1))) ++py_changes;
+    else (py_renew)(slot, bytes, site->file, site->line);
+}
+static inline __attribute__((always_inline)) void py_fast_note_count(const void *p, int64_t count) {
+    if (PY_NOTED(p)) PY_NOTE_OF(p) = PY_COUNTED(count) | (PY_NOTE_OF(p) & 1);
+}
+static inline __attribute__((always_inline)) void py_fast_check_count(const void *p, int64_t count, const py_place *site) {
+    if (PY_NOTED(p) && PY_NOTE_OF(p) >> 1 && PY_NOTE_OF(p) >> 1 != PY_COUNTED(count) >> 1) (py_check_count)(p, count, site->file, site->line);
+}
+#define PY_AT(call, file, line) \
+    do { static const py_place site = {NULL, file, line}; call; } while (0)
+#define py_live(p, file, line) PY_AT(py_fast_live(p, &site), file, line)
+#define py_live_item(p, slice, seen, file, line) \
+    PY_AT(py_fast_item(p, (slice).data, (slice).len * (int64_t)sizeof(*(slice).data), &seen, &site), file, line)
+#define py_live_text(s, file, line) PY_AT(py_fast_text(s, &site), file, line)
+#define py_live_for_c(p, file, line) PY_AT(py_fast_for_c(p, &site), file, line)
+#define py_note_count(p, count, file, line) py_fast_note_count(p, count)
+#define py_check_count(p, count, file, line) PY_AT(py_fast_check_count(p, count, &site), file, line)
+#define py_renew(slot, bytes, file, line) PY_AT(py_fast_renew(slot, bytes, &site), file, line)
+#endif
+void py_lend(const void *p);
+void py_lend_inside(const void *p);
+void py_expire(const void *p, int64_t bytes);
+void py_revive(const void *p, int64_t bytes);
 void *py_alloc(size_t size, int64_t count, const char *file, int line);
 void *py_alloc_packet(size_t size, const char *file, int line);
 void *py_resize(void *old, size_t size, const char *file, int line);

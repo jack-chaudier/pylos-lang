@@ -6,6 +6,7 @@ import "core"
 import "decl"
 import "enums"
 import "expr"
+import "lex"
 import "types"
 import "../target/bootstrap/embedded"
 
@@ -38,6 +39,87 @@ fn check_live(b *Body, code str, at int) {
         b.check_start = b.out.size
         line(b, cat5(b.mem, "py_live(", code, ", ", loc(b, at), ");"))
         b.check_end = b.out.size
+    }
+}
+
+// Stop unless an element of a slice is in use. If the slice stays the same in a loop, an
+// optimized program can look at all of it now and then, and in between only at whether
+// anything was freed since. The slice is in a variable of C that is set once, or in a
+// field of one. Loops over text and the slots of a map are mostly too short for this, so
+// in the library only lists and sorting do it.
+fn check_item(b *Body, slice str, index str, at int) {
+    let m = b.mem
+    let item = cat5(m, "&(", slice, ").data[", index, "]")
+    let long = not standard(b.src) or b.src.path == "<std/list>" or b.src.path == "<std/sort>"
+    if not sited(b.p) or not b.emit or not long {
+        check_live(b, item, at)
+        return
+    }
+    let age = age_of(slice)
+    var loop *Scope = null
+    var s = b.scope
+    while s != null {
+        if s.loop and age <= s.older {
+            loop = s
+        }
+        s = s.prev
+    }
+    if loop == null {
+        check_live(b, item, at)
+        return
+    }
+    var seen = loop.seen
+    while seen != null and seen.slice != slice {
+        seen = seen.next
+    }
+    if seen == null {
+        seen = take(m, sizeof(Seen)) as *Seen
+        *seen = Seen { slice: slice, name: fresh(b), next: loop.seen }
+        loop.seen = seen
+    }
+    b.check_start = b.out.size
+    line(b, cat5(m, "py_live_item(", item, ", ", slice, cat5(m, ", ", seen.name, ", ", loc(b, at), ");")))
+    b.check_end = b.out.size
+}
+
+const ageless = 1 << 62
+
+// The number of the variable in code such as (v5).f_items. A parameter counts as 0. Code
+// that is not a variable or a field of one gets the highest number, because what it stands
+// for could change.
+fn age_of(code str) -> int {
+    var age = ageless
+    var i = 0
+    while i < len(code) and code[i] == '(' {
+        i += 1
+    }
+    let kind = code[i..]
+    if len(kind) > 1 and (kind[0] == 'a' or kind[0] == 'v') and lex_decimal(kind[1]) {
+        age = 0
+        i += 1
+        while i < len(code) and lex_decimal(code[i]) {
+            age = age * 10 + code[i] as int - '0' as int
+            i += 1
+        }
+        if kind[0] == 'a' {
+            age = 0
+        }
+    }
+    while i < len(code) {
+        if code[i] != ')' and code[i] != '.' and code[i] != '_' and not lex_alpha(code[i]) and not lex_decimal(code[i]) {
+            return ageless
+        }
+        i += 1
+    }
+    return age
+}
+
+// The loop ends. Declare what check_item needs before its statement.
+fn declare_seen(b *Body) {
+    var seen = b.scope.seen
+    while seen != null {
+        put(&b.storage, cat3(b.mem, "py_seen ", seen.name, " = {0, 8};\n"))
+        seen = seen.next
     }
 }
 

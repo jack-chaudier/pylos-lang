@@ -144,6 +144,18 @@ struct Scope {
     // this is the scope of one. It has no name.
     arena int
     owner *Binding
+    // For a loop, how many names of C are older than it, and the slices that it uses again
+    // and again. See check_item.
+    older int
+    seen *Seen
+}
+
+// A slice that does not change in a loop, and the C variable that says since when all of it
+// is known to be in use.
+struct Seen {
+    slice str
+    name str
+    next *Seen
 }
 
 // A loop over a range that can check its indexes before it starts. See foresee in
@@ -214,6 +226,7 @@ fn enter(b *Body, loop bool) {
     let s = take(b.mem, sizeof(Scope)) as *Scope
     s.prev = b.scope
     s.loop = loop
+    s.older = b.serial
     if s.prev != null {
         s.arena = s.prev.arena
     }

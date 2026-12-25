@@ -18,6 +18,7 @@ import "types"
 import "warn"
 
 fn leave(b *Body) {
+    declare_seen(b)
     b.scope = b.scope.prev
     line(b, "}")
 }
@@ -1225,7 +1226,7 @@ fn each_loop(b *Body, whole *Node) {
         line(b, cat5(m, "if (", other, ") {", cat5(m, "if (", other, " > ", i, cat5(m, ") ", i, " = ", other, " - 1;")), " continue; }"))
     }
     if ty.kind != T.Array {
-        check_live(b, cat(m, "&", item), n.at)
+        check_item(b, seq.code, i, n.at)
     }
     var own = item
     let pair = gone != "" and n.c != null

@@ -19,32 +19,6 @@
  * run therefore holds at most what was once in use together with the queue. */
 #define PY_HELD ((size_t)64 << 20)
 
-/* The mark of memory that is not in use is zero. A block starts with the first two.
- * Where a part of it expired, PY_PARTS replaces PY_USED, and PY_HALF then says for each
- * 8 bytes whether they are in use. A block may end with PY_FRONT, where only the
- * first 8 are in use, and one without any bytes has PY_EMPTY. */
-#define PY_USED 1
-#define PY_FIRST 2
-#define PY_PARTS 28
-#define PY_FRONT 20
-#define PY_EMPTY 16
-#define PY_HALF(p) (4 << (PY_OFFSET(p) >> 3 & 1))
-
-/* The place of a block is a file and a line. For code in the library it is py_here,
- * with the line zero. While a block is in use, the first bit of note says whether it was
- * lent, and the others the number of items that a Heap has in it, plus one, or nothing.
- * Afterwards it is the line that freed it. gone is set after that, and next
- * continues the queue or the list of ready slots. The region is the arena that owns
- * the block, and index is its place there, or PY_ENDED once the arena released it. */
-typedef struct py_block {
-    // A write that runs past the block before this one reaches the size first.
-    uint64_t size : 48, check : 16;
-    const void *made, *gone;
-    uint32_t made_line, note;
-    struct py_region *region;
-    uint64_t index;
-    struct py_block *next[];
-} py_block;
 #define PY_ENDED UINT64_MAX
 /* An arena that runs, with the blocks it owns. The others came from C, when the range
  * was used up. No two regions have the same id, and an inner one has the higher. */
@@ -70,24 +44,24 @@ typedef struct {
 /* Before the first allocation no address is inside the range. open lists the
  * spans that have room, for each slot size. */
 static struct {
-    uint8_t *base, *marks;
-    size_t size, cursor, ready, held;
+    size_t cursor, ready, held;
     py_span *spans;
     py_block *oldest, *newest;
     uint32_t open[49];
     int32_t threads;
     bool full;
     char lock;
-} py_heap = {.base = (uint8_t *)((uintptr_t)1 << 63), .cursor = 1};
+} py_heap = {.cursor = 1};
+uint8_t *py_base = (uint8_t *)((uintptr_t)1 << 63), *py_marks;
+size_t py_extent;
 PY_OWN const py_place *py_here, *py_site;
+PY_OWN uint64_t py_changes;
+uint64_t py_epoch = 1;
 /* The innermost arena of this thread, whose address also tells threads apart, and the
  * one that new memory belongs to. */
 static PY_OWN py_region *py_inner, *py_now;
 static py_region *py_regions; // of all threads
 
-#define PY_OFFSET(p) ((size_t)((const uint8_t *)(p) - py_heap.base))
-#define PY_MARK(p) (py_heap.marks[PY_OFFSET(p) >> 4])
-#define PY_INSIDE(p) (PY_OFFSET(p) < py_heap.size)
 #define PY_SPAN_OF(p) (&py_heap.spans[PY_OFFSET(p) / PY_SPAN])
 /* Whole pages go back to the system and read as zero afterwards. */
 static void py_release(void *p, size_t size) {
@@ -103,6 +77,14 @@ static void py_release(void *p, size_t size) {
  * very soon. */
 static void py_lock(void) {
     while (__atomic_test_and_set(&py_heap.lock, __ATOMIC_ACQUIRE)) nanosleep(&(struct timespec){0, 1000}, NULL);
+}
+/* What loops know about memory in use counts no more. */
+static void py_forget(void) {
+#ifdef PY_THREADS
+    __atomic_fetch_add(&py_epoch, 1, __ATOMIC_RELEASE);
+#else
+    ++py_epoch;
+#endif
 }
 static void py_unlock(void) {
     __atomic_clear(&py_heap.lock, __ATOMIC_RELEASE);
@@ -134,7 +116,7 @@ static void py_say_place(const char *before, py_place at) {
 }
 
 static py_block *py_slot(const py_span *span, size_t i) {
-    return (py_block *)(py_heap.base + (size_t)(span - py_heap.spans) * PY_SPAN + i * span->slot);
+    return (py_block *)(py_base + (size_t)(span - py_heap.spans) * PY_SPAN + i * span->slot);
 }
 /* The latest block whose slot has this address, or null. The address can be
  * outside the block itself. */
@@ -208,7 +190,7 @@ static _Noreturn void py_overrun(const py_block *block, const char *file, int li
  * of the report is where that block was allocated. */
 static void py_intact(const py_block *block, const char *file, int line) {
     if (block->check == PY_CHECK(block->size)) return;
-    const py_block *before = (const uint8_t *)block > py_heap.base ? py_find((const uint8_t *)block - 1) : NULL;
+    const py_block *before = (const uint8_t *)block > py_base ? py_find((const uint8_t *)block - 1) : NULL;
     if (before && before != block && before->check == PY_CHECK(before->size)) {
         py_place at = py_marked(before->made, before->made_line);
         py_overrun(before, file ? file : at.file, file ? line : at.line);
@@ -218,7 +200,7 @@ static void py_intact(const py_block *block, const char *file, int line) {
     py_misused(file ? file : "?", line, py_text);
 }
 static const char py_unknown[] = "\n  The pointer is out of bounds, or its memory was freed long ago";
-static _Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
+_Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
     py_block dead = {0};
     py_find_dead(p, &dead);
     const char *by = dead.gone ? py_marked(dead.gone, dead.note).function : NULL;
@@ -266,6 +248,14 @@ void py_live_text(py_str s, const char *file, int line) {
     if (!py_usable(s.data)) py_dead(s.data, file, line, true);
     if (!py_usable(s.data + s.len - 1)) py_dead(s.data + s.len - 1, file, line, true);
 }
+/* Whether all of this is in one block, and in use. It can say no when it does not know. */
+bool py_all_live(const void *p, int64_t bytes) {
+    if (!PY_INSIDE(p) || bytes <= 0) return false;
+    const py_block *block = py_find(p);
+    if (!block || !py_whole(block + 1) || block->note & PY_EXPIRED) return false;
+    size_t at = (size_t)((const uint8_t *)p - (const uint8_t *)(block + 1));
+    return at < block->size && (size_t)bytes <= block->size - at;
+}
 /* C may get the address just past a block, or a block without any bytes, with a
  * length of zero. */
 void py_live_for_c(const void *p, const char *file, int line) {
@@ -274,7 +264,7 @@ void py_live_for_c(const void *p, const char *file, int line) {
 
 /* Reserve addresses without using memory. A limit on them can refuse. Marks take
  * a sixteenth of the range, and the list of spans follows. */
-static void py_reserve(void) {
+void py_reserve(void) {
     for (int bits = 38; bits >= 30; bits -= 2) {
         size_t size = (size_t)1 << bits, spans = size / PY_SPAN * sizeof(py_span);
         uint8_t *base = mmap(NULL, size + size / 16 + spans + PY_PAGE, PROT_READ, PY_RESERVE, -1, 0);
@@ -285,19 +275,23 @@ static void py_reserve(void) {
             munmap(base - shift, size + size / 16 + spans + PY_PAGE);
             break;
         }
-        py_heap.marks = base + size;
+        py_marks = base + size;
         py_heap.spans = (py_span *)(base + size + size / 16);
-        __atomic_store_n(&py_heap.base, base, __ATOMIC_RELEASE);
-        __atomic_store_n(&py_heap.size, size, __ATOMIC_RELEASE);
+        __atomic_store_n(&py_base, base, __ATOMIC_RELEASE);
+        __atomic_store_n(&py_extent, size, __ATOMIC_RELEASE);
         return;
     }
     py_heap.full = true;
-    fputs("pylos: cannot reserve address space, so this run does not check memory\n", stderr);
 }
 /* Free spans in a row, or null. Every address gets a turn before one returns. */
 static py_span *py_claim(size_t slot) {
-    if (!py_heap.size && !py_heap.full) py_reserve();
-    size_t limit = py_heap.size / PY_SPAN, count = (slot + PY_SPAN - 1) / PY_SPAN, found = 0;
+    if (!py_extent) {
+        static bool told;
+        if (!py_heap.full) py_reserve();
+        if (!py_extent && !told) fputs("pylos: cannot reserve address space, so this run does not check memory\n", stderr);
+        told = !py_extent;
+    }
+    size_t limit = py_extent / PY_SPAN, count = (slot + PY_SPAN - 1) / PY_SPAN, found = 0;
     for (size_t looked = 0; count <= limit && looked < limit + count; ++looked) {
         if (py_heap.cursor >= limit) py_heap.cursor = 1, found = 0;
         const py_span *next = &py_heap.spans[py_heap.cursor++];
@@ -307,8 +301,8 @@ static py_span *py_claim(size_t slot) {
         // Linux may count writable memory against a limit, so ask for a little.
         size_t ready = (end + 15) / 16 * 16, more = ready - py_heap.ready;
         if (end > py_heap.ready) {
-            if (mprotect(py_heap.base + py_heap.ready * PY_SPAN, more * PY_SPAN, PROT_READ | PROT_WRITE) ||
-                mprotect(py_heap.marks + py_heap.ready * PY_MARKS, more * PY_MARKS, PROT_READ | PROT_WRITE)) {
+            if (mprotect(py_base + py_heap.ready * PY_SPAN, more * PY_SPAN, PROT_READ | PROT_WRITE) ||
+                mprotect(py_marks + py_heap.ready * PY_MARKS, more * PY_MARKS, PROT_READ | PROT_WRITE)) {
                 // It refuses more, so use only what is ready.
                 limit = py_heap.ready, py_heap.cursor = 1, found = 0;
                 continue;
@@ -515,6 +509,7 @@ static void py_retire(py_block *block, const void *gone, uint32_t line) {
         py_release((uint8_t *)block + PY_PAGE, slot - PY_PAGE);
     }
     block->note = line;
+    py_forget();
     __atomic_store_n(&block->gone, gone, __ATOMIC_RELEASE);
     py_give(block);
 }
@@ -697,15 +692,15 @@ void py_lend_inside(const void *p) {
  * arena of another thread stays too. A change that needs no more storage is allowed there,
  * as in an optimized program, and only that thread could move it. */
 void py_renew(void *slot, int64_t bytes, const char *file, int line) {
-    static PY_OWN uint64_t changes, copied;
+    static PY_OWN uint64_t copied;
     void *old;
     memcpy(&old, slot, sizeof(old));
-    ++changes;
+    ++py_changes;
     if (!py_whole(old)) return;
     py_block *block = (py_block *)old - 1;
     if (block->region && block->region->thread != &py_inner) return;
     if (!(block->note & 1) || block->size != (size_t)bytes || block->made_line || strcmp(py_marked(block->made, 0).function, "List.reserve") == 0 ||
-        copied + block->size > ((uint64_t)64 << 20) + 256 * changes) return;
+        copied + block->size > ((uint64_t)64 << 20) + 256 * py_changes) return;
     copied += block->size;
     py_block *fresh = (py_block *)py_alloc_beside(block, (size_t)bytes, file, line) - 1;
     memcpy(fresh + 1, old, block->size);
@@ -717,7 +712,6 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line) {
 
 /* A Heap keeps its items in order while it changes, so a copy of it that shares them must
  * not be used after a change of the other. Their numbers of items tell that they differ. */
-#define PY_COUNTED(count) (((uint32_t)(count) + 1) << 1)
 void py_note_count(const void *p, int64_t count, const char *file, int line) {
     (void)file, (void)line;
     if (!py_whole(p)) return;
@@ -738,6 +732,9 @@ void py_check_count(const void *p, int64_t count, const char *file, int line) {
 void py_expire(const void *p, int64_t bytes) {
     if (!PY_INSIDE(p)) return;
     const uint8_t *end = (const uint8_t *)p + bytes;
+    py_block *block = py_find(p);
+    if (block) __atomic_fetch_or(&block->note, PY_EXPIRED, __ATOMIC_RELAXED);
+    py_forget();
     for (const uint8_t *half = (const uint8_t *)p + (-(uintptr_t)p & 7); end - half >= 8; half += 8) {
         if (PY_MARK(half) & PY_USED) PY_MARK(half) ^= PY_USED | PY_PARTS;
         PY_MARK(half) &= ~PY_HALF(half);
@@ -747,6 +744,7 @@ void py_expire(const void *p, int64_t bytes) {
 void py_revive(const void *p, int64_t bytes) {
     if (!py_whole(p)) return;
     py_mark_used((void *)p, (size_t)bytes);
+    __atomic_fetch_and(&((py_block *)p - 1)->note, ~PY_EXPIRED, __ATOMIC_RELAXED);
 }
 
 /* What is still in use, by the line that allocated it. A thread that still runs may

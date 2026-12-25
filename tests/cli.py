@@ -3731,6 +3731,87 @@ println("before")
         for name in (b"py_live", b"py_lend", b"py_renew", b"py_here", b"mprotect", b"py_arena_begin"):
             self.assertNotIn(name, code)
 
+    def test_optimized_checks_name_the_line(self):
+        # What an optimizer moves, merges and looks at once: loops over one slice, memory
+        # outside of the heap, and calls between the library and the program.
+        head = """import "std/list"
+import "std/map"
+import "std/sort"
+struct Row { n int, few [4]int }
+extern fn raise(n i32) -> i32
+extern fn strlen(s *byte) -> uint
+fn drop(xs []int, i int, at int) {
+    if i == at { free(xs) }
+}
+fn sum(xs []int, at int) -> int {
+    var n = 0
+    for i in 0..len(xs) {
+        drop(xs, i, at)
+        n = (n + xs[i]) % 9
+    }
+    return n
+}
+fn wild(p *Row, q *Row) -> int {
+    q.n = 3
+    q.few[1] = 4
+    let n = p.n
+    return n + q.n + p.few[1]
+}
+fn order(a int, b int) -> bool {
+    var few List[int] = List.new()
+    defer few.free()
+    few.push(a)
+    return few.view()[0] < b
+}
+let op = arg(0)
+let many = alloc(int, 1000)
+var row = Row { n: 1, .. }
+"""
+        cases = [
+            ("println(sum(many, 700))", "use of freed memory", 14),
+            ("println(sum(many, 0))", "use of freed memory", 14),
+            ("println(sum(many, 999))", "use of freed memory", 14),
+            ("for x in many { many[0] = x + 1; if many[0] == 1 { free(many) } }", "use of freed memory", 0),
+            ("var i = 0; while i < 1000 { many[i] = i; i += 1; drop(many, i, 500) }", "use of freed memory", 0),
+            ("println(wild(4096 as *Row, &row))", "invalid memory access at 0x1000", 21),
+            ("var p = &row; for i in 0..99 { p.n += 1; if i == 50 { p = 4096 as *Row } }", "invalid memory access at 0x1000", 0),
+            ("many[5] = 1; many[7] = strlen(8 as *byte) as int", "invalid memory access at 0x8 in C code", 0),
+            ("var n = 9223372036854775707; for i in 0..1000 { n += many[i] + 1 }", str(2**63 - 1) + " + 1 overflows int", 0),
+            ("sort_by(many, order); var none_left List[int] = List.new(); none_left.remove(3)", "assertion failed: at < len(xs) (3 < 0), in List.remove (<std/list>:", 0),
+            ("var m Map[int, int] = Map.new(); for i in 0..99 { m.set(i, i) }; let p = m.at(70); for i in 0..99 { *p += 1; if i == 50 { m.remove(70) } }", "use of a removed entry", 0),
+        ]
+        first = head.count("\n") + 1
+        self.source.write_text(head + "\n".join(
+            f'if op == "{i}" {{ {case[0]} }}' for i, case in enumerate(cases)))
+        self.invoke("build", "--checked", "main.pylos", timeout=200)
+        for i, (code, message, line) in enumerate(cases):
+            with self.subTest(code=code):
+                status = -signal.SIGSEGV if "invalid" in message else 1
+                line = line or first + i
+                for command in ([PYLOS, "main.pylos"], [self.root / "build/main"]):
+                    result = self.invoke(*command[1:], str(i), exe=command[0], status=status)
+                    self.assertIn(f"main.pylos:{line}: runtime error: {message}", result.stderr.decode())
+
+    def test_optimized_checks_see_what_another_thread_frees(self):
+        # The loop calls nothing, so only the other thread can free what it reads.
+        self.source.write_text("""extern fn usleep(us u32) -> i32
+fn read(xs []int, to []int) {
+    while true {
+        for i in 0..len(xs) {
+            to[0] = (to[0] + xs[i]) % 7
+        }
+    }
+}
+let xs = alloc(int, 100000)
+let to = alloc(int, 1)
+let t = spawn read(xs, to)
+usleep(50000)
+free(xs)
+join(t)
+""")
+        self.assertEqual(self.invoke("run", "--checked", "main.pylos", status=1).stderr,
+                         b"main.pylos:5: runtime error: use of freed memory\n  800000 bytes allocated at main.pylos:9, freed at main.pylos:13\n")
+
     def test_checked_builds(self):
         for command in ("run", "build", "test"):
             for other in ("--release", "--debug", "--sanitize"):
@@ -3755,6 +3836,7 @@ test "stale" {
         leak = b"main.pylos:2: leak: 24 bytes in 1 block, never freed\n"
         self.assertEqual(self.invoke("run", "--checked", "main.pylos").stderr, b"")
         self.assertEqual(self.invoke("run", "--checked", "--leaks", "main.pylos", status=1).stderr, leak)
+        self.assertIn(b"use of freed memory", self.invoke("--checked", "-e", "let a = alloc(int, 1)", "-e", "free(a)", "-e", "println(a[0])", status=1).stderr)
         # Each kind of program has its own place in the cache.
         self.assertEqual(self.invoke("run", "--release", "main.pylos").stderr, b"")
         self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr, leak)
@@ -7688,9 +7770,9 @@ match arg(0) {
     _ => h.push(1)
 }
 """)
-        for use in ("pop", "peek", "push"):
-            with self.subTest(use=use):
-                result = self.invoke("main.pylos", use, status=1)
+        for use, *flags in (("pop",), ("peek",), ("push",), ("pop", "--checked"), ("peek", "--checked"), ("push", "--checked")):
+            with self.subTest(use=use, flags=flags):
+                result = self.invoke("run", *flags, "main.pylos", use, status=1)
                 self.assertEqual(result.stdout, b"3\n")
                 self.assertIn(b"runtime error: a copy of this Heap changed the items that they share", result.stderr)
                 self.assertIn(b"This one has 5 items, and the copy left 3", result.stderr)
