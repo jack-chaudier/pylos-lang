@@ -198,7 +198,8 @@ fn method_habit(owner str, name str) -> str => match owner {
         "charAt", "char_at", "at" => "Write s[i], which is a byte",
         "length", "size" => "Write len(s)",
         "substring", "slice" => "Write s[start..end]",
-        "upper", "lower", "to_upper", "to_lower", "toUpperCase", "toLowerCase" => "A byte has to_upper and to_lower. Write each to a Builder",
+        "lower", "toLowerCase" => "Use to_lower, which returns an owned str",
+        "upper", "to_upper", "toUpperCase" => "A byte has to_upper and to_lower. Write each to a Builder",
         _ => ""
     },
     _ => ""

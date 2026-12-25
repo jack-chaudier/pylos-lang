@@ -370,6 +370,14 @@ fn _Lines.to_list(it _Lines) -> List[str] {
     return lines
 }
 
+// A copy of s with its ASCII letters in lower case.
+// The result is owned, so free it. Other bytes stay, so accented letters keep their case.
+fn str.to_lower(s str) -> str {
+    let lower = alloc(byte, len(s))
+    for i, c in s { lower[i] = c.to_lower() }
+    return text(lower)
+}
+
 // A copy of s with each from replaced by to, from left to right.
 // The result is owned, so free it. An empty from stops the program.
 fn str.replace(s str, from str, to str) -> str {

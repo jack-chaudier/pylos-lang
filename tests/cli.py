@@ -363,6 +363,10 @@ own xs List[str] = List.new()
 defer free_all(xs)
 own m Map[str, int] = Map.new()
 println(m.free_values(2))""", b'2\nmine 0\n'),
+                ("""import "std/text"
+fn str.to_lower(s str, n int) -> int => n
+fn to_lower(s str) -> str => "mine"
+println("A".to_lower(4), to_lower("A"), 'A'.to_lower() == 'a')""", b'4minetrue\n'),
                 # The library's own code still means its own names.
                 ("""fn sort_by(x int) -> int => x
 fn memcpy(x int) -> int => x
@@ -3468,6 +3472,7 @@ println(stale(&xs))
             ('import "std/text"\nfor s in "a".split(\',\') {}', 'Use double quotes, as in ","'),
             ('let c = "a"[0]\nif c == "a" {}', "A byte has single quotes"),
             ('import "std/text"\nlet s = "a".upper()', "A byte has to_upper"),
+            ('import "std/text"\nlet s = "a".toLowerCase()', "Use to_lower, which returns an owned str"),
             ('import "std/text"\nvar b = Builder.new()\nb.append("a")', "Use add"),
             ("var xs = [1]\nxs.push(2)", "An array keeps its size"),
             ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nxs.sort()', "as sort(xs[..])"),

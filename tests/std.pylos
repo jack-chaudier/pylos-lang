@@ -1027,6 +1027,16 @@ test "free_all and free_values free what own would" {
     names.free_values()
 }
 
+test "to_lower copies a str" {
+    own s = "HeLLo, \xc3\x89 Z[@".to_lower()
+    own empty = "".to_lower()
+    own one = "A".to_lower()
+    assert(s == "hello, \xc3\x89 z[@" and empty == "" and one == "a")
+    let same = "abc"
+    own copy = same.to_lower()
+    assert(copy == same and data(copy) != data(same))
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))
