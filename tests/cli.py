@@ -1652,6 +1652,44 @@ println(len(s))''')
                 if status:
                     self.assertIn(b"main.pylos:3: runtime error: this system does not give an arena its memory in the way that Pylos expects. Please report this", result.stderr)
 
+    def test_a_resize_into_storage_right_behind_copies_no_overlap(self):
+        (self.root / "copy.h").write_text("""#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static inline void *checked_copy(void *to, const void *from, size_t size) {
+    size_t apart = to > from ? (size_t)((char *)to - (char *)from) : (size_t)((char *)from - (char *)to);
+    if (apart && apart < size) {
+        fputs("overlap\\n", stderr);
+        exit(3);
+    }
+    return memmove(to, from, size);
+}
+#define memcpy checked_copy
+""")
+        self.source.write_text("""import "std/list"
+extern fn realloc(p *byte, n uint) -> *byte
+arena {
+    var xs List[int] = List.new()
+    var old []byte = []
+    for i in 0..1100 {
+        // The next push moves the list right behind this block, and a later one away.
+        if len(xs) == 504 { old = alloc(byte, 16); fill(old, 7 as byte) }
+        xs.push(i)
+        // Keeps the list from growing where it is.
+        alloc(byte, 1)[0] = 1
+    }
+    // Move on to another chunk.
+    for _ in 0..12 { alloc(byte, 10000)[0] = 1 }
+    let p = realloc(data(old), 5000)
+    var sum = 0
+    for i in 0..16 { sum += p[i] as int }
+    println(sum, " ", len(xs))
+}
+""")
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        self.invoke("-std=gnu11", "-O1", "-w", "-include", "copy.h", "main.c", "-o", "main", "-lm", "-lpthread", exe="cc")
+        self.assertEqual(self.invoke(exe=self.root / "main").stdout, b"112 1100\n")
+
     @unittest.skipUnless(sys.platform == "linux", "a library that is loaded first, for calls that fail")
     def test_a_system_whose_memory_differs_is_noticed(self):
         (self.root / "calls.c").write_text("""#define _GNU_SOURCE

@@ -15,6 +15,7 @@ int munmap(void *, size_t);
 int pipe(int *);
 long read(int, void *, size_t);
 int close(int);
+void *memmove(void *, const void *, size_t);
 #else
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -619,7 +620,8 @@ PY_COLD void *py_arena_resize(void *old, size_t size, const char *file, int line
     py_now = a;
     void *fresh = py_arena_take(size, false, file, line);
     py_now = now;
-    memcpy(fresh, old, size < most ? size : most);
+    // How long the old block was is not known, so this can reach into the new one behind it.
+    memmove(fresh, old, size < most ? size : most);
     py_free(old, file, line);
     return fresh;
 }
