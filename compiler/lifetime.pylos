@@ -1277,6 +1277,30 @@ fn check_all(b *Body, first *Node) {
 
 fn is_text(b *Body, n *Node) -> bool => probe(b, n).ty == b.p.str_ty
 
+// Whatever writes text or a slice reads all of it. A pointer is written as its address,
+// and == reads slices only when they have the same length.
+fn check_shown(b *Body, n *Node) {
+    let ty = probe(b, n).ty
+    if ty == null {
+        return
+    }
+    if allocation(ty) and ty.kind != T.Ptr {
+        check_read(b, n)
+        return
+    }
+    if n.kind != K.Name or ty.kind != T.Record {
+        return
+    }
+    let item = library_collection(b, n)
+    if item == null {
+        return
+    }
+    let found = spent_by(b, item)
+    if found != null {
+        reject(b.src, n.at, cat5(b.mem, "the items of '", n.name, "' were freed by ", call_name(found), cat3(b.mem, " on line ", line_of(b, found.at), ". Move that call after the last use")))
+    }
+}
+
 // Look at values to write, as print and concat take them.
 fn check_text_use(b *Body, first *Node) {
     var x = first
@@ -1290,9 +1314,7 @@ fn check_text_use(b *Body, first *Node) {
         }
         if n != null {
             check_use(b, n)
-            if is_text(b, n) {
-                check_read(b, n)
-            }
+            check_shown(b, n)
         }
         x = x.next
     }

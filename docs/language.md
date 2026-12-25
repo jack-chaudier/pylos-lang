@@ -520,12 +520,13 @@ It follows a `let`, a `var` that is never assigned again and whose address is no
 A use reads or writes the memory. These are uses:
 
 - `x[i]`, `*x`, a field through a pointer, and a `for` over `x` or its `split`, `words` or `lines`, or their `to_list`
-- text that is printed, compared, matched with a text pattern, hashed, or given to `concat`, `panic`, `die` or `Builder.add`
+- text or a slice that is printed or given to `concat`, `panic`, `die` or `Builder.add`, and a `List` or `Map` there after `free_all` or `free_values`
+- text that is compared, matched with a text pattern or hashed
 - an argument of a C function
 - the first argument, or the receiver, of `trim`, `to_lower`, `to_int`, `to_float`, `to_date`, `starts_with`, `ends_with`, `find`, `contains`, `replace`, `to_upper`, `join` of texts, `List.from`, `free_all`, `count`, `sum`, `fill`, `clone`, `sort`, `sort_by`, `sort_with`, `reverse`, `json_parse` and the `io_` functions
 - a pointer to a `List`, `Map`, `Builder` or `JsonWriter` whose items or methods are used, a text key for `at` and `set` of a `Map`, and text for `key` and `add` of a `JsonWriter`
 
-Copying the value is not a use, and neither is `len(x)`, a slice of `x`, comparing or printing a pointer, storing it or passing it to a function of the program. A copy still refers to the freed memory, so reading through the copy is a use.
+Copying the value is not a use, and neither is `len(x)`, a slice of `x`, `==` between slices, which reads the items only when the lengths are equal, comparing or printing a pointer, storing it or passing it to a function of the program. A copy still refers to the freed memory, so reading through the copy is a use.
 
 What counts is that the `free` or the change ran before the line, whenever the line runs. The line itself may be in an `if`, a loop, an arm or an `else` block, or after a `return` that may leave the function:
 
@@ -547,7 +548,7 @@ assert(ok, "bad ", s)           // accepted: s is read only when ok is false
 let n = count() else die(s)     // accepted: s is read only when count() has no value
 ```
 
-Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of an `x` that happens to be `null`, `free_all` twice on a list without items, using `x` after `free(x)`, or an item after `free_all`, when it happens to be `""`, `free(s.trim())` when there is nothing to trim, storing an empty slice of a local array, and storing the address of a local variable in scratch storage of the caller, such as `slots[0] = &x`, that only the function itself reads. They break the same rules and are errors too. For the last one, clear the place before the return, or keep the scratch storage in a local variable.
+Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a change of a list or map with one item in its own loop, such as `push` or `clear`, a second `free` of an `x` that happens to be `null`, `free_all` twice on a list without items, using `x` after `free(x)`, or an item after `free_all`, when it happens to be `""`, printing a slice after its `free` when it has no items, `free(s.trim())` when there is nothing to trim, storing an empty slice of a local array, and storing the address of a local variable in scratch storage of the caller, such as `slots[0] = &x`, that only the function itself reads. They break the same rules and are errors too. For the last one, clear the place before the return, or keep the scratch storage in a local variable.
 
 ### Owned bindings
 

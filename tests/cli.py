@@ -3802,6 +3802,38 @@ let c = argc() > 9
                 found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
                 self.assertEqual([(d["line"], d["code"]) for d in found], expected)
 
+    def test_writing_a_whole_value_reads_it(self):
+        two = "let xs = alloc(int, 2)\n"
+        view = "own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\n"
+        texts = "own xs = List.from([concat(1)])\nfree_all(xs[..])\n"
+        counts = "own m Map[str, str] = Map.new()\nm.set(\"a\", concat(1))\nm.free_values()\n"
+        for code, message, line in [
+            (two + "free(xs)\nprintln(xs)", "'xs' was freed on line 2", 3),
+            (two + "free(xs)\nown s = concat(xs)", "'xs' was freed on line 2", 3),
+            (two + "free(xs)\npanic(\"x\", xs[..1])", "'xs' was freed on line 2", 3),
+            (two + "free(xs)\nreturn xs[0]", "'xs' was freed on line 2", 3),
+            (view + "println(v)", "'v' refers to 'xs', which List.push changed on line 4", 5),
+            (texts + "println(xs)", "the items of 'xs' were freed by free_all on line 2. Move that call after the last use", 3),
+            (counts + "println(m)", "the items of 'm' were freed by free_values on line 3. Move that call after the last use", 4),
+        ]:
+            self.rejects("", [(code, message, line)])
+        for code, status in [
+            (two + "let ys = alloc(int, 3)\nfree(xs)\nprintln(xs == ys)\nprintln(xs == [])\nfree(ys)", 0),
+            (view + "println(xs == v, v == [1, 2])", 0),
+            ("var xs = List.from([1, 2])\nxs.free()\nprintln(xs)", 0),
+            ("let p = data(alloc(int, 1))\nfree(p)\nprintln(p == null)", 0),
+            (texts + "xs.clear()\nprintln(xs)", 0),
+            (texts + "for x in xs { x = \"b\" }\nprintln(xs)", 0),
+            (counts + "m.clear()\nprintln(m)", 0),
+            # return N leaves a script, after what defer and own free.
+            ("let s = concat(12)\ndefer free(s)\nown t = concat(s)\nreturn len(t)", 2),
+            ("own xs List[int] = List.new()\nxs.push(1)\nfor x in xs {\nxs.push(x)\nreturn 3\n}", 3),
+            ("let s = concat(1)\nif argc() > 5 {\nfree(s)\nreturn 2\n}\nprintln(s)\nfree(s)", 0),
+        ]:
+            with self.subTest(code=code):
+                self.check(code)
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=status).stderr, b"")
+
     def test_the_item_of_a_changing_loop_is_the_element(self):
         """Such a loop changes the list, and the list can change its item, so check says nothing."""
         one = "own xs = List.from([concat(\"a\", 1)])\n"
@@ -9188,7 +9220,7 @@ println([p], "x".find("y"))
 eprintln(p)
 let many = alloc(int, 300)
 println(many)
-free(many)
+if len(many) > 0 { free(many) }
 match argc() {
     0 => die(p),
     1 => println(stop(p)),
