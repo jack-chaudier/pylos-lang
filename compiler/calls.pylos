@@ -1473,7 +1473,11 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "free" and owned(b, n.a) != null {
         reject_free(b, n, owned(b, n.a))
     }
+    b.placing = name == "len"
     var input = value(b, n.a, first)
+    if input.ty.kind == T.Slice or input.ty.kind == T.Str {
+        touch(b, input)
+    }
     if name == "len" {
         let own = accessor(b, input.ty, "len")
         // In that method itself, len of its parameter, a0, counts the view.

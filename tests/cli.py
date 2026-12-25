@@ -5501,6 +5501,46 @@ print(sum{n}, " ")
             with self.subTest(flags=flags):
                 self.assertEqual(self.invoke("run", *flags, "main.pylos", *texts).stdout, b"6 " * 12)
 
+    def test_optimized_checks_keep_a_wild_read_that_nothing_uses(self):
+        # The C compiler would leave out a read without a use, and with it the report.
+        cases = ["let p = data(alloc(int, 4)); let _ = p[far]",
+                 "let p = data(alloc(int, 4)); for i in 0..3 { let x = p[far + i] }",
+                 "let p = data(alloc(Pair, 1)); let r = p[far]; println(r.a * 0)",
+                 "let p = null as *int; let _ = *p",
+                 "let p = data(alloc(int, 4)); var x = p[far]; x = 3; println(x)",
+                 "let p = low as *Rec; let x = p.b",
+                 "let p = low as *Rec; println(p.few[2] * 0)",
+                 "let p = low as *Rec; let _ = second(p)",
+                 "let p = low as *Rec; ignore(p.b)",
+                 "let p = low as *Rec; if p.b == 1 { }",
+                 "let s = view(low as *int, 5); let x = s[1]",
+                 "let s = view(low as *int, 5); for x in s { }",
+                 "let s = text(view(low as *byte, 5)); let x = s[1]",
+                 "let p = low as *Rec; let n = len(p.few)",
+                 "let p = low as *Rec; let q = &p.b; println(q == null)",
+                 "let p = low as *Rec; p.b = said()",
+                 "let p = low as *Rec; println(p.few[said() + 5])"]
+        self.source.write_text("""struct Pair { a int, b int }
+struct Rec { a int, b int, few [4]int }
+fn second(p *Rec) -> int => p.b
+fn ignore(n int) { }
+fn said() -> int {
+    println("said")
+    return 1
+}
+let far = 1000000000000000
+let low = 64
+""" + "".join(f'if arg(0) == "{i}" {{ {case} }}\n' for i, case in enumerate(cases)) + 'println("end")\n')
+        self.invoke("fmt", "main.pylos")
+        self.invoke("build", "--checked", "main.pylos", "-o", "main")
+        for i, case in enumerate(cases):
+            with self.subTest(case=case):
+                plain = self.invoke("run", "main.pylos", str(i), status={0: "", 1: "", -signal.SIGSEGV: "", 128 + signal.SIGSEGV: ""})
+                checked = subprocess.run([self.root / "main", str(i)], capture_output=True)
+                said = re.sub(rb"\n  called from .*", b"", plain.stderr)
+                self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (plain.returncode, plain.stdout, said))
+                self.assertEqual(plain.returncode == 0, case.startswith("let p = low as *Rec; let n") or "q = &" in case)
+
     def test_optimized_checks_see_what_another_thread_frees(self):
         # The loop calls nothing, so only the other thread can free what it reads.
         self.source.write_text("""extern fn usleep(us u32) -> i32

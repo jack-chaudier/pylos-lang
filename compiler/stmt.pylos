@@ -1408,8 +1408,10 @@ fn each_loop(b *Body, n *Node) {
         let other = cat5(m, "(", gone, ").f__gone.data[", i, "]")
         line(b, cat5(m, "if (", other, ") {", cat5(m, "if (", other, " > ", i, cat5(m, ") ", i, " = ", other, " - 1;")), " continue; }"))
     }
+    var far = ""
     if ty.kind != T.Array {
-        check_item(b, seq.code, i, n.at)
+        far = check_item(b, seq.code, i, n.at)
+        touch_at(b, far, item)
     }
     var own = item
     let pair = gone != "" and n.c != null

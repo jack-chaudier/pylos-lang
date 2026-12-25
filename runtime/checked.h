@@ -120,23 +120,24 @@ static inline __attribute__((always_inline)) bool py_unused(const void *p) {
  * expect that the pointer leads to py_site, which needs -fno-strict-aliasing, and no compiler
  * that can tell the two apart. An asm that states the order would do without the assumption,
  * but costs up to 7% more instructions. */
-#define PY_FAST_LIVE(p, site, slow) \
+#define PY_FAST_LIVE(p, site, slow, outside) \
     if (__builtin_expect(PY_INSIDE(p), 1)) { \
         if (__builtin_expect(!(PY_MARK(p) & PY_USED), 0) && py_unused(p)) slow; \
     } else { \
         py_site = site; \
+        outside; \
     }
-static inline __attribute__((always_inline)) void py_fast_live(const void *p, const py_place *site) {
-    PY_FAST_LIVE(p, site, py_dead(p, site->file, site->line, false))
+static inline __attribute__((always_inline)) void py_fast_live(const void *p, bool *far, const py_place *site) {
+    PY_FAST_LIVE(p, site, py_dead(p, site->file, site->line, false), *far = true)
 }
 static inline __attribute__((always_inline)) void py_fast_for_c(const void *p, const py_place *site) {
-    PY_FAST_LIVE(p, site, py_slow_for_c(p, site))
+    PY_FAST_LIVE(p, site, py_slow_for_c(p, site), (void)0)
 }
 static inline __attribute__((always_inline)) void py_fast_text(py_str s, const py_place *site) {
     if (!s.len) return;
-    PY_FAST_LIVE(s.data, site, py_dead(s.data, site->file, site->line, true))
+    PY_FAST_LIVE(s.data, site, py_dead(s.data, site->file, site->line, true), (void)0)
     const uint8_t *last = s.data + s.len - 1;
-    PY_FAST_LIVE(last, site, py_dead(last, site->file, site->line, true))
+    PY_FAST_LIVE(last, site, py_dead(last, site->file, site->line, true), (void)0)
 }
 /* Whether a slice has items and int can hold the number of its bytes. A program can ask for a
  * view of any length, and then each item needs a check of its own. */
@@ -151,9 +152,9 @@ typedef struct { uint64_t epoch; int left; } py_seen;
 #else
 #define PY_EPOCH py_epoch
 #endif
-static inline __attribute__((always_inline)) void py_fast_item(const void *p, const void *data, int64_t len, int64_t size, py_seen *seen, const py_place *site) {
+static inline __attribute__((always_inline)) void py_fast_item(const void *p, const void *data, int64_t len, int64_t size, py_seen *seen, bool *far, const py_place *site) {
     if (seen->epoch == PY_EPOCH) return;
-    py_fast_live(p, site);
+    py_fast_live(p, far, site);
     if (--seen->left) return;
     uint64_t now = PY_EPOCH;
     if (py_fitting(len, size) && py_all_live(data, len * size)) seen->epoch = now;
@@ -176,9 +177,12 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
 }
 #define PY_AT(call, file, line) \
     do { static const py_place site = {NULL, file, line}; call; } while (0)
-#define py_live(p, file, line) PY_AT(py_fast_live(p, &site), file, line)
-#define py_live_item(p, slice, seen, file, line) \
-    PY_AT(py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, &site), file, line)
+#define py_live(p, file, line) PY_AT(bool far; py_fast_live(p, &far, &site), file, line)
+#define py_live_far(p, far, file, line) PY_AT(py_fast_live(p, &far, &site), file, line)
+#define py_live_item(p, slice, seen, far, file, line) \
+    PY_AT(py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, &far, &site), file, line)
+/* Read a place outside of the heap, also if the program does not use what is there. */
+#define PY_TOUCH(p) ((void)*(const volatile uint8_t *)(p))
 #define py_live_text(s, file, line) PY_AT(py_fast_text(s, &site), file, line)
 #define py_live_for_c(p, file, line) PY_AT(py_fast_for_c(p, &site), file, line)
 #define py_note_count(p, count, file, line) py_keep_count(p, count)

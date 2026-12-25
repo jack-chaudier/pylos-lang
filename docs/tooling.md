@@ -282,7 +282,7 @@ pylos run --checked --leaks server.pylos
 Such a program finds what an ordinary run finds, also signed overflow, and reports it with the same text, file and line. It does not say `called from`, because an optimizer puts functions into their callers. A stack overflow and a test that ran too long have no line. `--checked` cannot be combined with `--release`, `--debug` or `--sanitize`.
 
 - **Found:** use of freed memory, also of memory from an arena that ended, a free or resize of arena memory by another thread, growth of a collection whose arena ended or runs on another thread, a second or partial `free`, a view of a `List`, `Map` or `Builder` that changed since, a pointer to an entry that a `Map` removed, an access through a pointer outside allocated memory, and a write of up to 15 bytes past a block, at the latest when it is freed, when a test ends or with `--leaks`.
-- **Not found:** a read, or a write of zeros, of up to 7 bytes past a block whose size is not a multiple of 8, a write past a block of 16, 32 or another multiple of 16 bytes when no block of that size lies right after it, a pointer that lands in another block, a local used after its function returned, when the compiler did not reject the program (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, anything two threads do to the same memory at once, also a free by another thread between a check and the access, and what C does.
+- **Not found:** a read, or a write of zeros, of up to 7 bytes past a block whose size is not a multiple of 8, a write past a block of 16, 32 or another multiple of 16 bytes when no block of that size lies right after it, a pointer that lands in another block, a local used after its function returned, when the compiler did not reject the program (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, with `--checked` a comparison of text through a pointer outside allocated memory when the program does not use the result, anything two threads do to the same memory at once, also a free by another thread between a check and the access, and what C does.
 - In an arena, storage that a `List`, `Map` or `Builder` outgrew is reported as elsewhere. An optimized program stops when a `List`, `Map` or `Builder` needs more storage, or C's `realloc` resizes a block, and the arena that holds it ended or runs on another thread. It does not stop at any other mistake, so a `push` into storage of an arena that ended goes unnoticed when it still fits. There, `free` in an arena does nothing, and only storage that a collection outgrew is used again before the block ends. Put a long loop outside the arena. No run points out an arena that keeps too much.
 - After 64 MB of later frees, an old pointer can reach new data without a report.
 - The memory of an arena block is never a leak. A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns, with any status, and no thread runs.
@@ -292,14 +292,14 @@ Such a program finds what an ordinary run finds, also signed overflow, and repor
   | --- | --- | --- | --- |
   | logs | 9.1 | 2.9 | 1.5 |
   | graph | 5.0 | 2.2 | 2.9 |
-  | json | 10.5 | 2.6 | 1.7 |
+  | json | 10.7 | 2.7 | 1.7 |
   | parallel | 7.4 | 1.8 | 1.2 |
   | `for i in 0..len(xs) { xs[i].cash += k }` over a million records, with a slice `xs` that is a parameter | 24.6 | 3.2 | 1.7 |
   | the same with a `var xs` or `own xs` | 26.2 | 6.8 | 2.0 |
-  | the same with a `List` | 19.8 | 5.1 | 2.0 |
+  | the same with a `List` | 19.8 | 5.2 | 2.0 |
   | `n += m.get(i) else 0` and `m.has(i)` on a `Map` of 500 | 11.2 | 3.3 | 2.1 |
-  | `for e in m { m.at(e.key).cash += k }` over a `Map` of a thousand | 15.7 | 5.0 | 4 |
-  | `l.push(i)` and `l.pop()` on a `List` | 45.0 | 9.1 | 8 |
+  | `for e in m { m.at(e.key).cash += k }` over a `Map` of a thousand | 15.7 | 5.2 | 4 |
+  | `l.push(i)` and `l.pop()` on a `List` | 45.0 | 9.7 | 8 |
 
   The worst of these is a loop that does little more than change the length of a `List`. Each `push` and `pop` makes several checks, and `build` needs few instructions for them. After it come loops over a `List` or over a slice in a variable that can change, where each access has a check of its own. Of whole programs, those that mostly allocate cost the most time. The half of graph that builds and frees trees took 5 times as long, and the other half 1.4 times. Freed memory waits before it is used again, so new memory is rarely in the cache of the processor.
 

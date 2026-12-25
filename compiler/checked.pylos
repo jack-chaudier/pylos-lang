@@ -55,6 +55,37 @@ fn check_named(b *Body, name str) -> str => match b.where {
     _ => cat3(b.mem, "(", name, ")(")
 }
 
+// The same, and give the variable of C that says whether the address is outside of the heap,
+// where the check cannot say if there is memory.
+fn check_far(b *Body, code str, at int) -> str {
+    if not sited(b.p) or not b.emit or b.where != "" {
+        check_live(b, code, at)
+        return ""
+    }
+    let far = fresh(b)
+    b.check_start = b.out.size
+    line(b, cat3(b.mem, "bool ", far, " = false;"))
+    line(b, cat5(b.mem, "py_live_far(", code, ", ", far, cat3(b.mem, ", ", loc(b, at), ");")))
+    b.check_end = b.out.size
+    return far
+}
+
+// The C compiler leaves out a read whose value it does not need. A program without
+// optimization has that read and stops at a wild pointer. So read there for certain, where
+// the program reads this place.
+fn touch(b *Body, v Value) {
+    if v.storage == Storage.Indirect or v.storage == Storage.Local {
+        touch_at(b, v.far, v.code)
+    }
+}
+
+fn touch_at(b *Body, far str, code str) {
+    if far != "" {
+        line(b, cat5(b.mem, "if (", far, ") PY_TOUCH(&", code, ");"))
+        b.check_end = -1
+    }
+}
+
 // Say where the program is before a function that belongs to a type follows its pointers.
 fn note_place(b *Body, at int) {
     if sited(b.p) and b.emit and b.where == "" {
@@ -66,14 +97,13 @@ fn note_place(b *Body, at int) {
 // optimized program can look at all of it now and then, and in between only at whether
 // anything was freed since. The slice is in a variable of C that is set once, or in a
 // field of one. Loops over text and the slots of a map are mostly too short for this, so
-// in the library only lists and sorting do it.
-fn check_item(b *Body, slice str, index str, at int) {
+// in the library only lists and sorting do it. The result is that of check_far.
+fn check_item(b *Body, slice str, index str, at int) -> str {
     let m = b.mem
     let item = cat5(m, "&(", slice, ").data[", index, "]")
     let long = not standard(b.src) or b.src.path == "<std/list>" or b.src.path == "<std/sort>"
     if not sited(b.p) or not b.emit or not long {
-        check_live(b, item, at)
-        return
+        return check_far(b, item, at)
     }
     let age = age_of(slice)
     var loop *Scope = null
@@ -85,8 +115,7 @@ fn check_item(b *Body, slice str, index str, at int) {
         s = s.prev
     }
     if loop == null {
-        check_live(b, item, at)
-        return
+        return check_far(b, item, at)
     }
     var seen = loop.seen
     while seen != null and seen.slice != slice {
@@ -97,9 +126,12 @@ fn check_item(b *Body, slice str, index str, at int) {
         *seen = Seen { slice: slice, name: fresh(b), next: loop.seen }
         loop.seen = seen
     }
+    let far = fresh(b)
     b.check_start = b.out.size
-    line(b, cat5(m, "py_live_item(", item, ", ", slice, cat5(m, ", ", seen.name, ", ", loc(b, at), ");")))
+    line(b, cat3(m, "bool ", far, " = false;"))
+    line(b, cat5(m, "py_live_item(", item, ", ", slice, cat5(m, ", ", seen.name, ", ", far, cat3(m, ", ", loc(b, at), ");"))))
     b.check_end = b.out.size
+    return far
 }
 
 const ageless = 1 << 62

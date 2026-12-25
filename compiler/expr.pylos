@@ -57,6 +57,8 @@ fn some(b *Body, ty *Type, given Value) -> Value {
 }
 
 fn value(b *Body, n *Node, hint *Type) -> Value {
+    let placing = b.placing
+    b.placing = false
     var v = plain(null, "")
     if hint != null and hint.kind == T.Option {
         v = optional_value(b, n, hint)
@@ -105,6 +107,10 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
     }
     if v.origin != Origin.Unknown and not refers(v.ty) {
         v.origin = Origin.Unknown
+    }
+    if not placing {
+        touch(b, v)
+        v.far = ""
     }
     return v
 }
@@ -1186,9 +1192,10 @@ fn expr_float(b *Body, n *Node, hint *Type) -> Value {
 fn expr_deref(b *Body, at int, v Value) -> Value {
     let ptr = freeze(b, v)
     line(b, cat5(b.mem, "py_nonnull(", ptr.code, ", ", loc(b, at), ");"))
-    check_live(b, ptr.code, at)
+    let far = check_far(b, ptr.code, at)
     b.borrowed = ""
     var result = plain(v.ty.inner, cat3(b.mem, "(*", ptr.code, ")"))
+    result.far = far
     result.storage = Storage.Indirect
     if v.origin == Origin.Local {
         result.storage = Storage.Local
@@ -1233,6 +1240,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
     }
     b.borrowed = ""
     b.check_end = -1
+    b.placing = op == "&"
     let v = value(b, n.a, want)
     let ty = v.ty
     if op == "&" {
@@ -2076,6 +2084,7 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
         }
     }
     use_once(b, n.a)
+    b.placing = true
     var base = value(b, n.a, null)
     if base.ty.kind == T.Ptr {
         if b.constant {
@@ -2107,6 +2116,7 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     }
     var result = plain(field.ty, cat4(m, "(", base.code, ").f_", n.name))
     result.storage = base.storage
+    result.far = base.far
     return result
 }
 
@@ -2272,6 +2282,7 @@ fn hold(b *Body, n *Node, hint *Type) -> *Node {
 fn lower_late(b *Body, n *Node, hint *Type, late *Buf) -> Value {
     let saved = b.out
     b.out = *late
+    b.placing = true
     let v = value(b, n, hint)
     *late = b.out
     b.out = saved
@@ -2291,7 +2302,12 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         keep(b, n.a)
     }
     b.borrowed = ""
+    b.placing = true
     var seq = value(b, n.a, null)
+    if seq.ty.kind == T.Slice or seq.ty.kind == T.Str {
+        touch(b, seq)
+    }
+    var far = seq.far
     let borrowed = b.borrowed
     let found = elements(b, seq.ty)
     var low = plain(null, "")
@@ -2317,7 +2333,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         let idx = freeze(b, low)
         line(b, cat5(m, "py_nonnull(", ptr.code, ", ", loc(b, n.at), ");"))
         var result = plain(ty.inner, cat5(m, "(", ptr.code, ")[", idx.code, "]"))
-        check_live(b, cat(m, "&", result.code), n.at)
+        result.far = check_far(b, cat(m, "&", result.code), n.at)
         b.borrowed = ""
         result.storage = Storage.Indirect
         if ptr.origin == Origin.Local {
@@ -2361,16 +2377,19 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         let code = cat5(m, "(", seq.code, ").data[", checked.code, "]")
         b.borrowed = borrowed
         if ty.kind != T.Array {
-            check_item(b, seq.code, checked.code, n.at)
+            far = check_item(b, seq.code, checked.code, n.at)
             b.check_end = -1
             b.borrowed = seq.code
         }
         // String storage can alias writable bytes through text().
         if ty.kind == T.Str {
-            return temp(b, element, code)
+            let result = temp(b, element, code)
+            touch_at(b, far, code)
+            return result
         }
         var result = plain(element, code)
         result.storage = storage
+        result.far = far
         return result
     }
     var start = "0"
