@@ -87,10 +87,13 @@ struct Binding {
     // Whether shared has an answer yet, and the answer.
     sharing bool
     is_shared bool
-    // What ended its value, or that of something it is the root of, latest first, and
-    // when it last got a new value.
+    // What ended its value, or that of something it is the root of, latest first, what
+    // changed it if it is a collection, and when it last got a new value.
     marks *Mark
+    altered *Mark
     renewed int
+    // How many deferred calls will free the memory that it refers to.
+    cleanups int
     // The local variable that every value so far refers to, the one that a thread in it
     // was given, and its declaration.
     framed *Binding
@@ -180,6 +183,9 @@ struct Scope {
     // The statement of this block that is being lowered, and the marks to forget at its end.
     now *Node
     marks *Mark
+    // How the statements after the current one go on, and up to where that is known.
+    rest Rest
+    rest_until int
 }
 
 // A slice that does not change in a loop, and the C variable that says since when all of it
@@ -253,7 +259,9 @@ struct Body {
     handed *Handed
     search int
     // What the function does to its variables, once something asks. See lifetime.pylos.
-    events []*Event
+    tracks []*Track
+    track_count int
+    gathered bool
     // Counts the calls and assignments so far that could change something through a pointer.
     epoch int
     // How many marks there are.

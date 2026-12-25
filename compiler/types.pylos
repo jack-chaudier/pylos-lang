@@ -205,6 +205,8 @@ struct Program {
     warnings *Warning
     attempts int
     making *Decl
+    // The methods that the program declares, by name. See lifetime.pylos.
+    methods []*Methods
     body_id int
     site *Source
     site_at int

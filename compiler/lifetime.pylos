@@ -82,20 +82,43 @@ enum Deed {
     Set,
     // Takes its address.
     Lend,
-    // Calls a method on it.
+    // Calls a method on it that has the name of a method of the program.
     Call,
+    // Calls reserve on it.
+    Reserve,
     // Assigns to a part of it, or takes the address of a part.
     Part
 }
 
-struct Event {
-    name str
-    at int
-    method str
-    next *Event
+// Places in the source, in order, and the method that each one calls.
+struct Events {
+    places []int
+    methods []str
+    count int
 }
 
-const event_slots = 64
+// What a function does to the variables of one name.
+struct Track {
+    name str
+    deeds [5]Events
+    next *Track
+}
+
+// The methods of the program with one name, whatever their type.
+struct Methods {
+    name str
+    first *Listed
+    // Whether a call of one of them may end the program.
+    ending Ending
+    next *Methods
+}
+
+struct Listed {
+    d *Decl
+    next *Listed
+}
+
+const method_slots = 256
 const ever = 0x7fff_ffff_ffff_ffff
 
 fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0, order: 0, key: null }
@@ -112,16 +135,70 @@ fn link_to(b *Body, tie Tie, root *Binding, at int) -> Bond {
     return Bond { tie: tie, root: root, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, key: null }
 }
 
-// Keep the events of a name with the last one in the source first.
-fn add_event(b *Body, deed Deed, n *Node, at int, method str) {
-    let item = take(b.mem, sizeof(Event)) as *Event
-    *item = Event { name: n.name, at: at, method: method, next: null }
-    var slot = &b.events[deed as int * event_slots + bucket(n.name, event_slots)]
-    while *slot != null and (*slot).at > at {
-        slot = &(*slot).next
+// The track of a name, or null.
+fn track_of(b *Body, name str) -> *Track {
+    if b.track_count == 0 {
+        return null
     }
-    item.next = *slot
-    *slot = item
+    var item = b.tracks[bucket(name, len(b.tracks))]
+    while item != null and item.name != name {
+        item = item.next
+    }
+    return item
+}
+
+fn new_track(b *Body, name str) -> *Track {
+    if b.track_count == len(b.tracks) {
+        let size = 2 * len(b.tracks) + 16 * ((len(b.tracks) == 0) as int)
+        let table = view(take(b.mem, size * sizeof(*Track)) as **Track, size)
+        for head in b.tracks {
+            var item = head
+            while item != null {
+                let next = item.next
+                let slot = bucket(item.name, size)
+                item.next = table[slot]
+                table[slot] = item
+                item = next
+            }
+        }
+        b.tracks = table
+    }
+    let track = take(b.mem, sizeof(Track)) as *Track
+    track.name = name
+    let slot = bucket(name, len(b.tracks))
+    track.next = b.tracks[slot]
+    b.tracks[slot] = track
+    b.track_count += 1
+    return track
+}
+
+// Note an event. Most come in the order of the source, so look for the place from the end.
+fn add_event(b *Body, deed Deed, n *Node, at int, method str) {
+    var track = track_of(b, n.name)
+    if track == null {
+        track = new_track(b, n.name)
+    }
+    let events = &track.deeds[deed as int]
+    if events.count == len(events.places) {
+        let size = 2 * events.count + 4
+        let places = view(take(b.mem, size * sizeof(int)) as *int, size)
+        let methods = view(take(b.mem, size * sizeof(str)) as *str, size)
+        for i in 0..events.count {
+            places[i] = events.places[i]
+            methods[i] = events.methods[i]
+        }
+        events.places = places
+        events.methods = methods
+    }
+    var i = events.count
+    while i > 0 and events.places[i - 1] > at {
+        events.places[i] = events.places[i - 1]
+        events.methods[i] = events.methods[i - 1]
+        i -= 1
+    }
+    events.places[i] = at
+    events.methods[i] = method
+    events.count += 1
 }
 
 // The name that a field or an item belongs to, or null.
@@ -152,7 +229,12 @@ fn gather(b *Body, first *Node) {
         } else if k == K.Unary and n.name == "&" and named {
             add_event(b, Deed.Lend, n.a, n.at, "")
         } else if k == K.Method and named {
-            add_event(b, Deed.Call, n.a, n.at, n.name)
+            if methods_named(b.p, n.name) != null {
+                add_event(b, Deed.Call, n.a, n.at, n.name)
+            }
+            if n.name == "reserve" {
+                add_event(b, Deed.Reserve, n.a, n.at, "")
+            }
             if n.name == "take" {
                 add_event(b, Deed.Set, n.a, n.at, "")
             }
@@ -173,27 +255,39 @@ fn whole_body(b *Body) -> *Node {
     return b.p.current.n.c
 }
 
-// The events of all names in the same slot. Look at the names.
-fn events(b *Body, deed Deed, name str) -> *Event {
-    if len(b.events) == 0 {
-        let count = event_slots * 4
-        b.events = view(take(b.mem, count * sizeof(*Event)) as **Event, count)
-        gather(b, whole_body(b))
-    }
-    return b.events[deed as int * event_slots + bucket(name, event_slots)]
-}
-
 // Whether the source does this to a name between two places. A name can stand for
 // several variables, so this may be true of another one.
 fn does(b *Body, deed Deed, name str, from int, to int) -> bool {
-    var item = events(b, deed, name)
-    while item != null and item.at > from {
-        if item.name == name and item.at < to {
-            return true
-        }
-        item = item.next
+    let events = events_of(b, deed, name)
+    let i = first_after(events.places[..events.count], from)
+    return i < events.count and events.places[i] < to
+}
+
+fn events_of(b *Body, deed Deed, name str) -> Events {
+    if not b.gathered {
+        b.gathered = true
+        gather(b, whole_body(b))
     }
-    return false
+    let track = track_of(b, name)
+    if track == null {
+        return new_track(b, name).deeds[deed as int]
+    }
+    return track.deeds[deed as int]
+}
+
+// The index of the first of these places after another, or their count if there is none.
+fn first_after(places []int, from int) -> int {
+    var low = 0
+    var high = len(places)
+    while low < high {
+        let middle = low + (high - low) / 2
+        if places[middle] > from {
+            high = middle
+        } else {
+            low = middle + 1
+        }
+    }
+    return low
 }
 
 // Whether something other than its name may lead to a variable, and change it.
@@ -204,13 +298,12 @@ fn shared(b *Body, item *Binding) -> bool {
     if not item.sharing {
         item.sharing = true
         item.is_shared = does(b, Deed.Lend, item.name, item.at, ever)
-        var call = events(b, Deed.Call, item.name)
-        while call != null and call.at > item.at and not item.is_shared {
-            if call.name == item.name and item.v.ty.kind != T.Ptr {
-                let d = method(b, item.v.ty, call.method)
-                item.is_shared = d != null and not standard(d.src) and d.n.a != null and d.n.a.a.kind == K.Ptr
-            }
-            call = call.next
+        let calls = events_of(b, Deed.Call, item.name)
+        var i = first_after(calls.places[..calls.count], item.at)
+        while i < calls.count and not item.is_shared and item.v.ty.kind != T.Ptr {
+            let d = method(b, item.v.ty, calls.methods[i])
+            item.is_shared = d != null and not standard(d.src) and d.n.a != null and d.n.a.a.kind == K.Ptr
+            i += 1
         }
     }
     return item.is_shared
@@ -546,6 +639,7 @@ fn note_defer(b *Body, item *Cleanup, n *Node) {
     item.user = calls_own(b, n)
     item.call = n
     item.direct = n.a != null and item.link.at == n.a.at
+    count_cleanup(item)
 }
 
 fn note_own(b *Body, item *Cleanup, n *Node, ty *Type) {
@@ -560,6 +654,13 @@ fn note_own(b *Body, item *Cleanup, n *Node, ty *Type) {
         // A free method of the program may do anything.
         item.link = bond_to_items(b, name, Tie.Items)
         item.user = item.link.tie == Tie.None
+    }
+    count_cleanup(item)
+}
+
+fn count_cleanup(item *Cleanup) {
+    if item.link.tie != Tie.None and not of_items(&item.link) {
+        item.link.root.cleanups += 1
     }
 }
 
@@ -701,18 +802,28 @@ fn check_returned(b *Body, n *Node) {
 fn drop_marks(b *Body) {
     var item = b.scope.marks
     while item != null {
-        item.on.marks = item.next
+        if item.change == "" {
+            item.on.marks = item.next
+        } else {
+            item.on.altered = item.next
+        }
         b.marked -= 1
         item = item.older
     }
     b.scope.marks = null
 }
 
-fn add_mark(b *Body, on *Binding, by str, at int) -> *Mark {
+fn add_mark(b *Body, on *Binding, by str, at int, change str) -> *Mark {
     let item = take(b.mem, sizeof(Mark)) as *Mark
     b.bound += 1
-    *item = Mark { on: on, by: by, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, change: "", key: null, next: on.marks, older: b.scope.marks }
-    on.marks = item
+    *item = Mark { on: on, by: by, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, change: change, key: null, next: null, older: b.scope.marks }
+    if change == "" {
+        item.next = on.marks
+        on.marks = item
+    } else {
+        item.next = on.altered
+        on.altered = item
+    }
     b.scope.marks = item
     b.marked += 1
     return item
@@ -723,12 +834,13 @@ fn ended(b *Body, item *Binding) -> *Mark {
     var found = item.marks
     while found != null and found.order > item.renewed {
         // In an inner loop, a later line can have assigned to it before.
-        if found.change == "" and (found.loop == innermost_loop(b) or not does(b, Deed.Set, item.name, found.at, ever)) {
+        if found.loop == innermost_loop(b) or not does(b, Deed.Set, item.name, found.at, ever) {
             return found
         }
         found = found.next
     }
-    if item.link.tie == Tie.None or item.link.root.marks == null or not keeps_first(b, item) {
+    let root = item.link.root
+    if item.link.tie == Tie.None or (root.marks == null and root.altered == null) or not keeps_first(b, item) {
         return null
     }
     return lost(b, &item.link)
@@ -736,14 +848,13 @@ fn ended(b *Body, item *Binding) -> *Mark {
 
 // What surely ended the memory that a link refers to since the link was made, or null.
 fn lost(b *Body, link *Bond) -> *Mark {
-    var found = link.root.marks
+    var found = match of_items(link) {
+        true => link.root.altered,
+        false => link.root.marks
+    }
     while found != null and found.order > link.order {
         // A key that is not written out may be another one.
-        let hit = match link.tie {
-            Tie.Items => found.change != "",
-            Tie.Entry => found.change != "" and (found.key == null or same_key(found.key, link.key)),
-            _ => found.change == ""
-        }
+        let hit = link.tie != Tie.Entry or found.key == null or same_key(found.key, link.key)
         if hit and still(b, link, found.at, found.loop, found.epoch) {
             return found
         }
@@ -1175,12 +1286,47 @@ fn follow(b *Body, n *Node) {
         by = x.name
         let item = find_binding(b, x.name)
         if item != link.root and not shared(b, item) {
-            add_mark(b, item, by, n.a.at)
+            add_mark(b, item, by, n.a.at, "")
         }
     }
     if still_now(b, &link, n.a.at) {
-        add_mark(b, link.root, by, n.a.at)
+        add_mark(b, link.root, by, n.a.at, "")
     }
+}
+
+// The methods of the program with a name, or null.
+fn methods_named(p *Program, name str) -> *Methods {
+    if len(p.methods) == 0 {
+        p.methods = view(take(p.mem, method_slots * sizeof(*Methods)) as **Methods, method_slots)
+        var d = p.first
+        while d != null {
+            if d.n.kind == K.Fn and not standard(d.src) and method_dot(d.n.name) >= 0 {
+                list_method(p, d, d.n.name[method_dot(d.n.name) + 1..])
+            }
+            d = d.next
+        }
+    }
+    var item = p.methods[bucket(name, method_slots)]
+    while item != null and item.name != name {
+        item = item.next
+    }
+    return item
+}
+
+fn list_method(p *Program, d *Decl, name str) {
+    let slot = &p.methods[bucket(name, method_slots)]
+    var item = *slot
+    while item != null and item.name != name {
+        item = item.next
+    }
+    if item == null {
+        item = take(p.mem, sizeof(Methods)) as *Methods
+        *item = Methods { name: name, first: null, ending: Ending.Unknown, next: *slot }
+        *slot = item
+    }
+    let listed = take(p.mem, sizeof(Listed)) as *Listed
+    *listed = Listed { d: d, next: item.first }
+    item.first = listed
 }
 
 // Whether some method of the program with this name may end the program.
@@ -1188,14 +1334,21 @@ fn method_may_end(p *Program, name str) -> bool {
     if p.log.restarts > 0 {
         return true
     }
-    var d = p.first
-    while d != null {
-        if d.n.kind == K.Fn and not standard(d.src) and method_dot(d.n.name) >= 0 and d.n.name[method_dot(d.n.name) + 1..] == name and may_end(p, d) {
-            return true
-        }
-        d = d.next
+    let methods = methods_named(p, name)
+    if methods == null {
+        return false
     }
-    return false
+    if methods.ending == Ending.Unknown {
+        var item = methods.first
+        while item != null and not may_end(p, item.d) {
+            item = item.next
+        }
+        methods.ending = match item == null {
+            true => Ending.Never,
+            false => Ending.Perhaps
+        }
+    }
+    return methods.ending == Ending.Perhaps
 }
 
 fn may_end(p *Program, d *Decl) -> bool {
@@ -1252,77 +1405,102 @@ fn may_stop(p *Program, first *Node) -> bool {
     return false
 }
 
-fn rest_after(p *Program, statement *Node) -> Rest {
-    var n = statement.next
-    while n != null {
+// How the rest of a block goes on after its current statement. The answer is the same
+// up to the statement that decides it, so keep it until then.
+fn rest_after(p *Program, s *Scope) -> Rest {
+    if s.now.at < s.rest_until {
+        return s.rest
+    }
+    s.rest = Rest.Continues
+    s.rest_until = ever
+    var n = s.now.next
+    while n != null and s.rest == Rest.Continues {
         let next = n.next
         n.next = null
-        let stops = may_stop(p, n)
-        n.next = next
-        if stops {
-            return Rest.Unsure
+        if may_stop(p, n) {
+            s.rest = Rest.Unsure
+        } else if n.kind == K.Return {
+            s.rest = Rest.Leaves
         }
-        if n.kind == K.Return {
-            return Rest.Leaves
+        n.next = next
+        if s.rest != Rest.Continues {
+            s.rest_until = n.at
         }
         n = next
     }
-    return Rest.Continues
+    return s.rest
+}
+
+// Whether the function surely gets to the deferred calls of an outer block, or of the
+// current one if that is the last, once this statement is done.
+fn gets_to(b *Body, last *Scope) -> bool {
+    var s = b.scope
+    while true {
+        // The deferred calls run once the rest of the block is done.
+        let rest = rest_after(b.p, s)
+        if rest != Rest.Continues or s == last {
+            return rest != Rest.Unsure
+        }
+        if s.loop and s.prev.now.kind == K.While {
+            return false
+        }
+        s = s.prev
+    }
+    return false
 }
 
 // Reject a free of memory that a deferred call will surely free again.
 fn check_again(b *Body, link *Bond, x *Node, at int, deferred bool) {
-    if (link.root.v.storage == Storage.Local and shared(b, link.root)) or not still_now(b, link, at) {
+    let root = link.root
+    // The count includes the deferred call that this is about.
+    if root.cleanups == deferred as int {
         return
     }
-    let root = link.root
-    var left = false
     var s = b.scope
     while s != null {
-        // The deferred calls run once the rest of the block is done.
-        if not left {
-            let rest = rest_after(b.p, s.now)
-            if rest == Rest.Unsure {
-                return
-            }
-            left = rest == Rest.Leaves
-        }
         var item = s.defers
         if deferred and s == b.scope {
             item = item.next
         }
-        while item != null {
-            if item.link.root == root and not of_items(&item.link) {
-                // Both read the same variable, or one read it when it was copied.
-                var from = at
-                if link.at != x.at or not item.direct or item.link.loop != innermost_loop(b) {
-                    from = item.link.at - 1
-                    if link.at < item.link.at {
-                        from = link.at - 1
-                    }
-                }
-                if root.v.storage == Storage.Local and does(b, Deed.Set, root.name, from, ever) {
-                    return
-                }
-                let m = b.mem
-                if item.owned {
-                    reject(b.src, x.at, cat3(m, "own frees '", root.name, "' again at the end of its block. Remove this free"))
-                }
-                if deferred {
-                    reject(b.src, x.at, cat5(m, "the defer on line ", line_of(b, item.at), " already frees '", root.name, "'. Remove one of the two"))
-                }
-                reject(b.src, x.at, cat5(m, "the defer on line ", line_of(b, item.at), " frees '", root.name, "' again. Remove it or this free"))
-            }
+        while item != null and (item.link.root != root or of_items(&item.link)) {
             if item.user {
                 return
             }
             item = item.next
         }
-        if not left and s.loop and s.prev.now.kind == K.While {
+        if item != null {
+            check_both(b, link, x, at, deferred, s, item)
             return
         }
         s = s.prev
     }
+}
+
+fn check_both(b *Body, link *Bond, x *Node, at int, deferred bool, s *Scope, item *Cleanup) {
+    let root = link.root
+    // Both read the same variable, or one read it when it was copied.
+    var from = at
+    if link.at != x.at or not item.direct or item.link.loop != innermost_loop(b) {
+        from = item.link.at - 1
+        if link.at < item.link.at {
+            from = link.at - 1
+        }
+    }
+    if root.v.storage == Storage.Local and (shared(b, root) or does(b, Deed.Set, root.name, from, ever)) {
+        return
+    }
+    // Look at the rest of the function last, because that takes the longest.
+    if not still_now(b, link, at) or not gets_to(b, s) {
+        return
+    }
+    let m = b.mem
+    if item.owned {
+        reject(b.src, x.at, cat3(m, "own frees '", root.name, "' again at the end of its block. Remove this free"))
+    }
+    if deferred {
+        reject(b.src, x.at, cat5(m, "the defer on line ", line_of(b, item.at), " already frees '", root.name, "'. Remove one of the two"))
+    }
+    reject(b.src, x.at, cat5(m, "the defer on line ", line_of(b, item.at), " frees '", root.name, "' again. Remove it or this free"))
 }
 
 // Reject a deferred free of memory that is freed already or by another defer.
@@ -1333,7 +1511,7 @@ fn check_defer(b *Body, item *Cleanup, n *Node) {
     let x = n.a
     if x.kind == K.Name {
         let found = ended(b, find_binding(b, x.name))
-        if found != null and not does(b, Deed.Set, x.name, n.at, ever) and rest_after(b.p, b.scope.now) != Rest.Unsure {
+        if found != null and not does(b, Deed.Set, x.name, n.at, ever) and rest_after(b.p, b.scope) != Rest.Unsure {
             reject_second(b, x, found)
         }
     }
@@ -1709,15 +1887,8 @@ fn unreserved(b *Body, item *Binding) -> bool {
     if d == null or not standard(d.src) or d.n.name != "List.new" {
         return false
     }
-    var event = events(b, Deed.Call, item.name)
-    while event != null {
-        if event.name == item.name and event.method == "reserve" {
-            return false
-        }
-        event = event.next
-    }
     // List.reserve(&xs, n) counts as shared.
-    return true
+    return not does(b, Deed.Reserve, item.name, -1, ever)
 }
 
 // Whether a call surely ends all views of the collection that it is called on. These
@@ -1754,8 +1925,7 @@ fn note_change(b *Body, n *Node) {
     if root == null or not ends_views(b, d.n.name, call, root) {
         return
     }
-    let item = add_mark(b, root, root.name, n.at)
-    item.change = d.n.name
+    let item = add_mark(b, root, root.name, n.at, d.n.name)
     if d.n.name == "Map.remove" {
         item.key = call.a.next
         return

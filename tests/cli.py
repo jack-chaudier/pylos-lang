@@ -4070,6 +4070,31 @@ fn finish(p *int) { *p += 1; free(p) }
         found = self.check('fn g() -> ?str => concat("a")\nfn f() -> str {\nown s = g()\nreturn s else "d" }', "which is freed here")
         self.assertTrue(found["message"].endswith("Return a copy"), found)
 
+    def test_a_long_function_is_checked_in_linear_time(self):
+        # 20,000 lines in one function, with a free, a change and a view, a block or a
+        # defer at each step. A search through the rest of the function at each of them
+        # took several seconds.
+        step = """let s{0} = concat("a")
+let t{0} = s{0}[..]
+println(t{0})
+free(s{0})
+xs.push({0})
+let v{0} = xs[..]
+if c {{
+    let s = concat({0})
+    println(s)
+    free(s)
+}}
+let d{0} = concat({0})
+defer free(d{0})
+"""
+        code = 'import "std/list"\nfn main() {\nlet c = argc() > 9\nvar xs List[int] = List.new()\n'
+        code += "".join(step.format(i) for i in range(20000 // step.count("\n"))) + "xs.free()\n}\n"
+        self.assertGreater(code.count("\n"), 19990)
+        start = time.monotonic()
+        self.check(code)
+        self.assertLess(time.monotonic() - start, 2)
+
     def test_certain_mistakes_with_an_owned_value_are_rejected(self):
         pre = """import "std/list"
 import "std/text"
