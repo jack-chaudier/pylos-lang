@@ -22,7 +22,7 @@ println(n)
 256
 ```
 
-A check reports one error for each broken function, up to 20, so fix them all and check again. An error in syntax, an import or a declaration, such as a constant or a signature, is reported alone.
+A check reports one error for each broken function, up to 20, so fix them all and check again. An error in syntax, an import or a declaration, such as a constant or a signature, ends that declaration or top-level statement, and the rest is still checked. What uses a name from the broken part is not reported.
 
 Editors and agents can ask for JSON.
 

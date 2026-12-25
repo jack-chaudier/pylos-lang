@@ -293,6 +293,7 @@ fn compile(task *Task) -> int {
     let json = task.json
     let native = cmd == "run" or cmd == "test" or cmd == "build"
     let checked = native and cmd != "build" and not task.release and not task.sanitize
+    task.log.task = task
     let files = load(mem, task.input, json, task.needs, task.files, task.log)
     // A cached script has no symbols, so naming lines would only slow it down.
     let symbols = task.sanitize or (cmd == "build" and not task.release)

@@ -43,7 +43,7 @@ for line in ["3,4,8", "3,x,8"] {
 - **Fast when built.** Nine small programs run between 0.87 and 1.41 times the time of their Rust versions. [See the measurements](bench/README.md).
 - **Failure is a value.** A function that can fail returns an optional such as `?int`, or an enum with the reason. The compiler rejects a result that you ignore.
 - **Memory mistakes have a line.** Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines, and a test that leaks fails. Optimized builds carry no checks.
-- **Errors that help.** `pylos check --json` needs no C compiler and answers in a few milliseconds. It reports one error in each broken function or test and one in the top-level statements, up to 20, and often gives the code to write. A syntax, import or declaration error is reported alone.
+- **Errors that help.** `pylos check --json` needs no C compiler and answers in a few milliseconds. It reports one error in each broken function or test and one in the top-level statements, up to 20, and often gives the code to write. A syntax error does not hide the errors in other declarations.
 - **Self-hosted.** The compiler is written in Pylos and emits C11. There is no VM or garbage collector.
 
 The checks find most memory mistakes in the code that runs, not all of them. [Memory checks](docs/tooling.md#memory-checks) lists what they miss.

@@ -1,5 +1,6 @@
 import "core"
 import "families"
+import "recover"
 import "repair"
 
 // The lexer retains comments, newlines and byte offsets for the formatter.
@@ -131,6 +132,8 @@ struct Source {
     mem *Arena
     path str
     text str
+    // The text as it was read. An error in syntax takes the broken part out of the other.
+    given str
     json bool
     lines []int
     id str
@@ -146,6 +149,12 @@ struct Source {
     log *Log
     // The repair that the next message names, or null.
     fix *Edit
+    // Where the declaration that is being parsed starts, or -1. -2 when no error here can
+    // be left out.
+    unit int
+    skipped *Skipped
+    // Set when an import is broken, so names can be missing for that reason.
+    blind bool
     next *Source
 }
 
@@ -176,6 +185,8 @@ fn source(mem *Arena, path str, code str, json bool) -> *Source {
     src.mem = mem
     src.path = path
     src.text = code
+    src.given = code
+    src.unit = -1
     src.json = json
     return src
 }
@@ -200,7 +211,7 @@ fn find_lines(src *Source) {
 fn column(src *Source, at int) -> int {
     var count = 1
     for i in src.lines[location(src, at) - 1]..at {
-        count += ((src.text[i] & 0xc0) != 0x80) as int
+        count += ((src.given[i] & 0xc0) != 0x80) as int
     }
     return count
 }
@@ -273,12 +284,12 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
     } else if at > len(src.text) {
         at = len(src.text)
     }
-    while at > 0 and at < len(src.text) and (src.text[at] & 0xc0) == 0x80 {
+    while at > 0 and at < len(src.text) and (src.given[at] & 0xc0) == 0x80 {
         at -= 1
     }
     let row = location(src, at)
     let start = src.lines[row - 1]
-    let s = src.text
+    let s = src.given
     var end = start
     while end < len(s) and s[end] != '\r' and s[end] != '\n' {
         end += 1
@@ -353,7 +364,15 @@ fn json_report(mem *Arena, entries str) -> str {
 
 fn fail(src *Source, at int, msg str) {
     if src.log != null {
-        record(src.log, src, at, msg)
+        let extra = begins(msg, "nothing is open for")
+        if src.log.restarts == 0 or (not extra and not uses_reserved(src, at)) {
+            record(src.log, src, at, msg)
+        }
+        reserve_word(src.log, msg)
+        src.log.unsure = src.log.unsure or extra
+        if src.program == null {
+            recover(src, at, false)
+        }
         finish_log(src.log)
     }
     let report = diagnostic(src, at, msg)

@@ -13,6 +13,7 @@ import "main"
 import "methods"
 import "parse"
 import "reach"
+import "recover"
 import "repair"
 import "stmt"
 import "types"
@@ -129,7 +130,7 @@ fn lower_from(p *Program, first *Decl) {
             if k == K.Test {
                 p.test_id += 1
                 function_body(p, d, p.bodies, p.entry, p.test_id - 1)
-            } else if k == K.Fn and not d.n.flag and not tested and constructed(d.n) == null and (d.n.d == null or d.args != null) {
+            } else if k == K.Fn and not d.n.flag and not tested and not skipped(d.src, d.n.at) and constructed(d.n) == null and (d.n.d == null or d.args != null) {
                 function_body(p, d, p.bodies, p.entry, 0)
             }
             d = d.next
@@ -167,7 +168,12 @@ fn finish_errors(p *Program) {
 // and a broken body cannot cause errors in the next.
 fn reject(src *Source, at int, msg str) {
     report(src, at, msg)
-    resume(src.program as *Program)
+    let p = src.program as *Program
+    if p.current == null and not p.scripting {
+        // An error in a header or a type: go on without this declaration.
+        recover(src, at, true)
+    }
+    resume(p)
 }
 
 fn report(source *Source, position int, msg str) {
@@ -186,6 +192,13 @@ fn report(source *Source, position int, msg str) {
     if generic and standard(src) {
         src = user.site
         at = user.site_at
+    }
+    // An instance of library code can hold a place in the library's text.
+    if at > len(src.given) and generic {
+        at = user.site_at
+    }
+    if follows(p.log, src, at, msg) {
+        return
     }
     var seen = p.reported
     // A program that is loaded again repeats its errors too.
@@ -307,7 +320,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         size += expr_count(src.root)
         src = src.next
     }
-    let p = new_program(mem, size, tests, checking)
+    let p = new_program(mem, size, tests, checking or files.log.count > 0)
     var prototypes = buffer(mem)
     var globals = buffer(mem)
     var init = buffer(mem)

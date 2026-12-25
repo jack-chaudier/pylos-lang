@@ -3,7 +3,9 @@
 import "ast"
 import "core"
 import "families"
+import "main"
 import "native"
+import "recover"
 
 // Text to put in place of what stands between two offsets.
 struct Edit {
@@ -13,6 +15,14 @@ struct Edit {
     next *Edit
 }
 
+// A report. They print in the order of the text, file by file.
+struct Entry {
+    path str
+    at int
+    text str
+    next *Entry
+}
+
 struct Log {
     mem *Arena
     json bool
@@ -20,12 +30,21 @@ struct Log {
     target *Source
     // How many errors earlier rounds of check --fix repaired, or -1 without it.
     fixed int
-    entries Buf
+    entries *Entry
     count int
     // The edits for the target, in order and without overlaps, and how many reports
     // they repair.
     edits *Edit
     repairs int
+    // What to start again after an error in syntax, and the files read so far.
+    task *Task
+    files *Source
+    restarts int
+    lost *Lost
+    reserved *Lost
+    methods bool
+    // Set when a broken part ended too early, so statements after it can belong to it.
+    unsure bool
 }
 
 fn new_log(mem *Arena, json bool, fixed int) -> *Log {
@@ -33,14 +52,13 @@ fn new_log(mem *Arena, json bool, fixed int) -> *Log {
     log.mem = mem
     log.json = json
     log.fixed = fixed
-    log.entries = buffer(mem)
     return log
 }
 
 // Whether an edit would lose a comment or repeat a message that was cut.
 fn exact(src *Source, from int, to int, text str) -> bool =>
-from >= 0 and from <= to and to <= len(src.text) and not has_part(src.text[from..to], "//") and
-not has_part(src.text[from..to], "/*") and not has_part(text, "...")
+from >= 0 and from <= to and to <= len(src.given) and not has_part(src.given[from..to], "//") and
+not has_part(src.given[from..to], "/*") and not has_part(text, "...")
 
 // Say how to make the repair that the next message names. Without this a diagnostic has
 // no fix, so offer one only where the message gives the one thing to write.
@@ -162,16 +180,36 @@ fn record(log *Log, src *Source, at int, msg str) {
     if src == log.target and src.fix != null {
         accept(log, src.fix)
     }
-    let entry = diagnostic(src, at, msg)
-    if log.json and log.count > 0 {
-        push_byte(&log.entries, ',')
-    }
+    let entry = take(log.mem, sizeof(Entry)) as *Entry
+    entry.path = src.path
+    entry.at = at
+    entry.text = diagnostic(src, at, msg)
     src.fix = null
-    put(&log.entries, entry)
-    if not log.json {
-        push_byte(&log.entries, '\n')
+    var place = &log.entries
+    while *place != null and (*place).path != entry.path {
+        place = &(*place).next
     }
+    while *place != null and (*place).path == entry.path and (*place).at <= at {
+        place = &(*place).next
+    }
+    entry.next = *place
+    *place = entry
     log.count += 1
+}
+
+fn all_entries(log *Log) -> str {
+    var out = buffer(log.mem)
+    var item = log.entries
+    while item != null {
+        put(&out, item.text)
+        if not log.json {
+            push_byte(&out, '\n')
+        } else if item.next != null {
+            push_byte(&out, ',')
+        }
+        item = item.next
+    }
+    return content(&out)
 }
 
 fn edited(log *Log) -> str {
@@ -179,12 +217,12 @@ fn edited(log *Log) -> str {
     var done = 0
     var edit = log.edits
     while edit != null {
-        put(&out, log.target.text[done..edit.from])
+        put(&out, log.target.given[done..edit.from])
         put(&out, edit.text)
         done = edit.to
         edit = edit.next
     }
-    put(&out, log.target.text[done..])
+    put(&out, log.target.given[done..])
     return content(&out)
 }
 
@@ -207,9 +245,9 @@ fn finish_log(log *Log) {
         exit((repaired + log.repairs) as i32)
     }
     if log.json {
-        stdout(cat3(log.mem, "{\"ok\":false,\"diagnostics\":[", content(&log.entries), cat3(log.mem, "]", fixed_field(log.mem, log.fixed), "}\n")))
+        stdout(cat3(log.mem, "{\"ok\":false,\"diagnostics\":[", all_entries(log), cat3(log.mem, "]", fixed_field(log.mem, log.fixed), "}\n")))
     } else {
-        stderr(content(&log.entries))
+        stderr(all_entries(log))
     }
     exit(1)
 }

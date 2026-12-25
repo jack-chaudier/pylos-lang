@@ -2,6 +2,7 @@
 // Pratt parsing with independent bounds on recursion and constructed height.
 import "ast"
 import "core"
+import "families"
 import "habits"
 import "lex"
 import "repair"
@@ -325,7 +326,7 @@ fn parse_error(p *Parser, msg str) {
     if record != "" {
         fail(p.src, p.tokens[p.body].start, cat3(p.src.mem, "a record in the header of if, while, for or match needs parentheses, as in (", record, " { ... }). Without them its brace starts the body"))
     }
-    let name = len(msg) > 22 and msg[..22] == "expected an identifier"
+    let name = begins(msg, "expected an identifier")
     if parse_word(p) == "else" {
         let next = parse_word_at(p, p.i + 1)
         let ends = (next == "panic" or next == "die") and parse_word_at(p, p.i + 2) == "("
@@ -393,6 +394,10 @@ fn parse_foreign(p *Parser, msg str) -> str {
         return "a body needs { }, as in if x > 0 { ... }"
     }
     if parse_closure(p, msg) {
+        let unit = p.src.unit
+        if unit >= 0 and right_of(p.src.given, unit) == "func" {
+            return "a method is written fn Name.method(value Name) -> int, or value *Name to change it"
+        }
         return closures
     }
     if msg != "expected a newline or ';'" and msg != "expected ',' or ')'" {
@@ -819,6 +824,7 @@ fn parse(src *Source) -> *Node {
     parse_separators(p)
     while p.tokens[p.i].kind != TK.Eof {
         let at = p.tokens[p.i].start
+        src.unit = at
         let word = parse_word(p)
         var n *Node = null
         if eat(p, "import") {
@@ -857,6 +863,7 @@ fn parse(src *Source) -> *Node {
         append_node(&xs, n)
         parse_finish(p)
     }
+    src.unit = -1
     return xs.first
 }
 

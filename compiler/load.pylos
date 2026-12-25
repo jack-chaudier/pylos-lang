@@ -254,6 +254,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
             fail(src, item.at, cat(mem, prefix, load_reason(mem, path)))
         }
     }
+    var earlier *Source = null
     var seen = loader.first
     while seen != null {
         if seen.id == id {
@@ -272,9 +273,13 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
             true => load_read(mem, path, id, src.json, src, item.at),
             false => before.text
         }
+        if before != null {
+            earlier = before
+        }
     }
     let child = source(mem, path, code, src.json)
     child.log = src.log
+    keep_broken(child, earlier)
     child.id = id
     loader.last.next = child
     loader.last = child
@@ -282,11 +287,21 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
     return child
 }
 
+// A program that is loaded again keeps what errors in syntax took out of it.
+fn keep_broken(src *Source, before *Source) {
+    if before != null {
+        src.given = before.given
+        src.skipped = before.skipped
+        src.blind = before.blind
+    }
+}
+
 fn only_declares(src *Source) {
     var item = src.root
     while item != null {
         let k = item.kind
         if k != K.Import and k != K.Struct and k != K.Enum and k != K.Fn and k != K.Const and k != K.Test {
+            src.unit = -2
             fail(src, item.at, "imported files may only contain declarations and tests")
         }
         item = item.next
@@ -325,6 +340,10 @@ fn load(mem *Arena, path str, json bool, needs *Need, before *Source, log *Log) 
     }
     let root = source(mem, path, code, json)
     root.log = log
+    keep_broken(root, before)
+    if log != null {
+        log.files = root
+    }
     if log != null and log.fixed >= 0 and log.fixed < most_repairs {
         log.target = root
     }

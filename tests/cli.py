@@ -6609,6 +6609,75 @@ fn long(n int) {
                 self.assertIn(b'"fixed":0', self.invoke("check", "--fix", "--json", "main.pylos", status=1).stdout)
                 self.assertEqual(self.source.read_text(), code)
 
+    def test_a_syntax_error_ends_its_declaration(self):
+        wrong = "fn last() { let n int = true }\n"
+        for code, places in (
+            # The header of a function still counts, and its body is not checked.
+            ("fn f(x int) -> int {\n    let y = (x\n    return zz\n}\nfn g() { print(f(true)) }\n", [(2, 13), (5, 18)]),
+            ("fn f(x int) -> int => x +\nfn g() { print(f(true)) }\n", [(2, 1), (2, 18)]),
+            # Nothing is said about names that the broken part would have declared.
+            ("fn f(x int, y = 3) -> int { return x }\nfn g() { print(f(1, true)) }\n", [(1, 15)]),
+            ("struct P { x int; y = 3 }\nfn P.sum(p P) -> int => p.x\nfn g(p P) -> int => p.sum()\n", [(1, 21)]),
+            ("enum C { Red | Blue }\nstruct S { c C }\nfn g(s S) -> bool => s.c == C.Red\n", [(1, 14)]),
+            ("extern fn] puts(s *byte) -> i32\nfn g() { puts(null) }\n", [(1, 10)]),
+            ("let x = (1 + 2]\nlet y = x + 1\nprintln(y)\n", [(1, 9)]),
+            ("def add(a, b):\n    return a + b\n\nprintln(add(1, 2))\n", [(1, 1)]),
+            ("class P:\n    def go(self):\n        return 1\n\nlet p = P()\nprintln(p.go())\n", [(1, 1)]),
+            ("fn none() -> int => 1\nprintln(none())\n", [(1, 4)]),
+            # A message that needs an earlier line belongs to it, also when that one is fine.
+            ("let o ?int = 1\nlet v = o\nelse { die(1) }\nprintln(v)\n", [(3, 1)]),
+            # A brace that closes too much is reported once, and what follows can belong to it.
+            ("fn f() {\n    if true {\n    }\n    }\n    let k = zz\n}\n", [(6, 1)]),
+            ("fn f() {\n    if true {\n    println(1)\n}\n\n", [(2, 13)]),
+            # The words of the scanner and an import are no different.
+            ("fn f() {\n    let c = 'ab'\n    println(c)\n}\nfn g() { println(`x`) }\n", [(2, 13), (5, 18)]),
+            ("import \"nothing\"\nfn f() { helper(1) }\n", [(1, 1)]),
+            # The => can stand for the -> of a result, and a statement left out can have joined a thread.
+            ("fn f(v int) => int {\n    return v\n}\nprintln(f(1))\n", [(2, 5)]),
+            ("fn use(xs []int) -> int => len(xs)\nown xs = alloc(int, 1)\nlet t = spawn use(xs)\nprintln(join t)\n", [(4, 14)]),
+            # So are errors in the types of a header.
+            ("struct A { x Foo }\nstruct B { a A }\nfn g(b B) -> int { return b.a.x }\n", [(1, 14)]),
+            ("fn g(x Foo) {}\nfn h() { g(1) }\nfn i(x Bar) {}\n", [(1, 8), (3, 8)]),
+        ):
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertEqual([(x["line"], x["column"]) for x in found], places, found)
+                at = code.count("\n") + 1
+                self.source.write_text(code + wrong)
+                found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertEqual([(x["line"], x["column"]) for x in found], places + [(at, 25)], found)
+        # Each file has its own, and a run ends after 20.
+        (self.root / "lib.pylos").write_text("fn twice(x int) -> int {\n    return x * * 2\n}\nfn broke(x) {}\n")
+        self.source.write_text('import "lib"\nfn f() { println(twice(true), broke(1)) }\nfn g() { println(twice(true)) }\n')
+        found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+        self.assertEqual([(x["file"], x["line"]) for x in found], [("lib.pylos", 2), ("lib.pylos", 4), ("main.pylos", 3)])
+        self.source.write_text("".join(f"fn f{i}() {{ let x = = }}\n" for i in range(30)))
+        report = self.invoke("check", "main.pylos", status=1).stderr.decode()
+        self.assertEqual(report.count("error: "), 20)
+        # A program with an error does not run, and its first part does not either.
+        self.source.write_text("println(1)\nfn f() { ( }\n")
+        self.assertEqual(self.invoke("main.pylos", status=1).stdout, b"")
+
+    def test_a_break_in_a_program_gives_one_report(self):
+        # Every error that follows from another would show here.
+        code = (ROOT / "examples" / "words.pylos").read_text()
+        code += "\n".join(["", "struct Box { side int, name str }", "fn Box.area(b Box) -> int => b.side * b.side",
+                           "enum Kind { Small, Large(n int) }", "fn kind(b Box) -> Kind {", "    if b.area() > 10 {",
+                           "        return Kind.Large(b.side)", "    }", "    return Kind.Small", "}",
+                           'test "kind" {', '    let b = Box { side: 4, name: "b" }', "    assert(b.area() == 16)", "}", ""])
+        self.source.write_text(code)
+        self.invoke("check", "main.pylos")
+        tokens = [t for t in re.finditer(r'//[^\n]*|"(?:\\.|[^"\\\n])*"|\w+|[^\w\s]', code) if not t.group().startswith("//")]
+        for i, token in enumerate(tokens):
+            start, end = token.span()
+            for text in ("@", token.group() + " ]") + ("",) * (token.group() in "(){}[]") if i % 3 == 0 else ("= =",):
+                broken = code[:start] + text + code[end:]
+                self.source.write_text(broken)
+                run = subprocess.run([PYLOS, "check", "--json", "main.pylos"], cwd=self.root, capture_output=True, timeout=10)
+                found = json.loads(run.stdout)["diagnostics"]
+                self.assertLessEqual(len(found), 1, (broken[max(0, start - 40):start + 40], found))
+
     def test_check_fix_repairs_what_it_can(self):
         self.source.write_text("fn f() -> int {\n    let x = pub\n    5\n}\nfn g() { pritnln(1); missing(2) }\nfn h() {\n    # é\n    assert_eq(1, 1)\n}\n")
         run = self.invoke("check", "--fix", "main.pylos", status=1)

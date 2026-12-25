@@ -1,0 +1,532 @@
+// Going on after an error in syntax. The broken declaration is taken out of the text and
+// the program is loaded again, so everything after that sees a program without it. An
+// error that only follows from the first is worse than one that is missing, so names that
+// the broken part would have declared are not mentioned.
+import "ast"
+import "calls"
+import "core"
+import "families"
+import "library"
+import "load"
+import "main"
+import "parse"
+import "repair"
+
+// A name that a broken part would have declared.
+struct Lost {
+    name str
+    next *Lost
+}
+
+// A function whose body is broken and whose header is not.
+struct Skipped {
+    at int
+    next *Skipped
+}
+
+const most_errors = 20
+const most_restarts = 40
+
+fn line_break(c byte) -> bool => c == '\n' or c == '\r'
+
+// Whether the word at an offset starts a declaration, which it does only before the token
+// that belongs after it.
+fn declares_at(s str, at int) -> bool {
+    let word = right_of(s, at)
+    let next = right_of(s, at + len(word))
+    let named = next != "" and wordy(next[0])
+    return match word {
+        "fn" => named or next == "(",
+        "struct", "enum", "const" => named,
+        "extern" => next == "fn",
+        "import" => named or next == "\"",
+        "test" => next == "\"",
+        _ => false
+    }
+}
+
+// Whether a line can start a statement, so it goes on none before it. The last token
+// before it ends at the other offset.
+fn starts_statement(s str, at int, before int) -> bool {
+    let word_before = left_of(s, before)
+    if before > 0 and (has_part("=,+-*/%<>&|^.([:", s[before - 1..before]) or word_before == "and" or word_before == "or" or word_before == "not") {
+        return false
+    }
+    let word = right_of(s, at)
+    if wordy(s[at]) {
+        return match word {
+            "else", "elif", "elsif", "except", "catch", "finally", "and", "or", "as", "in" => false,
+            _ => true
+        }
+    }
+    return has_part("({[*#@", word)
+}
+
+// The last start of a declaration or a top-level statement up to an offset, or the first
+// one after it. Nothing here can fail, because the text is already known to be broken.
+fn find_unit(s str, at int, later bool) -> int {
+    var found = -1
+    var depth = 0
+    var before = 0
+    var i = 0
+    while i < len(s) {
+        let c = s[i]
+        if (i == 0 or line_break(s[i - 1])) and c != ' ' and c != '\t' and not line_break(c) {
+            let declared = declares_at(s, i)
+            if declared {
+                depth = 0
+            }
+            if declared or (depth == 0 and starts_statement(s, i, before)) {
+                if i > at {
+                    return match later {
+                        true => i,
+                        false => found
+                    }
+                }
+                found = i
+            }
+        }
+        let next = s[i..min_end(len(s), i + 2)]
+        if next == "//" {
+            while i < len(s) and not line_break(s[i]) {
+                i += 1
+            }
+            continue
+        }
+        if next == "/*" {
+            var inside = 0
+            while i < len(s) {
+                let pair = s[i..min_end(len(s), i + 2)]
+                if pair == "/*" or pair == "*/" {
+                    inside += 1 - 2 * (pair == "*/") as int
+                    i += 1
+                }
+                i += 1
+                if inside == 0 {
+                    break
+                }
+            }
+            continue
+        }
+        if c == '"' or c == '\'' {
+            i = token_end(s, i)
+            before = i
+            continue
+        }
+        if c == '(' or c == '[' or c == '{' {
+            depth += 1
+        } else if depth > 0 and (c == ')' or c == ']' or c == '}') {
+            depth -= 1
+        }
+        i += 1
+        if c != ' ' and c != '\t' and not line_break(c) {
+            before = i
+        }
+    }
+    return match later {
+        true => len(s),
+        false => found
+    }
+}
+
+fn min_end(a int, b int) -> int => match a < b {
+    true => a,
+    false => b
+}
+
+// Where the body of the function at an offset starts, or -1 when its header has no end.
+fn find_body(s str, from int, to int) -> int {
+    var depth = 0
+    var called = false
+    for i in from..to {
+        let c = s[i]
+        if c == '(' or c == '[' {
+            depth += 1
+        } else if c == ')' or c == ']' {
+            depth -= 1
+            called = called or (c == ')' and depth == 0)
+        } else if called and depth == 0 and (c == '{' or (c == '=' and i + 1 < to and s[i + 1] == '>')) {
+            return i
+        }
+    }
+    return -1
+}
+
+fn after_break(s str, from int) -> int {
+    var at = from
+    while at < len(s) and line_break(s[at]) {
+        at += 1
+    }
+    return at
+}
+
+// Whether a string has no end on its line.
+fn open_string(s str, at int) -> bool {
+    let end = token_end(s, at)
+    return end < at + 2 or s[end - 1] != '"'
+}
+
+fn after_space(s str, from int) -> int {
+    var at = from
+    while at < len(s) and (s[at] == ' ' or s[at] == '\t') {
+        at += 1
+    }
+    return at
+}
+
+// A keyword that a program took for a name stands in every line that uses it.
+fn uses_reserved(src *Source, at int) -> bool {
+    let line = line_at(src.given, row_start(src.given, at))
+    var i = 0
+    while i < len(line) {
+        let word = right_of(line, i)
+        var item = src.log.reserved
+        while item != null and item.name != word {
+            item = item.next
+        }
+        if item != null {
+            return true
+        }
+        i += max_end(len(word), 1)
+    }
+    return false
+}
+
+fn reserve_word(log *Log, msg str) {
+    let start = "expected an identifier, found keyword '"
+    if begins(msg, start) {
+        let item = take(log.mem, sizeof(Lost)) as *Lost
+        item.name = right_of(msg, len(start))
+        item.next = log.reserved
+        log.reserved = item
+    }
+}
+
+fn row_start(s str, at int) -> int {
+    var from = at
+    while from > 0 and not line_break(s[from - 1]) {
+        from -= 1
+    }
+    return from
+}
+
+fn lose(log *Log, name str) {
+    if name == "" or not wordy(name[0]) or (name[0] >= '0' and name[0] <= '9') or parse_keyword(name) {
+        return
+    }
+    let item = take(log.mem, sizeof(Lost)) as *Lost
+    item.name = name
+    item.next = log.lost
+    log.lost = item
+}
+
+// Remember the names that a broken part would have declared.
+fn lose_names(src *Source, from int, to int) {
+    let log = src.log
+    let s = src.text
+    var start = from
+    while start < to and not wordy(s[start]) {
+        start += 1
+    }
+    let word = right_of(s, start)
+    let rest = start + len(word)
+    if declares_at(s, start) {
+        var at = after_space(s, rest)
+        if word == "extern" {
+            at = after_space(s, at + len("fn"))
+        }
+        let first = right_of(s, at)
+        let next = right_of(s, at + len(first))
+        if word == "import" {
+            src.blind = true
+        } else if next == "." {
+            // Of a method and its type, the type is declared elsewhere. An index, a loop and
+            // an operator use methods that they do not name.
+            log.methods = true
+            src.blind = lose_words(log, s, at + len(first) + 1, to, "(") == 0 or src.blind
+        } else if word != "test" {
+            lose(log, first)
+        }
+        if not wordy(first[0]) or parse_keyword(first) {
+            lose_line(log, s, at)
+        }
+        // Without the ( after it, the name can be cut or joined to the next word.
+        let cut = next != "(" and next != "." and (next != "[" or not wordy(s[at + len(first) + 1]))
+        let bare = (word == "struct" or word == "enum") and next != "[" and next != "{"
+        src.blind = src.blind or bare or (cut and (word == "fn" or word == "extern"))
+        return
+    }
+    match word {
+        "if", "while", "for", "match", "return", "defer", "break", "continue", "arena" => return,
+        "fn", "struct", "enum", "const", "extern", "import" => {
+            src.blind = true
+            lose_line(log, s, rest)
+            return
+        }
+        "let", "var", "own" => {
+            if lose_words(log, s, rest, to, "={\n") == 0 {
+                src.blind = true
+                lose_line(log, s, rest)
+            }
+            return
+        }
+        _ => {
+        }
+    }
+    // A call declares nothing, but a header without its first word looks like one.
+    let next = right_of(s, rest)
+    if start == from and (next == "(" or next == "." or next == "[") and not has_any(line_at(s, start), ["{", "=>"]) {
+        return
+    }
+    // What another language declares can be anywhere in its line.
+    if lose_words(log, s, start, to, "={\n") == 0 {
+        lose_line(log, s, start)
+    }
+}
+
+// Lose every name in a line but those of built-in functions, which are its uses.
+fn lose_line(log *Log, s str, from int) {
+    let line = line_at(s, from)
+    var i = 0
+    while i < len(line) {
+        let word = right_of(line, i)
+        if word != "" and wordy(word[0]) and not intrinsic(word) and not scalar_name(word) {
+            lose(log, word)
+        }
+        i += max_end(len(word), 1)
+    }
+}
+
+fn max_end(a int, b int) -> int => match a > b {
+    true => a,
+    false => b
+}
+
+// Lose the names up to one of the characters in ends, and return how many there are.
+fn lose_words(log *Log, s str, from int, to int, ends str) -> int {
+    var count = 0
+    var i = from
+    while i < to and not has_part(ends, s[i..i + 1]) and not (ends[len(ends) - 1] == '\n' and s[i] == '\r') {
+        if wordy(s[i]) {
+            let word = right_of(s, i)
+            count += (not parse_keyword(word)) as int
+            if ends == "(" or not scalar_name(word) {
+                lose(log, word)
+            }
+            i += len(word)
+        } else {
+            i += 1
+        }
+    }
+    return count
+}
+
+// The statements at the start of a line that a broken part takes with it declare too.
+fn lose_lines(src *Source, from int, to int) {
+    let s = src.text
+    for i in from + 1..to {
+        if line_break(s[i - 1]) and s[i] != ' ' and s[i] != '\t' {
+            var start = i
+            while start < to and not wordy(s[start]) and not line_break(s[start]) {
+                start += 1
+            }
+            let word = right_of(s, start)
+            let odd = start > i and not has_part("})]/", s[i..i + 1])
+            if odd or declares_at(s, start) or word == "let" or word == "var" or word == "own" or has_part(line_at(s, i), ":=") {
+                lose_names(src, i, to)
+            }
+        }
+    }
+}
+
+fn line_at(s str, from int) -> str {
+    var to = from
+    while to < len(s) and not line_break(s[to]) {
+        to += 1
+    }
+    return s[from..to]
+}
+
+// Whether a declaration ends where the next statement starts, and did not close too early.
+fn ends_well(s str, from int, to int) -> bool {
+    var open = 0
+    for c in line_at(s, from) {
+        open += (c == '{') as int - (c == '}') as int
+    }
+    let word = right_of(s, from)
+    let headless = (word == "fn" or word == "struct" or word == "enum" or word == "test") and not has_any(line_at(s, from), ["{", "=>"])
+    if open <= 0 and not headless {
+        return true
+    }
+    for i in from + 1..to {
+        if line_break(s[i - 1]) and s[i] == '}' {
+            return true
+        }
+    }
+    return false
+}
+
+// The text with spaces for a part, so that every position stays. A function keeps its
+// header and gets an empty body.
+fn without(mem *Arena, s str, from int, to int, body bool) -> str {
+    let out = view(take(mem, len(s)), len(s))
+    for i in 0..len(s) {
+        out[i] = s[i]
+        if i >= from and i < to and not line_break(s[i]) {
+            out[i] = ' '
+        }
+    }
+    if body {
+        out[from] = '{'
+        out[after_break(s, from + 1)] = '}'
+    }
+    return text(out)
+}
+
+// Take the broken part around an error out of its file and start again. Return only when
+// that is not possible, so that the run ends with what is known.
+fn recover(src *Source, at int, whole bool) {
+    let log = src.log
+    if log.task == null or log.count >= most_errors or log.restarts >= most_restarts or src.unit == -2 or src.id != "" and src.id[0] == '<' {
+        return
+    }
+    let s = src.text
+    var from = src.unit
+    if from < 0 {
+        from = find_unit(s, at, false)
+    }
+    if from < 0 {
+        return
+    }
+    // An error at the start of a declaration belongs to what stands before it.
+    var last = at
+    if at > from and declares_at(s, at) and line_break(s[at - 1]) {
+        last = from
+    }
+    var to = find_unit(s, last, true)
+    // A string over several lines ends with a quote that seems to start another.
+    if at < len(s) and s[at] == '"' and open_string(s, at) {
+        var i = token_end(s, at)
+        while i < len(s) and not (line_break(s[i - 1]) and declares_at(s, i)) {
+            if s[i] == '"' and open_string(s, i) {
+                to = find_unit(s, i, true)
+                break
+            }
+            i = match s[i] == '"' {
+                true => token_end(s, i),
+                false => i + 1
+            }
+        }
+    }
+    while declares_at(s, from) and to < len(s) and not declares_at(s, to) and (left_of(s, at) == "}" or not ends_well(s, from, to)) {
+        to = find_unit(s, to, true)
+    }
+    // A closing bracket is left over from a declaration that ended too early, and an else
+    // or a { from the statement before it.
+    let closes = has_part("})]", s[from..from + 1])
+    if closes or not starts_statement(s, from, 0) or s[from] == '{' or (from > 0 and not line_break(s[from - 1])) {
+        from = find_unit(s, from - 1, false)
+        while closes and from > 0 and not declares_at(s, from) {
+            from = find_unit(s, from - 1, false)
+        }
+        if from < 0 {
+            return
+        }
+    }
+    let body = match right_of(s, from) {
+        "fn" => find_body(s, from, to),
+        _ => -1
+    }
+    lose_lines(src, from, to)
+    if not whole and body >= 0 and after_break(s, body + 1) < to and at <= to and at > after_space(s, body + 1 + (s[body] == '=') as int) {
+        let item = take(src.mem, sizeof(Skipped)) as *Skipped
+        item.at = from
+        item.next = src.skipped
+        src.skipped = item
+        // The => can stand for the -> of a result.
+        if s[body] == '=' and not has_part(s[from..body], "->") {
+            lose_names(src, from, to)
+        }
+        src.text = without(src.mem, s, body, to, true)
+    } else {
+        lose_names(src, from, to)
+        src.text = without(src.mem, s, from, to, false)
+    }
+    log.restarts += 1
+    log.task.files = log.files
+    exit(compile(log.task) as i32)
+}
+
+fn skipped(src *Source, at int) -> bool {
+    var item = src.skipped
+    while item != null and item.at != at {
+        item = item.next
+    }
+    return item != null
+}
+
+fn in_declaration(s str, at int) -> bool {
+    let from = find_unit(s, at, false)
+    return from >= 0 and declares_at(s, from)
+}
+
+fn mentions_lost(log *Log, s str) -> bool {
+    var i = 0
+    while i < len(s) {
+        if not wordy(s[i]) {
+            i += 1
+            continue
+        }
+        let word = right_of(s, i)
+        var item = log.lost
+        while item != null {
+            if item.name == word {
+                return true
+            }
+            item = item.next
+        }
+        i += len(word)
+    }
+    return false
+}
+
+// Whether an error can come from what an earlier one took out of the program.
+fn follows(log *Log, src *Source, at int, msg str) -> bool {
+    if log.restarts == 0 {
+        return false
+    }
+    let code = family(src.mem, msg, false)
+    // What a statement left out would have joined or freed.
+    if not in_declaration(src.text, at) and has_any(code, ["ownership", "arena", "thread"]) {
+        return true
+    }
+    if code == "main" or (log.methods and has_any(msg, ["cannot ", "is not defined for"])) or (log.unsure and not in_declaration(src.text, at)) or (src.blind and (begins(code, "unknown-") or code == "not-imported" or code == "argument-count" or has_any(msg, ["nothing to free", "has no method"]))) or mentions_lost(log, msg) {
+        return true
+    }
+    // The statement around it, up to a line break outside brackets.
+    let s = src.text
+    let from = row_start(s, at)
+    var to = from
+    var depth = 0
+    while to < len(s) and (depth > 0 or not line_break(s[to])) {
+        if s[to] == '(' or s[to] == '[' or s[to] == '{' {
+            depth += 1
+        } else if s[to] == ')' or s[to] == ']' or s[to] == '}' {
+            depth -= 1
+        }
+        to += 1
+    }
+    return mentions_lost(log, s[from..to])
+}
+
+test "a broken declaration ends where the next one starts" {
+    let s = "fn f() {\n  if x {\n}\n// fn no()\nfn g() {}\nlet a = \"}\"\nif a {\nb()\n}\nelse {}\nc()\n"
+    assert(find_unit(s, 0, true) == 31 and s[31..33] == "fn")
+    assert(find_unit(s, 34, false) == 31)
+    assert(s[find_unit(s, 33, true)..][..3] == "let")
+    let block = find_unit(s, find_unit(s, 33, true), true)
+    assert(s[block..block + 2] == "if")
+    assert(s[find_unit(s, block, true)..] == "c()\n")
+    assert(find_unit(s, len(s), true) == len(s))
+    assert(find_body("fn f(x [2]int) -> P { }", 0, 23) == 20 and find_body("fn f(x int", 0, 10) == -1)
+}
