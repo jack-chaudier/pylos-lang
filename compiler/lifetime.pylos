@@ -666,6 +666,17 @@ fn count_cleanup(item *Cleanup) {
 
 fn of_items(link *Bond) -> bool => link.tie == Tie.Items or link.tie == Tie.Entry
 
+// Whether a deferred call will surely free what its variable referred to at the defer.
+// user says whether a call that may do anything runs before it.
+fn surely_frees(b *Body, item *Cleanup, user bool) -> bool {
+    let root = item.link.root
+    if item.skip or item.link.tie == Tie.None or (root.v.storage == Storage.Local and does(b, Deed.Set, root.name, item.link.at - 1, ever)) {
+        return false
+    }
+    // What runs before this one could put another value there.
+    return not (of_items(&item.link) and user and (root.v.ty.kind == T.Ptr or shared(b, root)))
+}
+
 // The deferred call that will surely free what a link refers to, or null.
 fn pending(b *Body, link *Bond, at int) -> *Cleanup {
     var user = false
@@ -674,14 +685,8 @@ fn pending(b *Body, link *Bond, at int) -> *Cleanup {
         var item = s.defers
         while item != null {
             let same = item.link.tie != Tie.None and item.link.root == link.root and of_items(&item.link) == of_items(link)
-            if same and not item.skip {
-                let root = link.root
-                let open = root.v.storage == Storage.Local and does(b, Deed.Set, root.name, item.link.at - 1, ever)
-                // What runs before this one could put another value there.
-                let reached = user and (root.v.ty.kind == T.Ptr or shared(b, root))
-                if not open and not (reached and of_items(link)) and still_now(b, link, at) {
-                    return item
-                }
+            if same and surely_frees(b, item, user) and still_now(b, link, at) {
+                return item
             }
             user = user or item.user
             item = item.next
@@ -811,6 +816,35 @@ fn drop_marks(b *Body) {
         item = item.older
     }
     b.scope.marks = null
+}
+
+// At the end of a block that always runs, keep what it marked for the code after it.
+// Its deferred calls have run by then.
+fn keep_marks(b *Body) {
+    let s = b.scope
+    var user = false
+    var item = s.defers
+    while item != null {
+        if not item.owned and surely_frees(b, item, user) and still(b, &item.link, item.at, item.link.loop, b.epoch) {
+            var change = ""
+            if of_items(&item.link) {
+                change = "List.free"
+            }
+            add_mark(b, item.link.root, item.link.root.name, item.at, change)
+        }
+        user = user or item.user
+        item = item.next
+    }
+    if s.marks == null {
+        return
+    }
+    var last = s.marks
+    while last.older != null {
+        last = last.older
+    }
+    last.older = s.prev.marks
+    s.prev.marks = s.marks
+    s.marks = null
 }
 
 fn add_mark(b *Body, on *Binding, by str, at int, change str) -> *Mark {

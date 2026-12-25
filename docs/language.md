@@ -510,7 +510,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
 - A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, and `return` of `x` or of a part of it, such as `return x[1..]`.
 - A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first. A name that is declared as `null`, `[]` or `""` and never changed has no memory, so it may be freed and used again.
-- A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
+- A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block or in one around it. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
 - One of these changes to `xs` directly in the body of `for x in xs`, unless a statement after it may leave the loop. A `Map` may remove keys.
 - The misuse of an [owned binding](#owned-bindings).
 
@@ -535,6 +535,8 @@ if verbose { println(s) }       // rejected: s is freed whenever this line runs
 if done { free(s) }
 println(s)                      // accepted: s may not be freed
 ```
+
+A block that stands alone always runs, so a `free`, a change or a `defer` in it counts for the code after it too.
 
 A part of a line that the line may not evaluate never counts. These are the values after the condition of an `assert`, the right side of `and` and `or`, the value after `else`, and an arm of a `match` that gives a value:
 

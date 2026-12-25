@@ -524,6 +524,11 @@ fn bind_unwrapped(b *Body, n *Node, v Value) {
         item.storage = Storage.Local
         give_home(b, item.ty, item.code, "-py_home_out(0)", "")
         bind_owned(b, n, item)
+        let owned = local(b.scope, n.name)
+        owned.at = n.at
+        if owned.release != null {
+            note_own(b, owned.release, n, owned.v.ty)
+        }
     } else {
         item.storage = Storage.Immutable
         bind_kept(b, n.name, item, found_advice(b, n.a), n.a)
@@ -1477,6 +1482,7 @@ fn statements(b *Body, first *Node) -> bool {
             }
             exits = statements(b, n.b)
             mark(b, n.at)
+            keep_marks(b)
             leave(b)
         } else if k == K.While {
             line(b, "for (;;) {")

@@ -3723,6 +3723,48 @@ let no = argc() > 9
                 self.check(self.source.read_text())
                 self.invoke("run", "--leaks", "main.pylos")
 
+    def test_a_free_in_a_block_of_its_own_counts_after_it(self):
+        pre = """import "std/list"
+struct Row { s str, n int }
+fn make(n int) -> ?str { if n > 1 { return none }; return concat("m", n) }
+let c = argc() > 9
+"""
+        make = 'let s = concat("ab")\n'
+        change = 'var s = concat("ab")\n'
+        view = "var xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\n"
+        self.rejects(pre, [
+            (make + "{ free(s) }\nprintln(s)", "'s' was freed on line 6. Move the free after the last use", 3),
+            (make + "{ { free(s) } }\nif c {\nprintln(s) }", "'s' was freed on line 6", 4),
+            (make + "{ free(s) }\nfree(s)", "'s' was already freed on line 6", 3),
+            (make + "{ defer free(s) }\nprintln(s)", "'s' was freed on line 6", 3),
+            (make + "{ defer free(s) }\nfree(s)", "'s' was already freed on line 6", 3),
+            (make + "{ defer free(s) }\ndefer free(s)", "'s' was already freed on line 6", 3),
+            ("fn f() -> str {\n" + make + "{ defer free(s) }\nreturn s }", "'s' was freed on line 7 before the caller gets it", 4),
+            (view + "{ xs.push(2) }\nprintln(v[0])", "'v' refers to 'xs', which List.push changed on line 8", 5),
+            (view + "{ defer xs.free() }\nprintln(v[0])", "'v' refers to 'xs', which was freed on line 8", 5),
+            # A value in the header of a block is freed at the end of that block.
+            ("if own t = make(1) {\nvar u = t\nfree(u) }", "own frees 't' again at the end of its block. Remove this free", 3),
+            ("var i = 0\nwhile own t = make(i) {\ni += 1\nvar u = t\nfree(u) }", "own frees 't' again", 5),
+            ("fn f(out *str) {\nif own t = make(1) {\n*out = t[1..] } }", "this stores a reference to 't', which own frees at the end of its block. Store a copy, as in concat(t[1..])", 3),
+            # Comparing two records reads both.
+            ('let p = data(alloc(Row, 1))\nlet r = Row { s: "", n: 0 }\nfree(p)\nprintln(*p == r)', "'p' was freed on line 7", 4),
+            ('let p = data(alloc(Row, 1))\nlet r = Row { s: "", n: 0 }\nfree(p)\nprintln(r != *p)', "'p' was freed on line 7", 4),
+        ])
+        for code in [
+            make + "{ if c { free(s) } }\nprintln(s)\nif not c { free(s) }",
+            make + 'if own t = make(1) { println(t) }\nprintln(s)\nfree(s)',
+            make + "{ own t = concat(s)\nprintln(t) }\nprintln(s)\nfree(s)",
+            make + '{ let s = concat("in")\nfree(s) }\nprintln(s)\nfree(s)',
+            change + '{ defer free(s) }\ns = concat("z")\nprintln(s)\nfree(s)',
+            change + '{ free(s)\ns = concat("z") }\nprintln(s)\nfree(s)',
+            view + "println(v[0])\n{ defer xs.free() }\nxs.push(3)\nprintln(xs[0])\nxs.free()",
+            'fn f(out *str) {\nif own t = make(1) {\n*out = t\nprintln(*out)\n*out = "" } }\nvar o = ""\nf(&o)',
+        ]:
+            with self.subTest(code=code):
+                self.source.write_text(pre + code + "\n")
+                self.check(self.source.read_text())
+                self.invoke("run", "--leaks", "main.pylos")
+
     def test_a_certain_second_free_is_rejected(self):
         pre = """extern fn exit(code i32)
 fn stop() { println("bye"); exit(1) }
