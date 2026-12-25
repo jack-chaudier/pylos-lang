@@ -20,6 +20,7 @@ import "warn"
 
 fn leave(b *Body) {
     declare_seen(b)
+    drop_marks(b)
     b.scope = b.scope.prev
     line(b, "}")
 }
@@ -39,6 +40,7 @@ fn defer_call(b *Body, n *Node) {
     let item = add_cleanup(b, content(&b.out))
     b.out = saved
     note_defer(b, item, n.a)
+    check_defer(b, item, n.a)
 }
 
 fn add_cleanup(b *Body, code str) -> *Cleanup {
@@ -1402,6 +1404,10 @@ fn statements(b *Body, first *Node) -> bool {
         if (k == K.Let or k == K.Var or k == K.Assign) and not n.flag {
             leave_by_call(b, n)
         }
+        b.scope.now = n
+        if b.marked > 0 {
+            check_uses(b, n)
+        }
         if k == K.Let or k == K.Var {
             binding(b, n)
         } else if k == K.Assign {
@@ -1489,6 +1495,7 @@ fn statements(b *Body, first *Node) -> bool {
             insert(&b.out, start, content(&b.storage))
         }
         b.storage = outer
+        follow(b, n)
         n = n.next
     }
     if b.threads != since {

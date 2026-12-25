@@ -85,6 +85,10 @@ struct Binding {
     // Whether shared has an answer yet, and the answer.
     sharing bool
     is_shared bool
+    // What ended its value, or that of something it is the root of, latest first, and
+    // when it last got a new value.
+    marks *Mark
+    renewed int
     next *Binding
 }
 
@@ -139,6 +143,8 @@ struct Cleanup {
     link Bond
     owned bool
     user bool
+    // Whether it frees what its variable holds by then, and not a copy from before.
+    direct bool
     next *Cleanup
 }
 
@@ -162,6 +168,9 @@ struct Scope {
     // and again. See check_item.
     older int
     seen *Seen
+    // The statement of this block that is being lowered, and the marks to forget at its end.
+    now *Node
+    marks *Mark
 }
 
 // A slice that does not change in a loop, and the C variable that says since when all of it
@@ -238,6 +247,8 @@ struct Body {
     events []*Event
     // Counts the calls and assignments so far that could change something through a pointer.
     epoch int
+    // How many marks there are.
+    marked int
 }
 
 fn enter(b *Body, loop bool) {

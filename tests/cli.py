@@ -3528,6 +3528,97 @@ fn move(from *List[int], to *List[int]) { *to = *from; *from = List.new() }
             "fn f() -> List[int] { var xs List[int] = List.new()\ndefer xs.free()\nreturn xs }",
         ])
 
+    def test_a_use_after_free_is_rejected(self):
+        pre = """import "std/list"
+import "std/text"
+extern fn exit(code i32)
+struct Row { s str, n int }
+fn skip(s str) -> str => s[1..]
+fn renew(s *str) { *s = "" }
+fn stop() { println("bye"); exit(1) }
+let c = arg(0) == "x"
+"""
+        make = 'let s = concat("a", 1)\n'
+        freed = make + "free(s)\n"
+        array = "let a = alloc(int, 2)\nfree(a)\n"
+        last = "Move the free after the last use"
+        self.rejects(pre, [
+            (freed + "println(s)", "'s' was freed on line 10. " + last, 3),
+            (array + "a[0] = 1", "'a' was freed on line 10", 3),
+            (array + "for x in a { println(x) }", "'a' was freed on line 10", 3),
+            (array + "println(len(a[1..]))", "'a' was freed on line 10", 3),
+            (freed + "if c {\nprintln(s) }", "'s' was freed on line 10", 4),
+            (freed + 'let r = Row { s: s, n: 1 }', "'s' was freed on line 10", 3),
+            (freed + "println(s.trim())", "'s' was freed on line 10", 3),
+            ("let p = data(alloc(Row, 1))\nfree(p)\np.n = 1", "'p' was freed on line 10", 3),
+            ("let p = data(alloc(int, 1))\nfree(p)\nprintln(*p)", "'p' was freed on line 10", 3),
+            (make + "let t = s[1..]\nfree(s)\nprintln(t)", "'t' refers to 's', which was freed on line 11. " + last, 4),
+            (make + "let t = skip(s)\nfree(s)\nprintln(t)", "'t' refers to 's', which was freed on line 11", 4),
+            ("let a = alloc(int, 2)\nlet p = &a[1]\nfree(a)\n*p = 1", "'p' refers to 'a', which was freed on line 11", 4),
+            (make + "let t = s\nfree(t)\nprintln(s)", "'s' was freed as 't' on line 11. " + last, 4),
+            ("fn f() -> str {\n" + freed + "return s }", "'s' was freed on line 11. Use it before the free, or let the caller free it", 4),
+            ("for i in 0..2 {\n" + freed + "println(s) }", "'s' was freed on line 11", 4),
+            ("fn f[T](x T) {\n" + freed + "println(s, x) }\nf(1); f(true)", "'s' was freed on line 11", 4),
+        ])
+        self.accepts(pre, [
+            # It has a new value, for certain or perhaps.
+            'var s = concat("a")\nfree(s)\ns = concat("b")\nprintln(s)',
+            'var s = concat("a")\nfree(s)\nif c { s = "b" }\nprintln(s)',
+            'var s = concat("a")\nfree(s)\nrenew(&s)\nprintln(s)',
+            'var s = concat("a")\nfree(s)\nfor i in 0..2 { if i > 0 { println(s) }\ns = "b" }',
+            'var s = concat("a")\nlet t = s\ns = concat("b")\nfree(s)\nprintln(t)',
+            'var s = concat("a")\nvar t = s\nfree(s)\nt = "b"\nprintln(t)',
+            # The free may not have run, or was the last statement to.
+            make + "if c { free(s) }\nprintln(s)",
+            make + "if c { free(s)\nreturn }\nprintln(s)",
+            make + "while true { free(s)\nbreak }",
+            # Another variable with the same name.
+            freed + 'if c { let s = "b"\nprintln(s) }',
+            freed + 'for s in ["a", "b"] { println(s) }',
+            # The length and the address are not the memory.
+            freed + "println(len(s))",
+            "let p = data(alloc(int, 1))\nlet q = p\nfree(p)\nprintln(p == null, p == q, p as int)",
+            # These may not evaluate the name.
+            "let a = alloc(int, 1)\nvar live = true\nfree(a)\nlive = false\nif live and a[0] == 1 { println(1) }",
+            freed + 'println(match c { true => s, false => "b" })',
+            'fn maybe() -> ?str => none\n' + freed + "println(maybe() else s)",
+            # A free of a collection leaves an empty one.
+            "var xs List[int] = List.new()\nxs.push(1)\nxs.free()\nxs.push(2)\nxs.free()",
+        ])
+
+    def test_a_certain_second_free_is_rejected(self):
+        pre = """extern fn exit(code i32)
+fn stop() { println("bye"); exit(1) }
+fn maybe() -> ?int => none
+let c = arg(0) == "x"
+"""
+        make = 'let s = concat("a", 1)\n'
+        later = make + "defer free(s)\n"
+        self.rejects(pre, [
+            (make + "free(s)\nfree(s)", "'s' was already freed on line 6. Memory is freed once, so remove one of the two", 3),
+            (make + "let t = s\nfree(s)\nfree(t)", "'t' was already freed as 's' on line 7. Memory is freed once, so remove one of the two", 4),
+            (make + "free(s)\ndefer free(s)", "'s' was already freed on line 6", 3),
+            (later + "println(s)\nfree(s)", "the defer on line 6 frees 's' again. Remove it or this free", 4),
+            (later + "let t = s\nfree(t)", "the defer on line 6 frees 's' again", 4),
+            (later + "defer free(s)", "the defer on line 6 already frees 's'. Remove one of the two", 3),
+            (later + "if c {\nfree(s) }", "the defer on line 6 frees 's' again", 4),
+            ('own s = concat("a", 1)\nvar p = s\nfree(p)', "own frees 's' again at the end of its block. Remove this free", 3),
+        ])
+        self.accepts(pre, [
+            'var s = concat("a")\ndefer free(s)\nfree(s)\ns = concat("b")',
+            'var s = concat("a")\ndefer free(s)\nfor i in 0..3 { s = concat(i)\nif c { break }\nfree(s) }',
+            'var s = concat("a")\nfor i in 0..3 { free(s)\ns = concat(i) }\nfree(s)',
+            make + "if c { free(s) } else { println(s)\nfree(s) }",
+            make + 'let t = concat("b")\ndefer free(t)\nfree(s)',
+            # The program ends before the deferred call.
+            later + 'if c { free(s)\npanic("end") }',
+            later + "if c { free(s)\nstop() }",
+            later + 'if c { free(s)\ndie("end") }',
+            later + 'if c { free(s)\nlet n = maybe() else die("end")\nprintln(n) }',
+            later + "if c { free(s)\nexit(1) }",
+            later + "while true { if c { free(s)\nsleep(1.0)\nexit(1) } }",
+        ])
+
     def test_elements_of_a_collection_are_not_in_its_record(self):
         source = """import "std/list"
 struct Box { xs List[int] }
@@ -3691,26 +3782,27 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
         # Given a pointer that is not theirs, some C libraries abort and others crash.
         FOREIGN = {-signal.SIGABRT: "stopped by the C library", -signal.SIGSEGV: "invalid memory access at "}
         # The line that stops, the message, and what the report says of the memory.
+        # A condition keeps the compiler from finding the mistake first.
         cases = [
-            ("free(a); println(a[0])", "use of freed memory", "32 bytes allocated at main.pylos:25, freed at main.pylos:LINE"),
-            ("free(a); a[1] = 2", "use of freed memory", "freed at main.pylos:LINE"),
-            ("let p = &a[1]; free(a); *p += 1", "use of freed memory", "freed at main.pylos:LINE"),
-            ("free(a); for x in a { println(x) }", "use of freed memory", ""),
-            ("free(a); println(total(a))", "use of freed memory", "", 12),
-            ("free(s); println(s)", "use of freed memory", ""),
-            ("free(s); println(s == \"x\")", "use of freed memory", ""),
-            ("free(s); println(s.find(\"x\") == none)", "use of freed memory", ""),
-            ("free(s); println(puts(data(s)))", "use of freed memory", ""),
-            ("free(a); join(spawn work(a))", "use of freed memory", "", 15),
-            ("free(a); free(a)", "second free of the same memory", "freed at main.pylos:LINE"),
+            ("if op != \"\" { free(a) }; println(a[0])", "use of freed memory", "32 bytes allocated at main.pylos:25, freed at main.pylos:LINE"),
+            ("if op != \"\" { free(a) }; a[1] = 2", "use of freed memory", "freed at main.pylos:LINE"),
+            ("let p = &a[1]; if op != \"\" { free(a) }; *p += 1", "use of freed memory", "freed at main.pylos:LINE"),
+            ("if op != \"\" { free(a) }; for x in a { println(x) }", "use of freed memory", ""),
+            ("if op != \"\" { free(a) }; println(total(a))", "use of freed memory", "", 12),
+            ("if op != \"\" { free(s) }; println(s)", "use of freed memory", ""),
+            ("if op != \"\" { free(s) }; println(s == \"x\")", "use of freed memory", ""),
+            ("if op != \"\" { free(s) }; println(s.find(\"x\") == none)", "use of freed memory", ""),
+            ("if op != \"\" { free(s) }; println(puts(data(s)))", "use of freed memory", ""),
+            ("if op != \"\" { free(a) }; join(spawn work(a))", "use of freed memory", "", 15),
+            ("if op != \"\" { free(a) }; free(a)", "second free of the same memory", "freed at main.pylos:LINE"),
             ("drop(xs); drop(xs)", "second free of the same memory, in List.free (<std/list>:", "by List.free", 17),
             ("drop_part(a)", "free of a part of an allocation", "The pointer is 8 bytes into it", 21),
             ("var n = 1; var p = &n; p = &n; free(p)", FOREIGN, "for freeing or resizing memory that is not its own"),
             ("let p = data(a); println(p[4])", "access outside allocated memory", "The pointer is out of bounds, or its memory was freed long ago"),
             ("let p = data(a); println(p[10000000])", "access outside allocated memory", ""),
             ("let p = alloc(int, 100000); let q = data(p); println(q[100000])", "access outside allocated memory", ""),
-            ("free(s); for i in 0..90 { free(alloc(byte, 1000000)); free(alloc(byte, 900000)) }; println(s)", "use of freed memory", ""),
-            ("free(s); for i in 0..90000 { free(alloc(byte, 1000)) }; println(io_write(\"out\", s))", "access outside allocated memory, in _io_save (<std/io>:", ""),
+            ("if op != \"\" { free(s) }; for i in 0..90 { free(alloc(byte, 1000000)); free(alloc(byte, 900000)) }; println(s)", "use of freed memory", ""),
+            ("if op != \"\" { free(s) }; for i in 0..90000 { free(alloc(byte, 1000)) }; println(io_write(\"out\", s))", "access outside allocated memory, in _io_save (<std/io>:", ""),
             ("var size uint = 4; var p = data(alloc(byte, 4)); getline(&p, &size, fopen(data(\"main.pylos\\0\"), data(\"r\\0\")))", FOREIGN, "for freeing or resizing memory that is not its own"),
             ("println(b.view(), extend(&b))", "stale view", "changed at main.pylos:9 by Builder.add"),
             ("puts(4096 as *byte)", FOREIGN, " in C code, often for a wrong pointer"),
@@ -3735,7 +3827,7 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("let v = many[0].few[..]; many.push(many[0]); v[0] = 9", "stale view", "by List.push"),
             ("let v = b.view(); b.add(\"d\"); println(v)", "stale view", "by Builder.add"),
             ("let v = b.view(); b.add_byte('d'); println(v)", "stale view", "by Builder.add_byte"),
-            ("m.set(s, 3); free(s); m.set(\"abc\", 4)", "use of freed memory, in Map._slot (<std/map>:", "This is a key of the map"),
+            ("m.set(s, 3); if op != \"\" { free(s) }; m.set(\"abc\", 4)", "use of freed memory, in Map._slot (<std/map>:", "This is a key of the map"),
         ]
         head = """import "std/io"
 import "std/list"
@@ -4029,7 +4121,7 @@ for i in 0..n { assert(kept[i][i % 7] == i) }
     def test_a_limit_on_memory_leaves_large_blocks_checked(self):
         self.source.write_text("""for i in 0..4000 { free(alloc(byte, 200000)) }
 let late = alloc(byte, 200000)
-free(late)
+if len(late) > 0 { free(late) }
 println(late[0] as int)""")
         # Linux counts what a program may write, also after it is given back.
         limited = self.invoke("-c", 'ulimit -d 1000000; exec "$0" main.pylos', PYLOS, exe="/bin/sh", status=1)
@@ -4184,9 +4276,9 @@ if op == "view" {
     println(kept[1])
 }
 if op == "large" { var kept []int = []; many(&kept); println(kept[500000]) }
-if op == "inside" { arena { let xs = alloc(int, 1); free(xs); println(xs[0]) } }
-if op == "twice" { arena { let xs = alloc(int, 1); free(xs); free(xs) } }
-if op == "inner" { arena { let xs = alloc(int, 1); arena { free(xs) }; println(xs[0]) } }
+if op == "inside" { arena { let xs = alloc(int, 1); if op != "" { free(xs) }; println(xs[0]) } }
+if op == "twice" { arena { let xs = alloc(int, 1); if op != "" { free(xs) }; free(xs) } }
+if op == "inner" { arena { let xs = alloc(int, 1); if op != "" { arena { free(xs) } }; println(xs[0]) } }
 if op == "thread" { arena { let xs = alloc(int, 1); join(spawn drop(xs)) } }
 if op == "past" {
     arena {
@@ -5006,7 +5098,7 @@ if op == "race" {
 if op == "print" { // the report must not wait for a thread that prints
     let s = concat("a", "b")
     let long = text(alloc(byte, 400))
-    free(s)
+    if len(s) > 0 { free(s) }
     threads[0] = spawn show(s, long, out)
     threads[1] = spawn show(s, long, out)
     sleep(0.001); out[0] = 1
@@ -7019,7 +7111,7 @@ fn main() {
     def test_a_statement_in_a_one_line_block_keeps_its_line(self):
         self.assertEqual(self.check("let n = 1\nif n == 1 { println(m) }", "unknown name 'm'")["line"], 2)
         for call, reason in (('panic("no")', "panic: no"), ("println(xs[1])", "out of bounds"), ("println(ys[0])", "use of freed memory")):
-            self.source.write_text(f"let xs = alloc(int, 1)\nlet ys = xs[..]\nfree(xs)\nif len(xs) == 1 {{ {call} }}\nprintln(2)\n")
+            self.source.write_text(f"let xs = alloc(int, 1)\nlet ys = xs[..]\nif len(xs) == 1 {{ free(xs) }}\nif len(xs) == 1 {{ {call} }}\nprintln(2)\n")
             error = self.invoke("main.pylos", status=1).stderr.decode()
             self.assertTrue(error.startswith("main.pylos:4: "), error)
             self.assertIn(reason, error)
@@ -8691,7 +8783,7 @@ extern fn atoi(p *byte) -> i32
 struct P { x int, y int }
 fn bad() -> *P => 4096 as *P
 fn later() -> ?P => P { x: 1, y: 2 }
-fn freed() -> []int { let xs = alloc(int, 1); free(xs); return xs }
+fn freed() -> []int { let xs = alloc(int, 1); if len(xs) > 0 { free(xs) }; return xs }
 """
         # A loop can be in its first or second line. Code of a C library that
         # keeps no frames can hide the line, which is None then.
@@ -8862,7 +8954,7 @@ test "spins" {
 }
 test "stale" {
     let p = data(alloc(int, 1))
-    free(p)
+    if *p == 0 { free(p) }
     println(read(p))
 }
 fn keeps(s str) -> bool { free(s); return false }

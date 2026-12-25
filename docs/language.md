@@ -506,6 +506,8 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - `free` of borrowed storage, such as `free("literal")`, `free(arg(0))` or `free(xs[1..])`.
 - `return` of an address or view of local storage, such as `return &x` or `return a[..]` for a fixed array `a`.
 - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
+- A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, but not `len(x)`, a comparison of an address, the right side of `and` and `or`, or an arm of a `match`.
+- A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first.
 - The misuse of an [owned binding](#owned-bindings).
 
 It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program.

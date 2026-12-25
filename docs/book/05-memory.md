@@ -168,12 +168,15 @@ The map, the lists in it and the text from `concat` have no `free` and no `own`.
 
 ## What the compiler cannot see
 
-It rejects the obvious mistakes, such as `free("text")`, a second `free` of an `own` variable, or returning a view of a local array. It does not track every alias. This program frees a buffer and then reads it.
+It rejects a mistake that one function shows for certain, such as `free("text")`, a use of `buffer` after `free(buffer)`, or returning a view of a local array. It does not look into the functions that you call. This program reads a buffer that a function has freed.
 
 ```sh
 cat > try.pylos <<'END'
+fn finish(items []int) {
+    free(items)
+}
 let buffer = alloc(int, 2)
-free(buffer)
+finish(buffer)
 println(buffer[0])
 END
 pylos check try.pylos
@@ -183,8 +186,8 @@ pylos try.pylos
 `check` passes. The run stops and names all three lines.
 
 ```text
-try.pylos:3: runtime error: use of freed memory
-  16 bytes allocated at try.pylos:1, freed at try.pylos:2
+try.pylos:6: runtime error: use of freed memory
+  16 bytes allocated at try.pylos:4, freed at try.pylos:2
 ```
 
 It also catches a second `free` and a view of a list, map or builder that has changed since. A test that leaves memory behind fails. For a script, use `pylos run --leaks try.pylos`.

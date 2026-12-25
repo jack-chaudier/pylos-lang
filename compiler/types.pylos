@@ -6,6 +6,7 @@ import "core"
 import "decl"
 import "enums"
 import "library"
+import "lifetime"
 import "load"
 import "main"
 import "methods"
@@ -140,6 +141,8 @@ struct Decl {
     returned uint
     // What warn.pylos found out about its effects.
     effects int
+    // Whether a call may end the program. See may_end.
+    ending Ending
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl

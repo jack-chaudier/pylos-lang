@@ -35,6 +35,36 @@ struct Bond {
     at int
     loop *Scope
     epoch int
+    // Marks with a higher order came later.
+    order int
+}
+
+// The end of a value, for the rest of the block that has the statement.
+struct Mark {
+    on *Binding
+    // The variable that the statement names.
+    by str
+    at int
+    loop *Scope
+    epoch int
+    order int
+    // The one before it on the same variable, and in the same block.
+    next *Mark
+    older *Mark
+}
+
+// Whether a call may end the program or never return.
+enum Ending {
+    Unknown,
+    Never,
+    Perhaps
+}
+
+// How the statements after one go on.
+enum Rest {
+    Unsure,
+    Continues,
+    Leaves
 }
 
 // What a function does to a variable somewhere in its body.
@@ -57,7 +87,7 @@ struct Event {
 const event_slots = 64
 const ever = 0x7fff_ffff_ffff_ffff
 
-fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0 }
+fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0, order: 0 }
 
 fn innermost_loop(b *Body) -> *Scope {
     var s = b.scope
@@ -68,7 +98,7 @@ fn innermost_loop(b *Body) -> *Scope {
 }
 
 fn link_to(b *Body, tie Tie, root *Binding, at int) -> Bond {
-    return Bond { tie: tie, root: root, at: at, loop: innermost_loop(b), epoch: b.epoch }
+    return Bond { tie: tie, root: root, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound }
 }
 
 // Keep the events of a name with the last one in the source first.
@@ -362,6 +392,7 @@ fn note_defer(b *Body, item *Cleanup, n *Node) {
     item.at = n.at
     item.link = released(b, n)
     item.user = calls_own(b, n)
+    item.direct = n.a != null and item.link.at == n.a.at
 }
 
 fn note_own(b *Body, item *Cleanup, n *Node, ty *Type) {
@@ -371,6 +402,7 @@ fn note_own(b *Body, item *Cleanup, n *Node, ty *Type) {
     item.owned = true
     if allocation(ty) and free_method(b, pointee(ty)) == null {
         item.link = link_of(b, name)
+        item.direct = true
     } else {
         // A free method of the program may do anything.
         item.link = bond_to_items(b, name, Tie.Items)
@@ -438,4 +470,381 @@ fn check_returned(b *Body, n *Node) {
     }
     let how = cat4(m, " is freed by the defer on line ", number(m, location(b.src, item.at)), " before the caller gets it. ", "Return a copy, or remove that defer and let the caller free ")
     reject(b.src, n.at, cat3(m, subject, how, root))
+}
+
+// Drop what the current block marked. Code after it may run without it.
+fn drop_marks(b *Body) {
+    var item = b.scope.marks
+    while item != null {
+        item.on.marks = item.next
+        b.marked -= 1
+        item = item.older
+    }
+    b.scope.marks = null
+}
+
+fn add_mark(b *Body, on *Binding, by str, at int) {
+    let item = take(b.mem, sizeof(Mark)) as *Mark
+    b.bound += 1
+    *item = Mark { on: on, by: by, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, next: on.marks, older: b.scope.marks }
+    on.marks = item
+    b.scope.marks = item
+    b.marked += 1
+}
+
+// What surely ended the value of a variable before this statement, or null.
+fn ended(b *Body, item *Binding) -> *Mark {
+    var found = item.marks
+    while found != null and found.order > item.renewed {
+        // In an inner loop, a later line can have assigned to it before.
+        if found.loop == innermost_loop(b) or not does(b, Deed.Set, item.name, found.at, ever) {
+            return found
+        }
+        found = found.next
+    }
+    if item.link.tie == Tie.None or item.link.root.marks == null or not keeps_first(b, item) {
+        return null
+    }
+    found = item.link.root.marks
+    while found != null and found.order > item.link.order {
+        if not of_items(&item.link) and still(b, &item.link, found.at, found.loop, found.epoch) {
+            return found
+        }
+        found = found.next
+    }
+    return null
+}
+
+fn line_of(b *Body, at int) -> str => number(b.mem, location(b.src, at))
+
+fn reject_use(b *Body, n *Node, item *Binding, found *Mark) {
+    let m = b.mem
+    var what = cat3(m, "'", n.name, "' was freed")
+    if found.by != n.name and item.link.tie != Tie.None {
+        what = cat5(m, "'", n.name, "' refers to '", item.link.root.name, "', which was freed")
+    } else if found.by != n.name {
+        what = cat4(m, what, " as '", found.by, "'")
+    }
+    var advice = ". Move the free after the last use"
+    if b.scope.now.kind == K.Return {
+        advice = ". Use it before the free, or let the caller free it"
+    }
+    reject(b.src, n.at, cat4(m, what, " on line ", line_of(b, found.at), advice))
+}
+
+fn reject_second(b *Body, n *Node, found *Mark) {
+    var what = cat3(b.mem, "'", n.name, "' was already freed")
+    if found.by != n.name {
+        what = cat4(b.mem, what, " as '", found.by, "'")
+    }
+    reject(b.src, n.at, cat4(b.mem, what, " on line ", line_of(b, found.at), ". Memory is freed once, so remove one of the two"))
+}
+
+// Whether an expression only compares or shows an address, which freeing leaves alone.
+fn only_address(b *Body, first *Node) -> bool {
+    var n = first
+    while n.kind == K.Cast {
+        n = n.a
+    }
+    if n.kind == K.Call and n.name == "data" and built_in(b, n) and n.a != null and n.a.kind == K.Name {
+        return true
+    }
+    if n.kind != K.Name {
+        return false
+    }
+    let item = find_binding(b, n.name)
+    return item != null and item.v.ty != null and item.v.ty.kind == T.Ptr
+}
+
+fn check_all(b *Body, first *Node) {
+    var n = first
+    while n != null {
+        check_use(b, n)
+        n = n.next
+    }
+}
+
+// Reject an expression that reads or passes on a value that has ended.
+fn check_use(b *Body, n *Node) {
+    let k = n.kind
+    if k == K.Name {
+        let item = find_binding(b, n.name)
+        if item != null {
+            let found = ended(b, item)
+            if found != null {
+                reject_use(b, n, item, found)
+            }
+        }
+        return
+    }
+    if k == K.SizeOf or k == K.Held {
+        return
+    }
+    if k == K.Unary and n.name == "&" and n.a.kind == K.Name {
+        return
+    }
+    if k == K.Cast and n.b.kind != K.Ptr and only_address(b, n.a) {
+        return
+    }
+    if k == K.Binary and expr_compare(n.name) {
+        for side in [n.a, n.b] {
+            if not only_address(b, side) {
+                check_use(b, side)
+            }
+        }
+        return
+    }
+    // The rest of these may not run.
+    if k == K.Default or (k == K.Binary and (n.name == "&&" or n.name == "||")) {
+        check_use(b, n.a)
+        return
+    }
+    if k == K.Arm {
+        return
+    }
+    if k == K.Call and built_in(b, n) and n.a != null {
+        if n.name == "len" and n.a.kind == K.Name {
+            return
+        }
+        if n.name == "free" and n.a.kind == K.Name {
+            let item = find_binding(b, n.a.name)
+            if item != null {
+                let found = ended(b, item)
+                if found != null {
+                    reject_second(b, n.a, found)
+                }
+            }
+            return
+        }
+        if n.name == "print" or n.name == "println" or n.name == "eprint" or n.name == "eprintln" or n.name == "die" {
+            var x = n.a
+            while x != null {
+                if not only_address(b, x) or x.kind == K.Call {
+                    check_use(b, x)
+                }
+                x = x.next
+            }
+            return
+        }
+    }
+    check_all(b, n.a)
+    check_all(b, n.b)
+    check_all(b, n.c)
+    check_all(b, n.d)
+}
+
+// Look at what a statement evaluates itself, before the blocks inside it.
+fn check_uses(b *Body, n *Node) {
+    let k = n.kind
+    if k == K.Let or k == K.Var {
+        check_use(b, n.b)
+    } else if k == K.Assign {
+        check_use(b, n.b)
+        if n.a.kind != K.Name {
+            check_use(b, n.a)
+        }
+    } else if k == K.Range {
+        check_use(b, n.a)
+        check_use(b, n.b)
+        check_all(b, n.c)
+    } else if k == K.If {
+        var chained = n
+        while chained != null and chained.kind == K.If {
+            check_use(b, chained.a)
+            chained = chained.c
+            if chained != null and chained.next != null {
+                break
+            }
+        }
+    } else if (k == K.Expr or k == K.Return or k == K.While or k == K.Each or k == K.Switch) and n.a != null {
+        check_use(b, n.a)
+    }
+}
+
+// Note what a statement of this block did for certain.
+fn follow(b *Body, n *Node) {
+    if n.kind == K.Assign and n.a.kind == K.Name {
+        let item = find_binding(b, n.a.name)
+        if item != null {
+            b.bound += 1
+            item.renewed = b.bound
+        }
+    }
+    if n.kind != K.Expr or n.a.kind != K.Call or n.a.name != "free" or not built_in(b, n.a) {
+        return
+    }
+    let x = n.a.a
+    var link = link_of(b, x)
+    if link.tie == Tie.None or of_items(&link) {
+        return
+    }
+    check_again(b, &link, x, n.a.at, false)
+    var by = link.root.name
+    if x.kind == K.Name {
+        by = x.name
+        let item = find_binding(b, x.name)
+        if item != link.root and not shared(b, item) {
+            add_mark(b, item, by, n.a.at)
+        }
+    }
+    if still_now(b, &link, n.a.at) {
+        add_mark(b, link.root, by, n.a.at)
+    }
+}
+
+// Whether some method of the program with this name may end the program.
+fn method_may_end(p *Program, name str) -> bool {
+    if p.log.restarts > 0 {
+        return true
+    }
+    var d = p.first
+    while d != null {
+        if d.n.kind == K.Fn and not standard(d.src) and method_dot(d.n.name) >= 0 and d.n.name[method_dot(d.n.name) + 1..] == name and may_end(p, d) {
+            return true
+        }
+        d = d.next
+    }
+    return false
+}
+
+fn may_end(p *Program, d *Decl) -> bool {
+    if standard(d.src) or constructed(d.n) != null {
+        return false
+    }
+    // After an error, a body can be without the statement that stops the program.
+    if d.n.flag or p.log.restarts > 0 {
+        return true
+    }
+    if d.ending == Ending.Unknown {
+        // A function that calls itself may not stop.
+        d.ending = Ending.Perhaps
+        if not may_stop(p, d.n.c) {
+            d.ending = Ending.Never
+        }
+    }
+    return d.ending == Ending.Perhaps
+}
+
+// Whether a function of the library may ask a method before of the program.
+fn orders(name str) -> bool => name == "sort" or name == "sort_with" or name == "min" or name == "max" or name == "clamp"
+
+// Whether running this may end the program or go on for ever.
+fn may_stop(p *Program, first *Node) -> bool {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.While {
+            return true
+        }
+        // Loops, indexes and lengths of a collection call these methods.
+        if (k == K.Each or k == K.Index or k == K.Slice or n.name == "len") and (method_may_end(p, "view") or method_may_end(p, "next") or method_may_end(p, "at")) {
+            return true
+        }
+        if k == K.Method and (method_may_end(p, n.name) or ((n.name == "push" or n.name == "pop") and method_may_end(p, "before"))) {
+            return true
+        }
+        if (k == K.Call or k == K.Spawn) and n.name != "" {
+            if n.name == "panic" or n.name == "join" or n.name == "sort_by" or (orders(n.name) and method_may_end(p, "before")) or (n.name == "assert" and n.a != null and n.a.kind == K.Bool) {
+                return true
+            }
+            // The names of another function must not become errors here.
+            let d = find(p, n.src, n.name, null, -1)
+            if (d == null and (not intrinsic(n.name) or n.name == "die")) or (d != null and d.n.kind == K.Fn and may_end(p, d)) {
+                return true
+            }
+        }
+        if may_stop(p, n.a) or may_stop(p, n.b) or may_stop(p, n.c) or may_stop(p, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn rest_after(p *Program, statement *Node) -> Rest {
+    var n = statement.next
+    while n != null {
+        let next = n.next
+        n.next = null
+        let stops = may_stop(p, n)
+        n.next = next
+        if stops {
+            return Rest.Unsure
+        }
+        if n.kind == K.Return {
+            return Rest.Leaves
+        }
+        n = next
+    }
+    return Rest.Continues
+}
+
+// Reject a free of memory that a deferred call will surely free again.
+fn check_again(b *Body, link *Bond, x *Node, at int, deferred bool) {
+    if (link.root.v.storage == Storage.Local and shared(b, link.root)) or not still_now(b, link, at) {
+        return
+    }
+    let root = link.root
+    var left = false
+    var s = b.scope
+    while s != null {
+        // The deferred calls run once the rest of the block is done.
+        if not left {
+            let rest = rest_after(b.p, s.now)
+            if rest == Rest.Unsure {
+                return
+            }
+            left = rest == Rest.Leaves
+        }
+        var item = s.defers
+        if deferred and s == b.scope {
+            item = item.next
+        }
+        while item != null {
+            if item.link.root == root and not of_items(&item.link) {
+                // Both read the same variable, or one read it when it was copied.
+                var from = at
+                if link.at != x.at or not item.direct or item.link.loop != innermost_loop(b) {
+                    from = item.link.at - 1
+                    if link.at < item.link.at {
+                        from = link.at - 1
+                    }
+                }
+                if root.v.storage == Storage.Local and does(b, Deed.Set, root.name, from, ever) {
+                    return
+                }
+                let m = b.mem
+                if item.owned {
+                    reject(b.src, x.at, cat3(m, "own frees '", root.name, "' again at the end of its block. Remove this free"))
+                }
+                if deferred {
+                    reject(b.src, x.at, cat5(m, "the defer on line ", line_of(b, item.at), " already frees '", root.name, "'. Remove one of the two"))
+                }
+                reject(b.src, x.at, cat5(m, "the defer on line ", line_of(b, item.at), " frees '", root.name, "' again. Remove it or this free"))
+            }
+            if item.user {
+                return
+            }
+            item = item.next
+        }
+        if not left and s.loop and s.prev.now.kind == K.While {
+            return
+        }
+        s = s.prev
+    }
+}
+
+// Reject a deferred free of memory that is freed already or by another defer.
+fn check_defer(b *Body, item *Cleanup, n *Node) {
+    if item.link.tie == Tie.None or of_items(&item.link) {
+        return
+    }
+    let x = n.a
+    if x.kind == K.Name {
+        let found = ended(b, find_binding(b, x.name))
+        if found != null and not does(b, Deed.Set, x.name, n.at, ever) and rest_after(b.p, b.scope.now) != Rest.Unsure {
+            reject_second(b, x, found)
+        }
+    }
+    check_again(b, &item.link, x, n.at, true)
 }
