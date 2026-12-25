@@ -308,6 +308,8 @@ struct Body {
     // Whether an arena can start after a variable was declared.
     nests bool
     threads *Thread
+    // The same threads by where they start, so that one is found quickly.
+    places [16]*Thread
     handed *Handed
     search int
     // What the function does to its variables, once something asks. See lifetime.pylos.
@@ -323,6 +325,9 @@ struct Body {
     // Whether some variable is a view of a collection, and how many loops around this go
     // through a collection.
     viewed bool
+    // 2 if an error was reported in this function in an earlier round, 1 if not, and 0 if
+    // nothing asked yet.
+    after_error int
     watched int
     // What the statement changes, the last change first.
     turns *Turn

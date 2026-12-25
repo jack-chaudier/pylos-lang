@@ -283,7 +283,7 @@ fn note_taken(b *Body, list *Taken, part *Node, name str) {
         return
     }
     let m = b.mem
-    line(b, cat5(m, "{ static const py_place site = {", c_quote(m, line_before(b, part, name)), ", ", loc(b, part.at), "};"))
+    line(b, cat5(m, "{ static const py_place site = {", c_quote(m, earlier_line(b, part, name)), ", ", loc(b, part.at), "};"))
     var taken = list
     while taken != null {
         line(b, cat5(m, "py_note_taken(", taken.changes, ", &", taken.same, ", &site);"))
@@ -320,7 +320,10 @@ fn watch(b *Body, item *Node, x *Node, v Value, list **Watched) {
     }
     let root = find_binding(b, item.name)
     var later = x.next
-    while later != null and root != null {
+    for i in 0..most_later {
+        if later == null or root == null {
+            return
+        }
         if lends(b, later, item.name, true) != null {
             let watched = take(b.mem, sizeof(Watched)) as *Watched
             *watched = Watched { item: item, then: cat3(b.mem, "(", v.code, ")"), now: cat3(b.mem, "(", root.v.code, ")"), next: *list }

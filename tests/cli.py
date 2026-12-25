@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from random import Random
 import re
+import resource
 import select
 import shutil
 import signal
@@ -3922,6 +3923,54 @@ let c = argc() > 9
                 self.check(self.source.read_text())
                 self.invoke("run", "--leaks", "main.pylos")
 
+    def test_a_free_counts_until_an_assignment_that_can_run_first(self):
+        make = 'var s = concat("a")\n'
+        freed = "'s' was freed on line "
+        self.rejects("", [
+            (make + 'free(s)\nfor i in 0..2 {\nprintln(s) }\ns = concat("b")\nfree(s)', freed + "2, so this uses freed memory whenever it runs", 4),
+            (make + 'free(s)\nwhile argc() > 0 {\nfor i in 0..2 {\nprintln(s) } }\ns = concat("b")', freed + "2, so this uses", 5),
+            (make + "for j in 0..2 {\nfree(s)\nfor i in 0..2 {\nprintln(s) }\ns = concat(\"b\") }", freed + "3, so this uses", 5),
+            # A break leaves only the loop it is in.
+            ('let s = concat("a")\ndefer println(s)\nwhile true { break }\nfree(s)', "the deferred call on line 2 uses 's' after this free, so this is a mistake whenever it runs. In place of this free, write defer free(s) above line 2", 4),
+            ("var xs List[int] = List.new()\nlet v = xs[..]\nxs.insert(0, 1)\nfor i in 0..2 {\nprintln(v[0]) }\nxs = List.new()", "'v' refers to 'xs', which List.insert changed on line 3, so this uses a stale view whenever it runs", 5),
+        ])
+        self.accepts("", [
+            make + 'free(s)\nfor i in 0..2 {\nif i > 0 { println(s) }\ns = concat("b") }',
+            make + 'free(s)\nfor j in 0..2 {\nfor i in 0..j {\nprintln(s) }\ns = concat("b") }',
+            make + 'for j in 0..2 {\nif j == 0 { free(s) }\nfor i in 0..j {\nprintln(s)\nfree(s)\ns = concat("b") }\ns = concat("b") }',
+            'let s = concat("a")\ndefer println(s)\nwhile true { if argc() > 0 { return } }\nfree(s)',
+        ])
+
+    def test_a_block_runs_its_deferred_calls_from_the_last(self):
+        for block in ("{\n@ }", "arena {\n@ }", "fn f() {\n{\n@ } }\nf()", "if argc() == 0 {\n{\n@ } }"):
+            with self.subTest(block=block):
+                self.source.write_text(block.replace("@", 'let s = concat("a")\ndefer free(s)\ndefer println(s)') + "\n")
+                self.invoke("check", "main.pylos")
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"a\n")
+                self.source.write_text(block.replace("@", "var xs = List.from([1])\ndefer xs.free()\ndefer println(xs[..])") + "\n")
+                self.invoke("check", "main.pylos")
+        # The name in the advice is one that the line it names can use.
+        self.rejects("", [
+            ('{\nlet s = concat("a")\ndefer println(s)\ndefer free(s) }', "the deferred call on line 3 uses 's' after this one has freed it", 4),
+            ('let s = concat("a")\ndefer println(s)\nlet t = s\nfree(t)', "In place of this free, write defer free(s) above line 2", 4),
+            ('let s = concat("a")\ndefer println(s)\n{\nlet t = s\nfree(t) }', "In place of this free, write defer free(s) above line 2", 5),
+        ])
+
+    def test_a_long_function_with_memory_reports_checks_quickly(self):
+        n = 16000
+        shapes = {
+            "lends to a long function": "fn look(m *Map[str, int]) -> int {\n" + "println(m.get(\"a\") else 0)\n" * n + "return 1 }\nfn show(m Map[str, int], n int) { println(len(m), n) }\n"
+            "fn f() {\nvar m Map[str, int] = Map.new()\n" + "show(m, look(&m))\n" * n + "}\n",
+            "names of one text": "fn f() {\nlet s0 = concat(1)\n" + "".join(f"let s{i} = s{i - 1}\n" for i in range(1, n)) + "free(s0)\n" + "".join(f"if argc() > 0 {{ println(s{i}) }}\n" for i in range(n)) + "}\n",
+        }
+        for name, text in shapes.items():
+            with self.subTest(shape=name):
+                self.source.write_text(text)
+                before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+                self.invoke("check", "main.pylos", status=int("names" in name))
+                # Each took more than ten seconds when every line looked at all others.
+                self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 5)
+
     def test_a_memory_report_is_certain_after_another_error(self):
         """A function has at most one, before any other error, and nothing broken makes it doubtful."""
         use = "let s = concat(1)\nfree(s)\nprintln(s)\n"
@@ -4177,19 +4226,41 @@ h.push(1)
 """
         taken = "a later part of the same expression changes this "
         self.rejects(pre, [
-            ('println(m, " ", m.remove("a") else 0)', taken + 'Map after it was taken, in Map.remove. Write let value = m.remove("a") else 0 on the line before, and use value there', 1),
-            ("show(h, h.pop() else 0)", taken + "Heap after it was taken, in Heap.pop. Write let n = h.pop() else 0 on the line before, and use n there", 1),
             ("println(xs, xs.remove(0))", taken + "List after it was taken, in List.remove. Write let value = xs.remove(0) on the line before, and use value there", 1),
-            ("if argc() > 9 { println(xs, xs.remove(0)) }", taken + "List after it was taken, in List.remove", 1),
-            ("while two(h, h.pop() else 0) { println(1) }", taken + "Heap after it was taken, in Heap.pop. A line before the loop would run only once, so write while true, "
+            ("if argc() > 9 { println(xs, xs.remove(0)) }", taken + "List after it was taken, in List.remove, so this is a mistake whenever it runs. Write let value = xs.remove(0) on the line before, and use value there", 1),
+            ("while concat(xs, xs.remove(0)) == \"\" { println(1) }", taken + "List after it was taken, in List.remove. A line before the loop would run only once, so write while true, "
              "make that change in the first line of the loop, and test the condition after it", 1),
+            ("println(argc() > 9 and concat(xs, xs.remove(0)) == \"\")", taken + "List after it was taken, in List.remove, so this is a mistake whenever it runs. A run may skip that part, "
+             "so do not move it before this statement. Write an if around what needs it, and make that change in a line of its own there", 1),
         ])
+        # These may find nothing to take out, and then nothing is wrong.
+        may = "a later part of the same expression may change this "
+        skips = "A run may skip that part, so do not move it before this statement. Write an if around what needs it, and make that change in a line of its own there"
+        for code, message in (
+            ('println(m, " ", m.remove("a") else 0)', may + 'Map after it was taken, in m.remove("a"). Write let value = m.remove("a") else 0 on the line before, and use value there'),
+            ('println(m, " ", m.remove("zzz") else 0)', may + 'Map after it was taken, in m.remove("zzz"). Write let value = m.remove("zzz") else 0 on the line before, and use value there'),
+            ("show(h, h.pop() else 0)", may + "Heap after it was taken, in h.pop(). Write let n = h.pop() else 0 on the line before, and use n there"),
+            ("while two(h, h.pop() else 0) { println(1) }", may + "Heap after it was taken, in h.pop(). A line before the loop would run only once, so write while true, "
+             "make that change in the first line of the loop, and test the condition after it"),
+            ('println(m, if m.remove("a") != none { 1 } else { 0 })', may + 'Map after it was taken, in m.remove("a"). Write let value = if m.remove("a") != none { 1 } else { 0 } on the line before, and use value there'),
+            ("defer show(h, h.pop() else 0)", may + "Heap after it was taken, in h.pop(). Both run at the end of the block, so write a function that makes that change in its first line, and defer a call of it"),
+            ("println(argc() > 0 and two(h, h.pop() else 0))", may + "Heap after it was taken, in h.pop(). " + skips),
+            ("if argc() > 9 { println(1) } else if two(h, h.pop() else 0) { println(2) }", may + "Heap after it was taken, in h.pop(). " + skips),
+            ("println(xs.pop() else two(h, h.pop() else 0) as int)", may + "Heap after it was taken, in h.pop(). " + skips),
+            ("println(match len(xs) { 9 => two(h, h.pop() else 0), _ => false })", may + "Heap after it was taken, in h.pop(). " + skips),
+            ("assert(argc() > 0, concat(h, h.pop() else 0))", may + "Heap after it was taken, in h.pop(). " + skips),
+        ):
+            with self.subTest(code=code):
+                self.source.write_text(pre + code + "\n")
+                found = json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"]
+                self.assertEqual([(w["code"], w["message"]) for w in found], [("stale-argument", message)])
+        self.source.write_text(pre + 'println(m, " ", m.remove("zzz") else 0)\nh.pop()\nshow(h, h.pop() else 5)\n')
+        self.assertEqual(self.invoke("run", "main.pylos").stdout, b'{"a": 1, "b": 2} 0\n05\n')
         self.accepts(pre, [
             "while true {\nlet n = h.pop() else 0\nif not two(h, n) { break }\nprintln(1) }",
             'let value = m.remove("a") else 0\nprintln(m, " ", value)',
             'println(m.remove("a") else 0, m)',
             "println(len(m), m.remove(\"a\") else 0)",
-            'println(m, argc() > 9 and m.remove("a") == 1)',
             "println(&xs == null, xs.remove(0))",
         ])
         for code, name in (("println(m.get(intern(&m, \"c\")) else 0)", "key"), ('println(m, intern(&m, "c"))', "value")):
@@ -4492,7 +4563,7 @@ fn fill(v *[]int) { *v = alloc(int, 1) }
             ("fn f(out *Row) {\n" + number + "out.p = &x\nprintln(x) }", "this stores a reference to 'x'", 3),
             ("fn f(out *Row) {\n" + number + "*out = Row { p: &x, n: 1 } }", "this stores a reference to 'x'", 3),
             ("fn f(rows [][]int) {\n" + array + "rows[0] = a[..] }", stored, 3),
-            ("fn f(rows *List[[]int]) {\n" + array + "if len(rows) == 0 { rows.push(a[..]) } }", stored, 3),
+            ("fn f(rows *List[[]int]) {\n" + array + "if len(rows) == 0 { rows.push(a[..]) } }", stored.replace("function.", "function, so this is a mistake whenever it runs.", 1), 3),
             ("fn f(rows *List[[]int]) {\n" + array + "rows.insert(0, a[..]) }", stored, 3),
             ("fn f(t *Table) {\n" + array + "t.rows.push(a[..]) }", stored, 3),
             ("fn f(m *Map[int, []int]) {\n" + array + "m.set(1, a[..]) }", stored, 3),
@@ -4554,7 +4625,7 @@ var m Map[str, int] = Map.new()
             ("let v = b.view().trim()\nb.add_byte('b')\nprintln(v)", "'v' refers to 'b', which Builder.add_byte changed", 3),
             ('let p = m.at("a")\nm.remove("a")\nprintln(*p)', "'p' refers to 'm', which Map.remove changed", 3),
             ('let p = m.at("a")\nm.clear()\nprintln(*p)', "'p' refers to 'm', which Map.clear changed", 3),
-            ("for x in xs {\nxs.push(x) }", "List.push changes 'xs' while this loop reads it, and a loop needs its collection unchanged. Change it after the loop, or leave the loop right after the change", 2),
+            ("for x in xs {\nxs.push(x) }", "List.push changes 'xs' while this loop reads it, and a loop needs its collection unchanged, so this is a mistake whenever it runs. Change it after the loop, or leave the loop right after the change", 2),
             ("for x in xs {\nlet y = xs.remove(0)\nprintln(x, y) }", "List.remove changes 'xs' while this loop reads it", 2),
             ("var done = false\nfor x in xs { if done { break }\nxs.push(x)\ndone = true }", "List.push changes 'xs' while", 3),
             ("for e in m {\nm.clear() }", "Map.clear changes 'm' while this loop reads it", 2),
@@ -4714,6 +4785,8 @@ fn finish(p *int) { *p += 1; free(p) }
              "fn f() -> str {\n" + make + "let t = concat(s[1..])\nfree(s)\nreturn t }\nlet r = f()\nprintln(r)\nfree(r)"),
             (make + "free(s)\nfree(s)", "so remove one of the two", make + "free(s)"),
             (make + "defer free(s)\nfree(s)", "Remove it or this free", make + "defer free(s)"),
+            (make + "defer free(s)\nif argc() > 0 { free(s) }", "frees 's' again, so this is a mistake whenever it runs. Remove it or this free", make + "defer free(s)"),
+            (make + "defer println(s)\nlet t = s\nfree(t)", "In place of this free, write defer free(s) above line 10", make + "defer free(s)\ndefer println(s)\nlet t = s"),
             (make + "defer free(s)\ndefer free(s)", "Remove one of the two", make + "defer free(s)"),
             ('own s = concat("abc")\nvar t = s\nfree(t)', "Remove this free", 'own s = concat("abc")\nvar t = s\nprintln(t)'),
             ("fn f() -> []int {\nvar a = [1, 2]\nvar v = a[..]\nreturn v }\nprintln(f()[0])", "or allocate its memory with alloc",
@@ -9792,16 +9865,17 @@ fn first(h *Heap[int]) -> int => h.pop() else 0
             ('println(t.ids.get(t.intern("b")) else -1)', "key", 't.intern("b")', "4 by Map.set"),
             ('println(lookup(ids, intern(&ids, "b")))', "key", 'intern(&ids, "b")', "4 by Map.set"),
             ('println(kept(t, t.intern("b")))', "key", 't.intern("b")', "4 by Map.set"),
-            # Written out in the call, check rejects these two.
             ('println(ids, " ", drop(&ids))', "value", "drop(&ids)", "34 by Map.remove"),
             ("println(next(h, first(&h)))", "taken", "first(&h)", "35 by Heap.pop"),
+            ('println(ids, " ", ids.remove("a") else 0)', "value", 'ids.remove("a") else 0', "33 by Map.remove"),
+            ("println(next(h, h.pop() else 0))", "taken", "h.pop() else 0", "33 by Heap.pop"),
             ('println(ids == same(&ids))', "value", "same(&ids)", "20 by Map.set"),
             # The map grows, so the storage that the call took is gone.
             ('println(count(ids, grown(&ids, 20)))', "n", "grown(&ids, 20)", "8 by Map.set"),
             ('println(ids, grown(&ids, 20))', "value", "grown(&ids, 20)", "8 by Map.set"),
         ):
             self.source.write_text(program.replace("CALL", call))
-            kind = "Heap" if "&h" in call else "Map"
+            kind = "Heap" if "(h, " in call else "Map"
             for flags in ((), ("--checked",)):
                 with self.subTest(call=call, flags=flags):
                     result = self.invoke("run", *flags, "main.pylos", status=1)

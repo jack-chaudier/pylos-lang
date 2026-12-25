@@ -302,7 +302,7 @@ fn warning_doc(code str) -> str => match code {
     "byte-widen" => "// A warning of pylos check: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type.\n(a + b) as int            // at most 255\na as int + b as int       // the whole sum\n(a + b) as byte as int    // wraps, and says so\n",
     "loop-change" => "// A warning of pylos check: a change of a list under a condition, in the loop over that list. A loop reads the list as it was when it started. Without a condition this is an error.\nfor x in xs {\n    if x > 9 { xs.push(x - 9) }   // the next pass can read freed memory\n}\nfor i in 0..len(xs) {\n    if xs[i] > 9 { xs.push(xs[i] - 9) }\n}\n",
     "skipped-path" => "// A warning of pylos check: a mistake with memory in a place that a run may skip. It happens whenever the place runs. This version makes it an error instead.\nfree(s)\nif c { println(s) }       // reads freed memory whenever c is true\n",
-    "stale-argument" => "// A warning of pylos check: a List, Map or Heap that is passed by value, although a later argument calls a function that can change it. The first argument was read before that.\nids.get(intern(&ids, name))   // looks in ids as it was before intern\nlet key = intern(&ids, name)\nids.get(key)                  // looks in ids as it is now\n",
+    "stale-argument" => "// A warning of pylos check: a List, Map or Heap that is passed by value, although a later argument can change it. The first argument was read before that.\nids.get(intern(&ids, name))   // looks in ids as it was before intern\nlet key = intern(&ids, name)\nids.get(key)                  // looks in ids as it is now\n",
     _ => ""
 }
 

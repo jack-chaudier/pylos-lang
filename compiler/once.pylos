@@ -25,7 +25,7 @@ import "reach"
 import "types"
 
 // These neither free memory nor change what the program can read.
-const known_calm = "py_live py_live_item py_live_text py_live_for_c py_live_all py_nonnull py_overflow py_index py_bounds py_bad_slice py_bad_index py_note_site py_str_eq py_str_cmp py_hash_str py_hash_int py_lend py_lend_inside py_mix py_load64 py_load32 py_fail py_panic py_check_count py_home_at py_home_out py_home_kept py_text_of sizeof memcmp py_hash_float py_fits py_alloc exit py_item py_part py_entry py_same_count PY_SYMBOL"
+const known_calm = "py_live py_live_item py_live_text py_live_for_c py_live_all py_nonnull py_overflow py_index py_bounds py_bad_slice py_bad_index py_note_site py_str_eq py_str_cmp py_hash_str py_hash_int py_lend py_lend_inside py_mix py_load64 py_load32 py_fail py_panic py_changed_since py_check_count py_home_at py_home_out py_home_kept py_text_of sizeof memcmp py_hash_float py_fits py_alloc exit py_item py_part py_entry py_same_count PY_SYMBOL"
 // These do not free memory, but can change it.
 const known_writers = "py_out_byte py_out_end py_out_int py_out_str py_out_open py_out_text py_out_bool py_out_float py_out_fixed py_claim_open py_claim_fail py_int_text py_note_count py_home_set py_home_from py_home_enter py_home_leave memcpy memmove memset fflush py_note_taken"
 // What a declaration of C code can stand for.

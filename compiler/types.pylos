@@ -187,6 +187,10 @@ struct Decl {
     loose bool
     // What warn.pylos found out about its effects.
     effects int
+    // A bit for each parameter, set in asked once alters says whether the function changes a
+    // collection through it. See changes_parameter.
+    asked uint
+    alters uint
     // Whether a call may end the program. See may_end.
     ending Ending
     // Set until an instance is complete, along with the body creating it.

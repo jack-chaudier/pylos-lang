@@ -40,6 +40,8 @@ struct Thread {
     // What the function declares later has a higher order.
     order int
     next *Thread
+    // The one before it in the same place of Body.places.
+    chain *Thread
 }
 
 // A return that gives an owned variable to the caller.
@@ -441,12 +443,14 @@ fn leads(b *Body, item *Binding, inside bool, goal *Binding) -> bool {
 
 // Remember a thread, what it was given and what keeps it.
 fn note_thread(b *Body, n *Node) {
-    var item = b.threads
+    // An expression can be looked at twice.
+    let place = &b.places[n.at & (len(b.places) - 1)]
+    var item = *place
     while item != null {
         if item.n == n {
             return
         }
-        item = item.next
+        item = item.chain
     }
     var call = n
     if n.flag {
@@ -467,6 +471,8 @@ fn note_thread(b *Body, n *Node) {
     thread.order = b.bound
     thread.next = b.threads
     b.threads = thread
+    thread.chain = *place
+    *place = thread
     let at = b.statement
     if at == null {
         return
