@@ -1089,6 +1089,19 @@ println(len(s))''')
                     result = self.invoke(*command, "main.pylos", CC=str(cc), PYLOS_CACHE="off")
                     self.assertEqual(result.stderr, b"")
 
+    @unittest.skipUnless(sys.platform == "linux", "the test of the constants that the runtime copies for macOS")
+    def test_the_memory_of_arenas_is_tried_out_where_its_constants_are_copies(self):
+        self.source.write_text("fn main() {\n    arena {\n        let xs = alloc(int, 1000)\n        println(xs[999])\n    }\n}")
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        # 2 is PROT_WRITE. Without it, a write would stop the program with a signal.
+        for write, status in ((2, 0), (0, 1)):
+            with self.subTest(write=write):
+                self.invoke("-std=c11", "-O1", "-w", f"-DPY_PROBE={write}", "main.c", "-o", "main", "-lm", "-lpthread", exe="cc")
+                result = self.invoke(exe=self.root / "main", status=status)
+                self.assertEqual(result.stdout, b"" if status else b"0\n")
+                if status:
+                    self.assertIn(b"main.pylos:3: runtime error: this system does not give an arena its memory in the way that Pylos expects. Please report this", result.stderr)
+
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing
 fn b[T](x T) -> T => other

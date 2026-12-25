@@ -11,9 +11,13 @@
 #define MAP_FAILED ((void *)-1)
 void *mmap(void *, size_t, int, int, int, long long);
 int mprotect(void *, size_t, int);
+int pipe(int *);
+long read(int, void *, size_t);
+int close(int);
 #else
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 #ifdef PY_SANITIZED
@@ -176,12 +180,41 @@ static bool py_block_apart(const uint8_t *p) {
     return apart;
 }
 
+/* The numbers for macOS above are copies, so ask that system once whether they do what they
+ * should: memory that is reserved, opened and given back has to be there, take a write and
+ * read as zero. read reports memory that cannot be written, where a plain write would stop
+ * the program without a reason. Without room or a pipe there is no answer. */
+#if defined(__APPLE__) || defined(PY_PROBE)
+#ifdef PY_PROBE
+#undef PROT_WRITE
+#define PROT_WRITE PY_PROBE
+#endif
+static bool py_probe(const int ends[2], uint8_t *p) {
+    if (write(ends[1], "x", 1) != 1 || read(ends[0], p, 1) != 1 || p[0] != 'x') return false;
+    for (size_t i = 1; i < PY_GRAIN; ++i) if (p[i]) return false;
+    return true;
+}
+static void py_range_test(const char *file, int line) {
+    int ends[2];
+    if (pipe(ends)) return;
+    uint8_t *p = mmap(NULL, PY_GRAIN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    bool works = p == MAP_FAILED || (!mprotect(p, PY_GRAIN, PROT_READ | PROT_WRITE) && py_probe(ends, p) &&
+        mmap(p, PY_GRAIN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == p && py_probe(ends, p));
+    close(ends[0]);
+    close(ends[1]);
+    if (!works) py_fail(file, line, "this system does not give an arena its memory in the way that Pylos expects. Please report this, and leave out arena blocks until it is fixed");
+}
+#else
+#define py_range_test(file, line) ((void)0)
+#endif
+
 /* Reserve addresses, which takes no memory. A limit on them counts these, so take only a
  * small part of it. */
-PY_COLD bool py_range_reserve(void) {
+PY_COLD void py_range_reserve(const char *file, int line) {
     size_t size = (size_t)1 << 38;
-    if (py_range.tried) return false;
+    (void)file, (void)line;
     py_range.tried = true;
+    py_range_test(file, line);
 #ifdef __linux__
     struct rlimit limit;
     if (!getrlimit(RLIMIT_AS, &limit)) while (size > limit.rlim_cur / 8) size /= 2;
@@ -191,23 +224,20 @@ PY_COLD bool py_range_reserve(void) {
         uint8_t *base = mmap(NULL, size + sizes + PY_GRAIN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (base == MAP_FAILED) continue;
         base += -(uintptr_t)base & (PY_GRAIN - 1);
-        if (mprotect(base + size, sizes, PROT_READ | PROT_WRITE)) return false;
+        if (mprotect(base + size, sizes, PROT_READ | PROT_WRITE)) return;
         py_range.sizes = (uint32_t *)(base + size);
         py_range.apart = base + size + size / PY_GRAIN * sizeof(uint32_t);
         __atomic_store_n(&py_range.base, base, __ATOMIC_RELEASE);
         __atomic_store_n(&py_range.size, size, __ATOMIC_RELEASE);
-        return true;
+        return;
     }
-    return false;
 }
 static void py_run_mark(size_t at, size_t count, bool used) {
     py_range.sizes[at] = py_range.sizes[at + count - 1] = (uint32_t)(count << 1 | used);
 }
 /* The first run that is large enough, or null. */
 static uint8_t *py_run_take(size_t count) {
-    size_t at, low = SIZE_MAX, total;
-    if (!py_range.size && !py_range_reserve()) return NULL;
-    total = py_range.size / PY_GRAIN;
+    size_t at, low = SIZE_MAX, total = py_range.size / PY_GRAIN;
     if (count > total) return NULL;
     for (at = py_range.low; at < py_range.top; at += py_range.sizes[at] >> 1) {
         size_t size = py_range.sizes[at] >> 1;
@@ -260,6 +290,7 @@ static py_chunk *py_chunk_take(size_t room, size_t size, const char *file, int l
     }
     if (size < least) size = least;
     py_range_lock();
+    if (!py_range.tried) py_range_reserve(file, line);
     c = (py_chunk *)py_run_take(size / PY_GRAIN);
     if (!c && size > least && (c = (py_chunk *)py_run_take(least / PY_GRAIN))) size = least;
     if (!c && !(c = py_other_take(size))) c = py_other_take(size = least);
