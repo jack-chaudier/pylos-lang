@@ -7522,6 +7522,21 @@ println(stale(&xs))
                 self.assertEqual(self.edited(head + wrong, item["suggest"]), head + right)
                 self.check(head + right)
 
+    def test_a_suggestion_does_not_break_the_syntax(self):
+        for code in ("struct R { a int?[], b int }", "enum Shape {\n    Circle ?? (radius float),\n    Dot\n}",
+                     "let x = { 1 } ?? 2", "for y of R { 1 } {}"):
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                item = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"][0]
+                self.assertNotIn("fix", item)
+                if "suggest" in item:
+                    self.source.write_text(self.edited(code, item["suggest"]))
+                    self.invoke("check", "main.pylos")
+        # The same mistake once more on the line is not its fault.
+        item = self.check("let o ?int = 1\nlet p ?int = 2\nprintln(o ?? 1, p ?? 2)", "there is no ??. Write (o else 1)")
+        self.assertEqual(item["suggest"]["edits"][0]["text"], "(o else 1)")
+        self.check("var n = 3\nif n > 0 {\n    --n  is the count\n}", "there is no --. A comment starts with //")
+
     def check_places(self, cases):
         for code, line, column, message in cases:
             with self.subTest(code=code):

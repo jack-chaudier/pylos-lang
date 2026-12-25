@@ -10,6 +10,7 @@ import "fix"
 import "library"
 import "load"
 import "main"
+import "native"
 import "parse"
 import "repair"
 import "types"
@@ -559,6 +560,55 @@ fn recover(src *Source, at int, whole bool) {
 }
 
 // The declaration around a statement, or -1 in a script.
+// Whether the declaration around an error in syntax parses on the lines of a suggestion that
+// is made there. Another process tries it, because the first error ends one.
+fn parses(src *Source, at int, msg str) -> bool {
+    let s = src.text
+    let edit = src.fix
+    // Another process takes a millisecond. A loop over a range and a call without its !
+    // stand where any statement or call does.
+    if (begins(msg, "write for ") and has_part(msg, "..")) or begins(msg, "there are no macros") {
+        return true
+    }
+    var from = src.unit
+    if from < 0 or from > edit.from {
+        from = max_end(find_unit(s, edit.from, false), 0)
+    }
+    var to = max_end(edit.to, at + 1)
+    while to < len(s) and not (line_break(s[to - 1]) and declares_at(s, to)) {
+        to += 1
+    }
+    to = min_end(to, len(s))
+    let child = fork()
+    if child == 0 {
+        let text = cat3(src.mem, s[from..edit.from], edit.text, s[edit.to..to])
+        let part = source(src.mem, src.path, text, false)
+        part.trial = take(src.mem, sizeof(Edit)) as *Edit
+        part.trial.from = edit.from - from
+        part.trial.to = part.trial.from + len(edit.text)
+        part.trial.text = msg
+        parse(part)
+        exit(0)
+    }
+    var ended i32 = 0
+    return child < 0 or waitpid(child, &ended, 0) < 0 or ended == 0
+}
+
+// The first error of a text that tries a suggestion out. The same mistake once more is not
+// the fault of the suggestion, and neither is an error on another line, unless a bracket or
+// quote is open now.
+fn end_trial(src *Source, at int, msg str) {
+    let edit = src.trial
+    let code = family(src.mem, msg, true)
+    let breaks = code == "syntax" or code == "unclosed" or code == "character"
+    var start = at
+    while start > 0 and has_part(" \t\r\n", src.text[start - 1..start]) {
+        start -= 1
+    }
+    let near = at >= row_start(src.text, edit.from) and row_start(src.text, start) <= edit.to
+    exit((breaks and (near or code == "unclosed") and mistake(msg) != mistake(edit.text)) as i32)
+}
+
 fn unit_around(s str, at int) -> int {
     let from = find_unit(s, at, false)
     if from >= 0 and declares_at(s, from) {

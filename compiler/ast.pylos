@@ -150,6 +150,8 @@ struct Source {
     log *Log
     // The repair that the next message names, or null.
     fix *Edit
+    // The suggestion that this text tries out, or null.
+    trial *Edit
     // Where the declaration that is being parsed starts, or -1. -2 when no error here can
     // be left out.
     unit int
@@ -390,7 +392,13 @@ fn json_report(mem *Arena, ok bool, errors str, warnings str, unshown int, chang
 }
 
 fn fail(src *Source, at int, msg str) {
+    if src.trial != null {
+        end_trial(src, at, msg)
+    }
     if src.log != null {
+        if src.program == null and src.json and not src.log.fixing and src.fix != null and not src.fix.sure and not parses(src, at, msg) {
+            src.fix = null
+        }
         let extra = begins(msg, "nothing is open for")
         if src.log.restarts == 0 or (not extra and not uses_reserved(src, at)) {
             record(src.log, src, at, msg)
