@@ -565,6 +565,12 @@ println(s, n)
                 with self.subTest(order=order, code=code):
                     self.assertRegex(self.check(head + code, "'R.free' is in both")["message"], r"is in both e[12]\.pylos and e[12]\.pylos\. Rename one")
         self.script('import "a"\nimport "e1"\nimport "r"\n' + fill + "use_a()", b"e1 a\ne1 m\n")
+        # The error is at the call in the program, however long that is.
+        head = 'import "e2"\nimport "e1"\nimport "r"\n'
+        for tail in ("", 'println("unrelated statement")\n' * 300):
+            for code in (fill, values):
+                found = self.check(head + code + tail, "'R.free' is in both")
+                self.assertEqual((found["file"], found["line"], found["column"]), ("main.pylos", 6, 7))
 
     def test_own_calls_the_free_method_of_a_built_in_type(self):
         for ty, value, shown in (("int", "3", "3"), ("bool", "true", "true"), ("float", "2.5", "2.5"), ("f32", "1.5", "1.5"),

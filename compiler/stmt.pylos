@@ -110,6 +110,11 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
     if own_method or not allocation(ty) {
         call.kind = K.Method
         call.src = b.viewer
+        let twice = two_methods(b.p, b.viewer, owner, "free")
+        if twice != "" {
+            // In the library this names the call in the program.
+            reject(b.src, n.at, twice)
+        }
         if standard(b.src) and not own_method {
             reject_items(b, n, ty, "")
         }
