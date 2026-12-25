@@ -5,7 +5,9 @@ import "std/list"
 // A priority queue that owns its storage, so release it with free.
 // The smallest number or str comes out first. Other items need a method before, such as
 // fn Task.before(a Task, b Task) -> bool => a.cost < b.cost, which says whether a comes out
-// before b. It must be false for equal items. For the largest number first, push -x.
+// before b. It must be false for equal items. For the largest first, put the item in a
+// struct whose method compares the other way, as in
+// fn Largest.before(a Largest, b Largest) -> bool => a.n > b.n.
 // A copy shares the items, and a change of one spoils the other. So change a heap through
 // one variable or a pointer, as in fn add(h *Heap[int]).
 struct Heap[T] {
@@ -70,7 +72,7 @@ fn Heap.peek[T](h Heap[T]) -> ?T {
 fn Heap.len[T](h Heap[T]) -> int => len(h._items)
 
 // Release the storage and leave an empty heap that can be used again.
-// It does not free what the items own. Do that first, as in while let x = h.pop() { free(x) }.
+// It does not free what the items own. Do that first, as in while own x = h.pop() {}.
 fn Heap.free[T](h *Heap[T]) {
     h._items.free()
 }

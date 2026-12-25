@@ -7698,6 +7698,37 @@ h.free()""", b"139\n23\n")
                     self.invoke("check", "--strict", "main.pylos")
                     self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout.decode(), out)
 
+    def test_the_advice_of_pylos_doc_for_a_heap_works(self):
+        shown = self.invoke("doc", "before").stdout.decode()
+        for part in ("fn Task.before(a Task, b Task) -> bool => a.cost < b.cost", "sort, min, max, clamp and Heap ask it", "false for equal items"):
+            self.assertIn(part, shown)
+        self.assertIn(b"fn Largest.before(a Largest, b Largest) -> bool => a.n > b.n", self.invoke("doc", "std/heap", "Heap").stdout)
+        self.assertIn(b"as in while own x = h.pop() {}.", self.invoke("doc", "Heap.free").stdout)
+        self.script(shown + """struct Task { cost int }
+struct ByTotal { totals Map[str, int] }
+struct Largest { n uint }
+fn Largest.before(a Largest, b Largest) -> bool => a.n > b.n
+struct Named { cost int, name str }
+fn Named.before(a Named, b Named) -> bool => a.cost < b.cost
+fn Named.free(t *Named) { free(t.name) }
+own totals Map[str, int] = Map.new()
+totals.set("a", 2)
+totals.set("b", 1)
+var names = ["a", "b"]
+sort_with(names[..], ByTotal { totals })
+println(names, min(Task { cost: 2 }, Task { cost: 1 }))
+own big Heap[Largest] = Heap.new()
+for n in [5, 0, 9] { big.push(Largest { n: n as uint }) }
+while let x = big.pop() { print(x.n, " ") }
+own owners Heap[Named] = Heap.new()
+owners.push(Named { cost: 1, name: concat("x") })
+while own x = owners.pop() {}
+own texts Heap[str] = Heap.new()
+texts.push(concat("y"))
+while own x = texts.pop() {}
+""", b'["b", "a"]Task { cost: 1 }\n9 5 0 ')
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
+
     def test_whole_values_reach_every_stream(self):
         self.source.write_text("""struct P { x int, tags []str }
 fn stop(p P) -> int { panic("bad ", p, [1]) }
