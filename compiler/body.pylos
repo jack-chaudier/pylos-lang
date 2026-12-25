@@ -11,6 +11,7 @@ import "program"
 import "threads"
 import "repair"
 import "types"
+import "warn"
 
 enum Storage {
     Expression,
@@ -71,7 +72,23 @@ struct Binding {
     made *Node
     direct int
     inner int
+    // For a var that starts as a copy of a list, map, heap or builder.
+    copy *Copy
+    // The last place that names it, if it was copied that way.
+    copied bool
+    last int
     next *Binding
+}
+
+// A var that starts as a copy of a place that is or holds a collection. See warn_copies.
+struct Copy {
+    item *Binding
+    // The variable that the place starts with, and whether it is a parameter.
+    root *Binding
+    param bool
+    // The first call that grows or shrinks the copy.
+    resized *Node
+    next *Copy
 }
 
 struct Hold {
@@ -166,6 +183,8 @@ struct Body {
     brief bool
     kept *Node
     changes *Change
+    // Copies of collections to look at again at the end of the function. See warn_copies.
+    copies *Copy
     // The statements of the outermost arena block around this one.
     arena *Node
     // The statement being lowered, and what threads.pylos notes on the way.
@@ -402,6 +421,9 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
 fn lookup(b *Body, n *Node) -> Value {
     let item = find_binding(b, n.name)
     if item != null {
+        if item.copied and n.at > item.last {
+            item.last = n.at
+        }
         return item.v
     }
     let d = global(b.p, n)

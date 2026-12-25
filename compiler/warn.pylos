@@ -11,6 +11,7 @@ import "methods"
 import "parse"
 import "repair"
 import "stmt"
+import "threads"
 import "types"
 
 struct Warning {
@@ -56,6 +57,7 @@ fn warn(b *Body, n *Node, code str, msg str) {
 // What pylos doc says about the code of a warning, or "".
 fn warning_doc(code str) -> str => match code {
     "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nlet _ = save(path)        // ignores a bool that tells of a failure\n",
+    "collection-copy" => "// A warning of pylos check: a copy of a List, Map, Heap or Builder that grows or shrinks while the original is still used. A copy has a length of its own but the same items.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\n",
     _ => ""
 }
 
@@ -247,6 +249,129 @@ fn harmless_decl(e *Effects, d *Decl, receiver *Node) -> bool {
     }
     let made = declaring(e.first, receiver.name)
     return made != null and made.kind == K.Var
+}
+
+// Whether a value of this type is or holds a collection of the library.
+fn has_collection(ty *Type) -> bool {
+    if collection(ty) {
+        return true
+    }
+    if ty.kind == T.Record {
+        var field = ty.fields
+        while field != null {
+            if has_collection(field.ty) {
+                return true
+            }
+            field = field.next
+        }
+    }
+    return false
+}
+
+// Remember a var that starts as a copy of a place with a collection.
+fn note_copy(b *Body, n *Node, item *Binding) {
+    var place = n.b
+    while place.kind == K.Field or place.kind == K.Index or (place.kind == K.Unary and place.name == "*") {
+        place = place.a
+    }
+    if place.kind != K.Name or not has_collection(item.v.ty) {
+        return
+    }
+    var s = b.scope
+    while s != null and local(s, place.name) == null {
+        s = s.prev
+    }
+    if s == null {
+        return
+    }
+    let root = local(s, place.name)
+    root.copied = true
+    let copy = take(b.mem, sizeof(Copy)) as *Copy
+    *copy = Copy { item: item, root: root, param: s.prev == null and root.made == null, resized: null, next: b.copies }
+    item.copy = copy
+    b.copies = copy
+}
+
+// A method of a collection that takes a pointer. What it is called on may be such a copy.
+fn note_resized(b *Body, n *Node) {
+    let resizes = match n.name {
+        "push", "pop", "insert", "remove", "truncate", "clear", "set", "at", "add", "add_byte" => true,
+        _ => false
+    }
+    if not resizes or b.copies == null {
+        return
+    }
+    var place = n.a
+    while place.kind == K.Field {
+        place = place.a
+        // Behind a pointer lies the original.
+        if probe(b, place).ty.kind == T.Ptr {
+            return
+        }
+    }
+    if place.kind == K.Name {
+        let item = find_binding(b, place.name)
+        if item != null and item.copy != null and item.copy.resized == null {
+            item.copy.resized = n
+        }
+    }
+}
+
+// Whether these statements may hand the copy on or replace the original: the copy is
+// stored, returned or passed whole, or freed or emptied by a function that got the
+// collection as a parameter.
+fn settles(copy *Copy, first *Node) -> bool {
+    let name = copy.item.name
+    var n = first
+    while n != null {
+        if n.kind == K.Name and n.name == name {
+            return true
+        }
+        if n.kind == K.Assign and n.name == "=" and n.a.kind == K.Name and n.a.name == copy.root.name {
+            return true
+        }
+        if copy.param and n.kind == K.Method and starts_with(n.a, name) and (n.name == "free" or n.name == "take") {
+            return true
+        }
+        // These only look at the copy, or change something in it.
+        let shows = n.kind == K.Call and (n.name == "len" or n.name == "print" or n.name == "println" or n.name == "assert")
+        let looks = shows or n.kind == K.Method or n.kind == K.Index or n.kind == K.Each or (n.kind == K.Assign and n.a.kind == K.Field)
+        var part = n.a
+        while looks and part != null and starts_with(part, name) {
+            part = part.next
+        }
+        if settles(copy, part) or settles(copy, n.b) or settles(copy, n.c) or settles(copy, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether a place is the variable of this name or a field of it.
+fn starts_with(place *Node, name str) -> bool {
+    var x = place
+    while x.kind == K.Field {
+        x = x.a
+    }
+    return x.kind == K.Name and x.name == name
+}
+
+fn warn_copies(b *Body) {
+    var copy = b.copies
+    while copy != null {
+        let n = copy.resized
+        if n != null and (copy.param or copy.root.last > n.at) and not settles(copy, copy.item.made.next) {
+            let name = copy.item.name
+            let from = source_of(b, copy.item.made.b)
+            var remedy = cat5(b.mem, "Change ", from, " itself, as with let ", name, cat(b.mem, " = &", from))
+            if copy.param and copy.root.v.ty.kind != T.Ptr {
+                remedy = cat5(b.mem, "To change it for the caller, make ", copy.root.name, " a pointer. Otherwise return ", name, "")
+            }
+            warn(b, n, "collection-copy", cat5(b.mem, name, cat3(b.mem, " is a copy of ", from, " with a length of its own but the same items, so "), from, cat(b.mem, " does not see this ", n.name), cat(b.mem, ". ", remedy)))
+        }
+        copy = copy.next
+    }
 }
 
 // A call as a statement whose result is lost, where making the result is all that the

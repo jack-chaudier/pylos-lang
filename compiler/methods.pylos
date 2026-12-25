@@ -11,7 +11,9 @@ import "library"
 import "load"
 import "program"
 import "repair"
+import "threads"
 import "types"
+import "warn"
 
 fn owner_name(ty *Type) -> str {
     if ty.generic != null {
@@ -110,6 +112,9 @@ fn find_method(b *Body, n *Node) -> *Node {
         let wants = first.a.kind == K.Ptr
         if wants and not pointed {
             call.a = wrap(b, "&", receiver)
+            if warns(b) and collection(ty) {
+                note_resized(b, n)
+            }
         } else if pointed and not wants {
             call.a = wrap(b, "*", receiver)
         }

@@ -8185,6 +8185,66 @@ defer loud(2)
 p.xs.free()
 """)
 
+    def test_collection_copy(self):
+        self.code = "collection-copy"
+        head = 'import "std/list"\nimport "std/heap"\nstruct Bag { n int, items List[int] }\n'
+        self.warned(head + """fn f(h Heap[int]) -> int {
+    var g = h
+    return g.pop() else 0
+}
+fn g(w *Bag) {
+    var items = w.items
+    items.push(1)
+}
+fn main() {
+    var xs List[int] = List.new()
+    var ys = xs
+    ys.push(1)
+    ys.push(2)
+    println(len(xs))
+    var bags List[Bag] = List.new()
+    bags.push(Bag { n: 1, items: xs })
+    var b = bags[0]
+    b.items.push(7)
+    println(len(bags[0].items))
+}
+""", 6, 10, 15, 21, message="with a length of its own but the same items")
+        self.warned(head + """fn more(xs List[int], x int) -> List[int] {
+    var ys = xs
+    ys.push(x)
+    return ys
+}
+fn drain(xs List[int]) {
+    var ys = xs
+    while let y = ys.pop() {
+        println(y)
+    }
+    ys.free()
+}
+fn grow(w *Bag) {
+    var items = w.items
+    items.push(1)
+    w.items = items
+}
+fn main() {
+    var xs List[int] = List.new()
+    let ys = &xs
+    ys.push(1)
+    var zs = xs
+    println(len(xs), len(zs))
+    zs.push(2)
+    xs = zs
+    var bags List[Bag] = List.new()
+    var b = bags[0]
+    b.items.push(7)
+    bags[0] = b
+    let c = &bags[0]
+    c.items.push(7)
+    println(len(xs), len(bags[0].items))
+    drain(more(xs, 1))
+}
+""")
+
 
 class Parallel(unittest.TestSuite):
     """Run tests on every core. Each has its own directory and run cache.

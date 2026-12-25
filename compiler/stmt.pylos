@@ -612,6 +612,9 @@ fn binding(b *Body, n *Node) {
     kept.held = held
     kept.made = n
     link_name(b, n.name, n.b, false)
+    if n.kind == K.Var and not n.flag and not owning(n) and warns(b) {
+        note_copy(b, n, kept)
+    }
     let other = stored(b, n.b)
     if other != null and kept.keeper == null and not n.flag {
         hold_value(b, kept, other, false)
