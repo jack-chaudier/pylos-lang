@@ -1,5 +1,6 @@
 // Evaluate arguments before the call, in source order. Printing likewise
 // captures every argument before acquiring the stream lock.
+import "arena"
 import "ast"
 import "body"
 import "checked"
@@ -499,7 +500,7 @@ fn stored(b *Body, n *Node) -> *Binding {
     return null
 }
 
-// The thread in an expression that uses an owned value, or null.
+// The thread in an expression that uses an owned value or memory of an arena, or null.
 fn thread_in(b *Body, n *Node) -> *Hold {
     if n.kind == K.Name {
         let item = find_binding(b, n.name)
@@ -514,17 +515,18 @@ fn thread_in(b *Body, n *Node) -> *Hold {
             call = method_call(b, n.a)
         }
         var x = call.a
+        var used *Binding = null
         while x != null {
-            let used = stored(b, x)
-            if used != null {
-                let now = take(b.mem, sizeof(Hold)) as *Hold
-                now.of = used
-                now.started = n
-                return now
-            }
+            used = sooner(used, lent(b, x))
             x = x.next
         }
-        return null
+        if used == null {
+            return null
+        }
+        let now = take(b.mem, sizeof(Hold)) as *Hold
+        now.of = used
+        now.started = n
+        return now
     }
     var part = first_part(b, n)
     while part != null {
@@ -561,8 +563,8 @@ fn named_in(b *Body, n *Node) -> *Binding {
     return find_binding(b, x.name)
 }
 
-// The thread of a loop variable or of a call can be any one in a collection. Such a join
-// is most likely one of a loop over them all.
+// The thread of a loop variable or of a call can be any one that a variable holds, as in
+// for t in [a, b]. Such a join is most likely one of a loop over them all.
 fn join_threads(b *Body, n *Node) {
     let item = named_in(b, n)
     if item != null and item.holds != null and item.holds.started != null {
@@ -572,7 +574,7 @@ fn join_threads(b *Body, n *Node) {
     var change = b.changes
     while change != null {
         let other = change.item
-        if other.holds != null and other.holds.started != null and other.name != "" and other.v.ty.kind != T.Thread {
+        if other.holds != null and other.holds.started != null and other.name != "" {
             set_hold(b, other, null)
         }
         change = change.next
@@ -601,8 +603,15 @@ fn check_threads(b *Body, stop *Scope, at int) {
     var change = b.changes
     while change != null {
         let hold = change.item.holds
-        if hold != null and hold.started != null and frees(b, stop, hold.of.release) {
+        // A pointer to the variable that has the thread could join it.
+        if hold != null and hold.started != null and not change.item.exposed and frees(b, stop, hold.of.release) {
             let name = hold.of.name
+            if name == "" and at < 0 {
+                reject(b.src, hold.started.at, "nothing joins this thread before the arena block ends, which releases memory that it uses. Join it inside the block, or allocate what it uses before the arena")
+            }
+            if name == "" {
+                reject(b.src, at, "this leaves the arena block, which releases memory, and the thread that uses it may still run. Join the thread first, or allocate what it uses before the arena")
+            }
             let repair = cat5(m, ", or declare ", name, " with let and free it after the join", "", "")
             if at < 0 {
                 reject(b.src, hold.started.at, cat5(m, "'", name, "' is freed at the end of its block, and this thread may still use it then. Join the thread before that", repair, ""))

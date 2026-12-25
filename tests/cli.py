@@ -1945,6 +1945,19 @@ fn keep[T](x T) { own y = make(x) }
         found = self.check('import "std/io"\nown home = io_env("HOME") else return', "borrowed. Write let home")
         self.assertNotIn("concat", found["message"])
 
+    def test_a_thread_may_use_an_owned_value_that_is_never_freed(self):
+        head = "fn show(s str) {}\nown s = concat(1)\n"
+        for code in ("spawn show(s)\nwhile true { sleep(0.1) }",
+                     "if argc() > 0 { spawn show(s); while true { sleep(0.1) } }\nprintln(s)",
+                     "var t = spawn show(s)\nlet p = &t\njoin(*p)",
+                     "let t = spawn show(s)\nlet u = spawn show(s)\nfor x in [t, u] { join(x) }",
+                     "let t = spawn show(s)\nlet u = spawn show(s)\nlet both = [t, u]\nfor x in both { join(x) }"):
+            with self.subTest(code=code):
+                self.check(head + code)
+        for code in ("spawn show(s)\nwhile true { break }", "spawn show(s)\nwhile true { if argc() > 0 { return } }"):
+            with self.subTest(code=code):
+                self.check(head + code, "Join the thread")
+
     def test_own_accepts_what_may_be_right(self):
         self.script("""import "std/list"
 import "std/map"
@@ -3161,6 +3174,10 @@ struct Node { value int, next *Node, name str, names List[str] }
 enum Part { Number(value int), Text(at int, text str) }
 fn node() -> *Node => data(alloc(Node, 1))
 fn use(xs []int) {}
+fn both(xs []int, ys []int) {}
+fn look(n Node) {}
+fn Node.show(n Node, title str) {}
+fn wait(ts *List[thread]) {}
 fn point(p **Node, q *Node) { *p = q }
 fn reset(xs *[]int) { *xs = [] }
 """
@@ -3170,7 +3187,8 @@ fn reset(xs *[]int) { *xs = [] }
         def stored(place):
             return kept(place).replace("keep", "store")
         text = "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena"
-        threads = "nothing joins this thread before the arena block ends, which releases this memory. Join it inside the block"
+        threads = "nothing joins this thread before the arena block ends, which releases memory that it uses. Join it inside the block, or allocate what it uses before the arena"
+        leaves = "this leaves the arena block, which releases memory, and the thread that uses it may still run. Join the thread first, or allocate"
         rejected = [
             # Every way to make memory, and every view of it.
             ("fn f() -> []int { arena { return alloc(int, 1) } }", returned),
@@ -3242,7 +3260,25 @@ fn reset(xs *[]int) { *xs = [] }
             ("var m Map[int, List[str]] = Map.new()\narena { m.at(1).push(concat(1)) }", stored("m.at(1)")),
             # A thread that goes on.
             ("var t [1]thread = [spawn use([]); 1]\narena { t[0] = spawn use(alloc(int, 1)) }", threads),
-            ("fn f() -> thread { arena { let xs = alloc(int, 1); return spawn use(xs) } }", threads),
+            ("fn f() -> thread { arena { let xs = alloc(int, 1); return spawn use(xs) } }", leaves),
+            ("arena { spawn use(alloc(int, 1)) }", threads),
+            ("arena { let xs = alloc(int, 1); let _ = spawn use(xs) }", threads),
+            ("arena { let xs = alloc(int, 1); let t = spawn use(xs) }", threads),
+            ("arena { let xs = alloc(int, 1); for _ in 0..2 { var t = spawn use(xs) } }", threads),
+            ("arena { let xs = alloc(int, 1); let t = [spawn use([]), spawn use(xs)] }", threads),
+            ("arena { let xs = alloc(int, 1); let t = [spawn use(xs); 2] }", threads),
+            ("arena { let s = concat(1); let t = spawn look(Node { name: s, .. }) }", threads),
+            ("arena { let n = Node { value: 1, .. }; spawn n.show(concat(1)) }", threads),
+            ("var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))) }\nfor t in ts { join(t) }", threads),
+            ("arena { let t = spawn use(alloc(int, 1)); let u = spawn use(alloc(int, 1)); join(t) }", threads),
+            ("fn f(n int) { arena { let t = spawn use(alloc(int, 1)); if n > 0 { return }; join(t) } }", leaves),
+            ("for i in 0..2 { arena { let t = spawn use(alloc(int, 1)); if i > 0 { continue }; join(t) } }", leaves),
+            ("fn f() -> List[thread] { var ts List[thread] = List.new(); arena { ts.push(spawn use(alloc(int, 1))); return ts } }", leaves),
+            # What is released first decides about the message, and there is one.
+            ("arena { own xs = alloc(int, 1); let t = spawn use(xs) }", "'xs' is freed at the end of its block, and this thread may still use it"),
+            ("own xs = alloc(int, 1)\narena { let t = spawn both(xs, alloc(int, 1)) }", threads),
+            ("own xs = alloc(int, 1)\narena { let t = spawn both(alloc(int, 1), xs) }", threads),
+            ("arena { let xs = alloc(int, 1); arena { let t = spawn both(xs, alloc(int, 1)) } }", threads),
         ]
         for code, message in rejected:
             with self.subTest(code=code):
@@ -3294,10 +3330,70 @@ fn reset(xs *[]int) { *xs = [] }
             "var t [1]thread = [spawn use([]); 1]\njoin(t[0])\narena { t[0] = spawn use(alloc(int, 1)); join(t[0]) }",
             "var t [1]thread = [spawn use([]); 1]\njoin(t[0])\narena { t[0] = spawn use([]) }\njoin(t[0])",
             "fn f() -> thread { arena { return spawn use([]) } }",
+            "arena { let xs = alloc(int, 1); spawn use([]); let _ = spawn use([]); let t = spawn use([]) }",
+            "arena { let xs = alloc(int, 1); let t = spawn use(xs); if len(xs) > 0 { join(t) } }",
+            "arena { let t = spawn use(alloc(int, 1)); defer join(t) }",
+            "arena { spawn use(alloc(int, 1)); while true { sleep(0.1) } }",
+            "fn f(n int) { arena { let xs = alloc(int, 1); if n > 0 { spawn use(xs); while true { sleep(0.1) } }; println(xs[0]) } }",
+            "arena { let xs = alloc(int, 1); let inner = 1; arena { let t = spawn use(xs); join(t) } }",
+            "own xs = alloc(int, 1)\nlet t = spawn use(xs)\narena { println(1) }\njoin(t)",
+            "arena { var t = spawn use(alloc(int, 1)); let p = &t; join(*p) }",
+            "arena { let t = spawn use(alloc(int, 1)); let u = spawn use(alloc(int, 1)); for x in [t, u] { join(x) } }",
+            "arena { let t = spawn use(alloc(int, 1)); let u = [t]; join(u[0]) }",
+            "arena { let ts = [spawn use(alloc(int, 1)); 2]; for t in ts { join(t) } }",
+            "arena { let t = alloc(thread, 1); t[0] = spawn use(alloc(int, 1)); join(t[0]) }",
+            "var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))); for t in ts { join(t) } }",
+            "var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))); wait(&ts) }",
+            "var ts List[thread] = List.new()\nlet p = &ts\narena { ts.push(spawn use(alloc(int, 1))); for t in p { join(t) } }",
         ]
         for code in accepted:
             with self.subTest(code=code):
                 self.check(head + code)
+
+    def test_a_mistake_with_an_owned_value_in_an_arena_has_one_message(self):
+        head = """import "std/io"
+fn show(s str) {}
+fn made() -> ?str => concat(1)
+"""
+        returned = "cannot return memory of the arena"
+        for code, message in (
+            ("fn f() { arena { own s = concat(1); let t = spawn show(s) } }", "'s' is freed at the end of its block, and this thread"),
+            ("fn f() { arena { own s = concat(1); let t = spawn show(s); return } }", "'s' is freed here, and the thread"),
+            ("fn f() { arena { if own s = made() { spawn show(s) } } }", "'s' is freed at the end of its block, and this thread"),
+            ("fn f() -> str { arena { if own s = io_read(\"x\") { return s } }; return \"\" }", returned),
+            ("fn f() -> str { arena { own s = concat(1); return s } }", returned),
+            ("fn f(n int) -> str { arena { own s = concat(1); return match n { 0 => \"\", _ => s } } }", returned),
+            ("fn f() -> str { arena { own s = concat(1); return made() else s } }", returned),
+            ("fn f() -> str { arena { { return concat(1) } } }", returned),
+            ("fn f() { arena { own s = made() else \"none\" } }", "Write concat(\"none\")"),
+        ):
+            with self.subTest(code=code):
+                self.source.write_text(head + code)
+                result = self.invoke("check", "--json", "main.pylos", status=1)
+                found = [d["message"] for d in json.loads(result.stdout)["diagnostics"]]
+                self.assertEqual(len(found), 1)
+                self.assertIn(message, found[0])
+
+    def test_a_program_that_ends_in_an_arena_leaks_nothing(self):
+        self.source.write_text("""import "std/text"
+fn main() {
+    {
+        arena {
+            own s = concat("x", argc())
+            let n = match argc() { 1 => s.to_int() else panic("not a number"), _ => 5 }
+            println(alloc(int, 9)[8] + n)
+            arena { println(s.to_int() else die("no number: ", s)) }
+        }
+    }
+}
+""")
+        for mode in (["--leaks"], ["--release"], ["--sanitize"]):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", *mode, "main.pylos", status=1)
+                self.assertEqual((result.stdout, result.stderr), (b"5\n", b"no number: x0\n"))
+                result = self.invoke("run", *mode, "main.pylos", "a", status=1)
+                self.assertIn(b"main.pylos:6: panic: not a number", result.stderr)
+                self.assertNotIn(b"leak", result.stderr)
 
     def test_owned_library_results_are_known_to_arenas(self):
         # The comment before each public function says who frees its result.

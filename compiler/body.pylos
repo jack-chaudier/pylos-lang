@@ -101,8 +101,10 @@ struct Scope {
     stop str
     forward str
     ahead *Ahead
-    // How many arena blocks of the function are around it.
+    // How many arena blocks of the function are around it, and what stands for the arena if
+    // this is the scope of one. It has no name.
     arena int
+    owner *Binding
 }
 
 // A loop over a range that can check its indexes before it starts. See foresee in

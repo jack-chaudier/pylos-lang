@@ -1882,3 +1882,103 @@ test "storage that a collection outgrew in an arena is used again safely" {
         }
     }
 }
+
+struct Label {
+    name str
+    at int
+}
+
+fn made_text(n int) -> ?str {
+    if n == 0 { return none }
+    return concat("made ", n)
+}
+
+fn arena_result(n int) -> str {
+    arena {
+        own s = made_text(n) else concat("none ", n)
+        own t = made_text(n) else ""
+        own u = match n {
+            0 => "",
+            1 => concat("one"),
+            _ => concat(s, "!")
+        }
+        assert(len(s) == 6 and (t == s or t == ""))
+        return match len(u) {
+            0 => "empty",
+            3 => "one",
+            _ => "more"
+        }
+    }
+}
+
+fn blocks_and_arenas(log *List[int], n int) -> int {
+    var sum = 0
+    for i in 0..n {
+        {
+            defer log.push(i)
+            arena {
+                own s = concat("x", i)
+                defer log.push(100 + len(s))
+                {
+                    let t = alloc(int, 100)
+                    for j in 0..100 { t[j] = i }
+                    if i == 1 { continue }
+                    if i == 3 { return sum + t[99] }
+                    sum += t[50]
+                }
+                log.push(200)
+            }
+            log.push(300)
+        }
+    }
+    return sum
+}
+
+test "arenas and plain blocks nest in each other" {
+    own log List[int] = List.new()
+    assert(blocks_and_arenas(&log, 5) == 5)
+    var all Builder = Builder.new()
+    for x in log { all.add(x, " ") }
+    own text = all.take()
+    assert(text == "200 102 300 0 102 1 200 102 300 2 102 3 ")
+}
+
+test "own takes fallbacks and arms in an arena" {
+    assert(arena_result(0) == "empty" and arena_result(1) == "one" and arena_result(2) == "more")
+    if own x = made_text(3) {
+        arena {
+            let y = concat(x, " in arena")
+            assert(y == "made 3 in arena")
+        }
+        assert(x == "made 3")
+    }
+    arena {
+        own all List[str] = List.new()
+        for i in 1..4 {
+            if own x = made_text(i) {
+                arena {
+                    assert(concat(x, "!") == concat("made ", i, "!"))
+                }
+                all.push(concat(x))
+            }
+        }
+        var count = 0
+        while own s = all.pop() { count += len(s) }
+        assert(count == 18 and len(all) == 0)
+    }
+}
+
+test "records in an arena compare by their text" {
+    arena {
+        let xs = alloc(Label, 2)
+        xs[0] = Label { name: concat("ab", 1), at: 1 }
+        assert(xs[0] != xs[1])
+        xs[1] = Label { name: concat("a", "b1"), at: 1 }
+        assert(xs[0] == xs[1] and xs[0] == Label { name: "ab1", at: 1 })
+        assert(match xs[0] {
+            Label { name: "x", at: 1 } => 1,
+            Label { name: "ab1", at: 1 } => 2,
+            _ => 3
+        } == 2)
+    }
+}

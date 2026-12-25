@@ -340,7 +340,11 @@ fn begin_arena(b *Body, n *Node) {
     b.out = buffer(m)
     mark(b, n.at)
     line(b, cat3(m, "py_arena_end(&", name, ");"))
-    add_cleanup(b, content(&b.out))
+    let owner = take(m, sizeof(Binding)) as *Binding
+    b.bound += 1
+    owner.order = b.bound
+    owner.release = add_cleanup(b, content(&b.out))
+    b.scope.owner = owner
     b.out = saved
     b.scope.arena += 1
     if b.scope.arena == 1 {
@@ -1334,9 +1338,12 @@ fn statements(b *Body, first *Node) -> bool {
         n = n.next
     }
     if not exits {
-        check_threads(b, b.scope.prev, -1)
+        if not endless {
+            check_threads(b, b.scope.prev, -1)
+        }
         cleanup(b, b.scope.prev)
-    } else {
+    }
+    if exits or endless {
         // What follows runs only when this block did not.
         var change = take_changes(b, changes)
         while change != null and jumps(first) {

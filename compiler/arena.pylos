@@ -14,9 +14,8 @@ import "types"
 struct Uses {
     b *Body
     item *Binding
-    // Whether it may get another value, and whether anything reads it.
+    // Whether it may get another value.
     changed bool
-    read bool
     // How many more nodes to look at before the answer is yes.
     fuel int
 }
@@ -39,15 +38,10 @@ fn walk(u *Uses, first *Node) {
         u.fuel -= 1
         if u.fuel < 0 {
             u.changed = true
-            u.read = true
             return
         }
         let name = u.item.name
         let k = n.kind
-        var skip *Node = null
-        if k == K.Name and n.name == name {
-            u.read = true
-        }
         if k == K.Assign or (k == K.Unary and n.name == "&") or k == K.Method {
             let from = root(n.a)
             if from != null and from.name == name {
@@ -60,7 +54,6 @@ fn walk(u *Uses, first *Node) {
                         place = place.a
                     }
                     u.changed = u.changed or (place.kind == K.Name and not kept)
-                    skip = from
                 } else if k == K.Unary {
                     u.changed = u.changed or not kept
                 } else {
@@ -73,19 +66,7 @@ fn walk(u *Uses, first *Node) {
                 }
             }
         }
-        if skip == null {
-            walk(u, n.a)
-        } else {
-            // The place that an assignment changes is not read, but an index in it is.
-            var place = n.a
-            while place != skip {
-                if place.kind == K.Index or place.kind == K.Slice {
-                    walk(u, place.b)
-                    walk(u, place.c)
-                }
-                place = place.a
-            }
-        }
+        walk(u, n.a)
         walk(u, n.b)
         walk(u, n.c)
         walk(u, n.d)
@@ -94,7 +75,7 @@ fn walk(u *Uses, first *Node) {
 }
 
 fn uses(b *Body, item *Binding) -> Uses {
-    var u = Uses { b: b, item: item, changed: false, read: false, fuel: 20000 }
+    var u = Uses { b: b, item: item, changed: false, fuel: 20000 }
     walk(&u, b.arena)
     return u
 }
@@ -276,19 +257,12 @@ fn check_arena(b *Body, n *Node) {
     }
     let k = n.kind
     if k == K.Return and n.a != null {
-        if n.a.kind == K.Spawn {
-            check_spawn(b, n.a, null)
-        }
         let part = arena_part(b, n.a)
         if part != null {
             reject(b.src, part.at, "cannot return memory of the arena, which is released when the block ends. Put the arena in the caller, around everything that uses the result, or fill a List, Map or Builder that is made before it")
         }
     }
     if k == K.Assign and n.name == "=" {
-        if n.b.kind == K.Spawn {
-            check_spawn(b, n.b, n.a)
-            return
-        }
         let held = arena_of(b, n.b)
         if held > 0 {
             let around = arena_around(b, n.a, false)
@@ -325,35 +299,30 @@ fn check_arena(b *Body, n *Node) {
     }
 }
 
-// A thread may use the memory if it is joined in the block. It is not if its value goes
-// to the caller, or to a variable from outside that nothing in the block reads.
-fn check_spawn(b *Body, n *Node, place *Node) {
-    if place != null {
-        let from = root(place)
-        if from == null {
-            return
-        }
-        let item = find_binding(b, from.name)
-        if item == null or uses(b, item).read {
-            return
-        }
-        var s = b.scope
-        while s != null and s.arena > 0 {
-            if local(s, from.name) == item {
-                return
-            }
-            s = s.prev
-        }
+// What a thread that is given a value uses and that is freed first: an owned variable,
+// the arena that holds the memory, or null.
+fn lent(b *Body, n *Node) -> *Binding {
+    let used = stored(b, n)
+    var given = n
+    if n.kind == K.Unary and n.name == "&" {
+        given = n.a
     }
-    // The arguments of a method call follow its receiver.
-    var item = match n.flag {
-        true => n.a.a,
-        false => n.a
+    let part = arena_part(b, given)
+    if part == null {
+        return used
     }
-    while item != null {
-        if arena_of(b, item) > 0 {
-            reject(b.src, item.at, "nothing joins this thread before the arena block ends, which releases this memory. Join it inside the block, or allocate what it uses before the arena")
-        }
-        item = item.next
+    let held = arena_of(b, part)
+    var s = b.scope
+    while s.owner == null or s.arena != held {
+        s = s.prev
     }
+    return sooner(used, s.owner)
+}
+
+// Of two that free what they hold, the one that does so first. Either can be null.
+fn sooner(x *Binding, y *Binding) -> *Binding {
+    if x == null or (y != null and y.order > x.order) {
+        return y
+    }
+    return x
 }
