@@ -1690,6 +1690,21 @@ arena {
         self.invoke("-std=gnu11", "-O1", "-w", "-include", "copy.h", "main.c", "-o", "main", "-lm", "-lpthread", exe="cc")
         self.assertEqual(self.invoke(exe=self.root / "main").stdout, b"112 1100\n")
 
+    @unittest.skipUnless(sys.platform == "linux", "a limit on addresses that the system applies")
+    def test_the_first_arena_leaves_addresses_for_ordinary_memory(self):
+        self.source.write_text("""arena { println(len(alloc(int, 100))) }
+let big = alloc(byte, 150000000)
+big[len(big) - 1] = 1
+println(len(big))
+free(big)""")
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        # PY_PROBE takes the way of macOS, which has the same rule.
+        for flags in ((), ("-DPY_PROBE=2",)):
+            with self.subTest(flags=flags):
+                self.invoke("-std=c11", "-O1", "-w", *flags, "main.c", "-o", "main", "-lm", "-lpthread", exe="cc")
+                result = self.invoke("-c", "ulimit -v 400000; exec ./main", exe="/bin/sh")
+                self.assertEqual(result.stdout, b"100\n150000000\n")
+
     @unittest.skipUnless(sys.platform == "linux", "a library that is loaded first, for calls that fail")
     def test_a_system_whose_memory_differs_is_noticed(self):
         (self.root / "calls.c").write_text("""#define _GNU_SOURCE

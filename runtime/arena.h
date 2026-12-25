@@ -9,6 +9,7 @@
 #define MAP_NORESERVE 64
 #define MAP_ANONYMOUS 0x1000
 #define MAP_FAILED ((void *)-1)
+#define RLIMIT_AS 5
 void *mmap(void *, size_t, int, int, int, long long);
 int mprotect(void *, size_t, int);
 int munmap(void *, size_t);
@@ -229,7 +230,7 @@ PY_COLD void py_range_reserve(const char *file, int line) {
     (void)file, (void)line;
     py_range.tried = true;
     if (!py_range_test(file, line)) return;
-#ifdef __linux__
+#ifdef RLIMIT_AS
     struct rlimit limit;
     if (!getrlimit(RLIMIT_AS, &limit)) while (size > limit.rlim_cur / 8) size /= 2;
 #endif
