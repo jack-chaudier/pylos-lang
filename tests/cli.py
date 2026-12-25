@@ -3083,14 +3083,15 @@ if op == "past" {
 }
 """)
         ended = "use of memory from an arena that ended\n  {} bytes allocated at main.pylos:{}, released when the arena that began at main.pylos:{} ended\n"
+        needless = "  It is memory of an arena, which releases it at the end, so it needs no free\n"
         cases = {
             "read": (12, ended.format(3, 4, 3)),
             "write": (13, ended.format(24, 4, 3)),
             "free": (14, ended.format(24, 4, 3).replace("use of", "free of")),
             "view": (21, ended.format(800, 18, 17)),
             "large": (23, ended.format(8000000, 10, 10)),
-            "inside": (24, "use of freed memory\n  8 bytes allocated at main.pylos:24, freed at main.pylos:24\n"),
-            "twice": (25, "second free of the same memory\n"),
+            "inside": (24, "use of freed memory\n  8 bytes allocated at main.pylos:24, freed at main.pylos:24\n" + needless),
+            "twice": (25, "second free of the same memory\n  8 bytes allocated at main.pylos:25, freed at main.pylos:25\n" + needless),
             "inner": (26, "use of freed memory\n"),
             "thread": (9, "free of memory from an arena of another thread\n  8 bytes allocated at main.pylos:27\n  That arena began at main.pylos:27\n"),
             "past": (29, "write past the end of allocated memory\n  5 bytes allocated at main.pylos:30. The write came earlier\n"),
@@ -3127,6 +3128,20 @@ arena {
             with self.subTest(mode=mode):
                 self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"0 7\n0\n0\n0 7\n")
 
+    def test_a_resize_after_an_arena_ended_names_its_line(self):
+        self.source.write_text("""extern fn realloc(p *byte, n uint) -> *byte
+fn keep(out *[]byte, xs []byte) { *out = xs }
+var kept []byte = []
+arena { keep(&kept, alloc(byte, 10)) }
+let p =
+    realloc(data(kept), 20)
+""")
+        self.assertIn(b"main.pylos:6: runtime error: free of memory from an arena that ended", self.invoke("main.pylos", status=1).stderr)
+        for mode in ("--release", "--sanitize"):
+            with self.subTest(mode=mode):
+                error = self.invoke("run", mode, "main.pylos", status=1).stderr
+                self.assertIn(b"main.pylos:6: runtime error: resize of memory from an arena that ended, or that another thread runs\n", error)
+
     def test_a_collection_does_not_outgrow_its_arena(self):
         self.source.write_text("""import "std/list"
 fn push(xs *List[int]) { xs.push(1) }
@@ -3145,15 +3160,22 @@ if op == "items" { arena { let lists = alloc(List[int], 2); join(spawn push(&lis
 if op == "thread" { arena { var ys = made(0); join(spawn push(&ys)) } }
 if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[..]; join(spawn push(&ys)) } }
 """)
-        grown = "growth of a collection whose arena ended or runs on another thread"
-        for op, line, message in (("full", 12, grown), ("items", 2, grown), ("thread", 2, grown),
+        ended = "growth of a collection whose arena ended, in _grow (<std/list>:40)\n  Make it outside of that arena, so that it can outlive it\n"
+        thread = "growth of a collection in an arena of another thread, in _grow (<std/list>:40)\n  That arena began at main.pylos:{}. Only the thread that runs it can add to the collection\n  Fill one that this thread makes, or make this one outside of every arena\n"
+        grown = (ended, thread.format(14), thread.format(15))
+        for op, line, message in (("full", 12, grown[0]), ("items", 2, grown[1]), ("thread", 2, grown[2]),
                                   ("room", 13, "use of memory from an arena that ended"),
                                   ("lent", 2, "resize of memory from an arena of another thread")):
             with self.subTest(op=op):
                 self.assertIn(f"main.pylos:{line}: runtime error: {message}", self.invoke("main.pylos", op, status=1).stderr.decode())
-                if message == grown:
+                if message in grown:
                     error = self.invoke("run", "--release", "main.pylos", op, status=1).stderr.decode()
-                    self.assertIn(f"runtime error: {message}\n  Make it outside of that arena", error)
+                    self.assertRegex(error, r"^<std/list>:\d+: runtime error: growth of a List whose arena ended or runs on another thread\n"
+                                            r"  It grew in List.push, insert or reserve. pylos run without --release names the line\n"
+                                            r"  If it ended, make the List outside of that arena, so that it can outlive it\n"
+                                            r"  If another thread runs it, only that thread can add to the List\n$")
+                    traced = self.invoke("run", "--sanitize", "main.pylos", op, status=1).stderr.decode()
+                    self.assertIn(f"main.pylos:{line}: runtime error: growth of a List whose arena ended or runs on another thread, in _grow (<std/list>:40)\n  If it ended,", traced)
 
     def test_a_program_without_an_arena_does_not_pay_for_one(self):
         size = 'import "std/list"\nimport "std/map"\nimport "std/text"\nprintln(sizeof(List[int]), " ", sizeof(Map[int, int]), " ", sizeof(Builder))\n'

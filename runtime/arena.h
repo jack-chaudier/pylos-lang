@@ -481,7 +481,18 @@ static inline int64_t py_home_out(int count) {
     return a ? a->id : 1;
 }
 PY_COLD _Noreturn void py_strayed(const char *file, int line) {
-    py_fail(file, line, "growth of a collection whose arena ended or runs on another thread\n  Make it outside of that arena, so that it can outlive it");
+    const char *type = "Builder", *growth = "Builder.add or add_byte, or a call on a JsonWriter";
+    char text[512], where[160] = "";
+    if (!strcmp(file, "<std/list>")) type = "List", growth = "List.push, insert or reserve";
+    if (!strcmp(file, "<std/map>")) type = "Map", growth = "Map.at or set";
+#ifndef PY_TRACED
+    snprintf(where, sizeof(where), "\n  It grew in %s. pylos run without --release names the line", growth);
+#endif
+    (void)growth;
+    snprintf(text, sizeof(text), "growth of a %s whose arena ended or runs on another thread%s\n"
+             "  If it ended, make the %s outside of that arena, so that it can outlive it\n"
+             "  If another thread runs it, only that thread can add to the %s", type, where, type, type);
+    py_fail(file, line, text);
 }
 static inline int64_t py_home_enter(int64_t *home, const char *file, int line) {
     int64_t was = (int64_t)py_now;
@@ -551,6 +562,9 @@ PY_COLD void *py_arena_resize(void *old, size_t size, const char *file, int line
 static inline void *py_resize(void *old, size_t size, const char *file, int line) {
     return py_in_arena(old) ? py_arena_resize(old, size, file, line) : realloc(old, size);
 }
-/* A program that declares C's free or realloc gets these. */
+/* A program that declares C's free or realloc gets these. The call notes its place. */
+static _Thread_local const py_place *py_here;
 void py_c_free(void *p) { py_free(p, "free", 0); }
-void *py_c_realloc(void *old, size_t size) { return py_resize(old, size, "realloc", 0); }
+void *py_c_realloc(void *old, size_t size) {
+    return py_here ? py_resize(old, size, py_here->file, py_here->line) : py_resize(old, size, "spawn", 1);
+}

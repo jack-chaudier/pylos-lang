@@ -224,7 +224,7 @@ fn home_of(b *Body, place *Node) -> str {
 // Reports from the library name the program's own call.
 fn enter_library(b *Body, n *Node, d *Decl) {
     var by = c_quote(b.mem, d.n.name)
-    if b.p.checked and replaced(b.p, d) {
+    if replaced(b.p, d) {
         by = "NULL"
     } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag {
         return

@@ -48,7 +48,7 @@ typedef struct py_block {
 /* An arena that runs, with the blocks it owns. The others came from C, when the range
  * was used up. No two regions have the same id, and an inner one has the higher. */
 typedef struct py_region {
-    struct py_region *outer;
+    struct py_region *outer, *next, *before; // the last two list all of them
     int64_t id;
     const py_place *at;
     const void *thread;
@@ -82,6 +82,7 @@ PY_OWN const py_place *py_here;
 /* The innermost arena of this thread, whose address also tells threads apart, and the
  * one that new memory belongs to. */
 static PY_OWN py_region *py_inner, *py_now;
+static py_region *py_regions; // of all threads
 
 #define PY_OFFSET(p) ((size_t)((const uint8_t *)(p) - py_heap.base))
 #define PY_MARK(p) (py_heap.marks[PY_OFFSET(p) >> 4])
@@ -189,8 +190,10 @@ static void py_describe(const py_block *block) {
     py_say_place(" allocated at ", py_marked(block->made, block->made_line));
     if (!block->gone) return;
     py_place at = py_marked(block->gone, block->note);
-    if (block->index != PY_ENDED) py_say_place(", freed at ", at);
-    else py_say(", released when the arena that began at %s:%d ended", at.file, at.line);
+    if (block->index != PY_ENDED) {
+        py_say_place(", freed at ", at);
+        if (block->region) py_say("\n  It is memory of an arena, which releases it at the end, so it needs no free");
+    } else py_say(", released when the arena that began at %s:%d ended", at.file, at.line);
 }
 static _Noreturn void py_overrun(const py_block *block, const char *file, int line) {
     py_problem("write past the end of allocated memory");
@@ -548,10 +551,19 @@ void py_arena_open(py_arena *arena, const py_place *at) {
     r->at = at;
     r->thread = &py_inner;
     arena->region = py_inner = py_now = r;
+    py_lock();
+    if ((r->next = py_regions)) r->next->before = r;
+    py_regions = r;
+    py_unlock();
 }
 void py_arena_end(py_arena *arena) {
     py_region *r = arena->region;
     py_inner = py_now = r->outer;
+    py_lock();
+    if (r->next) r->next->before = r->before;
+    if (r->before) r->before->next = r->next;
+    else py_regions = r->next;
+    py_unlock();
     for (size_t i = 0; i < r->count; ++i) {
         py_block *block = r->blocks[i];
         py_intact(block, r->at->file, r->at->line);
@@ -566,7 +578,17 @@ void py_arena_end(py_arena *arena) {
     free(r);
 }
 
-static const char py_strayed[] = "growth of a collection whose arena ended or runs on another thread\n  Make it outside of that arena, so that it can outlive it";
+/* A collection cannot grow in an arena that ended or runs on another thread. */
+static _Noreturn void py_strayed(int64_t id, const char *file, int line) {
+    py_place at = {0};
+    py_lock();
+    for (py_region *r = py_regions; r; r = r->next) if (r->id == id) at = *r->at;
+    py_unlock();
+    if (!at.file) py_misused(file, line, "growth of a collection whose arena ended\n  Make it outside of that arena, so that it can outlive it");
+    py_problem("growth of a collection in an arena of another thread");
+    py_say("\n  That arena began at %s:%d. Only the thread that runs it can add to the collection\n  Fill one that this thread makes, or make this one outside of every arena", at.file, at.line);
+    py_misused(file, line, py_text);
+}
 /* A collection has its storage where it is itself. Its home is the id of an arena or 1 for
  * none, with a minus sign in a variable, whose declaration set it. Another one has 0 until
  * it first grows, when the memory around it tells. This sends new memory to the home until
@@ -582,10 +604,10 @@ int64_t py_home_enter(int64_t *home, const char *file, int line) {
     if (*home) {
         int64_t id = *home < 0 ? -*home : *home;
         while (r && r->id > id) r = r->outer;
-        if (id > 1 && (!r || r->id != id)) py_misused(file, line, py_strayed);
+        if (id > 1 && (!r || r->id != id)) py_strayed(id, file, line);
     } else {
         while (r && r != around) r = r->outer;
-        if (r != around) py_misused(file, line, py_strayed);
+        if (r != around) py_strayed(around->id, file, line);
         *home = r ? r->id : 1;
     }
     py_now = r;
