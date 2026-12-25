@@ -810,7 +810,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 `pylos check` also warns about code that is legal and probably not what was meant. A warning changes nothing about what the program does, and only `pylos check --strict` fails on one. The [tooling page](tooling.md#warnings) has an example of each repair.
 
 - `unused-result`: a call whose result is lost, although it does nothing else or its `bool` tells of a failure.
-- `collection-copy`: a copy of a `List`, `Map`, `Heap` or `Builder` that grows or shrinks, while the original is still used.
+- `collection-copy`: a change through a copy of a `List`, `Map`, `Heap` or `Builder`, while the original is still used. The original does not get what a `push` or a `set` of a new key adds. A `pop` from a `Heap` or a `remove` moves the items that both have. `pop` and `truncate` on a copy of a `List` change nothing else and get no warning.
 - `spawn-dropped`: a thread that nothing joins, so the end of the program stops it.
 - `empty-range`: `for i in 5..0`, which runs no times.
 - `const-index`: a constant index that a fixed array does not have.

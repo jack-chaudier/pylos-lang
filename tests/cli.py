@@ -8598,29 +8598,46 @@ p.xs.free()
 
     def test_collection_copy(self):
         self.code = "collection-copy"
-        head = 'import "std/list"\nimport "std/heap"\nstruct Bag { n int, items List[int] }\n'
-        self.warned(head + """fn f(h Heap[int]) -> int {
-    var g = h
-    return g.pop() else 0
-}
-fn g(w *Bag) {
-    var items = w.items
-    items.push(1)
-}
-fn main() {
-    var xs List[int] = List.new()
-    var ys = xs
-    ys.push(1)
-    ys.push(2)
-    println(len(xs))
-    var bags List[Bag] = List.new()
-    bags.push(Bag { n: 1, items: xs })
-    var b = bags[0]
-    b.items.push(7)
-    println(len(bags[0].items))
-}
-""", 6, 10, 15, 21, message="with a length of its own but the same items")
-        self.warned(head + """fn more(xs List[int], x int) -> List[int] {
+        # Each program, the line of the change, what the message says about it, and the same
+        # program after its advice, with what that prints.
+        lists = "own xs List[int] = List.from([1, 2])\n"
+        bags = "struct Bag { n int, items List[int] }\nown bags List[Bag] = List.new()\nbags.push(Bag { n: 1, items: List.new() })\n"
+        items = "own m Map[str, List[int]] = Map.new()\ndefer m.free_values()\nm.set(\"a\", List.new())\n"
+        for before, wrong, line, message, right, out in (
+            (lists, "var ys = xs\nys.push(3)\nprintln(len(xs))", 3, "a length of its own, so the original does not get what this push adds. To change the original, write let ys = &xs",
+             "let ys = &xs\nys.push(3)\nprintln(len(xs))", "3"),
+            (lists, "var ys = xs\nys.insert(0, 3)\nprintln(len(ys))", 3, "For a list of its own, write own ys = List.from(xs[..])",
+             "own ys = List.from(xs[..])\nys.insert(0, 3)\nprintln(len(ys), len(xs))", "32"),
+            (lists, "var ys = xs\nlet _ = ys.remove(0)\nprintln(xs)", 3, "shares its items, so this remove changes them and leaves the length of the original as it was",
+             "let ys = &xs\nlet _ = ys.remove(0)\nprintln(xs)", "[2]"),
+            ("", "fn add(xs List[int]) {\n    var ys = xs\n    ys.push(3)\n}\n" + lists + "add(xs)\nprintln(len(xs))", 3, "declare xs *List[int] and pass &xs, and use xs itself here",
+             "fn add(xs *List[int]) {\n    xs.push(3)\n}\n" + lists + "add(&xs)\nprintln(len(xs))", "3"),
+            ("struct R { xs List[int] }\n", "fn add(r R) {\n    var ys = r.xs\n    ys.push(3)\n}\nvar r = R { xs: List.new() }\nadd(r)\nr.xs.free()", 4, "declare r *R and pass &r, and write let ys = &r.xs here",
+             "fn add(r *R) {\n    let ys = &r.xs\n    ys.push(3)\n}\nvar r = R { xs: List.new() }\nadd(&r)\nprintln(r.xs)\nr.xs.free()", "[3]"),
+            ("struct R { xs List[int] }\n", "fn add(r *R) {\n    var ys = r.xs\n    ys.push(3)\n}\nvar r = R { xs: List.new() }\nadd(&r)\nr.xs.free()", 4, "To change the original, write let ys = &r.xs",
+             "fn add(r *R) {\n    let ys = &r.xs\n    ys.push(3)\n}\nvar r = R { xs: List.new() }\nadd(&r)\nprintln(r.xs)\nr.xs.free()", "[3]"),
+            (bags, "var b = bags[0]\nb.items.push(7)\nbags[0].items.free()", 5, "write let b = &bags[0], or store the copy back with bags[0] = b",
+             "let b = &bags[0]\nb.items.push(7)\nprintln(bags[0].items)\nbags[0].items.free()", "[7]"),
+            (bags, "var b = bags.last() else return\nb.items.push(7)\nbags[0].items.free()", 5, "write let b = &bags[len(bags) - 1]",
+             "let b = &bags[len(bags) - 1]\nb.items.push(7)\nprintln(bags[0].items)\nbags[0].items.free()", "[7]"),
+            (bags, "for i in 0..len(bags) {\n    var b = bags[i]\n    b.items.push(i)\n    bags[0].items.free()\n}", 6, "or store the copy back with bags[i] = b",
+             "for i in 0..len(bags) {\n    var b = bags[i]\n    b.items.push(i)\n    bags[i] = b\n}\nprintln(bags[0].items)\nbags[0].items.free()", "[0]"),
+            (items, 'var l = m.get("a") else return\nl.push(1)', 5, 'write let l = m.at("a"), or store the copy back with m.set("a", l)',
+             'let l = m.at("a")\nl.push(1)\nprintln(m)', '{"a": [1]}'),
+            (items, 'var l = m.get("a") else List.new()\nl.push(1)\nprintln(m)', 5, 'write let l = m.at("a"), or store the copy back with m.set("a", l)',
+             'var l = m.get("a") else List.new()\nl.push(1)\nm.set("a", l)\nprintln(m)', '{"a": [1]}'),
+            ("own m Map[int, int] = Map.new()\n", "var c = m\nc.set(1, 1)\nprintln(len(m))", 3, "does not count a key that this set adds", "let c = &m\nc.set(1, 1)\nprintln(len(m))", "1"),
+            ("own m Map[int, int] = Map.new()\nm.set(1, 1)\n", "var c = m\nlet _ = c.remove(1)\nprintln(len(m))", 4, "shares its items, so this remove changes them", "let c = &m\nlet _ = c.remove(1)\nprintln(len(m))", "0"),
+            ("own h Heap[int] = Heap.new()\nh.push(1)\n", "var g = h\nlet _ = g.pop()\nprintln(len(h))", 4, "shares its items, so this pop changes them", "let g = &h\nlet _ = g.pop()\nprintln(len(h))", "0"),
+            ("own b = Builder.new()\n", 'var c = b\nc.add("x")\nprintln(b.view())', 3, "does not get what this add adds", 'let c = &b\nc.add("x")\nprintln(b.view())', "x"),
+        ):
+            with self.subTest(wrong=wrong):
+                self.warned(before + wrong, line, message=message)
+                self.warned(before + right)
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout.decode(), out + "\n")
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
+        self.warned("""struct Bag { n int, items List[int] }
+fn more(xs List[int], x int) -> List[int] {
     var ys = xs
     ys.push(x)
     return ys
@@ -8632,6 +8649,15 @@ fn drain(xs List[int]) {
     }
     ys.free()
 }
+fn total(xs List[int]) -> int {
+    var ys = xs
+    var sum = 0
+    while let y = ys.pop() { sum += y }
+    ys = xs
+    ys.truncate(1)
+    ys.clear()
+    return sum + len(xs)
+}
 fn grow(w *Bag) {
     var items = w.items
     items.push(1)
@@ -8642,7 +8668,7 @@ fn main() {
     let ys = &xs
     ys.push(1)
     var zs = xs
-    println(len(xs), len(zs))
+    println(len(xs), len(zs), total(xs))
     zs.push(2)
     xs = zs
     var bags List[Bag] = List.new()
@@ -8653,6 +8679,13 @@ fn main() {
     c.items.push(7)
     println(len(xs), len(bags[0].items))
     drain(more(xs, 1))
+    grow(&bags[0])
+    // Taken out for good.
+    var last = bags.pop() else return
+    last.items.push(1)
+    var found = bags[0]
+    found.items.push(3)
+    println(len(found.items))
 }
 """)
 

@@ -66,7 +66,7 @@ fn repair_of(b *Body, from int, to int, text str) -> *Edit {
 // What pylos doc says about the code of a warning, or "".
 fn warning_doc(code str) -> str => match code {
     "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nown big = s.to_upper()    // a result that has to be freed\nif not save(path) { println(\"not saved\") }\nlet _ = save(path)        // ignores what it returns\n",
-    "collection-copy" => "// A warning of pylos check: a copy of a List, Map, Heap or Builder that grows or shrinks while the original is still used. A copy has a length of its own but the same items.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\n",
+    "collection-copy" => "// A warning of pylos check: a change through a copy of a List, Map, Heap or Builder, while the original is still used. A copy has a length of its own but the same items. Growing the copy can move them away from the original.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\nvar found = m.get(k) else List.new()\nfound.push(1)             // m does not get it\nm.at(k).push(1)           // m gets it\n",
     "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
     "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
     "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
@@ -446,15 +446,33 @@ fn has_collection(ty *Type) -> bool {
 
 // Remember a var that starts as a copy of a place with a collection.
 fn note_copy(b *Body, n *Node, item *Binding) {
-    var place = n.b
-    while place.kind == K.Field or place.kind == K.Index or (place.kind == K.Unary and place.name == "*") {
-        place = place.a
-    }
-    if place.kind != K.Name or not has_collection(item.v.ty) {
+    if not has_collection(item.v.ty) {
         return
     }
+    var from = n.b
+    if from.kind == K.Default {
+        from = from.a
+    }
+    var place = from
+    var reached = false
+    while true {
+        if place.kind == K.Method and (place.name == "get" or place.name == "at" or place.name == "last") and collection(pointee(probe(b, place.a).ty)) {
+            reached = place.name == "last"
+        } else if place.kind == K.Index or (place.kind == K.Unary and place.name == "*") {
+            reached = true
+        } else if place.kind != K.Field {
+            break
+        }
+        place = place.a
+        reached = reached or probe(b, place).ty.kind == T.Ptr
+    }
+    if place.kind != K.Name {
+        return
+    }
+    var again = false
     var s = b.scope
     while s != null and local(s, place.name) == null {
+        again = again or s.loop
         s = s.prev
     }
     if s == null {
@@ -462,19 +480,25 @@ fn note_copy(b *Body, n *Node, item *Binding) {
     }
     let root = local(s, place.name)
     root.copied = true
+    let param = s.prev == null and root.made == null
     let copy = take(b.mem, sizeof(Copy)) as *Copy
-    *copy = Copy { item: item, root: root, param: s.prev == null and root.made == null, resized: null, next: b.copies }
+    *copy = Copy { item: item, root: root, from: from, param: param, inside: param and not reached, again: again, resized: null, ty: null, next: b.copies }
     item.copy = copy
     b.copies = copy
 }
 
+// Whether a method of a collection changes something that a copy has of its own, such as
+// its length, or items that it shares. A copy of a list can lose its last items.
+fn unshares(ty *Type, method str) -> bool => match type_decl(ty).n.name {
+    "List" => method == "push" or method == "insert" or method == "remove",
+    "Map" => method == "set" or method == "at" or method == "remove" or method == "clear",
+    "Heap" => method == "push" or method == "pop",
+    _ => method == "add" or method == "add_byte"
+}
+
 // A method of a collection that takes a pointer. What it is called on may be such a copy.
-fn note_resized(b *Body, n *Node) {
-    let resizes = match n.name {
-        "push", "pop", "insert", "remove", "truncate", "clear", "set", "at", "add", "add_byte" => true,
-        _ => false
-    }
-    if not resizes or b.copies == null {
+fn note_resized(b *Body, n *Node, ty *Type) {
+    if b.copies == null or not unshares(ty, n.name) {
         return
     }
     var place = n.a
@@ -489,6 +513,7 @@ fn note_resized(b *Body, n *Node) {
         let item = find_binding(b, place.name)
         if item != null and item.copy != null and item.copy.resized == null {
             item.copy.resized = n
+            item.copy.ty = ty
         }
     }
 }
@@ -537,17 +562,69 @@ fn warn_copies(b *Body) {
     var copy = b.copies
     while copy != null {
         let n = copy.resized
-        if n != null and (copy.param or copy.root.last > n.at) and not settles(copy, copy.item.made.next) {
-            let name = copy.item.name
-            let from = source_of(b, copy.item.made.b)
-            var remedy = cat5(b.mem, "Change ", from, " itself, as with let ", name, cat(b.mem, " = &", from))
-            if copy.param and copy.root.v.ty.kind != T.Ptr {
-                remedy = cat5(b.mem, "To change it for the caller, make ", copy.root.name, " a pointer. Otherwise return ", name, "")
-            }
-            warn(b, n, "collection-copy", cat5(b.mem, name, cat3(b.mem, " is a copy of ", from, " with a length of its own but the same items, so "), from, cat(b.mem, " does not see this ", n.name), cat(b.mem, ". ", remedy)))
+        let root = copy.root
+        // An owned one is freed later, by which time the copy may have moved the items.
+        let used = copy.param or copy.again or root.keeper == root
+        if n != null and (used or root.last > n.at) and not settles(copy, copy.item.made.next) {
+            warn(b, n, "collection-copy", cat3(b.mem, copied_fault(b, copy), ". ", copied_remedy(b, copy)))
         }
         copy = copy.next
     }
+}
+
+fn copied_fault(b *Body, copy *Copy) -> str {
+    let m = b.mem
+    let from = source_of(b, copy.from)
+    let head = cat3(m, copy.item.name, " is a copy of ", from)
+    let method = copy.resized.name
+    if type_decl(copy.ty).n.name == "Heap" or method == "remove" or method == "clear" {
+        return cat5(m, head, " that shares its items, so this ", method, " changes them and leaves the length of the original as it was", "")
+    }
+    if method == "set" or method == "at" {
+        return cat4(m, head, ", which does not count a key that this ", method, " adds")
+    }
+    return cat5(m, head, " with a length of its own, so the original does not get what this ", method, " adds", "")
+}
+
+fn copied_remedy(b *Body, copy *Copy) -> str {
+    let m = b.mem
+    let name = copy.item.name
+    let from = copy.from
+    let text = source_of(b, from)
+    var place = cat(m, "&", text)
+    var back = ""
+    if from.kind == K.Method {
+        let base = source_of(b, from.a)
+        if from.name == "last" {
+            place = cat5(m, "&", base, "[len(", base, ") - 1]")
+        } else {
+            let key = source_of(b, from.a.next)
+            place = cat4(m, base, ".at(", key, ")")
+            back = cat5(m, base, ".set(", key, ", ", cat(m, name, ")"))
+        }
+    } else if from.kind == K.Unary {
+        place = source_of(b, from.a)
+        back = cat3(m, text, " = ", name)
+    } else if from.kind == K.Index {
+        back = cat3(m, text, " = ", name)
+    }
+    var separate = ""
+    if back == "" and from.kind != K.Method and copy.item.v.ty == copy.ty and type_decl(copy.ty).n.name == "List" {
+        separate = cat5(m, ". For a list of its own, write own ", name, " = List.from(", text, "[..])")
+    }
+    if copy.inside {
+        let root = copy.root
+        let head = cat5(m, "To change what the caller has, declare ", root.name, cat3(m, " *", root.v.ty.name, " and pass &"), root.name, "")
+        if from.kind == K.Name {
+            return cat5(m, head, ", and use ", root.name, " itself here", separate)
+        }
+        return cat5(m, head, ", and write let ", name, " = ", cat3(m, place, " here", separate))
+    }
+    let head = cat4(m, "To change the original, write let ", name, " = ", place)
+    if back != "" {
+        return cat3(m, head, ", or store the copy back with ", back)
+    }
+    return cat(m, head, separate)
 }
 
 // A call as a statement whose result is lost, where making the result is all that the

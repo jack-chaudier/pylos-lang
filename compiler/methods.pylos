@@ -113,7 +113,7 @@ fn find_method(b *Body, n *Node) -> *Node {
         if wants and not pointed {
             call.a = wrap(b, "&", receiver)
             if warns(b) and collection(ty) {
-                note_resized(b, n)
+                note_resized(b, n, ty)
             }
         } else if pointed and not wants {
             call.a = wrap(b, "*", receiver)

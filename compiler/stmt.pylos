@@ -613,7 +613,7 @@ fn binding(b *Body, n *Node) {
     kept.held = held
     kept.made = n
     link_name(b, n.name, n.b, false)
-    if n.kind == K.Var and not n.flag and not owning(n) and warns(b) {
+    if n.kind == K.Var and not owning(n) and warns(b) {
         note_copy(b, n, kept)
     }
     if n.b.kind == K.Spawn and not owning(n) and warns(b) {

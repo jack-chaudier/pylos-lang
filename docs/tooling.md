@@ -141,7 +141,7 @@ printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
 | Code | What it is about | What to write |
 | --- | --- | --- |
 | `unused-result` | A call whose result is lost, although it does nothing else or its `bool` tells of a failure | `let short = s.trim()`, `own` if the result has to be freed, or `let _ =` to ignore it |
-| `collection-copy` | A copy of a `List`, `Map`, `Heap` or `Builder` that grows or shrinks, while the original is still used. It has a length of its own but the same items | `let ys = &xs`, or change `xs` |
+| `collection-copy` | A change through a copy of a `List`, `Map`, `Heap` or `Builder`, while the original is still used. The copy has a length of its own but the same items | `let ys = &xs`, `*List[int]` for a parameter, `m.at(k)` or `&bags[0]` for one inside another, or `m.set(k, l)` after the change |
 | `spawn-dropped` | A thread that nothing joins, so the end of the program stops it | `join(t)` |
 | `empty-range` | `for i in 5..0`, which runs no times | `5..0 by -1` |
 | `const-index` | A constant index that a fixed array does not have | An index from 0 to `len(xs) - 1` |

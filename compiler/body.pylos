@@ -81,11 +81,18 @@ struct Binding {
 // A var that starts as a copy of a place that is or holds a collection. See warn_copies.
 struct Copy {
     item *Binding
-    // The variable that the place starts with, and whether it is a parameter.
+    // The place, the variable that it starts with, whether that is a parameter, and whether
+    // the place is part of the parameter itself, not of memory that it refers to.
     root *Binding
+    from *Node
     param bool
-    // The first call that grows or shrinks the copy.
+    inside bool
+    // Whether a loop makes the copy again.
+    again bool
+    // The first call that changes the copy so that the original is no longer right, and the
+    // collection that it changes.
     resized *Node
+    ty *Type
     next *Copy
 }
 
