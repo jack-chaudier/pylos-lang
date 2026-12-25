@@ -116,12 +116,17 @@ static __attribute__((constructor)) void py_reserve_first(void) { py_reserve(); 
 static __attribute__((noinline, cold)) void py_slow_for_c(const void *p, const py_place *site) {
     py_live_for_c(p, site->file, site->line);
 }
+/* For the few marks that say more than whether all 16 bytes are in use. The asm hides that
+ * this is the same mark, or the C compiler would keep its address for this in the fast path. */
+static inline __attribute__((always_inline)) bool py_unused(const void *p) {
+    __asm__("" : "+r"(p));
+    return !(PY_MARK(p) & PY_HALF(p));
+}
 /* Only an access outside of the range can fault. The C compiler keeps the store of the site
  * before it, because the pointer could lead to py_site as well. */
 #define PY_FAST_LIVE(p, site, slow) \
     if (__builtin_expect(PY_INSIDE(p), 1)) { \
-        uint8_t mark = PY_MARK(p); \
-        if (__builtin_expect(!(mark & PY_USED), 0) && !(mark & PY_HALF(p))) slow; \
+        if (__builtin_expect(!(PY_MARK(p) & PY_USED), 0) && py_unused(p)) slow; \
     } else { \
         py_site = site; \
     }
@@ -199,10 +204,12 @@ void py_home_leave(int64_t was);
 bool py_leaked(py_place *first, const char **text);
 
 /* The heap asks the program these. The message can have several lines. */
-bool py_library(const char *file);
+/* The same as py_in_library, which the heap does not have. */
+static inline bool py_library(const char *file) {
+    return file && file[0] == '<' && file[1] == 's' && file[2] == 't' && file[3] == 'd' && file[4] == '/';
+}
 _Noreturn void py_misused(const char *file, int line, const char *message);
 #ifndef PY_HEAP
-bool py_library(const char *file) { return py_in_library(file); }
 _Noreturn void py_misused(const char *file, int line, const char *message) { py_fail(file, line, message); }
 /* A run or test that leaves memory behind fails, whatever its own status. */
 static inline int py_check_leaks(int status) {

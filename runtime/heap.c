@@ -33,11 +33,12 @@ typedef struct py_region {
 } py_region;
 /* The first top slots of a span had a block, and taken ones have one now or wait
  * in the queue. For a later span of a large block, next is the first one. No span
- * has the number 0, which ends a list. */
+ * has the number 0, which ends a list. The kind is the class of its slots. */
 typedef struct {
     size_t slot;
     py_block *ready;
-    uint32_t top, taken, next;
+    uint32_t slots, top, taken, next;
+    uint8_t kind;
     bool later;
 } py_span;
 
@@ -74,11 +75,30 @@ static void py_release(void *p, size_t size) {
 #endif
 }
 
+/* A program without threads has a heap of its own, which takes no lock. */
+#ifdef PY_THREADS
 /* Sleeping at once is faster than waiting, because whoever holds this is done
  * very soon. */
-static void py_lock(void) {
+static __attribute__((noinline, cold)) void py_wait(void) {
     while (__atomic_test_and_set(&py_heap.lock, __ATOMIC_ACQUIRE)) nanosleep(&(struct timespec){0, 1000}, NULL);
 }
+static inline void py_lock(void) {
+    if (__builtin_expect(__atomic_test_and_set(&py_heap.lock, __ATOMIC_ACQUIRE), 0)) py_wait();
+}
+static void py_unlock(void) {
+    __atomic_clear(&py_heap.lock, __ATOMIC_RELEASE);
+}
+/* Clear the first mark of a block and return it. */
+static inline uint8_t py_unmark(uint8_t *mark) { return __atomic_exchange_n(mark, 0, __ATOMIC_ACQ_REL); }
+#else
+#define py_lock() ((void)0)
+#define py_unlock() ((void)0)
+static inline uint8_t py_unmark(uint8_t *mark) {
+    uint8_t was = *mark;
+    *mark = 0;
+    return was;
+}
+#endif
 /* What loops know about memory in use counts no more. */
 static void py_forget(void) {
 #ifdef PY_THREADS
@@ -87,12 +107,9 @@ static void py_forget(void) {
     ++py_epoch;
 #endif
 }
-static void py_unlock(void) {
-    __atomic_clear(&py_heap.lock, __ATOMIC_RELEASE);
-}
 
 /* Store a place and return its line. */
-static uint32_t py_mark_place(const void **place, const char *file, int line) {
+static inline __attribute__((always_inline)) uint32_t py_mark_place(const void **place, const char *file, int line) {
     bool library = py_here && py_library(file);
     *place = library ? (const void *)py_here : file;
     return library ? 0 : (uint32_t)(line + !line);
@@ -129,22 +146,50 @@ static py_block *py_find(const void *p) {
     return block->made ? block : NULL;
 }
 #define PY_ROOM(size) (((size) + !(size) + 15) & ~(size_t)15)
+/* Most blocks are small, and a call of memset takes longer than what it does for them. */
+static inline __attribute__((always_inline)) void py_set_marks(uint8_t *marks, uint8_t value, size_t count) {
+    if (count > 16) {
+        memset(marks, value, count);
+    } else if (count >= 8) {
+        memset(marks, value, 8);
+        memset(marks + count - 8, value, 8);
+    } else if (count >= 4) {
+        memset(marks, value, 4);
+        memset(marks + count - 4, value, 4);
+    } else {
+        marks[0] = marks[count / 2] = marks[count - 1] = value;
+    }
+}
+/* The size is a multiple of 16 and not 0. */
+static inline __attribute__((always_inline)) void py_clear(uint8_t *p, size_t size) {
+    if (size > 64) {
+        memset(p, 0, size);
+        return;
+    }
+    memset(p, 0, 16);
+    memset(p + size - 16, 0, 16);
+    if (size <= 32) return;
+    memset(p + 16, 0, 16);
+    memset(p + size - 32, 0, 16);
+}
 /* Mark a block as in use, up to the half of the last 16 bytes where it ends. */
-static void py_mark_used(void *p, size_t size) {
+static inline __attribute__((always_inline)) void py_mark_used(void *p, size_t size) {
     uint8_t *marks = &PY_MARK(p);
     size_t count = PY_ROOM(size) >> 4;
-    memset(marks, PY_USED, count);
+    py_set_marks(marks, PY_USED, count);
     if ((size - 1) % 16 < 8) marks[count - 1] = PY_FRONT;
     else if (!size) marks[0] = PY_EMPTY;
     marks[0] |= PY_FIRST;
 }
 /* A block starts out as zeros up to its room. Whatever else is there now was
  * written past the end. */
-static bool py_spilled(const py_block *block) {
+static inline __attribute__((always_inline)) bool py_spilled(const py_block *block) {
     size_t room = PY_ROOM(block->size), extra = room - block->size;
-    unsigned __int128 last;
-    memcpy(&last, (const uint8_t *)(block + 1) + room - sizeof(last), sizeof(last));
-    return extra && last >> (128 - 8 * extra);
+    uint64_t last[2];
+    if (!extra) return false;
+    memcpy(last, (const uint8_t *)(block + 1) + room - sizeof(last), sizeof(last));
+    // The last bytes of a word are its upper ones.
+    return extra <= 8 ? last[1] >> (64 - 8 * extra) : last[1] || last[0] >> (128 - 8 * extra);
 }
 /* A copy of the dead block around an address, with gone null if there is none.
  * A block leaves the queue only under the lock, and could have a new owner before
@@ -189,8 +234,7 @@ static _Noreturn void py_overrun(const py_block *block, const char *file, int li
 /* A block whose size no longer agrees with its check was written over from the
  * block before it, and can say nothing about itself. Without a file, the place
  * of the report is where that block was allocated. */
-static void py_intact(const py_block *block, const char *file, int line) {
-    if (block->check == PY_CHECK(block->size)) return;
+static __attribute__((noinline, cold)) void py_not_intact(const py_block *block, const char *file, int line) {
     const py_block *before = (const uint8_t *)block > py_base ? py_find((const uint8_t *)block - 1) : NULL;
     if (before && before != block && before->check == PY_CHECK(before->size)) {
         py_place at = py_marked(before->made, before->made_line);
@@ -199,6 +243,9 @@ static void py_intact(const py_block *block, const char *file, int line) {
     py_problem("write past the end of allocated memory");
     py_say("\n  It reached the header of the next block, so neither can be named. The write came earlier");
     py_misused(file ? file : "?", line, py_text);
+}
+static inline __attribute__((always_inline)) void py_intact(const py_block *block, const char *file, int line) {
+    if (__builtin_expect(block->check != PY_CHECK(block->size), 0)) py_not_intact(block, file, line);
 }
 static const char py_unknown[] = "\n  The pointer is out of bounds, or its memory was freed long ago";
 _Noreturn void py_dead(const void *p, const char *file, int line, bool key) {
@@ -285,7 +332,7 @@ void py_reserve(void) {
     py_heap.full = true;
 }
 /* Free spans in a row, or null. Every address gets a turn before one returns. */
-static py_span *py_claim(size_t slot) {
+static __attribute__((noinline)) py_span *py_claim(size_t slot, int kind) {
     if (!py_extent) {
         static bool told;
         if (!py_heap.full) py_reserve();
@@ -311,14 +358,14 @@ static py_span *py_claim(size_t slot) {
             py_heap.ready = ready;
         }
         for (size_t i = first; i < end; ++i) py_heap.spans[i] = (py_span){.next = (uint32_t)first, .later = true};
-        py_heap.spans[first] = (py_span){.slot = slot};
+        py_heap.spans[first] = (py_span){.slot = slot, .slots = slot < PY_SPAN ? (uint32_t)(PY_SPAN / slot) : 1, .kind = (uint8_t)kind};
         return &py_heap.spans[first];
     }
     return NULL;
 }
 /* Round a size up to that of its slot and return the class. Small slots have four
  * sizes for each doubling. Large ones are class 0. */
-static int py_class(size_t *size) {
+static inline __attribute__((always_inline)) int py_class(size_t *size) {
     if (*size > PY_SMALL) {
         *size = (*size + PY_SPAN - 1) & ~(PY_SPAN - 1);
         return 0;
@@ -329,9 +376,6 @@ static int py_class(size_t *size) {
     *size = units << shift << 4;
     return shift * 4 + (int)units;
 }
-static uint32_t py_slots(const py_span *span) {
-    return span->slot < PY_SPAN ? (uint32_t)(PY_SPAN / span->slot) : 1;
-}
 /* What a freed block still holds. A large one gives up the rest at once. */
 static size_t py_held(size_t slot) {
     return slot < PY_SPAN ? slot : PY_PAGE;
@@ -341,11 +385,16 @@ static void py_trim(size_t most) {
     while (py_heap.held > most) {
         py_block *block = py_heap.oldest;
         py_heap.oldest = *block->next;
+        // It was freed long ago, so the cache does not have it. The next call needs it.
+        if (py_heap.oldest) {
+            __builtin_prefetch(py_heap.oldest, 1);
+            __builtin_prefetch(py_heap.oldest->next, 1);
+        }
         py_span *span = PY_SPAN_OF(block);
         size_t slot = span->slot;
-        uint32_t number = (uint32_t)(span - py_heap.spans), *open = &py_heap.open[py_class(&slot)];
+        uint32_t number = (uint32_t)(span - py_heap.spans), *open = &py_heap.open[span->kind];
         py_heap.held -= py_held(slot);
-        if (span->taken-- == py_slots(span)) {
+        if (span->taken-- == span->slots) {
             span->next = *open;
             *open = number;
         }
@@ -363,34 +412,35 @@ static void py_trim(size_t most) {
 
 /* A slot for this many bytes, or null when the range is used up. */
 static py_block *py_take(size_t size) {
-    uint32_t *open = &py_heap.open[py_class(&size)];
+    int kind = py_class(&size);
+    uint32_t *open = &py_heap.open[kind];
     py_block *block = NULL;
     py_lock();
     py_span *span;
     // A block that is not checked is worse than a short queue.
-    while (!(span = *open ? &py_heap.spans[*open] : py_claim(size)) && py_heap.held) py_trim(0);
+    while (!(span = *open ? &py_heap.spans[*open] : py_claim(size, kind)) && py_heap.held) py_trim(0);
     if (span) {
-        *open = (uint32_t)(span - py_heap.spans);
-        if (span->top < py_slots(span)) {
+        if (!*open) *open = (uint32_t)(span - py_heap.spans);
+        if (span->top < span->slots) {
             block = py_slot(span, span->top++);
         } else {
             block = span->ready;
             span->ready = *block->next;
         }
-        if (++span->taken == py_slots(span)) *open = span->next;
+        if (++span->taken == span->slots) *open = span->next;
         block->gone = NULL;
     }
     py_unlock();
     return block;
 }
 /* Queue a freed block. */
-static void py_give(py_block *block) {
+static inline void py_give(py_block *block, size_t slot) {
     py_lock();
     *block->next = NULL;
     *(py_heap.oldest ? py_heap.newest->next : &py_heap.oldest) = block;
     py_heap.newest = block;
-    py_heap.held += py_held(PY_SPAN_OF(block)->slot);
-    py_trim(PY_HELD);
+    py_heap.held += py_held(slot);
+    if (py_heap.held > PY_HELD) py_trim(PY_HELD);
     py_unlock();
 }
 
@@ -454,7 +504,7 @@ void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     }
     block->size = bytes;
     block->check = PY_CHECK(bytes);
-    if (block->made) memset(block + 1, 0, room);
+    if (block->made) py_clear((uint8_t *)(block + 1), room);
     block->note = 0;
     block->made_line = py_mark_place(&block->made, file, line);
     block->region = py_now;
@@ -500,11 +550,11 @@ static void py_own_region(const py_block *block, const char *what, const char *f
     if (block->region && block->region->thread != &py_inner) py_foreign(what, block, block->region->at, file, line);
 }
 /* Mark a block as gone and queue it. Its first mark is cleared already. */
-static void py_retire(py_block *block, const void *gone, uint32_t line) {
+static inline __attribute__((always_inline)) void py_retire(py_block *block, const void *gone, uint32_t line) {
     uint8_t *p = (uint8_t *)(block + 1);
     size_t slot = PY_SPAN_OF(p)->slot;
     if (slot < PY_SPAN) {
-        memset(&PY_MARK(p), 0, PY_ROOM(block->size) >> 4);
+        py_set_marks(&PY_MARK(p), 0, PY_ROOM(block->size) >> 4);
     } else {
         py_release(&PY_MARK(block), slot >> 4);
         py_release((uint8_t *)block + PY_PAGE, slot - PY_PAGE);
@@ -512,27 +562,28 @@ static void py_retire(py_block *block, const void *gone, uint32_t line) {
     block->note = line;
     py_forget();
     __atomic_store_n(&block->gone, gone, __ATOMIC_RELEASE);
-    py_give(block);
+    py_give(block, slot);
+}
+static __attribute__((noinline)) void py_free_other(void *p, const char *file, int line) {
+    py_not_static(p, file, line);
+    py_disown_other(p, "free", file, line);
+    const py_place *was = py_site, at = {NULL, file, line};
+    py_site = &at;
+    PY_BARRIER;
+    free(p);
+    py_site = was;
 }
 void py_free(void *p, const char *file, int line) {
-    if (!p) return;
-    if (!PY_INSIDE(p)) {
-        py_not_static(p, file, line);
-        py_disown_other(p, "free", file, line);
-        const py_place *was = py_site, at = {NULL, file, line};
-        py_site = &at;
-        PY_BARRIER;
-        free(p);
-        py_site = was;
+    if (!py_whole(p)) {
+        if (p && PY_INSIDE(p)) py_not_whole(p, file, line);
+        if (p) py_free_other(p, file, line);
         return;
     }
     py_block *block = (py_block *)p - 1;
-    if (py_whole(p)) {
-        py_intact(block, file, line);
-        py_own_region(block, "free", file, line);
-    }
+    py_intact(block, file, line);
+    py_own_region(block, "free", file, line);
     // Of two threads that free a block at once, one finds it gone.
-    if (!py_whole(p) || !(__atomic_exchange_n(&PY_MARK(p), 0, __ATOMIC_ACQ_REL) & PY_FIRST)) py_not_whole(p, file, line);
+    if (!(py_unmark(&PY_MARK(p)) & PY_FIRST)) py_not_whole(p, file, line);
     if (py_spilled(block)) py_overrun(block, file, line);
     py_region *region = block->region;
     if (region) {
@@ -681,12 +732,26 @@ void *py_c_realloc(void *old, size_t size) {
 void py_lend(const void *p) {
     if (!py_whole(p)) return;
     uint32_t *note = &((py_block *)p - 1)->note;
+#ifdef PY_THREADS
     if (!(__atomic_load_n(note, __ATOMIC_RELAXED) & 1)) __atomic_fetch_or(note, 1, __ATOMIC_RELAXED);
+#else
+    *note |= 1;
+#endif
 }
 void py_lend_inside(const void *p) {
+    if (py_whole(p)) {
+        py_lend(p);
+        return;
+    }
+    // Programs often take many views of one block, and to find it takes time.
+    static PY_OWN const void *latest;
+    if (py_whole(latest)) {
+        const py_block *last = (const py_block *)latest - 1;
+        if ((size_t)((const uint8_t *)p - (const uint8_t *)latest) < last->size && __atomic_load_n(&last->note, __ATOMIC_RELAXED) & 1) return;
+    }
     // The part at p can be a removed entry of a map, while the rest is in use.
     const py_block *block = PY_INSIDE(p) ? py_find(p) : NULL;
-    if (block) py_lend(block + 1);
+    if (block) py_lend(latest = block + 1);
 }
 /* A collection changes. If its storage was lent, move it, so that the next use of
  * an older view is caught even when there was room for the change. Storage that
