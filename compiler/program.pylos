@@ -440,6 +440,8 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         // What shows a value names this type, so a program that only compares has no more.
         part(&made, "py_seen")
         put(&made, show_header)
+        part(&made, "py_deep")
+        put(&made, deep_header)
         put(&made, content(&p.helper_heads))
         put(&made, content(&p.helper_code))
     }

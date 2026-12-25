@@ -32,6 +32,37 @@ fn passed(b *Body, all **Passed, ty *Type) -> bool {
     return false
 }
 
+// Whether a type holds a given one, by value or in storage of its own, or for null a float.
+fn holds_type(b *Body, ty *Type, given *Type, all **Passed) -> bool {
+    if ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option {
+        return ty.inner == given or holds_type(b, ty.inner, given, all)
+    }
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(b, all, ty) {
+        return given == null and ty.kind == T.Float
+    }
+    var f = ty.fields
+    while f != null {
+        if f.ty == given or holds_type(b, f.ty, given, all) {
+            return true
+        }
+        f = f.next
+    }
+    return false
+}
+
+// Whether a value of this type can be in itself, so that following it may have no end.
+fn holds_itself(b *Body, ty *Type) -> bool {
+    var all *Passed = null
+    return holds_type(b, ty, ty, &all)
+}
+
+// Stop the program before following the parts of a value uses up the stack.
+fn follow(b *Body, ty *Type, message str) {
+    if holds_itself(b, ty) {
+        line(b, cat5(b.mem, "py_deep(", loc(b, 0), ", ", c_quote(b.mem, message), ");"))
+    }
+}
+
 // A List, Builder or other collection of the library, which stands for its elements.
 fn has_elements(b *Body, ty *Type) -> bool {
     return ty.kind == T.Record and standard(type_decl(ty).src) and elements(b, ty).method != null
@@ -280,6 +311,7 @@ fn show_items(h *Body, v Value, id str, braces bool) {
         size = "v.f__end"
     }
     let cells = cat(m, items, ".data")
+    follow(h, v.ty, "this value is nested too deeply to print")
     line(h, cat3(m, "py_showing *all = up->all;\nint64_t i = 0, end = ", size, ", count = 0;"))
     line(h, cat5(m, "if (end > 0 && py_shown_around(up, ", cells, ", ", id, ")) {\npy_show_more(out);\nreturn;\n}"))
     line(h, cat5(m, "py_seen now = {up, ", cells, ", ", id, ", all};"))

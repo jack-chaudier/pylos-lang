@@ -13,6 +13,8 @@ import "methods"
 import "show"
 import "types"
 
+const deep_values str = "these values are nested too deeply to compare"
+
 // Whether equality of this type needs a function of its own.
 fn has_items(b *Body, ty *Type) -> bool {
     return ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option or ty.kind == T.Tagged or is_map(ty) or has_elements(b, ty)
@@ -153,6 +155,18 @@ fn require_same(h *Body, ty *Type, x str, y str) {
     line(h, cat3(h.mem, "if (!(", same.code, ")) return false;"))
 }
 
+// Values in the same storage are equal without a look at each item, which also ends the
+// comparison of a value that is in itself. Only a NaN differs from itself, so a type with a
+// float needs the look, unless following it might have no end.
+fn same_storage(h *Body, ty *Type, both str) -> bool {
+    var all *Passed = null
+    if holds_type(h, ty, null, &all) and not holds_itself(h, ty) {
+        return false
+    }
+    line(h, cat3(h.mem, "if (", both, ") {"))
+    return true
+}
+
 // The function that compares two values of a type.
 fn comparer(b *Body, ty *Type) -> str {
     let p = b.p
@@ -167,6 +181,15 @@ fn comparer(b *Body, ty *Type) -> str {
     if ty.kind == T.Slice {
         result = "int64_t"
         line(h, "int64_t i = 0, end = x.len < y.len ? x.len : y.len;")
+        if same_storage(h, ty, "x.data == y.data") {
+            if p.checked {
+                line(h, "for (; i < end; ++i) {")
+                check_live(h, "&x.data[i]", 0)
+                line(h, "}")
+            }
+            line(h, "return end;\n}")
+        }
+        follow(h, ty, deep_values)
         line(h, "for (; i < end; ++i) {")
         check_live(h, "&x.data[i]", 0)
         check_live(h, "&y.data[i]", 0)
@@ -182,6 +205,15 @@ fn comparer(b *Body, ty *Type) -> str {
         let get = method(h, ty, "get")
         let symbol = instantiate_at(h, 0, get, ty.args).symbol
         line(h, "if (x.f__count != y.f__count) return false;")
+        if same_storage(h, ty, "x.f__entries.data == y.f__entries.data && x.f__end == y.f__end") {
+            if p.checked {
+                line(h, "for (int64_t i = 0; i < x.f__end; ++i) {")
+                check_live(h, cat(m, "&", map_entry(h, "x")), 0)
+                line(h, "}")
+            }
+            line(h, "return true;\n}")
+        }
+        follow(h, ty, deep_values)
         line(h, "for (int64_t i = 0; i < x.f__end; ++i) {")
         let cell = map_entry(h, "x")
         check_live(h, cat(m, "&", cell), 0)

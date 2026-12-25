@@ -7836,6 +7836,62 @@ h.free()""", b"139\n23\n")
                 self.script(types + "\nfn same(x A, y A) -> bool {\n    let copy = x\n    return copy == y\n}\n"
                             f"var x = {value}\nvar y = {value}\nprintln(x, same(x, y))\ny.v = 2\nvar xs = [x]\nvar ys = [y]\nprintln(xs[..] == ys[..], x == y)", f"{shown}true\nfalsefalse\n".encode())
 
+    def test_values_in_themselves_compare_and_print(self):
+        import resource
+        code = """struct N { v int, kids List[N] }
+struct S { v float, kids []S }
+struct M { v int, kids Map[int, M] }
+enum E { Leaf, Pair(a []E, b int) }
+
+fn cyclic(v int) -> List[N] {
+    var a List[N] = List.new()
+    a.push(N { v: v, kids: List.new() })
+    a[0].kids = a
+    return a
+}
+
+fn chain(depth int) -> []S {
+    var kids []S = []
+    for i in 0..depth {
+        let one = alloc(S, 1)
+        one[0] = S { v: 1.5, kids: kids }
+        kids = one
+    }
+    return kids
+}
+
+let a = cyclic(1)
+println(a, a == a, a[0] == a[0], a != a, a == cyclic(2))
+var m Map[int, M] = Map.new()
+m.set(1, M { v: 1, kids: m })
+m.set(1, M { v: 1, kids: m })
+println(m, m == m)
+let one = alloc(E, 1)
+one[0] = E.Pair(one, 3)
+println(one, one == one)
+let s = chain(1)
+s[0] = S { v: 0.0 / 0.0, kids: s }
+println(s == s, [0.0 / 0.0] == [0.0 / 0.0])
+var floats = [0.0 / 0.0]
+println(floats == floats, chain(1000) == chain(1000), chain(1000) == chain(1001))
+"""
+        self.script(code, b"[N { v: 1, kids: ... }]truetruefalsefalse\n{1: M { v: 1, kids: ... }}true\n[E.Pair(..., 3)]true\ntruefalse\nfalsetruefalse\n")
+        compare, show = "these values are nested too deeply to compare", "this value is nested too deeply to print"
+        for name, use, reason in (("==", "println(cyclic(1) == cyclic(1))", compare), ("assert", "assert(cyclic(1) == cyclic(1))", compare),
+                                  ("thread", "fn f() { println(cyclic(1)[0] == cyclic(1)[0]) }\nlet t = spawn f(); join(t)", compare),
+                                  ("deep", "println(chain(30000) == chain(30000))", compare), ("print", "println(chain(30000))", show)):
+            for mode in ("--debug", "--release", "--sanitize"):
+                if mode == "--sanitize" and name not in ("==", "thread"):
+                    continue
+                with self.subTest(name=name, mode=mode):
+                    self.source.write_text(code + use + "\n")
+                    # On a small stack, 30000 levels are too many.
+                    small = lambda: resource.setrlimit(resource.RLIMIT_STACK, (1 << 20, 1 << 20)) if name in ("deep", "print") else None
+                    self.invoke("build", *([] if mode == "--release" else [mode]), "main.pylos", "-o", "main")
+                    result = subprocess.run([self.root / "main"], capture_output=True, timeout=45, preexec_fn=small)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"main.pylos:37: runtime error: {reason}\n".encode(), result.stderr)
+
     def test_followed_hints_work(self):
         # Each program gets the hint. The second one follows it to the letter.
         words = 'fn make() -> [2]str => ["a", "b"]\nvar ws = ["a", "b"]\n'
