@@ -837,6 +837,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var param = d.params
     var arg_node = n.a
     var declared = d.n.a
+    var taken *Taken = null
     // Only this call's own arguments count, not those of calls inside them.
     var witness = b.witness
     b.witness = null
@@ -862,6 +863,10 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         } else {
             b.brief = receiver
             v = argument(b, n, arg_node, declared.a, param.ty)
+            note_taken(b, taken, arg_node, declared.name)
+            if n.kind != K.Spawn and not all_inert(b, arg_node.next) {
+                take_shared(b, v, &taken)
+            }
         }
         b.brief = false
         if arg_node.kind == K.Unary and arg_node.name == "&" {
@@ -1058,6 +1063,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
         reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write a {} or % itself, split the text, as in \"{\", \"}\"")
     }
     var x = first
+    var taken *Taken = null
     for i in 0..count {
         let item = &items[i]
         var n = x
@@ -1102,6 +1108,10 @@ fn pieces(b *Body, first *Node) -> []Piece {
             if n.next.next != null {
                 item.fill = freeze(b, value(b, n.next.next, b.p.byte_ty)).code
             }
+        }
+        note_taken(b, taken, x, "value")
+        if not all_inert(b, x.next) {
+            take_shared(b, item.v, &taken)
         }
         x = x.next
     }

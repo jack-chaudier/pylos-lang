@@ -24,8 +24,9 @@ struct Map[K, V] {
     // The entries that are not removed, and where the next one goes.
     _count int
     _end int
-    // Each added key and each removed one makes 2 * _end - _count larger by one, which tells a
-    // copy that shares the storage from one that has seen every change. See _check_count.
+    // How many times a key was added or removed, or all of them cleared. It tells a copy that
+    // shares the storage from one that has seen every change. See _check_count.
+    _changes int
     // Where the storage belongs, or 0 while that is open. See _enter.
     _home int
 }
@@ -91,7 +92,7 @@ fn Map._grow[K, V](m *Map[K, V]) {
 // then or until its key is removed. Updating through it never moves anything. The map
 // borrows a new str key, and keeps the key it has when an equal one is there.
 fn Map.at[K, V](m *Map[K, V], key K) -> *V {
-    _check_count(m._entries, 2 * m._end - m._count)
+    _check_count(m._entries, m._changes)
     if len(m._entries) == 0 {
         m._grow()
     }
@@ -106,9 +107,10 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
         m._entries[m._end].key = key
         m._end += 1
         m._count += 1
+        m._changes += 1
         m._slots[slot] = m._end
-        _note_count(m._entries, 2 * m._end - m._count)
-        _note_count(m._slots, m._end)
+        _note_count(m._entries, m._changes)
+        _note_count(m._slots, m._changes - (m._end - m._count))
     }
     return &m._entries[m._slots[slot] - 1].value
 }
@@ -116,14 +118,14 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
 // Internal. The value for a key, or null. A loop that changes the values finds them here.
 fn Map._held[K, V](m *Map[K, V], key K) -> *V {
     // As in Map.view, a copy can remove other keys, but not add one.
-    _check_count(m._slots, m._end)
+    _check_count(m._slots, m._changes - (m._end - m._count))
     var index = 0
     if m._count > 0 {
         index = m._slots[m._slot(key)]
     }
     if index == 0 {
         // If a copy removed the key, a checked run says so here.
-        _check_count(m._entries, 2 * m._end - m._count)
+        _check_count(m._entries, m._changes)
         return null
     }
     return &m._entries[index - 1].value
@@ -139,7 +141,7 @@ fn Map.set[K, V](m *Map[K, V], key K, value V) {
 // A copy of the value for a key, or none when the key is absent.
 // It adds nothing. A str, slice or pointer value still borrows what it did before.
 fn Map.get[K, V](m Map[K, V], key K) -> ?V {
-    _check_count(m._entries, 2 * m._end - m._count)
+    _check_count(m._entries, m._changes)
     if m._count == 0 {
         return none
     }
@@ -152,14 +154,14 @@ fn Map.get[K, V](m Map[K, V], key K) -> ?V {
 
 // Whether the key is present.
 fn Map.has[K, V](m Map[K, V], key K) -> bool {
-    _check_count(m._entries, 2 * m._end - m._count)
+    _check_count(m._entries, m._changes)
     return m._count > 0 and m._slots[m._slot(key)] != 0
 }
 
 // Remove a key and return its value, or none when it is absent.
 // The others keep their order, and none of them moves. Keys and values are not freed.
 fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
-    _check_count(m._entries, 2 * m._end - m._count)
+    _check_count(m._entries, m._changes)
     if m._count == 0 {
         return none
     }
@@ -185,7 +187,8 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
     }
     m._slots[gap as int] = 0
     m._count -= 1
-    _note_count(m._entries, 2 * m._end - m._count)
+    m._changes += 1
+    _note_count(m._entries, m._changes)
     let gone = m._slots[2 * len(m._entries)..]
     var first = index
     var last = index
@@ -220,8 +223,9 @@ struct MapView[K, V] {
 // do that and remove keys. It must not add a key, which can move the entries, or clear the
 // map.
 fn Map.view[K, V](m Map[K, V]) -> MapView[K, V] {
-    // A copy can remove keys while this one is only gone through, which skips them.
-    _check_count(m._slots, m._end)
+    // A copy can remove keys while this one is only gone through, which skips them. So leave
+    // out those that the storage still counts.
+    _check_count(m._slots, m._changes - (m._end - m._count))
     return MapView { _entries: m._entries[..m._end], _gone: m._slots[2 * len(m._entries)..], _next: 0 }
 }
 
@@ -244,7 +248,7 @@ fn MapView.next[K, V](it *MapView[K, V]) -> ?MapEntry[K, V] {
 // A copy of the entries in insertion order, to sort or to keep while the map changes.
 // The slice is owned, so free it. Its keys and values still borrow what they did before.
 fn Map.entries[K, V](m Map[K, V]) -> []MapEntry[K, V] {
-    _check_count(m._entries, 2 * m._end - m._count)
+    _check_count(m._entries, m._changes)
     let copy = alloc(MapEntry[K, V], len(m))
     var count = 0
     for entry in m {
@@ -290,16 +294,18 @@ fn _higher_value[K, V](a MapEntry[K, V], b MapEntry[K, V]) -> bool {
 // Remove every key and keep the storage for the next ones.
 // The time depends on the size that the map grew to. It does not free keys or values.
 fn Map.clear[K, V](m *Map[K, V]) {
+    _check_count(m._entries, m._changes)
     _renew(&m._entries)
     _revive(m._entries)
     if m._end > 0 {
         memset(data(m._entries) as *byte, 0, (m._end * sizeof(MapEntry[K, V])) as uint)
         memset(data(m._slots) as *byte, 0, (len(m._slots) * sizeof(int)) as uint)
     }
+    m._changes += 1
     m._count = 0
     m._end = 0
-    _note_count(m._entries, 0)
-    _note_count(m._slots, 0)
+    _note_count(m._entries, m._changes)
+    _note_count(m._slots, m._changes)
 }
 
 // Free every value, but not the keys and not the map itself.

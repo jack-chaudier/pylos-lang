@@ -5256,12 +5256,12 @@ if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[
     def test_a_program_without_an_arena_does_not_pay_for_one(self):
         size = 'import "std/list"\nimport "std/map"\nimport "std/text"\nprintln(sizeof(List[int]), " ", sizeof(Map[int, int]), " ", sizeof(Builder))\n'
         self.source.write_text(size)
-        self.assertEqual(self.invoke("main.pylos").stdout, b"24 48 24\n")
+        self.assertEqual(self.invoke("main.pylos").stdout, b"24 56 24\n")
         code = self.invoke("emit-c", "main.pylos").stdout
         self.assertNotIn(b"f__home", code)
         self.assertNotIn(b"py_home_enter", code)
         self.source.write_text(size + "arena { alloc(int, 1)[0] = 1 }")
-        self.assertEqual(self.invoke("main.pylos").stdout, b"32 56 32\n")
+        self.assertEqual(self.invoke("main.pylos").stdout, b"32 64 32\n")
 
     def test_a_collection_grows_where_it_lies(self):
         self.source.write_text("""import "std/list"
@@ -9231,7 +9231,18 @@ match arg(0) {
                 result = self.invoke("run", *flags, "main.pylos", use, status=1)
                 self.assertEqual(result.stdout, b"3\n")
                 self.assertIn(b"runtime error: a copy of this Heap changed the items that they share", result.stderr)
-                self.assertIn(b"\n  The copy changed at main.pylos:4 by Heap.pop\n  This one has 5 items, and the copy left 3\n", result.stderr)
+                self.assertIn(b"\n  The copy changed at main.pylos:4 by Heap.pop\n", result.stderr)
+        # A copy that has as many items again did change them.
+        self.source.write_text("""var h Heap[int] = Heap.new()
+defer h.free()
+h.push(1)
+h.push(2)
+var g = h
+g.pop()
+g.push(3)
+println(h.pop())
+""")
+        self.assertIn(b"main.pylos:8: runtime error: a copy of this Heap changed", self.invoke("main.pylos", status=1).stderr)
         # A heap that moves from one variable to another is not a copy in use.
         self.script("""fn add(h Heap[int], x int) -> Heap[int] {
     var g = h
@@ -9245,6 +9256,75 @@ println(g.pop(), len(g))
 h = g
 println(h.pop(), h.peek())
 h.free()""", b"139\n23\n")
+
+    def test_a_collection_that_a_later_argument_changes_is_noticed(self):
+        program = """struct Names { ids Map[str, int], n int }
+fn Names.intern(t *Names, name str) -> str => intern(&t.ids, name)
+fn intern(ids *Map[str, int], name str) -> str {
+    if not ids.has(name) { ids.set(name, len(*ids)) }
+    return name
+}
+fn grown(ids *Map[str, int], n int) -> int {
+    for i in 0..n { ids.set("abcdefghijklmnopqrstuvwxyz"[i..i + 2], i) }
+    return n
+}
+fn lookup(m Map[str, int], key str) -> int => m.get(key) else -1
+fn count(m Map[str, int], n int) -> int {
+    var sum = n
+    for k, v in m { sum += v }
+    return sum
+}
+fn next(h Heap[int], taken int) -> int => taken + (h.peek() else 0)
+fn kept(t Names, key str) -> int => t.ids.get(key) else -1
+fn same(m *Map[str, int]) -> Map[str, int] {
+    m.set("b", 2)
+    return *m
+}
+var ids Map[str, int] = Map.new()
+defer ids.free()
+ids.set("a", 0)
+var t = Names { ids: Map.new(), n: 1 }
+defer t.ids.free()
+t.ids.set("a", 0)
+var h Heap[int] = Heap.new()
+defer h.free()
+h.push(1)
+h.push(2)
+CALL
+"""
+        # The call, the name in the advice, the part that made the change and the place of it.
+        for call, name, part, change in (
+            ('println(ids.get(intern(&ids, "b")) else -1)', "key", 'intern(&ids, "b")', "4 by Map.set"),
+            ('println(ids.has(intern(&ids, "b")))', "key", 'intern(&ids, "b")', "4 by Map.set"),
+            ('println(t.ids.get(t.intern("b")) else -1)', "key", 't.intern("b")', "4 by Map.set"),
+            ('println(lookup(ids, intern(&ids, "b")))', "key", 'intern(&ids, "b")', "4 by Map.set"),
+            ('println(kept(t, t.intern("b")))', "key", 't.intern("b")', "4 by Map.set"),
+            ('println(ids, " ", ids.remove("a") else 0)', "value", 'ids.remove("a") else 0', "33 by Map.remove"),
+            ('println(next(h, h.pop() else 0))', "taken", "h.pop() else 0", "33 by Heap.pop"),
+            ('println(ids == same(&ids))', "value", "same(&ids)", "20 by Map.set"),
+            # The map grows, so the storage that the call took is gone.
+            ('println(count(ids, grown(&ids, 20)))', "n", "grown(&ids, 20)", "8 by Map.set"),
+            ('println(ids, grown(&ids, 20))', "value", "grown(&ids, 20)", "8 by Map.set"),
+        ):
+            self.source.write_text(program.replace("CALL", call))
+            kind = "Heap" if "h.pop" in call else "Map"
+            for flags in ((), ("--checked",)):
+                with self.subTest(call=call, flags=flags):
+                    result = self.invoke("run", *flags, "main.pylos", status=1)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(f"runtime error: a later part of the same expression changed this {kind} after it was taken".encode(), result.stderr)
+                    self.assertIn(f"\n  That part is at main.pylos:33, and the change at main.pylos:{change}\n  Write let {name} = {part} on the line before, and use {name} there\n".encode(), result.stderr)
+            # The advice holds, in every build.
+            head, tail = call.split(part)
+            self.source.write_text(program.replace("CALL", f"let {name} = {part}\n{head}{name}{tail}"))
+            shown = {self.invoke("run", *flags, "main.pylos").stdout for flags in ((), ("--leaks",), ("--checked",), ("--sanitize",))}
+            self.assertEqual(len(shown), 1, call)
+        # A change before the call, by another variable, is one of a copy.
+        self.source.write_text(program.replace("CALL", 'var c = ids\nc.set("c", 3)\nprintln(lookup(ids, intern(&t.ids, "b")))'))
+        self.assertIn(b"runtime error: a copy of this Map changed", self.invoke("main.pylos", status=1).stderr)
+        # A call that does not look at the value is fine, and so is an argument that changes nothing.
+        self.source.write_text(program.replace("CALL", 'println(len(ids), lookup(ids, intern(&ids, "a")))\nfn n(m Map[str, int], k str) -> int => len(m)\nprintln(n(ids, intern(&ids, "b")))'))
+        self.assertEqual(self.invoke("main.pylos").stdout, b"10\n1\n")
 
     def test_a_map_whose_copy_changed_is_noticed(self):
         self.source.write_text("""var m Map[int, int] = Map.new()
@@ -9285,6 +9365,32 @@ match arg(1) {
                     # A loop minds only what the copy added, since it skips the removed keys.
                     place = "10 by Map.set" if (way, use) == ("swap", "for") else changed
                     self.assertIn(f"\n  The copy changed at main.pylos:{place}\n  Change a Map through one variable, ".encode(), result.stderr)
+        # A copy that has as many keys again did change them, and clear is a use.
+        for changes, use, by in (("c.clear()\nc.set(8, 8)\nc.set(9, 9)", "println(m.get(1))", "9 by Map.set"),
+                                 ("c.clear()\nc.set(8, 8)\nc.set(9, 9)", "for k, v in m { println(k, v) }", "9 by Map.set"),
+                                 ("c.remove(1)\nc.clear()\nc.set(8, 8)", "println(m)", "9 by Map.set"),
+                                 ("c.remove(1)\nc.clear()\n", "for k, v in m { println(k, v) }", "8 by Map.clear"),
+                                 ("c.remove(1)\n\n", "m.clear()", "7 by Map.remove")):
+            for flags in ((), ("--checked",)):
+                with self.subTest(changes=changes, use=use, flags=flags):
+                    self.source.write_text(f"var m Map[int, int] = Map.new()\ndefer m.free()\nm.set(1, 1)\nm.set(2, 2)\nprintln(m)\nvar c = m\n{changes}\n{use}\n")
+                    result = self.invoke("run", *flags, "main.pylos", status=1)
+                    self.assertEqual(result.stdout, b"{1: 1, 2: 2}\n")
+                    self.assertIn(b"main.pylos:10: runtime error: a copy of this Map changed the entries that they share", result.stderr)
+                    self.assertIn(f"\n  The copy changed at main.pylos:{by}\n".encode(), result.stderr)
+        # A loop goes on after a key is removed, and stops after any other change, whatever was removed before.
+        for gone in ("", "k.remove(1)", "k.remove(2)", "k.remove(3)"):
+            for change, by in (("m.clear()", "Map.clear"), ("m.set(9, 9)", "Map.set"), ("m.remove(3)", "")):
+                for flags in ((), ("--checked",)):
+                    with self.subTest(gone=gone, change=change, flags=flags):
+                        self.source.write_text(f"fn change(m *Map[int, int]) {{ {change} }}\nvar k Map[int, int] = Map.new()\ndefer k.free()\nfor i in 1..5 {{ k.set(i, i) }}\n{gone}\nfor a in k {{\n    print(a.value)\n    change(&k)\n}}\n")
+                        result = self.invoke("run", *flags, "main.pylos", status=1 if by else 0)
+                        left = [i for i in range(1, 5) if f"({i})" not in gone]
+                        if by:
+                            self.assertEqual(result.stdout.decode(), str(left[0]))
+                            self.assertTrue(result.stderr.startswith(f"main.pylos:6: runtime error: stale view\n  the collection changed at main.pylos:1 by {by}".encode()), result.stderr)
+                        else:
+                            self.assertEqual(result.stdout.decode(), "".join(str(i) for i in left if i != 3 or i == left[0]))
         # Copies that only read, that take the place of the first or that go to a thread are fine.
         self.script("""struct Counts { by Map[str, int], n int }
 fn add(m Map[int, int], k int) -> Map[int, int] {

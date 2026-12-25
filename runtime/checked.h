@@ -79,10 +79,11 @@ typedef struct py_block {
 #define PY_NOTE_OF(p) (((py_block *)(uintptr_t)(p))[-1].note)
 #define PY_COUNT_OF(p) (__atomic_load_n(&PY_NOTE_OF(p), __ATOMIC_RELAXED) & ~(PY_EXPIRED | 1))
 /* A Heap or Map that shares its storage with a copy must not be used after a change of the
- * other. Both note a number with the storage that each change makes another: a Heap its
- * number of items, and a Map what its library file says. The latest changes keep their
- * places here, for the report. */
-typedef struct { const void *of; const py_place *at; } py_change;
+ * other. Both note a number with the storage that each change makes larger. The latest
+ * changes keep their places here, for the report. early is set if a later part of an
+ * expression made the change after the expression took the value that has the number taken.
+ * It is the place of that part, with advice instead of a function. */
+typedef struct { const void *of; const py_place *at, *early; uint32_t taken; } py_change;
 extern py_change py_latest[1024];
 #define PY_CHANGE(p) (&py_latest[((uintptr_t)(p) >> 4 ^ (uintptr_t)(p) >> 14) % 1024])
 static inline void py_keep_count(const void *p, int64_t count) {
@@ -92,6 +93,7 @@ static inline void py_keep_count(const void *p, int64_t count) {
     // Another thread can come between these. Then the report has no second place.
     __atomic_store_n(&PY_CHANGE(p)->of, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&PY_CHANGE(p)->at, py_here, __ATOMIC_RELEASE);
+    __atomic_store_n(&PY_CHANGE(p)->early, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&PY_CHANGE(p)->of, p, __ATOMIC_RELEASE);
 }
 
@@ -106,6 +108,8 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line);
 _Noreturn __attribute__((cold)) void py_dead(const void *p, const char *file, int line, bool key);
 void py_note_count(const void *p, int64_t count, const char *file, int line);
 void py_check_count(const void *p, int64_t count, const char *file, int line);
+bool py_same_count(const void *p, int64_t count);
+void py_note_taken(const void *p, int64_t count, bool *same, const py_place *site);
 extern PY_OWN uint64_t py_changes; // calls of py_renew
 #ifdef PY_SITES
 static __attribute__((constructor)) void py_reserve_first(void) { py_reserve(); }
@@ -157,7 +161,8 @@ static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int6
     else (py_renew)(slot, bytes, site->file, site->line);
 }
 static inline __attribute__((always_inline)) void py_fast_check_count(const void *p, int64_t count, const py_place *site) {
-    if (PY_NOTED(p) && PY_COUNT_OF(p) && PY_COUNT_OF(p) != PY_COUNTED(count)) (py_check_count)(p, count, site->file, site->line);
+    // The slow one knows whether storage that is gone was just taken for a call.
+    if (PY_INSIDE(p) && !(PY_NOTED(p) && (!PY_COUNT_OF(p) || PY_COUNT_OF(p) == PY_COUNTED(count)))) (py_check_count)(p, count, site->file, site->line);
 }
 #define PY_AT(call, file, line) \
     do { static const py_place site = {NULL, file, line}; call; } while (0)

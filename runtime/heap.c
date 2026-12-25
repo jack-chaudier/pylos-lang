@@ -684,7 +684,9 @@ void py_lend(const void *p) {
     if (!(__atomic_load_n(note, __ATOMIC_RELAXED) & 1)) __atomic_fetch_or(note, 1, __ATOMIC_RELAXED);
 }
 void py_lend_inside(const void *p) {
-    if (PY_INSIDE(p) && py_usable(p)) py_lend(py_find(p) + 1);
+    // The part at p can be a removed entry of a map, while the rest is in use.
+    const py_block *block = PY_INSIDE(p) ? py_find(p) : NULL;
+    if (block) py_lend(block + 1);
 }
 /* A collection changes. If its storage was lent, move it, so that the next use of
  * an older view is caught even when there was room for the change. Storage that
@@ -715,16 +717,50 @@ void (py_note_count)(const void *p, int64_t count, const char *file, int line) {
     (void)file, (void)line;
     py_keep_count(p, count);
 }
+bool py_same_count(const void *p, int64_t count) {
+    return PY_NOTED(p) && PY_COUNT_OF(p) == PY_COUNTED(count);
+}
+void py_note_taken(const void *p, int64_t count, bool *same, const py_place *site) {
+    if (!*same || py_same_count(p, count)) return;
+    *same = false;
+    py_change *change = PY_CHANGE(p);
+    if (__atomic_load_n(&change->of, __ATOMIC_ACQUIRE) != p) {
+        __atomic_store_n(&change->of, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&change->at, NULL, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&change->taken, PY_COUNTED(count), __ATOMIC_RELEASE);
+    __atomic_store_n(&change->early, site, __ATOMIC_RELEASE);
+    __atomic_store_n(&change->of, p, __ATOMIC_RELEASE);
+}
 void (py_check_count)(const void *p, int64_t count, const char *file, int line) {
-    if (!PY_NOTED(p)) return;
-    uint32_t note = PY_COUNT_OF(p);
-    if (!note || note == PY_COUNTED(count)) return;
+    if (!PY_INSIDE(p)) return;
+    uint32_t note = PY_NOTED(p) ? PY_COUNT_OF(p) : 0;
+    if (note == PY_COUNTED(count)) return;
+    py_change change = {0};
+    if (__atomic_load_n(&PY_CHANGE(p)->of, __ATOMIC_ACQUIRE) == p) {
+        change.at = __atomic_load_n(&PY_CHANGE(p)->at, __ATOMIC_ACQUIRE);
+        change.early = __atomic_load_n(&PY_CHANGE(p)->early, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&PY_CHANGE(p)->taken, __ATOMIC_ACQUIRE) != PY_COUNTED(count)) change.early = NULL;
+    }
+    // Storage that is gone and was not just taken for a call is a stale view, as elsewhere.
+    if (!note && !change.early) return;
     // The compiler checks a Map for print and == at the program's own line.
     bool heap = strcmp(file, "<std/heap>") == 0;
+    py_place at = change.at ? *change.at : (py_place){0};
+    if (change.early) {
+        py_problem(heap ? "a later part of the same expression changed this Heap after it was taken" : "a later part of the same expression changed this Map after it was taken");
+        if (!note) {
+            py_block dead = {0};
+            py_find_dead(p, &dead);
+            if (dead.gone) at = py_marked(dead.gone, dead.note);
+        }
+        py_say("\n  That part is at %s:%d", change.early->file, change.early->line);
+        if (at.file) py_say_place(", and the change at ", at);
+        py_say("\n  %s", change.early->function);
+        py_misused(file, line, py_text);
+    }
     py_problem(heap ? "a copy of this Heap changed the items that they share" : "a copy of this Map changed the entries that they share");
-    const py_place *at = __atomic_load_n(&PY_CHANGE(p)->of, __ATOMIC_ACQUIRE) == p ? __atomic_load_n(&PY_CHANGE(p)->at, __ATOMIC_ACQUIRE) : NULL;
-    if (at) py_say_place("\n  The copy changed at ", *at);
-    if (heap) py_say("\n  This one has %lld items, and the copy left %u", (long long)count, (note >> 1) - 1);
+    if (at.file) py_say_place("\n  The copy changed at ", at);
     py_say("\n  Change a %s through one variable, or give a function a pointer to it, a *%s", heap ? "Heap" : "Map", heap ? "Heap[T]" : "Map[K, V]");
     py_misused(file, line, py_text);
 }

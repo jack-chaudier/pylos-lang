@@ -1452,7 +1452,13 @@ fn operands(b *Body, n *Node, hint *Type) -> Operands {
     if shifts(n.name) {
         beside = null
     }
-    return Operands { left: left, right: value(b, n.b, beside) }
+    var taken *Taken = null
+    if not inert(b, n.b) {
+        take_shared(b, left, &taken)
+    }
+    let right = value(b, n.b, beside)
+    note_taken(b, taken, n.b, "value")
+    return Operands { left: left, right: right }
 }
 
 // An optional equals a plain value when it holds that value.
