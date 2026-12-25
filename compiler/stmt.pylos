@@ -822,6 +822,9 @@ fn check_status(b *Body, n *Node, v Value) {
 
 fn reject_return(b *Body, n *Node, item *Binding) {
     let m = b.mem
+    if not is_whole(b, n, item) {
+        reject(b.src, n.at, cat4(m, "this refers to '", item.name, "', which is freed here. Return ", copy_of(b, n)))
+    }
     var instead = "a copy"
     if item.v.ty == b.ret or (b.ret.kind == T.Option and b.ret.inner == item.v.ty) {
         instead = cat(m, item.name, " itself or a copy")

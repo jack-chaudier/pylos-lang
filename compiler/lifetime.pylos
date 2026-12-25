@@ -590,6 +590,43 @@ fn pending(b *Body, link *Bond, at int) -> *Cleanup {
     return null
 }
 
+// How to copy what an expression refers to, after a verb such as Return.
+fn copy_of(b *Body, n *Node) -> str {
+    let m = b.mem
+    let k = n.kind
+    let ty = probe(b, n).ty
+    if ty == null or (k != K.Name and k != K.Slice and k != K.Field and k != K.Index and k != K.Call and k != K.Method and not (k == K.Unary and n.name == "&")) {
+        return "a copy"
+    }
+    // A value that the compiler put in place of s else "x" has no text.
+    if source_of(b, n) == "" {
+        return "a copy"
+    }
+    if ty.kind == T.Str {
+        return cat3(m, "a copy, as in concat(", source_of(b, n), ")")
+    }
+    if ty.kind == T.Slice {
+        let d = find(b.p, b.src, "clone", null, -1)
+        if d == null or standard(d.src) {
+            return cat3(m, "a copy, as in clone(", source_of(b, n), ")")
+        }
+    }
+    if ty.kind == T.Ptr and k == K.Unary {
+        return cat(m, "the value and not a pointer to it, as in ", source_of(b, n.a))
+    }
+    if ty.kind == T.Ptr {
+        return cat(m, "the value and not a pointer to it, as in *", source_of(b, n))
+    }
+    return "a copy"
+}
+
+// Whether an expression is all of the memory that a variable refers to, so that whoever
+// gets it can free it.
+fn is_whole(b *Body, n *Node, root *Binding) -> bool {
+    let link = link_of(b, n)
+    return link.tie == Tie.Same and link.root == root
+}
+
 // Reject a returned value, or a part of a returned record or enum case, that a deferred
 // call frees before the caller has it.
 fn check_returned(b *Body, n *Node) {
@@ -611,7 +648,12 @@ fn check_returned(b *Body, n *Node) {
             var given = link_of(b, part)
             if given.tie != Tie.None and not block_frees(b, given.root) and pending(b, &given, part.at) != null {
                 let name = given.root.name
-                reject(b.src, n.at, cat5(b.mem, "the thread refers to '", name, "', which is freed here. Join it before the return, or free ", name, " after the join"))
+                let found = pending(b, &given, part.at)
+                var way = cat3(b.mem, "Let the thread free it at its end, and remove the defer on line ", line_of(b, found.at), "")
+                if given.tie != Tie.Same {
+                    way = "Give the thread memory of its own, and let it free that at its end"
+                }
+                reject(b.src, n.at, cat4(b.mem, "the thread refers to '", name, "', which is freed here. ", way))
             }
             part = part.next
         }
@@ -647,8 +689,12 @@ fn check_returned(b *Body, n *Node) {
     if n.kind == K.Name and n.name == root {
         subject = cat3(m, "'", root, "'")
     }
-    let how = cat4(m, " is freed by the defer on line ", number(m, location(b.src, item.at)), " before the caller gets it. ", "Return a copy, or remove that defer and let the caller free ")
-    reject(b.src, n.at, cat3(m, subject, how, root))
+    var advice = cat(m, "Return ", copy_of(b, n))
+    if link.tie == Tie.Same {
+        // The caller gets all of it, and so can free it.
+        advice = cat(m, "Return a copy, or remove that defer and let the caller free ", root)
+    }
+    reject(b.src, n.at, cat5(m, subject, " is freed by the defer on line ", line_of(b, item.at), " before the caller gets it. ", advice))
 }
 
 // Drop what the current block marked. Code after it may run without it.
@@ -717,6 +763,10 @@ fn is_free(change str) -> bool => change != "" and change[method_dot(change) + 1
 
 fn reject_use(b *Body, n *Node, item *Binding, found *Mark) {
     let m = b.mem
+    if is_free(found.change) {
+        let how = cat3(m, "', which was freed on line ", line_of(b, found.at), ". Move the free after the last use")
+        reject(b.src, n.at, cat5(m, "'", n.name, "' refers to '", item.link.root.name, how))
+    }
     if found.change != "" {
         let how = cat5(m, "', which ", found.change, " changed on line ", line_of(b, found.at), ". A view lasts until its collection changes, so take it again after that")
         reject(b.src, n.at, cat5(m, "'", n.name, "' refers to '", item.link.root.name, how))
@@ -1435,7 +1485,7 @@ fn block_frees(b *Body, item *Binding) -> bool {
 
 fn check_thread(b *Body, n *Node, lent *Binding) {
     if lent != null and not block_frees(b, lent) {
-        reject(b.src, n.at, cat3(b.mem, "the thread refers to '", lent.name, "', local storage that ends with the function. Join it before the return, or allocate that memory with alloc"))
+        reject(b.src, n.at, cat3(b.mem, "the thread refers to '", lent.name, "', local storage that ends with the function. Allocate what the thread gets with alloc, and free it after the join or at the end of the thread"))
     }
 }
 
@@ -1569,9 +1619,16 @@ fn check_put(b *Body, n *Node) {
     }
     let m = b.mem
     let name = link.root.name
-    var way = cat3(m, "own frees at the end of its block. Store a copy, or declare ", name, " with let and free it yourself")
+    var way = "own frees at the end of its block. Store "
     if not item.owned {
-        way = cat3(m, "the defer on line ", line_of(b, item.at), " frees. Store a copy, or remove that defer")
+        way = cat3(m, "the defer on line ", line_of(b, item.at), " frees. Store ")
+    }
+    if link.tie != Tie.Same {
+        way = cat(m, way, copy_of(b, n))
+    } else if item.owned {
+        way = cat4(m, way, "a copy, or declare ", name, " with let and free it yourself")
+    } else {
+        way = cat4(m, way, "a copy, or remove that defer and free ", name, " when nothing refers to it")
     }
     reject(b.src, n.at, cat4(m, "this stores a reference to '", name, "', which ", way))
 }
@@ -1713,6 +1770,9 @@ fn note_change(b *Body, n *Node) {
     let source = find_binding(b, loop.a.name)
     b.scope = s
     if source == root and not leaves(s.now.next) and not may_stop(b.p, s.now.next) and not does(b, Deed.Set, root.name, loop.at, ever) and not shared(b, root) {
+        if is_free(d.n.name) {
+            reject(b.src, call.at, cat4(b.mem, d.n.name, " frees '", root.name, "' while this loop reads it. Free it after the loop, or leave the loop right after the free"))
+        }
         let way = "' while this loop reads it, and a loop needs its collection unchanged. Change it after the loop, or leave the loop right after the change"
         reject(b.src, call.at, cat4(b.mem, d.n.name, " changes '", root.name, way))
     }

@@ -2539,7 +2539,7 @@ fn keep[T](x T) { own y = make(x) }
             ("own xs List[int]", "Write own xs List[int] = List.new()", 1),
             # A returned view of what the return frees.
             ("fn f() -> str { " + make + "return s[1..] }", "this refers to 's', which is freed here. "
-             "Return s itself or a copy, or declare s with let", 2),
+             "Return a copy, as in concat(s[1..])", 2),
             ("fn f() -> *int { own xs = alloc(int, 1)\nreturn &xs[0] }", "this refers to 'xs'", 2),
             ("fn f() -> str { " + make + "return s.trim() }", None, 2),
             ("fn f() -> str { " + make + "return same(s) }", "this refers to 's'", 2),
@@ -2638,7 +2638,7 @@ fn keep[T](x T) { own y = make(x) }
             # A view of a local variable is not one of the owned value beside it.
             ("fn second(s str, t []int) -> []int => t\nfn f() -> []int { " + make + "var local = [1, 2]\nreturn second(s, local[..]) }", "cannot return a reference to local storage", 4),
             ("fn second(s str, t []int) -> []int => t\nfn f() -> []int { " + make + "var local = [1, 2]\nlet t = second(s, local[..])\nreturn t }", "cannot return a reference to local storage", 5),
-            ('fn f() -> str { own s ?str = concat("a")\nif let t = s { return t }\nreturn "" }', "freed here. Return a copy, or declare s with let", 2),
+            ('fn f() -> str { own s ?str = concat("a")\nif let t = s { return t }\nreturn "" }', "freed here. Return a copy, as in concat(t)", 2),
             # A pointer to something that has its own free.
             (tree + "own t = data(alloc(Tree, 1))\nt.free()", "own already frees 't' at the end of its block. Remove this call, or declare t with let", 4),
             (tree + "own t = data(alloc(Tree, 1))\ndefer Tree.free(t)", "own already frees 't'", 4),
@@ -3794,7 +3794,7 @@ fn fill(v *[]int) { *v = alloc(int, 1) }
         number = "var x = 1\n"
         ends = "this refers to 'a', local storage that ends with the function. Return a copy, or allocate its memory with alloc"
         stored = "this stores a reference to 'a', local storage that ends with the function. Store a copy, or allocate its memory with alloc"
-        thread = "the thread refers to 'x', local storage that ends with the function. Join it before the return, or allocate that memory with alloc"
+        thread = "the thread refers to 'x', local storage that ends with the function. Allocate what the thread gets with alloc, and free it after the join or at the end of the thread"
         self.rejects(pre, [
             ("fn f() -> []int {\n" + array + "var v = a[..]\nif v[0] > 1 { v = a[..1] }\nreturn v }", ends, 5),
             ("fn f() -> []int {\n" + array + "var v = a[..]\nreturn v[1..] }", ends, 4),
@@ -3859,7 +3859,7 @@ var m Map[str, int] = Map.new()
             ("let v = xs[..]\nlet w = v[..1]\nxs.push(2)\nprintln(w[0])", "'w' refers to 'xs', which List.push changed", 4),
             ("let p = &xs[0]\nlet _ = xs.remove(0)\nprintln(*p)", "'p' refers to 'xs', which List.remove changed", 3),
             ("xs.reserve(9)\nlet p = &xs[0]\nxs.insert(0, 1)\nprintln(*p)", "'p' refers to 'xs', which List.insert changed", 4),
-            ("let v = xs[..]\nxs.free()\nprintln(v[0])", "'v' refers to 'xs', which List.free changed", 3),
+            ("let v = xs[..]\nxs.free()\nprintln(v[0])", "'v' refers to 'xs', which was freed on line 13. Move the free after the last use", 3),
             ("fn f(ys *List[int]) {\nlet p = &ys[0]\nys.remove(0)\nprintln(*p) }", "'p' refers to 'ys', which List.remove changed", 4),
             ('let v = b.view()\nb.add("b")\nprintln(v)', "'v' refers to 'b', which Builder.add changed", 3),
             ("let v = b.view().trim()\nb.add_byte('b')\nprintln(v)", "'v' refers to 'b', which Builder.add_byte changed", 3),
@@ -3985,6 +3985,91 @@ var xs List[int] = List.new(); xs.push(1)
             "let rows = alloc([]int, 2)\nrows[1] = alloc(int, 2)\nfree(rows[1])\nfree(rows)",
         ]) + "println(s)\n", b" abc\n")
 
+    def test_the_advice_of_a_memory_report_works(self):
+        """Each program with a mistake, what its report says to do, and the program that does so."""
+        pre = """import "std/list"
+import "std/map"
+import "std/text"
+struct Row { p *int, n int }
+fn show(s str) { println(s) }
+fn last(s str) { println(s); free(s) }
+fn work(p *int) { *p += 1 }
+fn finish(p *int) { *p += 1; free(p) }
+"""
+        make = 'let s = concat("abc")\n'
+        one = "var xs List[int] = List.new()\nxs.push(1)\n"
+        entry = "var m Map[str, int] = Map.new()\ndefer m.free()\n"
+        local = "var x = 1\n"
+        cell = "let x = data(alloc(int, 1))\n"
+        steps = [
+            ("fn f() -> str {\n" + make + "defer free(s)\nreturn s }\nprintln(f())", "remove that defer and let the caller free s",
+             "fn f() -> str {\n" + make + "return s }\nlet r = f()\nprintln(r)\nfree(r)"),
+            ("fn f() -> str {\n" + make + "defer free(s)\nreturn s[1..] }\nprintln(f())", "caller gets it. Return a copy, as in concat(s[1..])",
+             "fn f() -> str {\n" + make + "defer free(s)\nreturn concat(s[1..]) }\nlet r = f()\nprintln(r)\nfree(r)"),
+            ("fn f() -> []int {\n" + one + "defer xs.free()\nreturn xs[..] }\nprintln(f()[0])", "caller gets it. Return a copy, as in clone(xs[..])",
+             "fn f() -> []int {\n" + one + "defer xs.free()\nreturn clone(xs[..]) }\nlet r = f()\nprintln(r[0])\nfree(r)"),
+            ("fn f() -> *int {\n" + entry + 'return m.at("a") }\nprintln(*f())', 'Return the value and not a pointer to it, as in *m.at("a")',
+             "fn f() -> int {\n" + entry + 'return *m.at("a") }\nprintln(f())'),
+            ("fn f() -> *int {\n" + one + "defer xs.free()\nreturn &xs[0] }\nprintln(*f())", "Return the value and not a pointer to it, as in xs[0]",
+             "fn f() -> int {\n" + one + "defer xs.free()\nreturn xs[0] }\nprintln(f())"),
+            ('fn f() -> str {\nown s = concat("abc")\nreturn s[1..] }\nprintln(f())', "which is freed here. Return a copy, as in concat(s[1..])",
+             'fn f() -> str {\nown s = concat("abc")\nreturn concat(s[1..]) }\nlet r = f()\nprintln(r)\nfree(r)'),
+            ('fn f() -> str {\nown s = concat("abc")\nlet t = s\nreturn t }\nprintln(f())', "Return s itself or a copy, or declare s with let",
+             'fn f() -> str {\nlet s = concat("abc")\nlet t = s\nreturn t }\nlet r = f()\nprintln(r)\nfree(r)'),
+            (make + "free(s)\nprintln(s)", "Move the free after the last use", make + "println(s)\nfree(s)"),
+            ("fn f() -> byte {\n" + make + "free(s)\nreturn s[0] }\nprintln(f() as int)", "Read it before the free",
+             "fn f() -> byte {\n" + make + "let c = s[0]\nfree(s)\nreturn c }\nprintln(f() as int)"),
+            ("fn f() -> str {\n" + make + "free(s)\nreturn s }\nprintln(f())", "or remove that free and let the caller free s",
+             "fn f() -> str {\n" + make + "return s }\nlet r = f()\nprintln(r)\nfree(r)"),
+            ("fn f() -> str {\n" + make + "free(s)\nreturn s[1..] }\nprintln(f())", "Copy what it refers to before the free, and return the copy",
+             "fn f() -> str {\n" + make + "let t = concat(s[1..])\nfree(s)\nreturn t }\nlet r = f()\nprintln(r)\nfree(r)"),
+            (make + "free(s)\nfree(s)", "so remove one of the two", make + "free(s)"),
+            (make + "defer free(s)\nfree(s)", "Remove it or this free", make + "defer free(s)"),
+            (make + "defer free(s)\ndefer free(s)", "Remove one of the two", make + "defer free(s)"),
+            ('own s = concat("abc")\nvar t = s\nfree(t)', "Remove this free", 'own s = concat("abc")\nvar t = s\nprintln(t)'),
+            ("fn f() -> []int {\nvar a = [1, 2]\nvar v = a[..]\nreturn v }\nprintln(f()[0])", "or allocate its memory with alloc",
+             "fn f() -> []int {\nlet a = alloc(int, 2)\nvar v = a[..]\nreturn v }\nlet r = f()\nprintln(r[0])\nfree(r)"),
+            ("fn f() -> thread {\n" + local + "return spawn work(&x) }\njoin(f())", "Allocate what the thread gets with alloc, and free it after the join or at the end of the thread",
+             "fn f() -> thread {\n" + cell + "return spawn finish(x) }\njoin(f())"),
+            ('fn f() -> thread {\nown s = concat("abc")\nreturn spawn show(s) }\njoin(f())', "and write join(t) before that",
+             'fn f() {\nown s = concat("abc")\njoin(spawn show(s)) }\nf()'),
+            ("fn f() -> thread {\n" + make + "defer free(s)\nreturn spawn show(s) }\njoin(f())", "Let the thread free it at its end, and remove the defer on line 11",
+             "fn f() -> thread {\n" + make + "return spawn last(s) }\njoin(f())"),
+            ("fn f() -> thread {\n" + make + "defer free(s)\nreturn spawn show(s[1..]) }\njoin(f())", "Give the thread memory of its own, and let it free that at its end",
+             "fn f() -> thread {\n" + make + "defer free(s)\nreturn spawn last(concat(s[1..])) }\njoin(f())"),
+            ("fn f(out *str) {\n" + make + "defer free(s)\n*out = s }\nvar r = \"\"\nf(&r)", "or remove that defer and free s when nothing refers to it",
+             "fn f(out *str) {\n" + make + "*out = s }\nvar r = \"\"\nf(&r)\nprintln(r)\nfree(r)"),
+            ('fn f(out *str) {\nown s = concat("abc")\n*out = s[1..] }\nvar r = ""\nf(&r)', "Store a copy, as in concat(s[1..])",
+             'fn f(out *str) {\nown s = concat("abc")\n*out = concat(s[1..]) }\nvar r = ""\nf(&r)\nprintln(r)\nfree(r)'),
+            ('fn f(out *str) {\nown s = concat("abc")\n*out = s }\nvar r = ""\nf(&r)', "or declare s with let and free it yourself",
+             'fn f(out *str) {\nlet s = concat("abc")\n*out = s }\nvar r = ""\nf(&r)\nprintln(r)\nfree(r)'),
+            ("fn f(out *Row) {\n" + local + "out.p = &x }\nvar r = Row { p: null, n: 1 }\nf(&r)", "or allocate its memory with alloc",
+             "fn f(out *Row) {\n" + cell + "out.p = x }\nvar r = Row { p: null, n: 1 }\nf(&r)\nfree(r.p)"),
+            (one + "let v = xs[..]\nxs.push(2)\nprintln(v[0])\nxs.free()", "so take it again after that",
+             one + "var v = xs[..]\nxs.push(2)\nv = xs[..]\nprintln(v[0])\nxs.free()"),
+            (one + "let v = xs[..]\nxs.free()\nprintln(v[0])", "which was freed on line 12. Move the free after the last use",
+             one + "let v = xs[..]\nprintln(v[0])\nxs.free()"),
+            (one + "for x in xs {\nxs.push(x) }\nxs.free()", "Change it after the loop, or leave the loop right after the change",
+             one + "for x in xs {\nxs.push(x)\nbreak }\nxs.free()"),
+            (one + "for x in xs {\nprintln(x)\nxs.free() }", "Free it after the loop, or leave the loop right after the free",
+             one + "for x in xs {\nprintln(x) }\nxs.free()"),
+            (make + "var t = s[1..]\nfree(t)", "Free 's' instead", make + "var t = s[1..]\nfree(s)"),
+            (one + "var v = xs[..]\nfree(v)", "Write xs.free()", one + "var v = xs[..]\nxs.free()"),
+            ('var t = "abc"\nfree(t)', "Remove this free", 'var t = "abc"\nprintln(t)'),
+            ("var x = 1\nvar p = &x\nfree(p)", "which needs no free", "var x = 1\nvar p = &x\nprintln(*p)"),
+        ]
+        for wrong, advice, right in steps:
+            with self.subTest(wrong=wrong):
+                self.check(pre + wrong, advice)
+                self.check(pre + right)
+                self.invoke("run", "--leaks", "main.pylos")
+        # The library function needs no import, and what else gives has no text to copy from.
+        found = self.check("fn f() -> []int {\nown a = alloc(int, 2)\nreturn a[1..] }", "which is freed here")
+        self.assertTrue(found["message"].endswith("Return a copy, as in clone(a[1..])"), found)
+        self.check("fn f() -> []int {\nown a = alloc(int, 2)\nreturn clone(a[1..]) }")
+        found = self.check('fn g() -> ?str => concat("a")\nfn f() -> str {\nown s = g()\nreturn s else "d" }', "which is freed here")
+        self.assertTrue(found["message"].endswith("Return a copy"), found)
+
     def test_certain_mistakes_with_an_owned_value_are_rejected(self):
         pre = """import "std/list"
 import "std/text"
@@ -4004,7 +4089,7 @@ let c = argc() > 9
             (make + "var t = s\nfree(t)", "own frees 's' again at the end of its block. Remove this free", 3),
             (make + "if c {\nvar t = s\nfree(t) }", "own frees 's' again at the end of its block. Remove this free", 4),
             (make + "defer free(s)", "own already frees 's' at the end of its block", 2),
-            ("fn f(out *str) {\n" + make + "*out = s[1..] }", "this stores a reference to 's', which own frees at the end of its block. Store a copy, or declare s with let and free it yourself", 3),
+            ("fn f(out *str) {\n" + make + "*out = s[1..] }", "this stores a reference to 's', which own frees at the end of its block. Store a copy, as in concat(s[1..])", 3),
             ("fn f(out *Row) {\n" + make + "out.s = s }", "'s' is freed at the end of its block, and out.s lasts longer. Store a copy, or declare s with let and free it yourself", 3),
             ("fn f() -> thread {\n" + make + "return spawn show(s) }", "this thread uses 's', which is freed at the end of its block. Keep it, as in let t = spawn f(x), and write join(t) before that", 3),
             ("own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0])", "'v' refers to 'xs', which List.push changed", 5),
