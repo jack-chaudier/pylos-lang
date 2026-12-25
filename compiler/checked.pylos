@@ -260,7 +260,7 @@ fn enter_library(b *Body, n *Node, d *Decl) {
     var by = c_quote(b.mem, d.n.name)
     if replaced(b.p, d) {
         by = "NULL"
-    } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag {
+    } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag or b.where != "" {
         return
     }
     line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", loc(b, n.at), "}; py_here = &site; }"))

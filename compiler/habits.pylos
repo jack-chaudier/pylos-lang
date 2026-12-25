@@ -1152,38 +1152,6 @@ fn called_method(b *Body, n *Node, prefix str) {
     }
 }
 
-// How to print a value that has parts.
-fn print_parts(b *Body, n *Node, ty *Type) -> str {
-    let m = b.mem
-    let place = operand(b, n)
-    let items = ty.kind == T.Slice or ty.kind == T.Array or owner_name(ty) == "List"
-    let simple = n.kind == K.Name or n.kind == K.Field
-    if items {
-        return glue(m, [". Print each item, as in for x in ", place, " { print(x, \" \") }"])
-    }
-    if owner_name(ty) == "Map" {
-        return glue(m, [". Print each entry, as in for key, value in ", place, " { println(key, \" \", value) }"])
-    }
-    if ty.kind != T.Record or not simple or standard(type_decl(ty).src) or ty.fields == null {
-        return ". Print its parts"
-    }
-    var out = buffer(m)
-    var f = ty.fields
-    var count = 0
-    while f != null and count < 4 {
-        if hidden(b, type_decl(ty).src, f.name) {
-            return ". Print its parts"
-        }
-        if f != ty.fields {
-            put(&out, ", \" \", ")
-        }
-        put(&out, cat3(m, place, ".", f.name))
-        f = f.next
-        count += 1
-    }
-    return glue(m, [". Print its fields, as in println(", content(&out), ")"])
-}
-
 // A str where a number belongs or the other way round, or "".
 fn convert_text(b *Body, n *Node, want *Type, got *Type) -> str {
     let m = b.mem

@@ -192,6 +192,8 @@ struct Body {
     writes int
     id int
     path str
+    // Code for the file and line of every report, in a function that is told them.
+    where str
     // Where the next call lists its arguments, for a failed assertion.
     witness *Witness
     // Where the latest memory check is in out, the slice that the latest place
@@ -700,6 +702,9 @@ fn source_name(b *Body) -> str {
 fn loc(b *Body, at int) -> str {
     if not b.emit {
         return ""
+    }
+    if b.where != "" {
+        return b.where
     }
     return cat3(b.mem, source_name(b), ", ", number(b.mem, location(b.src, at)))
 }

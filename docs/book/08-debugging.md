@@ -45,8 +45,6 @@ Messages say `int`, `uint`, `byte` and `float`, even where a program writes `i64
 | `expected bool, found int` | Write a condition such as `count > 0`. |
 | `expected i32, found int. i32 cannot hold every int. Use int there, or write n as i32 where the value is sure to fit` | Widen what receives the value, or check its range and convert with `as`. |
 | `operator '+' is not defined for ?int. Unwrap it with (value else default) or if let x = value { }` | Unwrap the optional first. |
-| `cannot print ?int, which may be none. Unwrap it first, as in if let x = value { ... }` | Do what it says. |
-| `cannot print Point. Print its parts` | Print a record's fields one by one. |
 | `unknown name 'cont', did you mean 'count'?` | Check the spelling and the scope. |
 | `'Goal' is in goals.pylos. Add import "goals"` | Add the import. |
 | `unknown name 'total', a top-level variable is only visible to top-level statements. Pass it as an argument or declare a const` | Do what it says. |
@@ -96,7 +94,7 @@ failed: takes the first letter of each word
 
 - Compare values inside the `assert`, because it shows both sides. `assert(ok)` can only say that `ok` was false. Add values after the condition when they help, as in the example.
 - Each test runs in its own process. One that crashes or never ends is reported, and the others still run. `--timeout 1` waits one second for each instead of ten.
-- A test that passes prints nothing. `print` in a test that fails appears below its message.
+- A test that passes prints nothing. `print` in a test that fails appears below its message. It takes any value, so `println(goal)` shows a whole record and `println(xs)` every item of a `List`.
 - `--filter letter` runs the tests with that text in their name.
 - `--json` gives an editor or agent the same facts as [data](../tooling.md#the-test-protocol).
 

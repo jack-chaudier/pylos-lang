@@ -9,6 +9,7 @@ import "core"
 import "expr"
 import "methods"
 import "program"
+import "show"
 import "types"
 
 fn call_assert(b *Body, n *Node) -> Value {
@@ -71,20 +72,8 @@ fn showable(ty *Type) -> bool {
     return printer(ty) != ""
 }
 
-// Whether a side of a comparison can be shown, also a record whose fields all can.
-fn comparable(b *Body, ty *Type) -> bool {
-    if ty != null and ty.kind == T.Option {
-        return comparable(b, ty.inner)
-    }
-    if ty == null or ty.kind != T.Record {
-        return showable(ty)
-    }
-    var f = ty.fields
-    while f != null and not hidden(b, ty.src, f.name) and comparable(b, f.ty) {
-        f = f.next
-    }
-    return f == null
-}
+// Whether a side of a comparison can be shown.
+fn comparable(b *Body, ty *Type) -> bool => ty == null or unshown(b, ty, "", null) == ""
 
 // The comparison may have ended before it read every string of a record. Test the
 // others for freed memory before the failure is written.
@@ -110,46 +99,6 @@ fn check_fields(b *Body, v Value, at int) {
     }
 }
 
-// Write a record as the source does.
-fn show_record(b *Body, out str, v Value) {
-    let m = b.mem
-    var before = cat(m, owner_name(v.ty), " { ")
-    var f = v.ty.fields
-    if f == null {
-        before = cat(m, owner_name(v.ty), " {")
-    }
-    while f != null {
-        line(b, cat5(m, "py_out_str(", out, ", py_text_of(\"", cat3(m, before, f.name, ": "), "\"));"))
-        show(b, out, plain(f.ty, cat4(m, "(", v.code, ").f_", f.name)))
-        before = ", "
-        f = f.next
-    }
-    let end = match v.ty.fields == null {
-        true => cat(m, before, "}"),
-        false => " }"
-    }
-    line(b, cat5(m, "py_out_str(", out, ", py_text_of(\"", end, "\"));"))
-}
-
-fn show(b *Body, out str, v Value) {
-    let m = b.mem
-    if v.ty == null {
-        line(b, cat3(m, "py_out_str(", out, ", py_text_of(\"none\"));"))
-    } else if v.ty.kind == T.Option {
-        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
-        show(b, out, plain(v.ty.inner, cat3(m, "(", v.code, ").f_value")))
-        line(b, "} else {")
-        show(b, out, none_yet())
-        line(b, "}")
-    } else if v.ty.kind == T.Record {
-        show_record(b, out, v)
-    } else if v.ty.kind == T.Str {
-        line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
-    } else {
-        print_value(b, cat3(m, "(*", out, ")"), v)
-    }
-}
-
 // A value that the source shows already.
 fn literal_node(n *Node) -> bool {
     let k = n.kind
@@ -157,6 +106,21 @@ fn literal_node(n *Node) -> bool {
         return literal_node(n.a)
     }
     return k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.None
+}
+
+// A side by itself is not a part of a value, so an enum has only its case.
+fn show_side(b *Body, out str, v Value, at int) {
+    if v.ty != null and v.ty.kind == T.Enum {
+        print_value(b, cat3(b.mem, "(*", out, ")"), v)
+    } else if v.ty != null and v.ty.kind == T.Option and v.ty.inner.kind == T.Enum {
+        line(b, cat3(b.mem, "if ((", v.code, ").f_some) {"))
+        print_value(b, cat3(b.mem, "(*", out, ")"), plain(v.ty.inner, cat3(b.mem, "(", v.code, ").f_value")))
+        line(b, "} else {")
+        say(b, out, "none")
+        line(b, "}")
+    } else {
+        show(b, out, v, showing(b, "true", at), true)
+    }
 }
 
 fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Witness) {
@@ -182,9 +146,9 @@ fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Wi
             line(b, cat5(m, cat4(m, "py_claim_strings(", out, ", ", left.code), ", ", op, ", ", cat(m, right.code, ");")))
         } else {
             line(b, cat(m, add, "py_text_of(\" (\"));"))
-            show(b, out, left)
+            show_side(b, out, left, call.at)
             line(b, cat4(m, add, "py_text_of(", op, "));"))
-            show(b, out, right)
+            show_side(b, out, right, call.at)
             line(b, cat3(m, "py_out_byte(", out, ", ')');"))
         }
     }
@@ -193,7 +157,7 @@ fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Wi
     while item != null {
         if item.n.end > 0 and not literal_node(item.n) and item.v.ty.kind != T.Ptr and showable(item.v.ty) {
             line(b, cat5(m, "py_claim_value(", out, ", ", before, cat3(m, ", ", literal(m, source_of(b, item.n)), ");")))
-            show(b, out, item.v)
+            show_side(b, out, item.v, call.at)
             before = "\", \""
         }
         item = item.next

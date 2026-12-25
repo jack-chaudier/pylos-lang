@@ -229,7 +229,7 @@ A case can declare fields in parentheses, each with a name and a type. `Value.Te
 - Fields of different cases share storage. A value holds a four-byte tag and its largest case, with alignment. It can be a little larger, because a shared field has the same offset in every case. Zeroed storage, as from `alloc` or `Map.at`, holds the first case with zeroed fields.
 - An enum contains itself only through a pointer, slice or `List`, like a record.
 - A generic enum infers its type arguments like a function. A case that does not mention a parameter takes it from the expected type, as in `return Parsed.Error(1, "...")`.
-- Whole values cannot be compared, printed, hashed or converted to a number. A pointer to a field, or a slice of an array in one, is invalid once the case changes. The compiler does not check that.
+- Whole values cannot be compared, hashed or converted to a number. A pointer to a field, or a slice of an array in one, is invalid once the case changes. The compiler does not check that.
 
 ## Optional values
 
@@ -262,7 +262,7 @@ assert(n == 0 and quarter(6) == none)
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
 - `panic(...)` and `die(...)` end the program, so they can stand where a default, an arm of a `match` or a branch of an `if` gives a value of any type, as in `(s.to_int() else die("not a number: ", s)) + 1` and `_ => panic("no such case")`. At least one arm or branch must give a value.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`. With `own` in the place of `let`, the block also [frees](#owned-bindings) x.
-- `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
+- `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared. Zeroed storage is `none`.
 
 ### Failures with a reason
 
@@ -591,20 +591,55 @@ It does not see what your own functions store, as in `keep(&xs, x)`, a store thr
 
 | Function | Contract |
 | --- | --- |
-| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one `{}`, `{:...}`, `%d` or the like for each value after it is rejected, unless it contains a quote or a brace after a parenthesis, which look like JSON or code. To write such text, split it, as in `"{", "}"`. Strings, numbers, bools and pointers can be printed. An enum without fields prints the name of its case, such as `Green`, and `c as int` is its number. A lone byte could mean a character or a number, so it is rejected. Write `char(c)` for the character and `c as int` for the number. Floats use as many digits as it takes to read back the same value. Every NaN is `nan` without a sign, and infinity is `inf` or `-inf`. |
+| `print(...)`, `println(...)`, `eprint(...)`, `eprintln(...)` | Print arguments without automatic separators. The names ending in ln append a newline. Those starting with e write to stderr. One call is written as a unit. There are no `{}` or `%d` placeholders. A first string with one `{}`, `{:...}`, `%d` or the like for each value after it is rejected, unless it contains a quote or a brace after a parenthesis, which look like JSON or code. To write such text, split it, as in `"{", "}"`. An enum without fields prints the name of its case, such as `Green`, and `c as int` is its number. [Values with parts](#printing-whole-values) are written as in the source. A pointer prints its address, so write `*p` for what it leads to. A lone byte could mean a character or a number, so it is rejected. Write `char(c)` for the character and `c as int` for the number. Floats use as many digits as it takes to read back the same value. Every NaN is `nan` without a sign, and infinity is `inf` or `-inf`. |
 | `fixed(x, places)`, `pad(value, width)`, `pad(value, width, fill)` | How `print`, `concat` and `Builder.add` write one argument. They have no value of their own. `fixed` takes a float and 0 to 100 places, rounded from the exact value. `pad` fills up to `width` characters before the value, or after it for a negative width, with spaces or the byte `fill`. Zeros go after a minus sign. The value can be a `fixed`. A program that declares its own function with one of these names gets that one. |
 | `join(thread)` | Wait for a thread, as [below](#threads-c-and-tests). With two arguments, `join(parts, ", ")` is the function of `std/text`. A program that declares its own function `join` gets that one. |
 | `argc()`, `arg(i)`, `arg(i, default)` | Number of user arguments and borrowed argument at zero-based index i. An index out of range gives the default, a `str`, and fails without one. |
 | `stdin()` | Read all of standard input into an owned string. Bind it with `own`, or free the original result. |
-| `concat(...)` | New owned string of everything `print` would write. A lone byte is rejected, as in `print`. |
+| `concat(...)` | New owned string of everything `print` would write, also of a whole record or `List`. A lone byte is rejected, as in `print`. |
 | `hash_of(value)` | Well-mixed `uint` hash of a string, integer, bool or enum without fields. It may change between versions. |
 | `char(c)` | The byte `c` as a string of length 1, borrowed from a fixed table. `char(195)` is one byte of a longer character, so slice the text for those. A program that declares its own `char` gets that one. |
 | `len(value)` | Number of elements in a slice, array or collection, or bytes in a string or `Builder`. |
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
-| `assert(condition)`, `assert(condition, ...)`, `panic(message)` | Stop on a failed assertion or an explicit panic. The values after a condition are what `print` takes. They are evaluated and shown only when it is false. |
+| `assert(condition)`, `assert(condition, ...)`, `panic(...)` | Stop on a failed assertion or an explicit panic. The values of `panic` and those after a condition are what `print` takes. They are evaluated and shown only when it is false. |
 | `die(...)` | Write the arguments to stderr as `eprintln` does, then end the program with status 1, as C's `exit(1)` does. Held output is written. `defer` and any memory still to be freed are skipped. It names no source line, because it is for a failure of the input and not of the program, as in `let log = io_read(path) else die("cannot read ", path)`. A test that calls it fails. A program that declares its own `die` gets that one. |
 
 A failure prints the file, line and a message on stderr and exits with status 1. In a program built without optimization, a second line lists the calls that led there, each place once and at most eight. If the failure is inside the library, the error names your line that called it and then the library's. An optimized program names only the line that failed, and no line for a stack overflow. A crash inside a C library can hide your line, and then the error has only the callers. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
+
+### Printing whole values
+
+`print`, `concat`, `Builder.add`, `die` and `panic` write a value with parts as the source does.
+
+```pylos
+struct Point {
+    x int,
+    y int
+}
+
+enum Shape {
+    Empty,
+    Circle(center Point, radius float)
+}
+
+let p = Point { x: 1, y: -2 }
+let found ?Point = none
+println(p, " ", Shape.Circle(p, 2.5), " ", found)
+println([1.5, 2.0], ["a", "b\n"])
+own ages Map[str, int] = Map.new()
+ages.set("Ada", 36)
+println(ages)
+```
+
+```text
+Point { x: 1, y: -2 } Shape.Circle(Point { x: 1, y: -2 }, 2.5) none
+[1.5, 2]["a", "b\n"]
+{"Ada": 36}
+```
+
+- A `str` in another value is quoted and escaped, an enum has its type, as in `Hue.Red`, and a `byte` is a number. By themselves they are `a`, `Red` and an error.
+- An optional is its value or `none`. A slice, an array and a `List` are their items in brackets. A `Map` has its entries in order in braces, a `Builder` is its text, and a `Json` is JSON.
+- A pointer in another value shows the record, enum with fields, slice or array that it leads to, or `null`. Any other pointer, and one that is printed by itself, is an address. A pointer or slice that leads back to a value around it is written as `...`, and so is each pointer after the first 100.
+- Fields that start with `_` are shown too, but in types of the library they are `..`. A type of the library with nothing else to show, such as a `Heap` or `s.words()`, cannot be printed, nor can a value with a `thread` in it.
 
 ## Imports and the standard library
 

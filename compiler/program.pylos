@@ -339,6 +339,8 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     p.lines = lines
     p.traced = traced
     p.functions = buffer(mem)
+    p.helper_heads = buffer(mem)
+    p.helper_code = buffer(mem)
     p.checked = extras.checked
     p.task = extras.task
     p.log = p.task.log
@@ -370,7 +372,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     while d != null and not d.spawned {
         d = d.next
     }
-    reserve(&made, bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
+    reserve(&made, bodies.size + prototypes.size + globals.size + init.size + entry.size + p.helper_code.size + 1024)
     // Reports can also name the runtime and the code around the program's own.
     let generated = "#line 1 \"<generated>\"\n"
     if p.checked {
@@ -421,6 +423,13 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
             case_names(p, d, &made)
         }
         d = d.next
+    }
+    if p.helpers != null {
+        // What shows a value names this type, so a program that only compares has no more.
+        part(&made, "py_seen")
+        put(&made, show_header)
+        put(&made, content(&p.helper_heads))
+        put(&made, content(&p.helper_code))
     }
     put(&made, content(&bodies))
     part(&made, "")

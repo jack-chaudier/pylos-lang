@@ -2080,3 +2080,132 @@ test "owned values in an arena are freed before it ends" {
     assert(ticket_in_arena(&log, 1) == 4 and drain(&log) == 5321)
     assert(ticket_in_arena(&log, 2) == 0 and drain(&log) == 625321)
 }
+
+enum Hue {
+    Red,
+    Green
+}
+
+enum Figure {
+    Empty,
+    Circle(radius float),
+    Group(name str, parts List[Figure])
+}
+
+struct Spot {
+    x int,
+    y int
+}
+
+struct Knot {
+    name str,
+    next *Knot,
+    near List[*Knot]
+}
+
+struct Mixed {
+    spot Spot,
+    hue Hue,
+    figure Figure,
+    some ?int,
+    absent ?str,
+    text str,
+    items []int,
+    pair [2]float,
+    names List[str],
+    spots Map[str, Spot],
+    built Builder,
+    bytes []byte,
+    letter byte,
+    follow *Spot,
+    nothing *Spot,
+    _own bool
+}
+
+struct Nothing {}
+
+fn shown(s str, expected str) -> bool {
+    defer free(s)
+    return s == expected
+}
+
+test "a value with parts is written as the source writes it" {
+    assert(shown(concat(Spot { x: 1, y: -2 }), "Spot { x: 1, y: -2 }"))
+    assert(shown(concat(Figure.Empty, " ", Figure.Circle(2.5), Nothing {}), "Figure.Empty Figure.Circle(2.5)Nothing {}"))
+    assert(shown(concat([1, 2], ["a\"\n", ""], [Hue.Red], [true]), "[1, 2][\"a\\\"\\n\", \"\"][Hue.Red][true]"))
+    let some ?str = "a"
+    let missing ?Spot = none
+    let hue ?Hue = Hue.Green
+    let spot ?Spot = Spot { x: 0, y: 0 }
+    assert(shown(concat(some, missing, hue, spot), "anoneGreenSpot { x: 0, y: 0 }"))
+    let no []Spot = []
+    assert(shown(concat(no), "[]"))
+}
+
+test "collections and nested values are written with their items" {
+    own names = List.from(["x", "y"])
+    own spots Map[str, Spot] = Map.new()
+    assert(shown(concat(spots), "{}"))
+    spots.set("k", Spot { x: 1, y: 2 })
+    spots.set("gone", Spot { x: 1, y: 2 })
+    spots.set("l", Spot { x: 3, y: 4 })
+    spots.remove("gone")
+    own built = Builder.new()
+    built.add("hey ", names)
+    assert(shown(concat(names, names[1..], built), "[\"x\", \"y\"][\"y\"]hey [\"x\", \"y\"]"))
+    var items = [1, 2]
+    var bytes [2]byte = [1, 255]
+    var spot = Spot { x: 5, y: 6 }
+    own parts List[Figure] = List.new()
+    parts.push(Figure.Circle(1.0))
+    let all = Mixed {
+        spot,
+        hue: Hue.Green,
+        figure: Figure.Group("g", parts),
+        some: 3,
+        absent: none,
+        text: "q",
+        items: items[..],
+        pair: [1.5, 2.0],
+        names,
+        spots,
+        built,
+        bytes: bytes[..],
+        letter: 'a',
+        follow: &spot,
+        nothing: null,
+        _own: true
+    }
+    let expected = "Mixed { spot: Spot { x: 5, y: 6 }, hue: Hue.Green, figure: Figure.Group(\"g\", [Figure.Circle(1)]), some: 3, absent: none, text: \"q\", items: [1, 2], pair: [1.5, 2], names: [\"x\", \"y\"], spots: {\"k\": Spot { x: 1, y: 2 }, \"l\": Spot { x: 3, y: 4 }}, built: \"hey [\\\"x\\\", \\\"y\\\"]\", bytes: [1, 255], letter: 97, follow: Spot { x: 5, y: 6 }, nothing: null, _own: true }"
+    own text = concat(all)
+    assert(text == expected)
+    assert(shown(concat("|", pad(spot, 21), "|", pad([1], -5), "|"), "|  Spot { x: 5, y: 6 }|[1]  |"))
+}
+
+test "a value that leads back to itself ends" {
+    var a = Knot { name: "a", next: null, near: List.new() }
+    var b = Knot { name: "b", next: &a, near: List.new() }
+    a.next = &b
+    defer a.near.free()
+    let round = "Knot { name: \"b\", next: Knot { name: \"a\", next: ..., near: [] }, near: [] }"
+    own expected = concat("[", round, "]")
+    assert(shown(concat([&b]), expected))
+    // Items that hold their own list.
+    a.near.push(&a)
+    a.next = null
+    assert(shown(concat([&a]), "[Knot { name: \"a\", next: null, near: [...] }]"))
+    // A chain without an end in sight.
+    let chain = alloc(Knot, 200)
+    defer free(chain)
+    for i in 0..199 {
+        chain[i].next = &chain[i + 1]
+    }
+    own text = concat(chain[0])
+    var count = 0
+    for i in 0..len(text) - 4 {
+        if text[i..i + 4] == "Knot" {
+            count += 1
+        }
+    }
+    assert(count == 101 and text.contains("next: ..., near"))
+}

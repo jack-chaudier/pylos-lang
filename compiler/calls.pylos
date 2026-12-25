@@ -16,6 +16,7 @@ import "methods"
 import "parse"
 import "program"
 import "repair"
+import "show"
 import "stmt"
 import "threads"
 import "trace"
@@ -1009,20 +1010,17 @@ fn pieces(b *Body, first *Node) -> []Piece {
             }
         }
         let ty = item.v.ty
-        if printer(ty) == "" {
-            let whole = elements(b, ty)
-            var repair = print_parts(b, n, ty)
-            if ty.kind == T.Option {
-                repair = ", which may be none. Unwrap it first, as in if let x = value { ... }"
-            } else if ty.kind == T.Tagged {
-                repair = ". Match on it and print its fields"
-            } else if whole.method != null and whole.result.kind == T.Str {
-                repair = cat3(b.mem, ". Print ", written(b, n), ".view()")
+        if whole(b, ty) {
+            let reason = unshown(b, ty, "", null)
+            if reason != "" {
+                reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, reason))
             }
-            reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, repair))
         }
         if ty == b.p.byte_ty {
             reject_byte(b, n)
+        }
+        if ty.kind == T.Option and ty.inner == b.p.byte_ty {
+            reject(b.src, n.at, "a byte is a character or a number, and this one may be none. Unwrap it first, as in if let c = value { ... }")
         }
         if n != x {
             item.width = freeze(b, value(b, n.next, b.p.int_ty)).code
@@ -1091,6 +1089,8 @@ fn write_piece(b *Body, out str, item Piece, at int) {
         write_line(b, cat5(m, "py_out_pad(&", out, ", &", inner, cat5(m, ", ", item.width, ", ", item.fill, ");\n}")))
     } else if item.places != "" {
         write_line(b, cat5(m, "py_out_fixed(&", out, ", ", item.v.code, cat5(m, ", ", item.places, ", ", loc(b, at), ");")))
+    } else if whole(b, item.v.ty) {
+        print_whole(b, out, item.v, at)
     } else {
         print_value(b, out, item.v)
     }
@@ -1105,9 +1105,23 @@ fn call_print(b *Body, n *Node) -> Value {
     }
     // The braces end the buffer's life, so the next print can use its stack.
     line(b, "{")
-    let out = print_start(b, file)
+    // Whole values are read while they are written, and a report of a mistake there
+    // needs the stream.
+    var parts = args
+    var inner = ""
     for item in args {
+        if whole(b, item.v.ty) and inner == "" {
+            inner = collect_text(b, args, n.at)
+            parts = args[..0]
+        }
+    }
+    let out = print_start(b, file)
+    for item in parts {
         write_piece(b, out, item, n.at)
+    }
+    if inner != "" {
+        line(b, cat5(m, "py_out_str(&", out, ", py_out_text(&", inner, "));"))
+        line(b, cat(m, freeing(b, cat(m, inner, ".spill"), n.at), ";"))
     }
     if n.name == "println" or n.name == "eprintln" or n.name == "die" {
         write_line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
@@ -1213,6 +1227,19 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "assert" {
         return call_assert(b, n)
     }
+    if name == "panic" {
+        if n.a == null {
+            reject(b.src, n.at, "'panic' expects at least one value, as in panic(\"no room for \", name)")
+        }
+        let items = pieces(b, n.a)
+        if len(items) == 1 and plain_string(b, items[0]) {
+            line(b, cat5(b.mem, "py_panic(", items[0].v.code, ", ", loc(b, n.at), ");"))
+        } else {
+            let out = collect_text(b, items, n.at)
+            line(b, cat5(b.mem, "py_panic(py_out_text(&", out, "), ", loc(b, n.at), ");"))
+        }
+        return plain(b.p.void_ty, "")
+    }
     let p = b.p
     let m = b.mem
     let where = loc(b, n.at)
@@ -1230,12 +1257,6 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     var second *Type = null
     if name == "arg" {
         first = p.int_ty
-    }
-    if name == "panic" {
-        first = p.str_ty
-        if n.a != null and n.a.kind == K.Str and warns(b) {
-            warn_braces(b, n.a)
-        }
     }
     if name == "sleep" {
         first = p.float_ty
@@ -1293,7 +1314,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         origin = other.origin
         check_text(b, other, n.at)
     }
-    if name == "hash_of" or name == "panic" {
+    if name == "hash_of" {
         check_text(b, plain(ty, a), n.at)
     }
     if (name == "data" or name == "text") and ty.kind == T.Slice {
@@ -1312,7 +1333,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         ret = p.str_ty
         origin = Origin.View
         code = cat3(m, "py_char(", a, ")")
-    } else if name == "arg" or name == "panic" or name == "sleep" or name == "join" {
+    } else if name == "arg" or name == "sleep" or name == "join" {
         if name == "arg" {
             ret = p.str_ty
         }

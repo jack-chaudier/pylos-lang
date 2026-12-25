@@ -1071,7 +1071,7 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
             ("let c = coin()\nmatch c { Coin.Some => println(c._worth), _ => {} }", "'_worth" + stays),
             ("fn peek[T](x T) -> int => x._cents\nprintln(peek(a))", "'_cents" + stays + ". Call x.cents(), in peek[Account] needed at main.pylos:10"),
             ("println(a == a)", "operator '==' is not defined for Account. It has fields that only bank.pylos can see, because they start with _"),
-            ("println(m == m)", "operator '==' is not defined for Map[int, int]. It has fields that only std/map can see, because they start with _"), ("struct S { a Account }\nlet s = S { a }\nprintln(s == s)", "operator '==' is not defined for S. Its field 'a' has type Account, which has fields that only bank.pylos can see, because they start with _"), ("println(a)", "cannot print Account. Print its parts"),
+            ("println(m == m)", "operator '==' is not defined for Map[int, int]. It has fields that only std/map can see, because they start with _"), ("struct S { a Account }\nlet s = S { a }\nprintln(s == s)", "operator '==' is not defined for S. Its field 'a' has type Account, which has fields that only bank.pylos can see, because they start with _"),
             ("println(xs._count)", "'_count' stays in std/list, because it starts with _. Use len(xs), or xs.truncate(n) to keep the first n"),
             ("println(xs.count)", "List[int] has no field 'count'. Use len(xs), or xs.truncate(n) to keep the first n"), ("xs.items[0] = 1", "List[int] has no field 'items'. Use xs[..]"),
             ("println(len(m.entries))", "Map[int, int] has no field 'entries'. Call m.entries()"),
@@ -1847,7 +1847,6 @@ fn d() -> int => missing""")
             ("println(3 == none)", "only an optional"),
             ("println(get(1) == true)", "expected int"),
             ("let x = get(1) + 1", "not defined for ?int"),
-            ("println(get(1))", "cannot print ?int"),
             ("var x ??int = none", "another optional"),
             ("struct R { next ?R }", "recursive"),
             ("if let x = get(1) { println(1) } else { println(x) }", "unknown name"),
@@ -2295,7 +2294,6 @@ fn change(k *Kind) -> int {
             ("let v = Null", "unknown name 'Null'. It is a case of Value, written Value.Null"),
             ("let v = Value", "unknown name 'Value', it is a type. Name a case, as in Value.Null"),
             ("let v = Value.Null\nprintln(v.txt)", "Value has no field 'txt', did you mean 'text'?"),
-            ("let v = Value.Null\nprintln(v)", "cannot print Value. Match on it and print its fields"),
             ("let v = Value.Null\nlet same = v == v", "operator '==' is not defined for Value. Test the case with value == Value.Null, or compare fields"),
             ("let same = 1 == Value.Null", "cannot compare int with Value.Null"),
             ("let n = Value.Null as int", "cannot cast Value to int"),
@@ -5228,7 +5226,6 @@ println(stale(&xs))
             ('println("a".trimm())', "str has no method 'trimm', did you mean 'trim'?"),
             ("println(clmp(1, 2, 3))", "unknown function 'clmp', did you mean 'clamp'?"),
             ("import \"std/list\"\nvar x List[int] = new()", "Call it as List.new(...)"),
-            ("struct P { x int }\nprintln(P { x: 1 })", "Print its parts"),
             ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\np.shfit()", "did you mean 'shift'"),
             ("struct P { x int }\nfn P.shift(p *P) {}\nlet p = P { x: 1 }\np.shift()", "Declare it with var"),
             ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\nshift(&p)", "method of P"),
@@ -5364,8 +5361,6 @@ println(stale(&xs))
             ('struct W[T] { x T }\nfn W.view(w W[int]) -> []int => alloc(int, w.x)\nprintln(len(W { x: "a" }))', "cannot apply 'len' to W[str]"),
             ('struct W[A, B] { a A, b B }\nfn W.view[T](w W[T, int]) -> []T => alloc(T, w.b)\nfor x in (W { a: 1, b: "x" }) {}', "cannot iterate over W[int, str]"),
             ('import "std/text"\nfor w in "a b".words() { w = "c" }', "a loop variable"),
-            ('import "std/text"\nprintln("1".to_int())', "may be none"),
-            ('import "std/text"\nprintln(Builder.new())', "Print value.view()"),
             ('println("n = {}", 1)', "no placeholders"),
             ('println("n = %d", 1)', "no placeholders"),
             ('let s = concat("%s: %05.2f%%", "a", 2.0)', "no placeholders"),
@@ -5780,9 +5775,6 @@ println(stale(&xs))
             ("for i := 1; i <= 9; i++ {}", "write for i in 1..=9"),
             ("for {}", "write while true { }"),
             ("for x {}", "write for i in 0..n, for item in items, or while for a loop with a condition"),
-            ("let p = P { x: 1, y: 2 }\nprintln(p)", 'cannot print P. Print its fields, as in println(p.x, " ", p.y)'),
-            ("let xs List[int] = List.new()\nprintln(xs)", 'as in for x in xs { print(x, " ") }'),
-            ("let m Map[int, int] = Map.new()\nprintln(m)", 'as in for key, value in m { println(key, " ", value) }'),
             ("var x = 1\nlet x = 2", "duplicate local 'x'. Assign with x = 2 and declare the first with var, or choose another name"),
             ('let x = "1"\nlet x = 2', "duplicate local 'x'. The first is str and keeps its type, so choose another name"),
             ("let xs List[int] = List.new()\nprintln(xs.is_empty())", "Write len(xs) == 0"),
@@ -7456,8 +7448,8 @@ let y = make(2, s)
 free(s)
 assert(x == y)
 """)
-        shown = 'P { a: 1, b: In { f: 1.5, s: "q\\n" }, c: Green, ok: true, n: No {} }'
-        other = 'P { a: 2, b: In { f: 1.5, s: "w" }, c: Green, ok: true, n: No {} }'
+        shown = 'P { a: 1, b: In { f: 1.5, s: "q\\n" }, c: C.Green, ok: true, n: No {} }'
+        other = 'P { a: 2, b: In { f: 1.5, s: "w" }, c: C.Green, ok: true, n: No {} }'
         for count, report in ((0, f':8: runtime error: assertion failed: x == make(2, "w") ({shown} == {other})'),
                               (1, ':9: runtime error: assertion failed: note 3: maybe == x.b (none == In { f: 1.5, s: "q\\n" })'),
                               (2, ":10: runtime error: assertion failed: No {} != No {} (No {} != No {})"),
@@ -7470,12 +7462,58 @@ assert(x == y)
 
     def test_a_failed_assert_shows_an_optional_record_if_it_can(self):
         for fields, value, shown in (("y ?str", 'y: "a"', ' (P { x: 1, y: "a" } == none)'), ("y ?str", "y: none", " (P { x: 1, y: none } == none)"),
-                                     ("y []int", "y: []", ""), ("y List[int]", "y: List.new()", ""), ("y [1]int", "y: [2]", "")):
+                                     ("y []int", "y: []", " (P { x: 1, y: [] } == none)"),
+                                     ("y List[int]", "y: List.new()", " (P { x: 1, y: [] } == none)"), ("y [1]int", "y: [2]", " (P { x: 1, y: [2] } == none)"),
+                                     ("y ?thread", "y: none", "")):
             with self.subTest(fields=fields, value=value):
                 self.source.write_text(f'import "std/list"\nstruct P {{ x int, {fields} }}\nlet o ?P = P {{ x: 1, {value} }}\nassert(o == none)\n')
                 self.assertEqual(self.invoke("main.pylos", status=1).stderr.decode(), f"main.pylos:4: runtime error: assertion failed: o == none{shown}\n")
         self.source.write_text('struct P { y ?str }\nlet s = concat("a", 1)\nlet o ?P = P { y: s }\nfree(s)\nassert(o == none)\n')
         self.assertIn("use of freed memory", self.invoke("main.pylos", status=1).stderr.decode())
+
+    def test_whole_values_reach_every_stream(self):
+        self.source.write_text("""struct P { x int, tags []str }
+fn stop(p P) -> int { panic("bad ", p, [1]) }
+var tags = ["a", "b"]
+let p = P { x: 1, tags: tags[..] }
+print(p, " ")
+println([p], "x".find("y"))
+eprintln(p)
+let many = alloc(int, 300)
+println(many)
+free(many)
+match argc() {
+    0 => die(p),
+    1 => println(stop(p)),
+    _ => println(p.tags, many)
+}
+""")
+        shown = 'P { x: 1, tags: ["a", "b"] }'
+        out = f"{shown} [{shown}]none\n[{', '.join('0' * 300)}]\n"
+        for count, report in ((0, f"{shown}\n"), (1, f"main.pylos:2: panic: bad {shown}[1]\n"), (2, "main.pylos:14: runtime error: use of freed memory\n")):
+            for mode in ([], ["run", "--sanitize"], ["run", "--release"]):
+                if count < 2 or not mode:
+                    with self.subTest(count=count, mode=mode):
+                        result = self.invoke(*mode, "main.pylos", *"ab"[:count], status=1)
+                        self.assertEqual(result.stdout.decode(), out)
+                        self.assertTrue(result.stderr.decode().startswith(f"{shown}\n{report}"), result.stderr)
+
+    def test_values_without_text_cannot_be_printed(self):
+        for code, message in (
+            ("fn f() {}\nlet t = spawn f()\nprintln(t)", "cannot print thread. It has no text. Wait for it with join"),
+            ("struct J { id int, w []thread }\nfn f(j ?J) { println(j) }", "cannot print ?J. Its part 'w' is a thread, which has no text"),
+            ('println("a b".words())', "cannot print _Words, which gives one item after the other. Use a for loop"),
+            ("own h Heap[int] = Heap.new()\nprintln(h)", "cannot print Heap[int]. Only std/heap can see what is in it"),
+            ("let c ?byte = none\nprintln(c)", "a byte is a character or a number, and this one may be none. Unwrap it first"),
+            ("panic()", "'panic' expects at least one value"),
+            ("let c = \"a\"[0]\npanic(c)", "c is a character or a number"),
+        ):
+            with self.subTest(code=code):
+                self.check(code, message)
+
+    def test_only_a_program_that_prints_whole_values_has_code_for_them(self):
+        self.source.write_text('struct P { x int }\nenum E { A(x int), B }\nlet p = P { x: 1 }\nlet e = E.B\nprintln(p.x, e == E.B)\nassert(p == p)\n')
+        self.assertNotIn(b"py_seen", self.invoke("emit-c", "main.pylos").stdout)
 
     def test_a_record_pattern_written_twice_is_rejected(self):
         text = "enum C { R, G }\nstruct In { s str, f float }\nstruct P { a int, b bool, c C, i In, p *int }\nvar n = 1\nlet p = P { a: 1, .. }\n"

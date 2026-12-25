@@ -216,7 +216,7 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 
 | Call | Result |
 | --- | --- |
-| `print(...)`, `println(...)` | Write strings, numbers, bools and enums in order, with no separators. For a `byte`, write `char(c)` or `c as int`. |
+| `print(...)`, `println(...)` | Write values in order, with no separators. Records print as `Point { x: 1, y: 2 }`, lists as `[1, 2]`, maps as `{"a": 1}` and an empty optional as `none`. For a `byte`, write `char(c)` or `c as int`. |
 | `eprint(...)`, `eprintln(...)` | The same on stderr, unbuffered |
 | `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
 | `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. The width counts characters, not bytes. `pad(7, 2, '0')` writes `07`. |
@@ -225,7 +225,7 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`, empty for `alloc(T, 0)`. A zeroed `List`, `Map` or `Builder` is an empty one. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
-| `assert(cond)`, `assert(cond, ...)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed `assert(a == b)` shows both values, also of records. `assert(ok, "row ", i)` adds a note. |
+| `assert(cond)`, `assert(cond, ...)`, `panic(...)` | Stop with status 1 and a source line on stderr. A failed `assert(a == b)` shows both values. `assert(ok, "row ", i)` adds a note. |
 | `die(...)` | `eprintln(...)`, then stop with status 1, for bad input: `let s = io_read(path) else die("cannot read ", path)`. It skips `defer`. |
 | `spawn f(...)`, `join(t)` | Run a void function on a thread, then wait for it. There are no locks. |
 | `time()`, `sleep(s)` | Seconds as `float`, only for elapsed time |

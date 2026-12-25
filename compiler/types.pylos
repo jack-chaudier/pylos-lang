@@ -203,6 +203,18 @@ struct Program {
     task *Task
     // The public names of the library by their hash, once one is looked up. See library_name.
     library []*LibraryName
+    // Functions that show or compare whole values of one type. See show.pylos.
+    helpers *Helper
+    helper_count int
+    helper_heads Buf
+    helper_code Buf
+}
+
+struct Helper {
+    work str
+    ty *Type
+    number str
+    next *Helper
 }
 
 struct Report {
