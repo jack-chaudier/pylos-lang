@@ -159,7 +159,8 @@ fn arena_of(b *Body, n *Node) -> int {
     }
     return match d.n.name {
         // The functions whose result the reference calls owned.
-        "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "Map.entries" => b.scope.arena,
+        "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "str.to_lower", "Map.entries" => b.scope.arena,
+        "Map.entries_by_key", "Map.entries_by_value", "_Split.to_list", "_Lines.to_list", "_Words.to_list" => b.scope.arena,
         // These give storage that lies where the collection does.
         "List.view", "Builder.view", "Builder.take", "JsonWriter.view", "JsonWriter.take", "str.trim" => arena_of(b, taken(call.a)),
         _ => 0

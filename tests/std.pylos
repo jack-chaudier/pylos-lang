@@ -2043,7 +2043,7 @@ test "storage that a collection outgrew in an arena is used again safely" {
     }
 }
 
-struct Label {
+struct Stamp {
     name str
     at int
 }
@@ -2130,14 +2130,14 @@ test "own takes fallbacks and arms in an arena" {
 
 test "records in an arena compare by their text" {
     arena {
-        let xs = alloc(Label, 2)
-        xs[0] = Label { name: concat("ab", 1), at: 1 }
+        let xs = alloc(Stamp, 2)
+        xs[0] = Stamp { name: concat("ab", 1), at: 1 }
         assert(xs[0] != xs[1])
-        xs[1] = Label { name: concat("a", "b1"), at: 1 }
-        assert(xs[0] == xs[1] and xs[0] == Label { name: "ab1", at: 1 })
+        xs[1] = Stamp { name: concat("a", "b1"), at: 1 }
+        assert(xs[0] == xs[1] and xs[0] == Stamp { name: "ab1", at: 1 })
         assert(match xs[0] {
-            Label { name: "x", at: 1 } => 1,
-            Label { name: "ab1", at: 1 } => 2,
+            Stamp { name: "x", at: 1 } => 1,
+            Stamp { name: "ab1", at: 1 } => 2,
             _ => 3
         } == 2)
     }
