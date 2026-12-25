@@ -124,7 +124,7 @@ println(count)
 | --- | --- |
 | A fixed array or a record | The language. Heap data that its fields refer to still needs an owner. |
 | The result of `alloc`, `concat`, `stdin`, `io_read`, `io_read_line`, `Map.entries` or `Builder.take` | `own` frees it at the end of the block. After `let`, call `free` once on the original result. |
-| A `List`, `Map` or `Builder` | `own`, or a call of its `free` method, as in `xs.free()`. What its items own needs a loop first. |
+| A `List`, `Map` or `Builder` | `own`, or a call of its `free` method, as in `xs.free()`. Free what its items own first, as in `free_all(xs[..])` or `m.free_values()`. |
 | A literal, argument, subslice, `text` or `trim` result | Keep the original storage alive. Never free the view. |
 
 ## What the compiler cannot see

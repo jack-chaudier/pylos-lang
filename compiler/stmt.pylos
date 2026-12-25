@@ -89,6 +89,9 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
             if (ty.kind == T.Record or ty.kind == T.Tagged) and not standard(type_decl(ty).src) {
                 repair = cat4(m, repair, ", or declare fn ", owner_name(ty), ".free")
             }
+            if standard(b.src) {
+                reject(b.src, n.at, cat(m, v.ty.name, " has nothing to free"))
+            }
             reject(b.src, n.at, cat4(m, "own frees a value at the end of its block, and ", v.ty.name, " has nothing to free", repair))
         }
     }
@@ -231,7 +234,8 @@ fn check_owned(b *Body, n *Node, from *Node, v Value) {
     if ty.kind == T.Option {
         ty = ty.inner
     }
-    if not allocation(ty) and method(b, ty, "free") == null {
+    // free_all and Map.free_values own items, as their caller asks.
+    if standard(b.src) or (not allocation(ty) and method(b, ty, "free") == null) {
         return
     }
     var part = borrowed_part(b, from)

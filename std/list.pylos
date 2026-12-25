@@ -1,4 +1,4 @@
-// Growable arrays, and functions for any slice: fill, clone and count.
+// Growable arrays, and functions for any slice: fill, clone, count and free_all.
 
 extern fn memmove(dst *byte, src *byte, n uint) -> *byte
 extern fn py_grow(old int, count int, size int) -> *byte
@@ -154,6 +154,15 @@ fn count[T](xs []T, x T) -> int {
     var found = 0
     for item in xs { found += (item == x) as int }
     return found
+}
+
+// Free every item of a slice, but not the slice itself.
+// Each item is freed as own would, with its free method or else with free(item). Pass a
+// List as xs[..], as in defer free_all(xs[..]) after own xs. Do not use the items after it.
+fn free_all[T](xs []T) {
+    for x in xs {
+        own item = x
+    }
 }
 
 // Internal. A checked run moves storage that the program has a view of here, so that a

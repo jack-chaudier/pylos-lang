@@ -256,6 +256,15 @@ fn Map.clear[K, V](m *Map[K, V]) {
     m._end = 0
 }
 
+// Free every value, but not the keys and not the map itself.
+// Each value is freed as own would, with its free method or else with free(value), as in
+// defer m.free_values() after own m. Do not use the values after it.
+fn Map.free_values[K, V](m Map[K, V]) {
+    for entry in m {
+        own value = entry.value
+    }
+}
+
 // Release the storage and leave an empty map that can be used again.
 // It does not free keys or values, so do that first, as in for e in m { free(e.key) }.
 fn Map.free[K, V](m *Map[K, V]) {

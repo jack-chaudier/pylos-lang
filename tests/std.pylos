@@ -985,6 +985,48 @@ test "map entries come in order of their keys or values" {
     lists.at(-1).free()
 }
 
+struct Label {
+    name str
+    marks List[int]
+}
+
+fn Label.free(x *Label) {
+    free(x.name)
+    x.marks.free()
+}
+
+test "free_all and free_values free what own would" {
+    own words List[str] = List.new()
+    defer free_all(words[..])
+    free_all(words[..])
+    words.push(concat("one"))
+    own labels = alloc(Label, 3)
+    defer free_all(labels)
+    for i, _ in labels {
+        labels[i].name = concat("label ", i)
+        labels[i].marks.push(i)
+    }
+    own rows List[[]int] = List.new()
+    rows.push(alloc(int, 2))
+    rows.push([])
+    free_all(rows[..])
+    let maybe ?str = concat("some")
+    free_all([maybe, none])
+    var nodes = [data(alloc(int, 1))]
+    free_all(nodes[..])
+
+    own groups Map[str, List[int]] = Map.new()
+    defer groups.free_values()
+    groups.free_values()
+    groups.at("a").push(1)
+    groups.at("b").push(2)
+    groups.at("c").push(3)
+    if own gone = groups.remove("b") { assert(gone[0] == 2) }
+    own names Map[int, str] = Map.new()
+    names.set(1, concat("x"))
+    names.free_values()
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))

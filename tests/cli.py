@@ -357,6 +357,12 @@ fn Map.entries_by_value[K, V](m Map[K, V]) -> str => "mine"
 fn sort(n int) -> int => n
 var m Map[str, int] = Map.new()
 println(m.entries_by_key(3), m.entries_by_value(), sort(4))""", b'3mine4\n'),
+                ("""fn free_all(xs List[str]) => println("mine ", len(xs))
+fn Map.free_values[K, V](m *Map[K, V], n int) -> int => n
+own xs List[str] = List.new()
+defer free_all(xs)
+own m Map[str, int] = Map.new()
+println(m.free_values(2))""", b'2\nmine 0\n'),
                 # The library's own code still means its own names.
                 ("""fn sort_by(x int) -> int => x
 fn memcpy(x int) -> int => x
@@ -399,6 +405,17 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
     def test_entries_by_value_need_ordered_values(self):
         pre = 'import "std/map"\nstruct S { x int }\nvar m Map[int, S] = Map.new()\n'
         self.check(pre + "let a = m.entries_by_key()\nlet b = m.entries_by_value()", "operator '<' is not defined for S")
+
+    def test_free_all_takes_items_that_own_something(self):
+        pre = 'import "std/list"\nimport "std/map"\nstruct S { x int }\nvar xs List[str] = List.new()\nvar m Map[int, S] = Map.new()\n'
+        self.assertEqual(self.check(pre + "free_all([1])", "int has nothing")["message"], "int has nothing to free, in free_all[int]")
+        self.check(pre + "m.free_values()", "S has nothing to free, in Map.free_values[int, S]")
+        self.check(pre + "xs.free_all()", "Call the function as free_all(xs[..])")
+        for code, reason in (("free_all(xs[..])\nfree_all(xs[..])", "second free of the same memory, in free_all"),
+                             ('xs.push("b")\nfree_all(xs[..])', "free of memory that was not allocated, such as a string literal, in free_all")):
+            with self.subTest(code=code):
+                self.source.write_text(f'{pre}xs.push(concat("a"))\n{code}')
+                self.assertIn(reason, self.invoke("main.pylos", status=1).stderr.decode())
 
     def test_sum_takes_numbers(self):
         pre = """import "std/math"

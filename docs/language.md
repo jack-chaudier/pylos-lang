@@ -417,12 +417,6 @@ enum Names {
     Error(message str)
 }
 
-fn free_all(xs List[str]) {
-    for x in xs {
-        free(x)
-    }
-}
-
 // A copy of each word. The caller frees them and the list.
 fn copy_words(s str) -> Names {
     own all List[str] = List.new()
@@ -443,7 +437,7 @@ if names == Names.Error {
     return
 }
 own all = names.all
-defer free_all(all) // runs before all is freed
+defer free_all(all[..]) // frees the words, before all is freed
 assert(len(all) == 2 and all[1] == "green")
 ```
 
@@ -459,7 +453,7 @@ assert(len(all) == 2 and all[1] == "green")
 - It happens wherever the block is left, also by `break`, `continue`, `return` or the `else` of a later statement, and at the end of a script. The order is that of a `defer` on the next line, so the last value is freed first.
 - `return x` gives the value to the caller and does not free it. So does a return with `x` in a record, an enum case or an array in one of these, as in `return Names.Ok(x)` or `return Pair { left: x, right: y }`. Other owned values are still freed. In `return f() else x` and in a `match` after `return`, each path hands over its own value and frees the rest. To return something that depends on `x`, such as `x[1..]`, return a copy.
 - The variable is mutable like a `var`, so `x.push(1)`, `x[0] = 1` and `&x` work. Only `x = other` is an error, because the first value would be lost.
-- Freeing a list does not free what its items own. That needs a loop, as in `free_all`.
+- Freeing a list does not free what its items own. `free_all(xs[..])` from `std/list` frees every item in the way `own` would, and `m.free_values()` does that for the values of a map. An item that has nothing to free, such as an `int`, is an error. Neither frees the collection itself or the keys of a map, and the items cannot be used afterwards. A record with owned fields needs a `free` method for this.
 
 The compiler rejects a second `free` of the variable and a returned view of it. It also rejects keeping `x` where it lasts longer than its block:
 
