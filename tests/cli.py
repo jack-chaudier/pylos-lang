@@ -7775,7 +7775,7 @@ match arg(0) {
                 result = self.invoke("run", *flags, "main.pylos", use, status=1)
                 self.assertEqual(result.stdout, b"3\n")
                 self.assertIn(b"runtime error: a copy of this Heap changed the items that they share", result.stderr)
-                self.assertIn(b"This one has 5 items, and the copy left 3", result.stderr)
+                self.assertIn(b"\n  The copy changed at main.pylos:4 by Heap.pop\n  This one has 5 items, and the copy left 3\n", result.stderr)
         # A heap that moves from one variable to another is not a copy in use.
         self.script("""fn add(h Heap[int], x int) -> Heap[int] {
     var g = h
@@ -7789,6 +7789,84 @@ println(g.pop(), len(g))
 h = g
 println(h.pop(), h.peek())
 h.free()""", b"139\n23\n")
+
+    def test_a_map_whose_copy_changed_is_noticed(self):
+        self.source.write_text("""var m Map[int, int] = Map.new()
+defer m.free()
+m.set(1, 10)
+m.set(2, 20)
+var c = m
+match arg(0) {
+    "grow" => { for i in 3..20 { c.set(i, i) } },
+    "clear" => c.clear(),
+    "swap" => {
+        c.set(7, 7)
+        c.remove(1)
+    },
+    _ => {
+        c.remove(1)
+        c.set(3, 30)
+    }
+}
+match arg(1) {
+    "get" => println(m.get(1)),
+    "has" => println(m.has(1)),
+    "at" => println(*m.at(1)),
+    "remove" => println(m.remove(1)),
+    "for" => { for k, v in m { println(k, v) } },
+    "entries" => { own e = m.entries_by_key(); println(e) },
+    "==" => println(m == c),
+    "print" => println(m),
+    _ => println(c, len(m))
+}
+""")
+        for way, changed in (("other", "15 by Map.set"), ("swap", "11 by Map.remove"), ("clear", "8 by Map.clear")):
+            for line, use in enumerate(("get", "has", "at", "remove", "for", "entries", "==", "print"), 19):
+                with self.subTest(way=way, use=use):
+                    result = self.invoke("main.pylos", way, use, status=1)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertTrue(result.stderr.startswith(f"main.pylos:{line}: runtime error: a copy of this Map changed the entries that they share".encode()), result.stderr)
+                    # A loop minds only what the copy added, since it skips the removed keys.
+                    place = "10 by Map.set" if (way, use) == ("swap", "for") else changed
+                    self.assertIn(f"\n  The copy changed at main.pylos:{place}\n  Change a Map through one variable, ".encode(), result.stderr)
+        # Copies that only read, that take the place of the first or that go to a thread are fine.
+        self.script("""struct Counts { by Map[str, int], n int }
+fn add(m Map[int, int], k int) -> Map[int, int] {
+    var c = m
+    c.set(k, k * k)
+    if k > 2 { c.remove(k - 2) }
+    return c
+}
+fn total(m Map[int, int]) -> int {
+    let c = m
+    var n = 0
+    for k, v in c { n += v + (m.get(k) else 0) }
+    return n
+}
+fn read(m Map[int, int], out *int) { *out = total(m) }
+fn Counts.add(c *Counts, name str) { *c.by.at(name) += 1 }
+var m Map[int, int] = Map.new()
+for i in 0..40 { m = add(m, i) }
+println(total(m), " ", m)
+var sums = [0, 0]
+let a = spawn read(m, &sums[0])
+let b = spawn read(m, &sums[1])
+join(a)
+join(b)
+println(sums)
+for k, v in m { if k % 2 == 0 { m.remove(k) } }
+println(m, m == m)
+m.clear()
+m.set(5, 5)
+println(m)
+m.free()
+var c = Counts { by: Map.new(), n: 0 }
+c.add("a")
+let old = c
+c.add("a")
+println(old.by, c.by == old.by)
+c.by.free()
+""", b"5930 {0: 0, 38: 1444, 39: 1521}\n[5930, 5930]\n{39: 1521}true\n{5: 5}\n{\"a\": 2}true\n")
 
     def test_no_hint_says_to_change_a_copy_of_a_collection(self):
         for ty, call in (("Heap[int]", "pop()"), ("Heap[int]", "push(1)"), ("List[int]", "push(1)"), ("List[int]", "pop()"), ("Map[int, int]", "set(1, 2)"), ("Builder", 'add("x")')):

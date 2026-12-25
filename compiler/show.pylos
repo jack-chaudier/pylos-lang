@@ -325,6 +325,10 @@ fn show_items(h *Body, v Value, id str, braces bool) {
     var items = "v"
     var size = "v.len"
     if map {
+        if h.p.checked {
+            line(h, "if (!up->all->brief)")
+            check_map(h, "v")
+        }
         items = "v.f__entries"
         size = "v.f__end"
     }

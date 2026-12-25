@@ -57,8 +57,8 @@ extern __attribute__((visibility("hidden"))) const size_t py_extent;
 void py_reserve(void);
 /* The place of a block is a file and a line. For code in the library it is py_here,
  * with the line zero. While a block is in use, the first bit of note says whether it was
- * lent, the last one whether a part of it expired, and the others the number of items that
- * a Heap has in it, plus one, or nothing.
+ * lent, the last one whether a part of it expired, and the others the number that a Heap
+ * or Map noted, plus one, or nothing.
  * Afterwards it is the line that freed it. gone is set after that, and next
  * continues the queue or the list of ready slots. The region is the arena that owns
  * the block, and index is its place there, or PY_ENDED once the arena released it. */
@@ -71,8 +71,29 @@ typedef struct py_block {
     uint64_t index;
     struct py_block *next[];
 } py_block;
-#define PY_EXPIRED (UINT32_C(1) << 31)
-#define PY_COUNTED(count) (((uint32_t)(count) + 1) << 1)
+#define PY_EXPIRED ((uint32_t)1 << 31)
+#define PY_COUNTED(count) (((uint32_t)(count) + 1) << 1 & ~PY_EXPIRED)
+
+/* Whether a block starts here that is in use, and then what its note says. */
+#define PY_NOTED(p) (PY_INSIDE(p) && !(PY_OFFSET(p) & 15) && PY_MARK(p) & PY_FIRST)
+#define PY_NOTE_OF(p) (((py_block *)(uintptr_t)(p))[-1].note)
+#define PY_COUNT_OF(p) (__atomic_load_n(&PY_NOTE_OF(p), __ATOMIC_RELAXED) & ~(PY_EXPIRED | 1))
+/* A Heap or Map that shares its storage with a copy must not be used after a change of the
+ * other. Both note a number with the storage that each change makes another: a Heap its
+ * number of items, and a Map what its library file says. The latest changes keep their
+ * places here, for the report. */
+typedef struct { const void *of; const py_place *at; } py_change;
+extern py_change py_latest[1024];
+#define PY_CHANGE(p) (&py_latest[((uintptr_t)(p) >> 4 ^ (uintptr_t)(p) >> 14) % 1024])
+static inline void py_keep_count(const void *p, int64_t count) {
+    if (!PY_NOTED(p)) return;
+    uint32_t *note = &PY_NOTE_OF(p);
+    __atomic_store_n(note, PY_COUNTED(count) | (__atomic_load_n(note, __ATOMIC_RELAXED) & (PY_EXPIRED | 1)), __ATOMIC_RELAXED);
+    // Another thread can come between these. Then the report has no second place.
+    __atomic_store_n(&PY_CHANGE(p)->of, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&PY_CHANGE(p)->at, py_here, __ATOMIC_RELEASE);
+    __atomic_store_n(&PY_CHANGE(p)->of, p, __ATOMIC_RELEASE);
+}
 
 /* Goes up whenever memory that was in use no longer is. */
 extern uint64_t py_epoch;
@@ -128,9 +149,6 @@ static inline __attribute__((always_inline)) void py_fast_item(const void *p, co
     if (py_all_live(data, bytes)) seen->epoch = now;
     seen->left = 32;
 }
-/* Whether a block starts here that is in use, and then what its note says. */
-#define PY_NOTED(p) (PY_INSIDE(p) && !(PY_OFFSET(p) & 15) && PY_MARK(p) & PY_FIRST)
-#define PY_NOTE_OF(p) (((py_block *)(uintptr_t)(p))[-1].note)
 static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int64_t bytes, const py_place *site) {
     const uint8_t *old;
     memcpy(&old, slot, sizeof(old));
@@ -138,11 +156,8 @@ static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int6
     if (!PY_INSIDE(old) || (PY_NOTED(old) && !(PY_NOTE_OF(old) & 1))) ++py_changes;
     else (py_renew)(slot, bytes, site->file, site->line);
 }
-static inline __attribute__((always_inline)) void py_fast_note_count(const void *p, int64_t count) {
-    if (PY_NOTED(p)) PY_NOTE_OF(p) = PY_COUNTED(count) | (PY_NOTE_OF(p) & 1);
-}
 static inline __attribute__((always_inline)) void py_fast_check_count(const void *p, int64_t count, const py_place *site) {
-    if (PY_NOTED(p) && PY_NOTE_OF(p) >> 1 && PY_NOTE_OF(p) >> 1 != PY_COUNTED(count) >> 1) (py_check_count)(p, count, site->file, site->line);
+    if (PY_NOTED(p) && PY_COUNT_OF(p) && PY_COUNT_OF(p) != PY_COUNTED(count)) (py_check_count)(p, count, site->file, site->line);
 }
 #define PY_AT(call, file, line) \
     do { static const py_place site = {NULL, file, line}; call; } while (0)
@@ -151,7 +166,7 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
     PY_AT(py_fast_item(p, (slice).data, (slice).len * (int64_t)sizeof(*(slice).data), &seen, &site), file, line)
 #define py_live_text(s, file, line) PY_AT(py_fast_text(s, &site), file, line)
 #define py_live_for_c(p, file, line) PY_AT(py_fast_for_c(p, &site), file, line)
-#define py_note_count(p, count, file, line) py_fast_note_count(p, count)
+#define py_note_count(p, count, file, line) py_keep_count(p, count)
 #define py_check_count(p, count, file, line) PY_AT(py_fast_check_count(p, count, &site), file, line)
 #define py_renew(slot, bytes, file, line) PY_AT(py_fast_renew(slot, bytes, &site), file, line)
 #endif

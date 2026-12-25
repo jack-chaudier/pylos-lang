@@ -56,6 +56,7 @@ uint8_t *py_base = (uint8_t *)((uintptr_t)1 << 63), *py_marks;
 size_t py_extent;
 PY_OWN const py_place *py_here, *py_site;
 PY_OWN uint64_t py_changes;
+py_change py_latest[1024];
 uint64_t py_epoch = 1;
 /* The innermost arena of this thread, whose address also tells threads apart, and the
  * one that new memory belongs to. */
@@ -710,21 +711,21 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line) {
     py_free(block + 1, file, line);
 }
 
-/* A Heap keeps its items in order while it changes, so a copy of it that shares them must
- * not be used after a change of the other. Their numbers of items tell that they differ. */
-void py_note_count(const void *p, int64_t count, const char *file, int line) {
+void (py_note_count)(const void *p, int64_t count, const char *file, int line) {
     (void)file, (void)line;
-    if (!py_whole(p)) return;
-    uint32_t *note = &((py_block *)p - 1)->note;
-    __atomic_store_n(note, PY_COUNTED(count) | (__atomic_load_n(note, __ATOMIC_RELAXED) & 1), __ATOMIC_RELAXED);
+    py_keep_count(p, count);
 }
-void py_check_count(const void *p, int64_t count, const char *file, int line) {
-    if (!py_whole(p)) return;
-    uint32_t note = __atomic_load_n(&((py_block *)p - 1)->note, __ATOMIC_RELAXED) & ~UINT32_C(1);
+void (py_check_count)(const void *p, int64_t count, const char *file, int line) {
+    if (!PY_NOTED(p)) return;
+    uint32_t note = PY_COUNT_OF(p);
     if (!note || note == PY_COUNTED(count)) return;
-    py_problem("a copy of this Heap changed the items that they share");
-    py_say("\n  This one has %lld items, and the copy left %u"
-           "\n  Change a Heap through one variable, or give a function a pointer to it, a *Heap[T]", (long long)count, (note >> 1) - 1);
+    // The compiler checks a Map for print and == at the program's own line.
+    bool heap = strcmp(file, "<std/heap>") == 0;
+    py_problem(heap ? "a copy of this Heap changed the items that they share" : "a copy of this Map changed the entries that they share");
+    const py_place *at = __atomic_load_n(&PY_CHANGE(p)->of, __ATOMIC_ACQUIRE) == p ? __atomic_load_n(&PY_CHANGE(p)->at, __ATOMIC_ACQUIRE) : NULL;
+    if (at) py_say_place("\n  The copy changed at ", *at);
+    if (heap) py_say("\n  This one has %lld items, and the copy left %u", (long long)count, (note >> 1) - 1);
+    py_say("\n  Change a %s through one variable, or give a function a pointer to it, a *%s", heap ? "Heap" : "Map", heap ? "Heap[T]" : "Map[K, V]");
     py_misused(file, line, py_text);
 }
 

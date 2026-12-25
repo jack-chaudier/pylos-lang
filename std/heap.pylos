@@ -23,9 +23,9 @@ fn Heap.new[T]() -> Heap[T] => Heap { _items: List.new() }
 // The heap copies the item, so a str or slice in it still borrows its bytes. The time grows
 // with the logarithm of the number of items.
 fn Heap.push[T](h *Heap[T], item T) {
-    _check_count(h._items[..])
+    _check_count(h._items[..], len(h._items))
     h._items.push(item)
-    _note_count(h._items[..])
+    _note_count(h._items[..], len(h._items))
     let xs = h._items[..]
     var at = len(xs) - 1
     while at > 0 {
@@ -42,9 +42,9 @@ fn Heap.push[T](h *Heap[T], item T) {
 // counts up too when their order matters. Nothing is freed, so what the item owns is now
 // yours. The time grows with the logarithm of the number of items.
 fn Heap.pop[T](h *Heap[T]) -> ?T {
-    _check_count(h._items[..])
+    _check_count(h._items[..], len(h._items))
     let last = h._items.pop() else return none
-    _note_count(h._items[..])
+    _note_count(h._items[..], len(h._items))
     let xs = h._items[..]
     if len(xs) == 0 { return last }
     let first = xs[0]
@@ -63,7 +63,7 @@ fn Heap.pop[T](h *Heap[T]) -> ?T {
 // A copy of the item that pop would take out, or none when the heap is empty.
 // The item stays in the heap, so a str, slice or pointer in it is still borrowed.
 fn Heap.peek[T](h Heap[T]) -> ?T {
-    _check_count(h._items[..])
+    _check_count(h._items[..], len(h._items))
     if len(h._items) == 0 { return none }
     return h._items[0]
 }
@@ -79,5 +79,5 @@ fn Heap.free[T](h *Heap[T]) {
 
 // Internal. A checked run keeps the number of items with their storage, and stops when a
 // copy of the heap has changed it. Other builds leave the calls out.
-fn _note_count[T](items []T) {}
-fn _check_count[T](items []T) {}
+fn _note_count[T](items []T, count int) {}
+fn _check_count[T](items []T, count int) {}

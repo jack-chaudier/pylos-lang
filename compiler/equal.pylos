@@ -202,6 +202,8 @@ fn comparer(b *Body, ty *Type) -> str {
     } else if is_map(ty) {
         // The order of the keys does not matter.
         let entry = map_entries(ty).inner
+        check_map(h, "x")
+        check_map(h, "y")
         let get = library_method(h, ty, "get")
         let symbol = instantiate_at(h, 0, get, ty.args).symbol
         line(h, "if (x.f__count != y.f__count) return false;")

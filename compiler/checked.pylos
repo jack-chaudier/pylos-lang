@@ -182,14 +182,26 @@ fn expire(b *Body, n *Node) {
     }
 }
 
-// _note_count(items) in the library keeps the number of items with their storage, and
-// _check_count(items) stops a checked run when that is another number. Then the program
-// changed a copy that shares the storage.
+// _note_count(items, count) in the library keeps a number that each change of a collection
+// makes another with its storage, and _check_count(items, count) stops a checked run when
+// that is not the number of this one. Then the program changed a copy that shares the storage.
 fn shared_count(b *Body, n *Node) {
     if b.p.checked {
         let m = b.mem
-        let items = freeze(b, value(b, n.a, null)).code
-        line(b, cat5(m, cat3(m, "py", n.name, "(("), items, ").data, (", items, cat3(m, ").len, ", loc(b, n.at), ");")))
+        var items = value(b, n.a, null)
+        if n.a.kind != K.Field {
+            items = freeze(b, items)
+        }
+        let count = value(b, n.a.next, b.p.int_ty).code
+        line(b, cat5(m, cat3(m, "py", n.name, "(("), items.code, ").data, ", count, cat3(m, ", ", loc(b, n.at), ");")))
+    }
+}
+
+// The same check for a map that the compiler reads by itself.
+fn check_map(b *Body, map str) {
+    if b.p.checked {
+        let m = b.mem
+        line(b, cat5(m, "py_check_count(", map, ".f__entries.data, 2 * ", map, cat5(m, ".f__end - ", map, ".f__count, ", loc(b, 0), ");")))
     }
 }
 
