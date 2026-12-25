@@ -96,6 +96,12 @@ fn load_error(mem *Arena, path str, json bool, importer *Source, at int, why str
     fatal(json, cat3(mem, path, ": ", why))
 }
 
+fn load_valid(mem *Arena, path str, code str, json bool, importer *Source, at int) {
+    if not valid_utf8(code) {
+        load_error(mem, path, json, importer, at, "stream did not contain valid UTF-8")
+    }
+}
+
 // Read into arena storage directly. Streams and files with an inaccurate
 // reported size work too, without a preliminary seek or a final full copy.
 fn load_read(mem *Arena, path str, id str, json bool, importer *Source, at int) -> str {
@@ -134,9 +140,7 @@ fn load_read(mem *Arena, path str, id str, json bool, importer *Source, at int) 
         }
     }
     let code = content(&out)
-    if not valid_utf8(code) {
-        load_error(mem, path, json, importer, at, "stream did not contain valid UTF-8")
-    }
+    load_valid(mem, path, code, json, importer, at)
     return code
 }
 
@@ -333,10 +337,15 @@ fn load_visit(loader *Loader, src *Source, depth int) {
     }
 }
 
-fn load(mem *Arena, path str, json bool, needs *Need, before *Source, log *Log) -> *Source {
-    let code = match before == null {
-        true => read_source(mem, path, json),
-        false => before.text
+// The path '-e' stands for the code that the command line holds.
+fn load(mem *Arena, path str, given str, json bool, needs *Need, before *Source, log *Log) -> *Source {
+    var code = given
+    if before != null {
+        code = before.text
+    } else if path == "-e" {
+        load_valid(mem, path, code, json, null, 0)
+    } else {
+        code = read_source(mem, path, json)
     }
     let root = source(mem, path, code, json)
     root.log = log
@@ -347,7 +356,7 @@ fn load(mem *Arena, path str, json bool, needs *Need, before *Source, log *Log) 
     if log != null and log.fixed >= 0 and log.fixed < most_repairs {
         log.target = root
     }
-    if path != "-" {
+    if path != "-" and path != "-e" {
         root.id = canonical(mem, path)
     }
     var loader = Loader { first: root, last: root, needs: needs, before: before }

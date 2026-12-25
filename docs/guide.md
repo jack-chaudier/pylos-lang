@@ -8,6 +8,7 @@ Pylos is a statically typed language that compiles to native code through C. Mem
 pylos doc NAME            # exact behavior and ownership. Ask before writing a probe. Also doc FILE
 pylos check --json FILE   # types only
 pylos FILE ARGS...        # run with memory checks, cached when unchanged
+pylos -e CODE ARGS...     # run the code itself
 pylos run --leaks FILE    # also fail on memory never freed
 pylos test FILE           # run the test blocks, also those in imports. A leak fails
 pylos fmt FILE            # format in place

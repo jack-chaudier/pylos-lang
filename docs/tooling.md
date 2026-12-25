@@ -14,6 +14,16 @@ The final command prints `3`. Passing tests show only what they check, so run a 
 
 An agent that has never seen Pylos can start with `pylos guide`. It prints [one page](guide.md) covering the language, library and tools from the binary alone.
 
+## Run code from the command line
+
+```sh
+pylos -e 'println([1, 2, 3])'
+pylos -e 'own s = stdin()' -e 'println(len(s))' < README.md
+pylos -e 'println("hello ", arg(0))' Ada
+```
+
+`pylos -e CODE ARGS...` runs the code like `echo CODE | pylos - ARGS...`, but leaves standard input to the script. Several `-e` after one another are joined with newlines, and everything after the last one goes to the script. An error names `-e` and the line in the joined code, as in `-e:2:9`. Relative imports start in the current directory. `check`, `test`, `build` and `emit-c` take `-e CODE` in place of a file too.
+
 ## Look something up
 
 `pylos doc` says what something does, so that nobody has to write a program to find out. It reads the standard modules inside the binary, needs no C compiler and answers in milliseconds.

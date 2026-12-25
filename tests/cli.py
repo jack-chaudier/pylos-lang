@@ -7559,6 +7559,27 @@ println("end")
             with self.subTest(code=code):
                 self.check(code, message)
 
+    def test_code_from_the_command_line(self):
+        self.assertEqual(self.invoke("-e", "println(1 + 1)").stdout, b"2\n")
+        self.assertEqual(self.invoke("-e", "own s = stdin()", "-e", "println(s, argc(), arg(0), arg(2))", "x", "-e", "--help", data=b"in ").stdout, b"in 3x--help\n")
+        self.assertEqual(self.invoke("run", "--leaks", "-e", "return arg(0).to_int() else 1", "7", status=7).stdout, b"")
+        (self.root / "b.pylos").write_text("fn two() -> int => 2\n")
+        self.assertEqual(self.invoke("-e", 'import "b"', "-e", "println(two())\nprintln([two()])").stdout, b"2\n[2]\n")
+        self.assertEqual(self.invoke("test", "-e", 'test "t" { assert(1 == 1) }').stdout, b"1 passed\n")
+        self.assertIn(b"int main", self.invoke("emit-c", "-e", "println(1)").stdout)
+        error = self.invoke("-e", "let a = 1", "-e", "let b = a +  c", status=1).stderr
+        self.assertTrue(error.startswith(b"-e:2:14: error: "), error)
+        self.assertTrue(self.invoke("-e", 'panic("no")', status=1).stderr.startswith(b"-e:1: panic: no\n"))
+        self.assertEqual(json.loads(self.invoke("check", "--json", "-e", "x", status=1).stdout)["diagnostics"][0]["file"], "-e")
+        for args, message in ((("-e",), b"expected code after -e"), (("run", "main.pylos", "-e"), None), (("check", "main.pylos", "-e", "1"), b"unknown option '-e'"),
+                              (("check", "-e", "let a = 1", "main.pylos"), b"unexpected argument 'main.pylos'"), (("fmt", "-e", "1"), b"-e")):
+            with self.subTest(args=args):
+                self.source.write_text("println(arg(0))\n")
+                if message is None:
+                    self.assertEqual(self.invoke(*args).stdout, b"-e\n")
+                else:
+                    self.assertIn(message, self.invoke(*args, status=1).stderr)
+
     def test_whole_values_reach_every_stream(self):
         self.source.write_text("""struct P { x int, tags []str }
 fn stop(p P) -> int { panic("bad ", p, [1]) }
