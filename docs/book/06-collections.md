@@ -34,7 +34,7 @@ println(len(best))
 
 To count along, write two names: `for i, n in best` gives the position in `i`, from 0, and the item in `n`. It works for arrays, slices and strings too.
 
-When the body changes the item, the item is the element itself, so `for n in best { n += 100 }` raises every number in `best`. So does `for entry in counts { entry.value = 0 }` for a map. Do not add or remove items in such a loop.
+When the body changes the item, the item is the element itself, so `for n in best { n += 100 }` raises every number in `best`. So does `for entry in counts { entry.value = 0 }` for a map. Such a loop is short for one over the indexes that changes `best[i]`. If you remove items in it, an index can be out of bounds.
 
 A list passed to a function by value shares its items. The function can read and change them, but only a `*List[int]` lets it add or remove some.
 

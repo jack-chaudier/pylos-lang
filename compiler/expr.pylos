@@ -926,10 +926,6 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         if v.ty == null {
             unknown_name(b, n)
         }
-        let item = find_binding(b, n.name)
-        if item != null and item.watched {
-            check_live(b, cat(m, "&", v.code), n.at)
-        }
         return v
     }
     if k == K.Method {
@@ -1794,7 +1790,8 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
 
 // A variable or its field as written, for use in a message.
 fn written(b *Body, n *Node) -> str {
-    if n.kind == K.Name {
+    if n.kind == K.Name or (n.kind == K.Index and n.name != "") {
+        // An index with a name stands for the item of a loop.
         return n.name
     }
     if n.kind == K.Field {

@@ -115,6 +115,7 @@ struct Node {
     probe_body int
     probe_firm bool
     // The ordinary call a method call stands for in one body. For Held, a *Value.
+    // For Each, what a loop that changes its items was written as.
     call *Node
     call_body int
     // The declaration that the name stands for, once known.

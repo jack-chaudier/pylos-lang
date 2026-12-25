@@ -47,7 +47,13 @@ fn walk(u *Uses, first *Node) {
             if from != null and from.name == name {
                 let ty = u.item.v.ty
                 // Through a pointer they change what it points to, but not the variable.
-                let kept = from != n.a and ty != null and ty.kind == T.Ptr
+                // So they do for an item of a slice or a collection of the library.
+                var first = n.a
+                while first != from and first.a != from {
+                    first = first.a
+                }
+                let item = first.kind == K.Index and ty != null and (ty.kind == T.Slice or (ty.kind == T.Record and standard(type_decl(ty).src)))
+                let kept = item or (from != n.a and ty != null and ty.kind == T.Ptr)
                 if k == K.Assign {
                     var place = n.a
                     while place.kind == K.Field {
@@ -232,12 +238,6 @@ fn arena_around(b *Body, place *Node, pointer bool) -> int {
     var s = b.scope
     while s != null {
         let item = local(s, n.name)
-        if item != null and item.element and steps > 0 {
-            return -1
-        }
-        if item != null and item.element and item.around >= 0 {
-            return item.around
-        }
         if item != null {
             if steps > 1 or (steps == 1 and not settled(b, item)) {
                 return -1

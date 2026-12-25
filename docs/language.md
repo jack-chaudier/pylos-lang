@@ -165,9 +165,11 @@ for t in traders { t.history.free() }
 
 - The body changes the item if it assigns to it or a part of it, takes the address or a slice of one, or calls a method on one that takes a pointer. A nested loop that changes the items of an array in the item does too. What a pointer or slice in the item refers to is not a part of it.
 - This goes for an array, a slice, a `List` or another type whose `view()` is a slice, a pointer to one, and for the value of a `Map` entry, as in `for e in m { e.value += 1 }`. In every other loop the item is a copy. A range, a string, an iterator, the position and the key give nothing to change.
-- In a loop that changes its item, reading the item after the element was changed in another way, as in `xs[0] = 1`, gives the new value. A copy keeps the old one.
-- The list must not grow or shrink before the loop ends, as with a kept `&xs[i]`. `check` rejects a call such as `xs.push(x)` on it in the body, unless a `return` or `break` follows in the same or an outer block. A checked run stops when the item is used after any other such change.
-- The items must have a place that lasts: an array is a `var`, and the result of a call or a literal goes into a variable first. The item can still not be given to `own`, because the list keeps it.
+- In a loop that changes its item, `x` stands for `c[i]`, where `c` is the collection found once when the loop starts and `i` counts from 0 to the length it had then: `for x in c { x += 1 }` is the loop `for i in 0..len(c) { c[i] += 1 }`. All rules for `c[i]` hold for `x`, such as those for [`own`](#owned-bindings) and for `&xs[i]`.
+- So a read of the item gives what the element holds now. Items that are added are not visited, and new storage is found. If the collection has shrunk, `x` can be out of bounds, which stops every build. After `xs = other` the loop goes on in the new list.
+- To find `c` once means that an index or pointer on the way to it, such as `j` in `for x in rows[j]`, has the value from before the loop.
+- For a `Map` the value stands for `*m.at(key)`, so the map must be mutable, each use looks up the key, and one after `m.remove(key)` adds the key again. In `for e in m` only `e.key` and `e.value` can be used then, not the whole `e`.
+- The items must have a place that lasts: an array is a `var`, and the result of a call or a literal goes into a variable first.
 
 ## Enums with fields
 

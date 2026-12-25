@@ -2713,6 +2713,11 @@ fn go(n int, other str) {
             "let ts = alloc(thread, 2); ts[0] = spawn show(s); ts[1] = spawn show(s); for t in ts { join(t) }",
             "var ts [4]thread = [spawn show(s); 4]; for i in 1..4 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
             "let ts = [spawn show(s), spawn show(s[1..])]; for t in ts { join(t) }",
+            # In loops that change their items.
+            "var ks = [1, 2]; for k in ks { let t = spawn show(s); k += 1; join(t) }",
+            "var ts = [spawn idle(), spawn idle()]; for i, t in ts { join(t); t = spawn show(s); println(i) }; for t in ts { join(t) }",
+            "var ks = [1, 2]; let ts = alloc(thread, 2); for i, k in ks { for m in ks { m += 1 }; k += 1; ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "var ks = [[1], [2]]; for k in ks { for m in k { m += 1; let t = spawn show(s); join(t) } }",
             "var ts List[thread] = List.new(); defer ts.free(); for _ in 0..4 { ts.push(spawn show(s)) }; for t in ts { join(t) }; if n > 0 { return }",
             "var ts List[thread] = List.new(); ts.push(spawn show(s)); for t in ts { if n > 0 { join(t); continue }; join(t) }; ts.push(spawn show(s)); for t in ts { join(t) }",
             # Nothing is freed after a loop that does not end.
@@ -2744,6 +2749,9 @@ fn go(n int, other str) {
             "let t = spawn show(s); for _ in 0..n { join(t) }",
             "for i in 0..3 { let t = spawn show(s); if i == n { continue }; join(t) }",
             "for i in 0..3 { if i == n { spawn show(s); break } }",
+            "var ks = [1, 2]; for k in ks { let t = spawn show(s); k += 1; if n > 0 { join(t) } }",
+            "var ks = [[1], [2]]; for k in ks { for m in k { m += 1; spawn show(s) } }",
+            "var ks = [1, 2]; for k in ks { k += 1; let t = spawn show(s); if k == n { continue }; join(t) }",
             "for i in 0..3 { if i == n { spawn show(s); continue } }",
             "for i in 0..3 { let t = spawn show(s); if i == n { break }; join(t) }",
             "spawn show(s); while true { break }",
@@ -5857,24 +5865,30 @@ println(stale(&xs))
                  "fn R.view(r *R) -> []int { r.n += 1; return r.a }\nfn bump(n *int) { *n += 1 }\n"
                  "fn made() -> List[int] => List.new()\nconst C = [1, 2]\n"
                  "fn f(xs *List[int], m Map[int, int], a [2]int, rs []R) {\n    ")
-        place = "changing the items of this loop requires a mutable place. "
+        place = "assignment requires a mutable place. "
         kept = "this loop changes its items, and nothing keeps them after it. Put them in a variable first, as in var xs = ..., and loop over xs. To change only a copy, write var y = x in the loop"
-        grows = " changes the list while the loop changes its items in place. Do that after the loop, or loop over the indexes with for i in 0..len(xs)"
+        whole = "this loop changes e.value, which a copy of the whole entry would miss. Use e.key and e.value"
+        given = "taking an address requires a mutable place. 'm' is a parameter. Take a *Map[int, int] to change the caller's value. A copy would share its items"
+        other = "'xs' is a new variable here, but x is an item of what the loop found through the first 'xs'. Give the new one another name"
         entry = "'e' is a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"
         self.check_places([(start + line + "\n}", 9, column, message) for line, column, message in (
             ("for x in made() { x += 1 }", 14, kept),
-            ("for x in xs.view() { x += 1 }", 14, kept),
+            ("for x in xs.view() { x += 1 }", 14, "this loop changes its items, so loop over xs itself, as in for x in xs"),
             ("for x in [1, 2] { bump(&x) }", 14, kept),
             ("for x in if a[0] == 1 { rs } else { [] } { x.n = 1 }", 14, kept),
-            ("for x in a { x = 1 }", 14, place + "'a' is a parameter. Take a *[2]int to change the caller's value, or copy it into a var"),
-            ("for x in C { x = 1 }", 14, place + "'C' is a const. Copy it into a var"),
-            ("let b = [1]; for x in b { x = 1 }", 27, place + "Declare it with var"),
-            ("for x in xs { x += 1; xs.push(x) }", 27, "xs.push" + grows),
-            ("for x in xs { while x < 9 { x += 1; if x == 7 { xs.remove(0); break } } }", 53, "xs.remove" + grows),
+            ("for x in a { x = 1 }", 18, place + "'a' is a parameter. Take a *[2]int to change the caller's value, or copy it into a var"),
+            ("for x in C { x = 1 }", 18, place + "'C' is a const. Copy it into a var"),
+            ("let b = [1]; for x in b { x = 1 }", 31, place + "Declare b with var"),
+            ("for x in xs { x += 1; let xs = 1; x += xs }", 39, other),
+            ("for x in xs { x += 1; for xs in rs { bump(&x) } }", 48, other),
+            ("var i = 0; for x in rs[i].a { i += 1; let i = 2; x = i; let rs = 1; x = rs }", 73, "'rs' is a new variable here"),
             ("for e in m { e.key = 1 }", 18, entry),
             ("for e in m { bump(&e.key) }", 23, entry),
-            ("for e in m { e.value = 1; e.key = 1 }", 31, "a loop over a Map can change e.value, and the key stays. Remove the entry and set another"),
-            ("for k, v in m { v = 1; k = 1 }", 28, "'k' is a loop variable. Copy it into a var"),
+            ("for e in m { e.value = 1; println(e) }", 39, whole),
+            ("for e in m { e.value = 1 }", 18, given),
+            ("for _, v in m { v = 1 }", 21, given),
+            ("var n = m; for e in n { e.value = 1; e.key = 1 }", 42, entry),
+            ("var n = m; for k, v in n { v = 1; k = 1 }", 39, "'k' is a loop variable. Copy it into a var"),
             ("for i, x in xs { x = 1; i = 1 }", 29, "'i' is a loop variable. Copy it into a var"),
             ("for i in 0..3 { bump(&i) }", 26, "'i' is a loop variable. Copy it into a var, or use while"),
             ("for e in m.view() { e.value = 1 }", 25, "'e' is a loop variable. Copy it into a var"),
@@ -5882,7 +5896,8 @@ println(stale(&xs))
             # A view that takes a pointer is the library's or the program's call, not a change in the body.
             ("for r in rs { println(len(r)) }", 31, "'r' is a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"),
             # What own frees, a list cannot keep.
-            ('var ss = [concat("a")]; for s in ss { own t = s; s = "" }', 51, "own frees a value at the end of its block, and this one is borrowed"),
+            ('var ss = [concat("a")]; for s in ss { own t = s; s = "" }', 51, "own frees a value at the end of its block, and this one is borrowed. Write let t, or own a copy, as in own t = concat(s)"),
+            ("own ls List[R] = List.new(); for r in ls { r.n = 1; own t = r }", 57, "Write let t"),
             ("own ys List[int] = List.new(); for y in ys { let t = spawn bump(&y) }", 58, "this thread uses 'ys', which is freed at the end of its block. Write join(t) before that"),
             ("var ys List[str] = List.new(); for y in ys { arena { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
             ("var ys List[str] = List.new(); arena { for y in ys { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
@@ -5890,28 +5905,40 @@ println(stale(&xs))
         self.check_places([(line, 1, column, message) for line, column, message in (
             ("fn g() -> *int { var a = [1]; for x in a { return &x }; return null }", 51, "cannot return a reference to local storage"),
             ('import "std/list"; fn g() -> *int { own a List[int] = List.new(); for x in a { return &x }; return null }', 87, "this refers to 'a', which is freed here"),
+            ("struct S { a [2]int }; fn g() -> []int { own a List[S] = List.new(); for x in a { x.a[0] = 1; return x.a[..] }; return [] }", 102, "this refers to 'a', which is freed here"),
+            ("struct S { a [2]int }; fn g() -> []int { own a List[S] = List.new(); for x in a { let y = x.a[..]; return y }; return [] }", 107, "this refers to 'a', which is freed here"),
         )])
-        # The list may change when the pass is the last one.
+        # New items are not visited.
         self.script('import "std/list"\nown xs List[int] = List.new()\nxs.push(1)\n'
-                    "for x in xs {\n    if x == 1 {\n        x = 5\n        xs.push(2)\n        break\n    }\n}\nprint(xs[0], xs[1])", b"52")
+                    "for x in xs {\n    x = 5\n    for i in 0..99 { xs.push(i) }\n    x += 1\n}\nprint(xs[0], xs[1], len(xs))", b"60100")
 
-    def test_checked_runs_catch_a_list_that_changes_under_its_loop(self):
-        start = ('import "std/list"\nimport "std/map"\nfn add(xs *List[int]) -> int { xs.push(1); return 1 }\n'
-                 "own xs List[int] = List.new()\nxs.push(3)\nown m Map[int, int] = Map.new()\nm.set(1, 1)\nlet ys = &xs\n")
-        for line, message in (
-            ("for x in xs { add(&xs); x = 1 }", b":9: runtime error: stale view"),
-            ("for x in xs { x += add(&xs) }", b":9: runtime error: stale view"),
-            ("for x in xs { x = 1; ys.push(1); println(x) }", b":9: runtime error: stale view"),
-            ("for x in xs { x = 1; ys.free(); println(x) }", b":9: runtime error: use of freed memory"),
-            ("for x in xs { if x == 3 { xs.push(1); println(x); x = 1; break } }", b":9: runtime error: stale view"),
-            ("for e in m { m.set(2, 2); m.set(3, 3); e.value = 2 }", b":9: runtime error: stale view"),
-            ("for e in m { m.remove(1); e.value = 2 }", b":9: runtime error: use of a removed entry"),
+    def test_a_loop_that_changes_its_items_is_a_loop_over_the_indexes(self):
+        start = ("struct Row { cells [2]int, items List[int] }\nfn less(xs *List[int]) -> int { xs.pop(); return 1 }\n"
+                 "var xs = List.from([3, 4])\nvar rows List[Row] = List.new()\n"
+                 "rows.push(Row { cells: [1, 2], .. })\nrows.push(Row { cells: [5, 6], .. })\nlet ys = &xs\n")
+        wrong = "main.pylos:8: runtime error: index %d is out of bounds for length %d"
+        for line, output, error in (
+            ("for x in xs { ys.clear(); x = 1 }", "", wrong % (0, 0)),
+            ("for x in xs { less(&xs); x += 1; print(x) }", "4", wrong % (1, 0)),
+            ("for x in xs { x += 1; xs.free() }", "", wrong % (1, 0)),
+            ("for x in xs { ys.push(9); x += 1; print(x) }", "45", ""),
+            ("for x in xs { x += 1; xs = List.from([7, 7]); print(x) }", "77", ""),
+            ("for c in rows[0].cells { rows.remove(0); c += 10; print(c); break }", "15", ""),
+            ("for c in rows[1].cells { c += 10; rows.remove(0) }", "", "main.pylos:8: runtime error: index 1 is out of bounds for length 1"),
+            # An index or pointer on the way is read once.
+            ("var i = 0; for c in rows[i].cells { i = 1; c += 10; print(c) }", "1112", ""),
+            ("var p = &rows[0]; for c in p.cells { p = &rows[1]; c += 10; print(c) }", "1112", ""),
+            ("for i, x in xs { x = i; print(xs[i]) }", "01", ""),
+            ("for x in xs[1..] { x += 1; print(xs[1]) }", "5", ""),
         ):
-            with self.subTest(line=line):
-                self.source.write_text(start + line)
-                result = self.invoke("run", "main.pylos", status=1)
-                self.assertEqual(result.stdout, b"")
-                self.assertIn(message, result.stderr)
+            for mode in ("--checked", "--leaks", "--sanitize", "--release"):
+                with self.subTest(line=line, mode=mode):
+                    self.source.write_text(start + line + "\nif len(xs) == 9 { println() }")
+                    arguments = ("run", "main.pylos") if mode == "--checked" else ("run", mode, "main.pylos")
+                    status = int(error != "" or mode == "--leaks")
+                    result = self.invoke(*arguments, status=status)
+                    self.assertEqual(result.stdout.decode(), output)
+                    self.assertIn(error, result.stderr.decode())
 
     def test_an_if_that_gives_a_value(self):
         start = "struct P { x int }\nfn owned() -> str => concat(\"a\")\nfn f(a bool, v ?int, s str) -> int {\n    "

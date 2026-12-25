@@ -54,13 +54,6 @@ struct Binding {
     exposed bool
     // Whether it is one of two names that a loop over a Map gives.
     pair bool
-    // Whether it is the element of a loop that changes its item, and the variable that the
-    // loop is over, or null. A checked run looks at the memory before each use.
-    element bool
-    source *Binding
-    watched bool
-    // The arena around the element, or -1. See arena_around.
-    around int
     // The arena that holds its memory, or 0, and whether it keeps one value in the arena
     // block that was looked through last. See arena.pylos.
     held int
@@ -413,7 +406,10 @@ fn keeper_in(b *Body, first *Node) -> *Binding {
 // variable at its root, because a parameter or a loop item cannot be a var.
 fn need_mutable(b *Body, at int, n *Node, what str) {
     var root = n
+    // An index with a name stands for the item of a loop, whose list is what var has to declare.
+    var item = false
     while root.kind == K.Field or root.kind == K.Index or root.kind == K.Slice {
+        item = item or (root.kind == K.Index and root.name != "")
         root = root.a
     }
     if n.kind == K.Index {
@@ -423,6 +419,9 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
         }
     }
     var advice = "Declare it with var"
+    if item {
+        advice = cat3(b.mem, "Declare ", root.name, " with var")
+    }
     if root.kind != K.Name {
         advice = "Store it in a var first"
     }

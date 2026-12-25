@@ -1,9 +1,15 @@
-// Whether a loop changes its item. The item is then the element itself. Each of these
-// changes is an error for a copy, so a loop that has none keeps its copy.
+// A loop that changes its item is the loop over the indexes, with xs[i] for the item. It
+// is written that way here, before anything is checked, so no other part of the compiler
+// knows of it. Each such change is an error for a copy, so a loop without one keeps its copy.
 import "ast"
 import "body"
+import "checked"
+import "core"
 import "enums"
 import "expr"
+import "methods"
+import "program"
+import "stmt"
 import "types"
 
 struct Items {
@@ -13,25 +19,6 @@ struct Items {
     ty *Type
     // Whether an element is an entry of a Map, of which only the value can change.
     entry bool
-    // The list of the library that the loop is over, or null, and its variable.
-    list *Node
-    owner str
-    changed bool
-    // The first change of another part of an entry.
-    key *Node
-    // The first call that changes how many items the list has before the next pass.
-    grows *Node
-}
-
-fn changes_of(b *Body, n *Node, ty *Type, entry bool, list bool) -> Items {
-    var t = Items { b: b, name: n.name, ty: ty, entry: entry, list: null, owner: "", changed: false, key: null, grows: null }
-    let from = path_root(n.a)
-    if list and from != null {
-        t.list = n.a
-        t.owner = from.name
-    }
-    look(&t, n.b, 0, false)
-    return t
 }
 
 // The type of a place inside the item, or null for one elsewhere, also behind a pointer
@@ -63,111 +50,68 @@ fn inside(t *Items, n *Node) -> *Type {
     return field.ty
 }
 
-fn touch(t *Items, place *Node) {
-    if inside(t, place) == null {
-        return
-    }
+// Whether a change of this place is one of the item.
+fn part_of_item(t *Items, place *Node) -> bool {
     var first = place
-    while first.kind != K.Name and first.a.kind != K.Name {
+    while t.entry and first.a != null and first.a.kind != K.Name {
         first = first.a
     }
-    if t.entry and (first.kind != K.Field or first.name != "value") {
-        if t.key == null {
-            t.key = place
-        }
-        return
-    }
-    t.changed = true
+    return inside(t, place) != null and not (t.entry and (first.kind != K.Field or first.name != "value"))
 }
 
-// Look through statements or expressions. loops counts the loops inside this one, and
-// leaves says that a return or break ends this pass anyway.
-fn look(t *Items, first *Node, loops int, leaves bool) {
-    var last = first
-    while last != null and last.next != null {
-        last = last.next
-    }
-    let ends = leaves or (last != null and (last.kind == K.Return or (last.kind == K.Break and loops == 0)))
+// Whether statements or expressions change the item.
+fn changes(t *Items, first *Node) -> bool {
     var n = first
     while n != null {
         let k = n.kind
-        if k == K.Assign or (k == K.Unary and n.name == "&") {
-            touch(t, n.a)
-        } else if k == K.Slice {
-            let ty = inside(t, n.a)
-            if ty != null and ty.kind == T.Array {
-                touch(t, n.a)
-            }
-        } else if k == K.Method {
-            let ty = inside(t, n.a)
-            if ty != null and ty.kind != T.Ptr and takes_pointer(t.b, ty, n.name) {
-                touch(t, n.a)
-            }
-            if not ends and t.grows == null and t.list != null and same_path(t.list, n.a) and resizes(n.name) {
-                t.grows = n
-            }
+        if (k == K.Assign or (k == K.Unary and n.name == "&")) and part_of_item(t, n.a) {
+            return true
         }
-        let loop = k == K.Each or k == K.Range
-        if loop or k == K.While {
-            var again = t.name == n.name
-            if k == K.Each {
-                again = again or (n.c != null and n.c.name == t.name)
+        if k == K.Slice or k == K.Method or k == K.Each {
+            let ty = inside(t, n.a)
+            if ty != null and part_of_item(t, n.a) {
+                if k == K.Slice and ty.kind == T.Array {
+                    return true
+                }
+                if k == K.Method and ty.kind != T.Ptr and takes_pointer(t.b, ty, n.name) {
+                    return true
+                }
                 // The items of an array are parts of it.
-                let ty = inside(t, n.a)
-                if ty != null and ty.kind == T.Array and changes_of(t.b, n, ty.inner, false, false).changed {
-                    touch(t, n.a)
+                var inner = Items { b: t.b, name: n.name, ty: ty.inner, entry: false }
+                if k == K.Each and ty.kind == T.Array and changes(&inner, n.b) {
+                    return true
                 }
             }
-            look(t, n.a, loops, ends)
-            if k == K.Range {
-                look(t, n.b, loops, ends)
-                look(t, n.c, loops, ends)
-            }
-            let body = match k == K.Range {
-                true => n.d,
-                false => n.b
-            }
-            if not again {
-                hide(t, n.name)
-                look(t, body, loops + 1, ends)
-            }
-        } else {
-            look(t, n.a, loops, ends)
-            if k == K.If {
-                hide(t, n.name)
-            }
-            if k != K.If or n.name != t.name {
-                look(t, n.b, loops, ends)
-            }
-            look(t, n.c, loops, ends)
-            look(t, n.d, loops, ends)
         }
-        if k == K.Let or k == K.Var {
-            hide(t, n.name)
-            if n.name == t.name {
-                // It means another variable from here on.
-                return
+        let body = block_of(n)
+        for part in [n.a, n.b, n.c, n.d] {
+            if (part != body or not binds(n, t.name)) and changes(t, part) {
+                return true
             }
+        }
+        if (k == K.Let or k == K.Var) and n.name == t.name {
+            // It means another variable from here on.
+            return false
         }
         n = n.next
     }
+    return false
 }
 
-// A new variable with the name of the list hides it.
-fn hide(t *Items, name str) {
-    if name == t.owner {
-        t.list = null
+// The statements in which the names of a loop or an if let mean something, or null.
+fn block_of(n *Node) -> *Node {
+    return match n.kind {
+        K.Range => n.d,
+        K.Each, K.While, K.If => n.b,
+        _ => null
     }
 }
+
+fn binds(n *Node, name str) -> bool => n.name == name or (n.kind == K.Each and n.c != null and n.c.name == name)
 
 fn takes_pointer(b *Body, ty *Type, name str) -> bool {
     let d = method(b, ty, name)
     return d != null and d.n.a != null and d.n.a.a.kind == K.Ptr
-}
-
-fn resizes(name str) -> bool => match name {
-    "push", "insert", "pop", "remove", "truncate", "clear", "reserve", "free" => true,
-    _ => false
 }
 
 // Whether a loop can change the items of this expression. Those of a call's result or a
@@ -185,4 +129,288 @@ fn lasting(b *Body, n *Node) -> bool {
         x = x.a
     }
     return false
+}
+
+// What stands for the item in the body of a loop.
+struct Stand {
+    b *Body
+    name str
+    place *Node
+    // Whether an element is an entry of a Map. Then the place is its value.
+    entry bool
+}
+
+// A copy of statements or expressions with the place for the item. over is a name in the
+// place that means another variable here, or "".
+fn put_item(t *Stand, first *Node, over str) -> *Node {
+    var list *Node = null
+    var last = &list
+    var hides = over
+    var n = first
+    while n != null {
+        let copy = rewritten(t, n, hides)
+        copy.next = null
+        *last = copy
+        last = &copy.next
+        n = n.next
+        if copy.kind == K.Let or copy.kind == K.Var {
+            if copy.name == t.name {
+                // It means another variable from here on.
+                *last = n
+                return list
+            }
+            if has_name(t.place, copy.name) {
+                hides = copy.name
+            }
+        }
+    }
+    return list
+}
+
+fn rewritten(t *Stand, n *Node, over str) -> *Node {
+    let m = t.b.mem
+    if n.kind == K.Name and n.name == t.name {
+        if t.entry {
+            reject(t.b.src, n.at, cat5(m, "this loop changes ", n.name, ".value, which a copy of the whole entry would miss. Use ", n.name, cat3(m, ".key and ", n.name, ".value")))
+        }
+        return stand(t, n, over)
+    }
+    if t.entry and n.kind == K.Field and n.a.kind == K.Name and n.a.name == t.name {
+        // The key is that of the copy.
+        return match n.name {
+            "value" => stand(t, n, over),
+            _ => copied(t.b, n)
+        }
+    }
+    let copy = copied(t.b, n)
+    if n.kind != K.Arm and n.kind != K.Case {
+        // A pattern names no variable.
+        copy.a = put_item(t, n.a, over)
+    }
+    let body = block_of(n)
+    var within = over
+    if body != null and has_name(t.place, n.name) {
+        within = n.name
+    } else if n.kind == K.Each and n.c != null and has_name(t.place, n.c.name) {
+        within = n.c.name
+    }
+    if body == null or n.b != body {
+        copy.b = put_item(t, n.b, over)
+    } else if not binds(n, t.name) {
+        copy.b = put_item(t, body, within)
+    }
+    copy.c = put_item(t, n.c, over)
+    if body == null or n.d != body {
+        copy.d = put_item(t, n.d, over)
+    } else if not binds(n, t.name) {
+        copy.d = put_item(t, body, within)
+    }
+    return copy
+}
+
+// The place with the source of the item, so that messages name what the author wrote and
+// its line.
+fn stand(t *Stand, n *Node, over str) -> *Node {
+    let m = t.b.mem
+    if over != "" {
+        reject(t.b.src, n.at, cat5(m, "'", over, "' is a new variable here, but ", source_of(t.b, n), cat3(m, " is an item of what the loop found through the first '", over, "'. Give the new one another name")))
+    }
+    let place = tree(t.b, t.place, n)
+    if place.kind == K.Index {
+        place.name = n.name
+    }
+    return place
+}
+
+// A node of its own, because each keeps what is found about it in one place.
+fn copied(b *Body, n *Node) -> *Node {
+    let copy = node(b.src, n.kind, n.at)
+    *copy = *n
+    copy.probe_body = 0
+    copy.next = null
+    if n.kind != K.Held {
+        copy.call = null
+        copy.call_body = 0
+    }
+    return copy
+}
+
+// A copy of a place that stands where from does.
+fn tree(b *Body, n *Node, from *Node) -> *Node {
+    if n == null {
+        return null
+    }
+    let copy = copied(b, n)
+    copy.at = from.at
+    copy.end = from.end
+    copy.a = tree(b, n.a, from)
+    copy.b = tree(b, n.b, from)
+    copy.c = tree(b, n.c, from)
+    copy.next = tree(b, n.next, from)
+    return copy
+}
+
+fn has_name(first *Node, name str) -> bool {
+    var n = first
+    while n != null {
+        if (n.kind == K.Name and n.name == name) or has_name(n.a, name) or has_name(n.b, name) or has_name(n.c, name) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether the body may give a variable another value, or its address away.
+fn assigned(first *Node, name str) -> bool {
+    var n = first
+    while n != null {
+        if (n.kind == K.Assign or n.kind == K.Method or (n.kind == K.Unary and n.name == "&")) and n.a.kind == K.Name and n.a.name == name {
+            return true
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            if assigned(part, name) {
+                return true
+            }
+        }
+        n = n.next
+    }
+    return false
+}
+
+// The collection as the body finds it, again at each use. The indexes and pointers on the
+// way have the value from before the loop.
+fn found_once(b *Body, n *Node, body *Node) -> *Node {
+    let k = n.kind
+    let ty = probe(b, n).ty
+    if k == K.Name {
+        if ty != null and ty.kind == T.Ptr {
+            return fixed_value(b, n, body)
+        }
+        return copied(b, n)
+    }
+    if ty == null or ty.kind == T.Ptr {
+        return fixed_value(b, n, body)
+    }
+    let copy = copied(b, n)
+    copy.a = found_once(b, n.a, body)
+    if k == K.Index or k == K.Slice {
+        copy.b = fixed_value(b, n.b, body)
+        copy.c = fixed_value(b, n.c, body)
+    }
+    return copy
+}
+
+// A name that nothing changes, or a new one for the value.
+fn fixed_value(b *Body, n *Node, body *Node) -> *Node {
+    if n == null {
+        return null
+    }
+    if n.kind == K.Int or (n.kind == K.Name and not assigned(body, n.name)) {
+        return copied(b, n)
+    }
+    let first = node(b.src, K.Let, n.at)
+    first.name = secret(b, n)
+    first.b = copied(b, n)
+    binding(b, first)
+    return name_at(b, first.name, n)
+}
+
+// A name that no program can write.
+fn secret(b *Body, n *Node) -> str => cat(b.mem, number(b.mem, n.at), "'")
+
+fn name_at(b *Body, name str, n *Node) -> *Node {
+    let copy = node(b.src, K.Name, n.at)
+    copy.name = name
+    copy.end = n.end
+    return copy
+}
+
+// The loop to lower for this one: itself, or the form that changes the elements.
+fn item_loop(b *Body, n *Node) -> *Node {
+    let m = b.mem
+    let ty = probe(b, n.a).ty
+    if ty == null or n.name == "_" {
+        return n
+    }
+    var elem = ty.inner
+    var map = false
+    if ty.kind != T.Array and ty.kind != T.Slice {
+        let found = accessor(b, ty, "view")
+        if found.method == null {
+            return n
+        }
+        elem = found.result.inner
+        map = standard(found.method.src) and owner_name(pointee(ty)) == "Map"
+        if map {
+            elem = found.result.fields.ty.inner
+            if n.c != null {
+                elem = member(elem, "value").ty
+            }
+        } else if found.result.kind != T.Slice {
+            return n
+        }
+    }
+    let entry = map and n.c == null
+    var item = Items { b: b, name: n.name, ty: elem, entry: entry }
+    if not changes(&item, n.b) {
+        return n
+    }
+    if not lasting(b, n.a) {
+        if n.a.kind == K.Method and n.a.name == "view" and n.a.a.next == null and lasting(b, n.a.a) {
+            let list = source_of(b, n.a.a)
+            reject(b.src, n.a.at, cat5(m, "this loop changes its items, so loop over ", list, " itself, as in for ", n.name, cat(m, " in ", list)))
+        }
+        reject(b.src, n.a.at, cat3(m, "this loop changes its items, and nothing keeps them after it. Put them in a variable first, as in var xs = ..., and loop over xs. To change only a copy, write var y = ", n.name, " in the loop"))
+    }
+    let place = found_once(b, n.a, n.b)
+    let loop = copied(b, n)
+    // The index, or the key of a Map.
+    var at *Node = null
+    if entry {
+        at = node(b.src, K.Field, n.at)
+        at.name = "key"
+        at.a = name_at(b, n.name, n)
+    } else {
+        if n.c == null or n.c.name == "_" {
+            loop.c = name_at(b, secret(b, n), n)
+        }
+        at = name_at(b, loop.c.name, n)
+    }
+    var element = node(b.src, K.Index, n.at)
+    element.a = place
+    element.b = at
+    if map {
+        let call = node(b.src, K.Method, n.at)
+        call.name = "at"
+        call.a = copied(b, place)
+        call.a.next = at
+        element = node(b.src, K.Unary, n.at)
+        element.name = "*"
+        element.a = call
+    }
+    var t = Stand { b: b, name: n.name, place: element, entry: entry }
+    let body = put_item(&t, n.b, "")
+    if map {
+        loop.a = place
+        loop.b = body
+        if not entry {
+            // Nothing in the body reads the copy of the value.
+            loop.name = "_"
+        }
+        return loop
+    }
+    let first = node(b.src, K.Int, n.a.at)
+    let count = node(b.src, K.Call, n.a.at)
+    count.name = "len"
+    count.a = tree(b, place, n.a)
+    count.end = n.a.end
+    loop.kind = K.Range
+    loop.name = loop.c.name
+    loop.a = first
+    loop.b = count
+    loop.c = null
+    loop.d = body
+    loop.flag = false
+    return loop
 }

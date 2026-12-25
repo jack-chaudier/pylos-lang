@@ -254,11 +254,7 @@ fn home_of(b *Body, place *Node) -> str {
     }
     var s = b.scope
     while s != null and n.kind == K.Name {
-        let item = local(s, n.name)
-        if item != null and item.element {
-            return ""
-        }
-        if item != null {
+        if local(s, n.name) != null {
             return cat3(b.mem, "-py_home_out(", number(b.mem, b.scope.arena - s.arena), ")")
         }
         s = s.prev
