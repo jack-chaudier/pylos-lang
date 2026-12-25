@@ -9667,7 +9667,9 @@ fn cyclic() -> List[N] {
         self.assertEqual(self.invoke("run", "--checked", "--leaks", "main.pylos").stdout, shown)
         for use, line, message in (("print", 29, "use of freed memory"), ("equal", 33, "use of freed memory"), ("assert", 35, "assertion failed"),
                                    ("map", 38, "a copy of this Map changed the entries that they share\n  The copy changed at main.pylos:37 by Map.set"),
-                                   ("deep", 40, "these values are nested too deeply to compare"), ("wild", 41, "invalid memory access at 0x1000")):
+                                   ("deep", 40, "these values are nested too deeply to compare"),
+                                   # Which field of the record an optimized program reads first is the C compiler's choice.
+                                   ("wild", 41, "invalid memory access at 0x10[01][0-9a-f]\\b")):
             for mode in ("--checked", "--debug"):
                 with self.subTest(use=use, mode=mode):
                     result = self.invoke("run", mode, "main.pylos", use, status=-signal.SIGSEGV if use == "wild" else 1)
