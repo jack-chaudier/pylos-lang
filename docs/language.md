@@ -503,7 +503,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 
 `check`, and so every build and run, rejects a mistake with memory when the text of one function shows that it happens each time the line runs:
 
-- `free` of borrowed storage, such as `free("literal")`, `free(arg(0))` or `free(xs[1..])`.
+- `free` of borrowed storage, such as `free("literal")`, `free(arg(0))`, `free(a[1..])`, `free(&a[2])`, `free(s.trim())`, the address of a local variable, or a view of a `List`, `Map` or `Builder` variable. In a name that keeps its first value, a slice from `0` or from an index that is not written out counts only with `let`, since it may be all of the memory.
 - `return` of an address or view of local storage, such as `return &x` or `return a[..]` for a fixed array `a`. This includes a variable that never had another value, and a field of a returned record or enum case.
 - A store of such a value through a parameter, as in `*out = a[..]`, `out.p = &x` or `rows.push(a[..])`, when nothing that follows in the function could take it out again. A view of what `own` or a `defer` of the function frees counts too, here and in the next rule.
 - `return` of a thread that was given such a value, as in `return spawn work(&x)`.
@@ -515,6 +515,8 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - The misuse of an [owned binding](#owned-bindings).
 
 It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program.
+
+Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of `null`, `free(s.trim())` when there is nothing to trim, and storing an empty slice of a local array. They break the same rules and are errors too.
 
 ### Owned bindings
 

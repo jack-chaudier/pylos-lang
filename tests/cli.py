@@ -3736,6 +3736,97 @@ var m Map[str, int] = Map.new()
             "for e in m { m.remove(e.key) }",
         ]) + "println(len(xs))\n", b"12\n")
 
+    def test_a_free_of_borrowed_memory_is_rejected(self):
+        pre = """import "std/list"
+import "std/map"
+import "std/text"
+fn fixed_text() -> str => "abc"
+fn renew(s *str) { *s = concat("z") }
+let i = argc()
+let s = concat(" abc")
+var xs List[int] = List.new(); xs.push(1)
+"""
+        part = "cannot free borrowed storage, it is a view of 's', and free takes only a whole allocation. Free 's' instead"
+        local = "cannot free borrowed storage, it is in the variable 'x', which needs no free"
+        fixed = "cannot free borrowed storage, 'e' was never allocated. Remove this free"
+        self.rejects(pre, [
+            ("free(s.trim())", part, 1),
+            ("let t = s.trim()\nfree(t)", part, 2),
+            ("var t = s.trim()\nfree(t)", part, 2),
+            ("defer free(s.trim())", part, 1),
+            ("var t = s[1..]\nfree(t)", part, 2),
+            ("own t = s.trim()", "own frees a value at the end of its block, and this one is borrowed", 1),
+            ("let v = xs.view()\nfree(v)", "cannot free borrowed storage, it belongs to 'xs'. Write xs.free()", 2),
+            ("free(&xs[0])", "cannot free borrowed storage, it belongs to 'xs'. Write xs.free()", 1),
+            ("var b = Builder.new()\nvar v = b.view()\nfree(v)", "it belongs to 'b'. Write b.free()", 3),
+            ("var m Map[int, int] = Map.new()\nfree(m.at(1))", "it belongs to 'm'. Write m.free()", 2),
+            ("let a = alloc(int, 4)\nlet p = &a[2]\nfree(p)", "it is a view of 'a', and free takes only a whole allocation. Free 'a' instead", 3),
+            ("var x = 1\nvar p = &x\nfree(p)", local, 3),
+            ("var x = [1, 2]\nvar v = x[..]\nfree(v)", local, 3),
+            ('var e = "text"\nfree(e)', fixed, 2),
+            ("var e = arg(0)\nfree(e)", fixed, 2),
+            ("var e = fixed_text()\nfree(e)", fixed, 2),
+        ])
+        # These also run, without a report.
+        self.script(pre + "".join("if true {\n" + code + "\n}\n" for code in [
+            # A slice from the start is the allocation, and an index may be 0.
+            "var t = concat(s)[..2]\nfree(t)",
+            "let a = alloc(int, 4)\nvar v = a[..2]\nfree(v)",
+            "let a = alloc(int, 4)\nvar v = a[i..]\nfree(v)",
+            "let a = alloc(int, 4)\nlet p = &a[0]\nfree(p)",
+            "let a = alloc(int, 4)\nlet p = &a[i]\nfree(p)",
+            # The variable has another value by then.
+            "var t = s.trim()\nassert(len(t) == 3)\nt = concat(t)\nfree(t)",
+            'var e = "text"\nif len(s) == 4 { e = concat(e) }\nif len(s) == 4 { free(e) }',
+            'var e = "text"\nrenew(&e)\nfree(e)',
+            # The list gives its storage away.
+            "var ys List[int] = List.new()\nys.push(1)\nvar v = ys[..]\nys = List.new()\nfree(v)",
+            "let rows = alloc([]int, 2)\nrows[1] = alloc(int, 2)\nfree(rows[1])\nfree(rows)",
+        ]) + "println(s)\n", b" abc\n")
+
+    def test_certain_mistakes_with_an_owned_value_are_rejected(self):
+        pre = """import "std/list"
+import "std/text"
+struct Row { s str, n int }
+struct Node { next *Node, n int }
+fn Node.free(p *Node) { if p != null { p.next.free()
+free(p) } }
+fn show(s str) { println(s) }
+let c = argc() > 9
+"""
+        make = 'own s = concat("abc", 1)\n'
+        self.rejects(pre, [
+            ("fn f() -> str {\n" + make + "return s.trim() }", "this refers to 's', which is freed here", 3),
+            ("fn f() -> Row {\n" + make + "let t = s[1..]\nreturn Row { s: t, n: 1 } }", "this refers to 's', which is freed here. Store a copy of s instead, or declare s with let", 4),
+            ("fn f() -> []int {\nown xs List[int] = List.new()\nlet v = xs[..]\nreturn v }", "this refers to 'xs', which is freed here", 4),
+            ("fn f() -> *int {\nown p = data(alloc(int, 1))\nreturn p as *int }", "this refers to 'p', which is freed here", 3),
+            (make + "var t = s\nfree(t)", "own frees 's' again at the end of its block. Remove this free", 3),
+            (make + "if c {\nvar t = s\nfree(t) }", "own frees 's' again at the end of its block. Remove this free", 4),
+            (make + "defer free(s)", "own already frees 's' at the end of its block", 2),
+            ("fn f(out *str) {\n" + make + "*out = s[1..] }", "this stores a reference to 's', which own frees at the end of its block. Store a copy, or declare s with let and free it yourself", 3),
+            ("fn f(out *Row) {\n" + make + "out.s = s }", "'s' is freed at the end of its block, and out.s lasts longer. Store a copy, or declare s with let and free it yourself", 3),
+            ("fn f() -> thread {\n" + make + "return spawn show(s) }", "this thread uses 's', which is freed at the end of its block. Keep it, as in let t = spawn f(x), and write join(t) before that", 3),
+            ("own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0])", "'v' refers to 'xs', which List.push changed", 5),
+            ("own xs List[int] = List.new()\nxs.push(1)\nfor i, x in xs {\nxs.push(x + i) }", "List.push changes 'xs' while this loop reads it", 4),
+            ("own b = Builder.new()\nb.add(1)\nlet v = b.view()\nb.add(2)\nprintln(v)", "'v' refers to 'b', which Builder.add changed", 5),
+            (make + "var t = s[1..]\nfree(t)", "it is a view of 's', and free takes only a whole allocation", 3),
+            ("own xs List[int] = List.new()\nvar v = xs[..]\nfree(v)", "it belongs to 'xs'", 3),
+        ])
+        # These also run, without a report.
+        self.script(pre + """fn keep(out *str) { own s = concat("k"); *out = s; println(*out); *out = "" }
+fn late(out *str) -> str { own s = concat("r"); *out = s; *out = ""; return s }
+fn hand(out *str) -> str { own s = concat("h"); *out = s; return s }
+fn joined() { own s = concat("j"); let t = spawn show(s); join(t) }
+var out = ""
+keep(&out)
+own r = late(&out)
+own h = hand(&out)
+println(r, out)
+joined()
+own n = data(alloc(Node, 1))
+println(n.n)
+""", b"k\nrh\nj\n0\n")
+
     def test_elements_of_a_collection_are_not_in_its_record(self):
         source = """import "std/list"
 struct Box { xs List[int] }
@@ -3914,7 +4005,7 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("if op != \"\" { free(a) }; free(a)", "second free of the same memory", "freed at main.pylos:LINE"),
             ("drop(xs); drop(xs)", "second free of the same memory, in List.free (<std/list>:", "by List.free", 17),
             ("drop_part(a)", "free of a part of an allocation", "The pointer is 8 bytes into it", 21),
-            ("var n = 1; var p = &n; p = &n; free(p)", FOREIGN, "for freeing or resizing memory that is not its own"),
+            ("var n = 1; var p = data(a); if op != \"\" { p = &n }; free(p)", FOREIGN, "for freeing or resizing memory that is not its own"),
             ("let p = data(a); println(p[4])", "access outside allocated memory", "The pointer is out of bounds, or its memory was freed long ago"),
             ("let p = data(a); println(p[10000000])", "access outside allocated memory", ""),
             ("let p = alloc(int, 100000); let q = data(p); println(q[100000])", "access outside allocated memory", ""),
@@ -3965,7 +4056,7 @@ fn drop(xs List[int]) {
     var mine = xs; mine.free()
 }
 fn drop_part(a []int) {
-    var part = a[1..]
+    var part = a[len(a) / 4..]
     free(part)
 }
 

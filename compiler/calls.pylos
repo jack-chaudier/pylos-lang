@@ -18,6 +18,7 @@ import "program"
 import "repair"
 import "show"
 import "stmt"
+import "lifetime"
 import "threads"
 import "trace"
 import "types"
@@ -1397,6 +1398,12 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
             repair = cat3(m, "write free(", n.a.a.name, ")")
         }
         reject(b.src, n.a.at, cat(m, "cannot free borrowed storage, ", repair))
+    }
+    if name == "free" {
+        let reason = borrowed(b, n.a)
+        if reason != "" {
+            reject(b.src, n.a.at, cat(m, "cannot free borrowed storage, ", reason))
+        }
     }
     var ret = p.void_ty
     var code = ""

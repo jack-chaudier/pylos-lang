@@ -22,6 +22,8 @@ enum Tie {
     Same,
     // It starts somewhere in that memory.
     Inside,
+    // It starts after the start of that memory, or the library says that it borrows.
+    Part,
     // It is a view of the items of the root, a collection.
     Items,
     // It points to the value for a key of the root, a Map.
@@ -230,7 +232,7 @@ fn still(b *Body, link *Bond, at int, loop *Scope, epoch int) -> bool {
     if root.v.storage == Storage.Local and does(b, Deed.Set, root.name, link.at, end) {
         return false
     }
-    if allocation(root.v.ty) and (link.tie == Tie.Same or link.tie == Tie.Inside) {
+    if allocation(root.v.ty) and not of_items(link) {
         return not shared(b, root)
     }
     // A call can exchange a collection that it reaches through a pointer for another.
@@ -278,6 +280,15 @@ fn piece_of(link Bond) -> Bond {
     return part
 }
 
+// A part from an index on. Only an index that is written out is surely not 0.
+fn part_at(link Bond, index *Node) -> Bond {
+    var part = piece_of(link)
+    if part.tie == Tie.Inside and index != null and index.kind == K.Int and index.number > 0 {
+        part.tie = Tie.Part
+    }
+    return part
+}
+
 // What a pointer, slice or str refers to.
 fn link_of(b *Body, n *Node) -> Bond {
     let k = n.kind
@@ -294,7 +305,7 @@ fn link_of(b *Body, n *Node) -> Bond {
     if k == K.Slice {
         let ty = probe(b, n.a).ty
         if ty != null and (ty.kind == T.Str or ty.kind == T.Slice) {
-            return piece_of(link_of(b, n.a))
+            return part_at(link_of(b, n.a), n.b)
         }
         if ty != null and ty.kind == T.Array {
             return place_in(b, n.a)
@@ -346,7 +357,11 @@ fn result_of(b *Body, call *Node) -> Bond {
             break
         }
         if returns_parameter(b.p, d, i) {
-            return piece_of(link_of(b, item))
+            var link = piece_of(link_of(b, item))
+            if link.tie == Tie.Inside and standard(d.src) and d.n.name == "str.trim" {
+                link.tie = Tie.Part
+            }
+            return link
         }
         item = item.next
     }
@@ -368,10 +383,16 @@ fn place_in(b *Body, n *Node) -> Bond {
     if n.kind == K.Index and elements(b, ty).method != null {
         return bond_to_items(b, n.a, Tie.Items)
     }
+    var link = unlinked(b)
     if allocation(ty) {
-        return piece_of(link_of(b, n.a))
+        link = piece_of(link_of(b, n.a))
+    } else {
+        link = place_in(b, n.a)
     }
-    return place_in(b, n.a)
+    if n.kind == K.Index {
+        return part_at(link, n.b)
+    }
+    return link
 }
 
 // What a call releases if it is free(x) or the free of a collection.
@@ -1362,4 +1383,48 @@ fn leaves(first *Node) -> bool {
         n = n.next
     }
     return false
+}
+
+// Whether free cannot take a value, whatever happened before. Return what to do instead,
+// or an empty text. A slice from 0 on, or from an index that is not written out, may be
+// all of the memory, which a checked run accepts.
+fn borrowed(b *Body, n *Node) -> str {
+    let m = b.mem
+    let frame = frame_of(b, n)
+    if frame != null {
+        return cat3(m, "it is in the variable '", frame.name, "', which needs no free")
+    }
+    var link = link_of(b, n)
+    if link.tie == Tie.Part {
+        return cat5(m, "it is a view of '", link.root.name, "', and free takes only a whole allocation. Free '", link.root.name, "' instead")
+    }
+    if of_items(&link) {
+        // Code can take the storage over and give the variable a new collection.
+        let root = link.root
+        if root.v.ty.kind == T.Ptr or shared(b, root) or does(b, Deed.Set, root.name, link.at, ever) {
+            return ""
+        }
+        return cat5(m, "it belongs to '", root.name, "'. Write ", root.name, ".free()")
+    }
+    if n.kind != K.Name {
+        return ""
+    }
+    let item = find_binding(b, n.name)
+    if item == null or item.declared == null or item.declared.flag or not keeps_first(b, item) {
+        return ""
+    }
+    let first = item.declared.b
+    var fixed = first.kind == K.Str and first.name != ""
+    if first.kind == K.Call {
+        if built_in(b, first) {
+            fixed = first.name == "arg" and expr_count(first.a) == 1
+        } else {
+            let d = global(b.p, first)
+            fixed = d != null and d.n.kind == K.Fn and constructed(d.n) == null and returns_borrowed(b.p, d)
+        }
+    }
+    if fixed {
+        return cat3(m, "'", n.name, "' was never allocated. Remove this free")
+    }
+    return ""
 }
