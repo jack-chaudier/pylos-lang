@@ -791,11 +791,13 @@ fn assign(b *Body, n *Node) {
     if n.name == "=" {
         link_place(b, n.a, n.b, false, null)
     }
-    if n.a.kind != K.Name {
-        b.epoch += 1
-        return
+    let item = match n.a.kind == K.Name {
+        true => find_binding(b, n.a.name),
+        false => null
     }
-    let item = find_binding(b, n.a.name)
+    if item == null or not (allocation(item.v.ty) or numeric(item.v.ty)) {
+        b.epoch += 1
+    }
     if item != null and item.framed != null {
         item.framed = match n.flag or n.name != "=" {
             true => null,

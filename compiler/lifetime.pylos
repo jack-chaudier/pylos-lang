@@ -38,6 +38,8 @@ struct Bond {
     epoch int
     // Marks with a higher order came later.
     order int
+    // The key of an entry.
+    key *Node
 }
 
 // The end of a value, for the rest of the block that has the statement.
@@ -49,6 +51,10 @@ struct Mark {
     loop *Scope
     epoch int
     order int
+    // The library function that ended views of a collection, or empty for free(x), and
+    // the only key that it removed, or null.
+    change str
+    key *Node
     // The one before it on the same variable, and in the same block.
     next *Mark
     older *Mark
@@ -90,7 +96,7 @@ struct Event {
 const event_slots = 64
 const ever = 0x7fff_ffff_ffff_ffff
 
-fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0, order: 0 }
+fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0, order: 0, key: null }
 
 fn innermost_loop(b *Body) -> *Scope {
     var s = b.scope
@@ -101,7 +107,7 @@ fn innermost_loop(b *Body) -> *Scope {
 }
 
 fn link_to(b *Body, tie Tie, root *Binding, at int) -> Bond {
-    return Bond { tie: tie, root: root, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound }
+    return Bond { tie: tie, root: root, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, key: null }
 }
 
 // Keep the events of a name with the last one in the source first.
@@ -326,7 +332,11 @@ fn result_of(b *Body, call *Node) -> Bond {
     if standard(d.src) {
         match d.n.name {
             "List.view", "Builder.view", "JsonWriter.view" => return bond_to_items(b, call.a, Tie.Items)
-            "Map.at" => return bond_to_items(b, call.a, Tie.Entry)
+            "Map.at" => {
+                var entry = bond_to_items(b, call.a, Tie.Entry)
+                entry.key = call.a.next
+                return entry
+            }
             _ => {}
         }
     }
@@ -527,13 +537,14 @@ fn drop_marks(b *Body) {
     b.scope.marks = null
 }
 
-fn add_mark(b *Body, on *Binding, by str, at int) {
+fn add_mark(b *Body, on *Binding, by str, at int) -> *Mark {
     let item = take(b.mem, sizeof(Mark)) as *Mark
     b.bound += 1
-    *item = Mark { on: on, by: by, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, next: on.marks, older: b.scope.marks }
+    *item = Mark { on: on, by: by, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, change: "", key: null, next: on.marks, older: b.scope.marks }
     on.marks = item
     b.scope.marks = item
     b.marked += 1
+    return item
 }
 
 // What surely ended the value of a variable before this statement, or null.
@@ -541,6 +552,10 @@ fn ended(b *Body, item *Binding) -> *Mark {
     var found = item.marks
     while found != null and found.order > item.renewed {
         // In an inner loop, a later line can have assigned to it before.
+        if found.change != "" {
+            found = found.next
+            continue
+        }
         if found.loop == innermost_loop(b) or not does(b, Deed.Set, item.name, found.at, ever) {
             return found
         }
@@ -551,7 +566,13 @@ fn ended(b *Body, item *Binding) -> *Mark {
     }
     found = item.link.root.marks
     while found != null and found.order > item.link.order {
-        if not of_items(&item.link) and still(b, &item.link, found.at, found.loop, found.epoch) {
+        // A key that is not written out may be another one.
+        let hit = match item.link.tie {
+            Tie.Items => found.change != "",
+            Tie.Entry => found.change != "" and (found.key == null or same_key(found.key, item.link.key)),
+            _ => found.change == ""
+        }
+        if hit and still(b, &item.link, found.at, found.loop, found.epoch) {
             return found
         }
         found = found.next
@@ -559,10 +580,18 @@ fn ended(b *Body, item *Binding) -> *Mark {
     return null
 }
 
+fn same_key(x *Node, y *Node) -> bool {
+    return y != null and x.kind == y.kind and (x.kind == K.Str or x.kind == K.Int) and x.name == y.name and x.number == y.number
+}
+
 fn line_of(b *Body, at int) -> str => number(b.mem, location(b.src, at))
 
 fn reject_use(b *Body, n *Node, item *Binding, found *Mark) {
     let m = b.mem
+    if found.change != "" {
+        let how = cat5(m, "', which ", found.change, " changed on line ", line_of(b, found.at), ". A view lasts until its collection changes, so take it again after that")
+        reject(b.src, n.at, cat5(m, "'", n.name, "' refers to '", item.link.root.name, how))
+    }
     var what = cat3(m, "'", n.name, "' was freed")
     if found.by != n.name and item.link.tie != Tie.None {
         what = cat5(m, "'", n.name, "' refers to '", item.link.root.name, "', which was freed")
@@ -708,6 +737,7 @@ fn check_uses(b *Body, n *Node) {
 // Note what a statement of this block did for certain.
 fn follow(b *Body, n *Node) {
     check_stored(b, n)
+    note_change(b, n)
     if n.kind == K.Assign and n.a.kind == K.Name {
         let item = find_binding(b, n.a.name)
         if item != null {
@@ -1219,4 +1249,117 @@ fn check_stored(b *Body, n *Node) {
         return
     }
     check_put(b, item)
+}
+
+// Whether text that Builder.add takes is never empty.
+fn has_text(b *Body, first *Node) -> bool {
+    var n = first
+    while n != null {
+        let ty = probe(b, n).ty
+        if (n.kind == K.Str and n.name != "") or (ty != null and (numeric(ty) or ty.kind == T.Bool)) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn zero(n *Node) -> bool => n != null and n.kind == K.Int and n.number == 0
+
+// Whether nothing can have reserved storage for a list, which lets it grow in place.
+fn unreserved(b *Body, item *Binding) -> bool {
+    if item.declared == null or item.v.ty.kind == T.Ptr or shared(b, item) or does(b, Deed.Set, item.name, item.at, ever) {
+        return false
+    }
+    let made = item.declared.b
+    if made == null or (made.kind != K.Method and made.kind != K.Call) {
+        return false
+    }
+    var call = made
+    if made.kind == K.Method {
+        call = method_call(b, made)
+    }
+    if call == null or call.kind != K.Call or built_in(b, call) {
+        return false
+    }
+    let d = global(b.p, call)
+    if d == null or not standard(d.src) or d.n.name != "List.new" {
+        return false
+    }
+    var event = events(b, Deed.Call, item.name)
+    while event != null {
+        if event.name == item.name and event.method == "reserve" {
+            return false
+        }
+        event = event.next
+    }
+    // List.reserve(&xs, n) counts as shared.
+    return true
+}
+
+// Whether a call surely ends all views of the collection that it is called on. These
+// are the functions that call _renew in the library, when they get that far, and free.
+fn ends_views(b *Body, name str, call *Node, root *Binding) -> bool {
+    return match name {
+        "List.push" => unreserved(b, root),
+        "List.insert", "List.remove" => zero(call.a.next) or unreserved(b, root),
+        "Builder.add" => has_text(b, call.a.next),
+        "Builder.add_byte", "Map.clear", "Map.remove", "List.free", "Builder.free", "Map.free" => true,
+        _ => false
+    }
+}
+
+// Note a call that ends the views of a collection.
+fn note_change(b *Body, n *Node) {
+    var call = n.a
+    if n.kind == K.Let or n.kind == K.Var or n.kind == K.Assign {
+        call = n.b
+    } else if n.kind != K.Expr {
+        return
+    }
+    if call != null and call.kind == K.Method {
+        call = method_call(b, call)
+    }
+    if call == null or call.kind != K.Call or call.a == null or built_in(b, call) {
+        return
+    }
+    let d = global(b.p, call)
+    if d == null or not standard(d.src) {
+        return
+    }
+    let root = library_collection(b, call.a)
+    if root == null or not ends_views(b, d.n.name, call, root) {
+        return
+    }
+    let item = add_mark(b, root, root.name, n.at)
+    item.change = d.n.name
+    if d.n.name == "Map.remove" {
+        item.key = call.a.next
+        return
+    }
+    let s = b.scope
+    if not s.loop or s.prev.now.kind != K.Each or s.prev.now.a.kind != K.Name {
+        return
+    }
+    // The loop reads its view for the next item before the body runs again.
+    let loop = s.prev.now
+    b.scope = s.prev
+    let source = find_binding(b, loop.a.name)
+    b.scope = s
+    if source == root and not leaves(s.now.next) and not may_stop(b.p, s.now.next) and not does(b, Deed.Set, root.name, loop.at, ever) and not shared(b, root) {
+        let way = "' while this loop reads it, and a loop needs its collection unchanged. Change it after the loop, or leave the loop right after the change"
+        reject(b.src, call.at, cat4(b.mem, d.n.name, " changes '", root.name, way))
+    }
+}
+
+// Whether statements may end a loop around them early.
+fn leaves(first *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Break or n.kind == K.Return or leaves(n.a) or leaves(n.b) or leaves(n.c) or leaves(n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
 }

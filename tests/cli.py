@@ -743,7 +743,7 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
         self.source.write_text(pre + 'own m Map[int, str] = Map.new()\nm.set(1, concat("a"))\nm.free_values()\nprintln(m.get(1) else "")')
         self.assertRegex(self.invoke("main.pylos", status=1).stderr.decode(), "use of freed memory\n.*freed at main.pylos:7 by Map.free_values")
         # A view of the list itself still dies when the list grows.
-        self.source.write_text(pre + "own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0])")
+        self.source.write_text(pre + "own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nif len(v) > 0 { xs.push(2) }\nprintln(v[0])")
         self.assertIn("stale view\n  the collection changed at main.pylos:8 by List.push", self.invoke("main.pylos", status=1).stderr.decode())
 
     def test_hints_for_the_library_are_not_for_a_type_of_that_name(self):
@@ -3676,6 +3676,66 @@ fn fill(v *[]int) { *v = alloc(int, 1) }
             "fn f(p *int) -> thread { return spawn work(p) }",
         ])
 
+    def test_a_stale_view_of_a_collection_is_rejected(self):
+        pre = """import "std/list"
+import "std/map"
+import "std/text"
+struct Two { xs List[int], ys List[int] }
+fn renew(xs *List[int]) { *xs = List.new() }
+fn make() -> List[int] { var xs List[int] = List.new(); xs.reserve(9); return xs }
+let empty = ""
+let c = argc() > 9
+var xs List[int] = List.new(); xs.push(1)
+var b = Builder.new(); b.add("a")
+var m Map[str, int] = Map.new()
+"""
+        again = "A view lasts until its collection changes, so take it again after that"
+        self.rejects(pre, [
+            ("let v = xs[..]\nxs.push(2)\nprintln(v[0])", "'v' refers to 'xs', which List.push changed on line 13. " + again, 3),
+            ("let v = xs.view()\nxs.push(2)\nfor x in v { println(x) }", "'v' refers to 'xs', which List.push changed", 3),
+            ("let p = &xs[0]\nxs.push(2)\nif c {\n*p = 1 }", "'p' refers to 'xs', which List.push changed", 4),
+            ("let v = xs[..]\nlet w = v[..1]\nxs.push(2)\nprintln(w[0])", "'w' refers to 'xs', which List.push changed", 4),
+            ("let p = &xs[0]\nlet _ = xs.remove(0)\nprintln(*p)", "'p' refers to 'xs', which List.remove changed", 3),
+            ("xs.reserve(9)\nlet p = &xs[0]\nxs.insert(0, 1)\nprintln(*p)", "'p' refers to 'xs', which List.insert changed", 4),
+            ("let v = xs[..]\nxs.free()\nprintln(v[0])", "'v' refers to 'xs', which List.free changed", 3),
+            ("fn f(ys *List[int]) {\nlet p = &ys[0]\nys.remove(0)\nprintln(*p) }", "'p' refers to 'ys', which List.remove changed", 4),
+            ('let v = b.view()\nb.add("b")\nprintln(v)', "'v' refers to 'b', which Builder.add changed", 3),
+            ("let v = b.view().trim()\nb.add_byte('b')\nprintln(v)", "'v' refers to 'b', which Builder.add_byte changed", 3),
+            ('let p = m.at("a")\nm.remove("a")\nprintln(*p)', "'p' refers to 'm', which Map.remove changed", 3),
+            ('let p = m.at("a")\nm.clear()\nprintln(*p)', "'p' refers to 'm', which Map.clear changed", 3),
+            ("for x in xs {\nxs.push(x) }", "List.push changes 'xs' while this loop reads it, and a loop needs its collection unchanged. Change it after the loop, or leave the loop right after the change", 2),
+            ("for x in xs {\nlet y = xs.remove(0)\nprintln(x, y) }", "List.remove changes 'xs' while this loop reads it", 2),
+            ("var done = false\nfor x in xs { if done { break }\nxs.push(x)\ndone = true }", "List.push changes 'xs' while", 3),
+            ("for e in m {\nm.clear() }", "Map.clear changes 'm' while this loop reads it", 2),
+        ])
+        # These also run, without a report.
+        self.script(pre + "".join("if true {\n" + code + "\n}\n" for code in [
+            "let v = xs[..]\nassert(v[0] == 1)\nxs.push(2)",
+            "var v = xs[..]\nxs.push(2)\nv = xs[..]\nassert(v[0] == 1)",
+            "let v = xs[..]\nif c { xs.push(2) }\nassert(v[0] == 1)",
+            "let v = xs[..]\nvar ys List[int] = List.new()\nys.push(2)\nassert(v[0] == 1)",
+            "let v = xs[..]\nxs.push(2)\nassert(len(v) > 0)",
+            # Storage from reserve stays where it is.
+            "var ys = make()\nys.push(1)\nlet p = &ys[0]\nys.push(2)\nassert(*p == 1)",
+            "var ys List[int] = List.new()\nys.reserve(9)\nys.push(1)\nlet p = &ys[0]\nys.push(2)\nassert(*p == 1)",
+            "var ys List[int] = List.new()\nys.reserve(9)\nys.push(1)\nfor y in ys { ys.push(y) }",
+            # The variable holds another collection by then.
+            "var ys List[int] = List.new()\nys.push(1)\nlet v = ys[..]\nys = List.new()\nys.push(2)\nassert(v[0] == 1)",
+            "var ys List[int] = List.new()\nys.push(1)\nlet v = ys[..]\nrenew(&ys)\nys.push(2)\nassert(v[0] == 1)",
+            "var ys List[int] = List.new()\nys.push(1)\nlet p = &ys\nlet v = p[..]\nys = List.new()\np.insert(0, 2)\nassert(v[0] == 1)",
+            'let v = b.view()\nlet s = b.take()\nb.add("x")\nassert(len(v) + len(s) > 0 and v == s)',
+            # Nothing was added, or another key was removed.
+            'let v = b.view()\nb.add("", empty)\nassert(v[0] == \'x\')',
+            'let p = m.at("a")\nm.set("a", 1)\nm.remove("b")\nm.remove(empty)\nassert(*p == 1)',
+            "var t = Two { xs: List.new(), ys: List.new() }\nt.xs.push(1)\nlet v = t.xs[..]\nt.ys.push(1)\nassert(v[0] == 1)",
+            # These loops end, or change something else.
+            "for x in xs { xs.push(x)\nbreak }",
+            "for x in xs { xs.push(x)\nif x == 1 { break } }",
+            "for x in xs { if x == 7 { xs.push(x) } }",
+            "for i in 0..len(xs) { xs.push(xs[i]) }",
+            "for e in m { m.remove(e.key) }",
+        ]) + "println(len(xs))\n", b"12\n")
+
     def test_elements_of_a_collection_are_not_in_its_record(self):
         source = """import "std/list"
 struct Box { xs List[int] }
@@ -3863,27 +3923,27 @@ if arg(1) == "thread" { join(spawn start(arg(0))) } else { start(arg(0)) }
             ("var size uint = 4; var p = data(alloc(byte, 4)); getline(&p, &size, fopen(data(\"main.pylos\\0\"), data(\"r\\0\")))", FOREIGN, "for freeing or resizing memory that is not its own"),
             ("println(b.view(), extend(&b))", "stale view", "changed at main.pylos:9 by Builder.add"),
             ("puts(4096 as *byte)", FOREIGN, " in C code, often for a wrong pointer"),
-            ("let v = xs.view(); xs.push(9); println(v[0])", "stale view", "changed at main.pylos:LINE by List.push"),
-            ("let v = xs[1..]; xs.push(9); println(v[0])", "stale view", "by List.push"),
-            ("let p = &xs[0]; xs.push(9); println(*p)", "stale view", "by List.push"),
-            ("let p = &xs[0]; xs.remove(1); println(*p)", "stale view", "by List.remove"),
-            ("let v = xs.view(); xs.insert(0, 9); println(v[0])", "stale view", "by List.insert"),
-            ("for x in xs { xs.push(x) }", "stale view", "by List.push"),
+            ("let v = xs.view(); if op != \"\" { xs.push(9) }; println(v[0])", "stale view", "changed at main.pylos:LINE by List.push"),
+            ("let v = xs[1..]; if op != \"\" { xs.push(9) }; println(v[0])", "stale view", "by List.push"),
+            ("let p = &xs[0]; if op != \"\" { xs.push(9) }; println(*p)", "stale view", "by List.push"),
+            ("let p = &xs[0]; if op != \"\" { xs.remove(1) }; println(*p)", "stale view", "by List.remove"),
+            ("let v = xs.view(); if op != \"\" { xs.insert(0, 9) }; println(v[0])", "stale view", "by List.insert"),
+            ("for x in xs { if op != \"\" { xs.push(x) } }", "stale view", "by List.push"),
             ("for e in m { m.set(\"c\", 3) }", "stale view", "by Map.set"),
             ("var it = m.view(); m.set(\"c\", 3); it.next()", "stale view, in MapView.next (<std/map>:", "by Map.set"),
-            ("let p = m.at(\"a\"); m.remove(\"a\"); println(*p)", "use of a removed entry", "Its key was removed from the map"),
-            ("let p = m.at(\"a\"); m.clear(); println(*p)", "stale view", "by Map.clear"),
-            ("for e in m { m.clear() }", "stale view", "by Map.clear"),
-            ("let p = m.at(\"b\"); m.remove(\"b\"); *p = 1", "use of a removed entry", ""),
-            ("let p = &rows.at(\"a\").few[2]; rows.remove(\"a\"); println(*p)", "use of a removed entry", ""),
+            ("let p = m.at(\"a\"); if op != \"\" { m.remove(\"a\") }; println(*p)", "use of a removed entry", "Its key was removed from the map"),
+            ("let p = m.at(\"a\"); if op != \"\" { m.clear() }; println(*p)", "stale view", "by Map.clear"),
+            ("for e in m { if op != \"\" { m.clear() } }", "stale view", "by Map.clear"),
+            ("let p = m.at(\"b\"); if op != \"\" { m.remove(\"b\") }; *p = 1", "use of a removed entry", ""),
+            ("let p = &rows.at(\"a\").few[2]; if op != \"\" { rows.remove(\"a\") }; println(*p)", "use of a removed entry", ""),
             ("let p = m.at(\"a\"); m.set(\"c\", 3); println(*p)", "stale view", "by Map.set"),
             ("let p = &rows.at(\"a\").n; rows.at(\"b\").n = 7; *p = 9", "stale view", "by Map.at"),
             ("let v = rows.at(\"a\").few[..]; rows.at(\"b\").n = 7; v[0] = 9", "stale view", "by Map.at"),
             ("let p = &rows.at(\"a\").few[1]; rows.at(\"b\").n = 7; *p = 9", "stale view", "by Map.at"),
             ("let p = &(*rows.at(\"a\")); rows.at(\"b\").n = 7; p.n = 9", "stale view", "by Map.at"),
-            ("let v = many[0].few[..]; many.push(many[0]); v[0] = 9", "stale view", "by List.push"),
-            ("let v = b.view(); b.add(\"d\"); println(v)", "stale view", "by Builder.add"),
-            ("let v = b.view(); b.add_byte('d'); println(v)", "stale view", "by Builder.add_byte"),
+            ("let v = many[0].few[..]; if op != \"\" { many.push(many[0]) }; v[0] = 9", "stale view", "by List.push"),
+            ("let v = b.view(); if op != \"\" { b.add(\"d\") }; println(v)", "stale view", "by Builder.add"),
+            ("let v = b.view(); if op != \"\" { b.add_byte('d') }; println(v)", "stale view", "by Builder.add_byte"),
             ("m.set(s, 3); if op != \"\" { free(s) }; m.set(\"abc\", 4)", "use of freed memory, in Map._slot (<std/map>:", "This is a key of the map"),
         ]
         head = """import "std/io"
@@ -6637,7 +6697,7 @@ fn long(n int) {
                 self.assertEqual(self.invoke("fmt", "-", data=expected.encode()).stdout.decode(), expected)
 
     def test_a_stale_view_names_the_add_of_one_integer(self):
-        self.source.write_text('import "std/text"\nvar b = Builder.new()\nb.add("hello")\nlet v = b.view()\nb.add(5)\nprintln(v)\n')
+        self.source.write_text('import "std/text"\nvar b = Builder.new()\nb.add("hello")\nlet v = b.view()\nif len(v) > 0 { b.add(5) }\nprintln(v)\n')
         error = self.invoke("main.pylos", status=1).stderr.decode()
         self.assertIn("main.pylos:6: runtime error: stale view\n  the collection changed at main.pylos:5 by Builder.add,", error)
 
