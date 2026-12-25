@@ -11,6 +11,7 @@ import "load"
 import "main"
 import "parse"
 import "repair"
+import "types"
 
 // A name that a broken part would have declared.
 struct Lost {
@@ -19,6 +20,9 @@ struct Lost {
     // one declaration.
     within *Unit
     next *Lost
+    // The lost name before this one in the same place of Log.places, and how many there were.
+    chain *Lost
+    order int
 }
 
 // A function, a test or the statements of a script, in which a statement was wrong.
@@ -241,7 +245,18 @@ fn lose(log *Log, name str) {
     let item = take(log.mem, sizeof(Lost)) as *Lost
     item.name = text_copy(log.mem, name)
     item.next = log.lost
+    item.order = lost_until(log.lost) + 1
+    let place = &log.places[bucket(name, len(log.places))]
+    item.chain = *place
+    *place = item
     log.lost = item
+}
+
+fn lost_until(newest *Lost) -> int {
+    if newest == null {
+        return 0
+    }
+    return newest.order
 }
 
 // Remember the names that a broken part would have declared.
@@ -729,9 +744,14 @@ fn keep_within(log *Log, before *Lost, part *Unit) {
     while *place != before {
         let lost = *place
         lost.within = part
-        if is_lost(before, lost.name, part) {
+        if is_lost(log, lost_until(before), lost.name, part) {
             // One entry is enough, so that a long function stays quick to read.
             *place = lost.next
+            var link = &log.places[bucket(lost.name, len(log.places))]
+            while *link != lost {
+                link = &(*link).chain
+            }
+            *link = lost.chain
         } else {
             place = &lost.next
         }
@@ -797,13 +817,14 @@ fn in_declaration(s str, at int) -> bool {
     return from >= 0 and declares_at(s, from)
 }
 
-fn is_lost(first *Lost, name str, part *Unit) -> bool {
-    var item = first
+// Whether one of the names up to a number is this one.
+fn is_lost(log *Log, until int, name str, part *Unit) -> bool {
+    var item = log.places[bucket(name, len(log.places))]
     while item != null {
-        if item.name == name and (item.within == null or item.within == part) {
+        if item.order <= until and item.name == name and (item.within == null or item.within == part) {
             return true
         }
-        item = item.next
+        item = item.chain
     }
     return false
 }
@@ -816,13 +837,16 @@ fn mentions_lost(log *Log, s str, part *Unit) -> bool {
             continue
         }
         let word = right_of(s, i)
-        if is_lost(log.lost, word, part) {
+        if is_lost(log, lost_until(log.lost), word, part) {
             return true
         }
         i += len(word)
     }
     return false
 }
+
+// Whether an earlier round took a wrong statement out of the function around an offset.
+fn has_error(log *Log, src *Source, at int) -> bool => find_part(log, src.path, unit_around(src.text, at)) != null
 
 // Whether an error can come from what an earlier one took out of the program.
 fn follows(log *Log, src *Source, at int, msg str) -> bool {

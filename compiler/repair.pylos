@@ -41,6 +41,8 @@ struct Log {
     files *Source
     restarts int
     lost *Lost
+    // The same names by their hash.
+    places [1024]*Lost
     reserved *Lost
     methods bool
     refused *Refused
