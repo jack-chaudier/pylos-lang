@@ -102,7 +102,7 @@ fn library_name(p *Program, name str, value bool) -> *LibraryName {
 // Whether some file of the program declares a name for other files.
 fn in_program(p *Program, name str) -> bool {
     var d = p.names[bucket(name, len(p.names))]
-    while d != null and (d.n.name != name or standard(d.src) or d.src.id == "") {
+    while d != null and (d.n.name != name or standard(d.src)) {
         d = d.chain
     }
     return d != null

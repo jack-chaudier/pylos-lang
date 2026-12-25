@@ -263,6 +263,10 @@ fn implied(src *Source, d *Decl) -> bool {
     return item != null and item.implied
 }
 
+// Whether a file sees a declaration of the library only without an import, and another file
+// of the program declares the name, so that the use has to say which one it means.
+fn elsewhere(p *Program, src *Source, d *Decl) -> bool => d.owner == null and standard(d.src) and implied(src, d) and in_program(p, d.n.name)
+
 // Which of two imported declarations of one name a file means. What it gets without an
 // import comes last, then what a module gained after 1.0.
 fn claim(src *Source, d *Decl) -> int {
@@ -286,7 +290,7 @@ fn find(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
             if d.src == src {
                 return first_declared(d)
             }
-            if in_view(src, d) {
+            if in_view(src, d) and not (p.task != null and p.task.needs != null and elsewhere(p, src, d)) {
                 let first = first_declared(d)
                 if found == null or claim(src, held) < claim(src, d) or (claim(src, held) < 2 and claim(src, held) == claim(src, d)) {
                     found = first
@@ -315,17 +319,25 @@ fn use(p *Program, src *Source, name str, owner *Decl, at int, value bool) -> *D
     var d = p.names[bucket(name, len(p.names))]
     while found == null and d != null {
         let library = standard(d.src) and not standard(src) and not underscored(name)
-        if d.n.name == name and d.owner == owner and d.src.id != "" and not library and (underscored(name) or not private(d.src, d.n)) {
-            let place = cat4(p.mem, "'", name, "' is in ", file_name(p, d.src))
+        if d.n.name == name and d.owner == owner and not library and (underscored(name) or not private(d.src, d.n)) {
+            var place = cat4(p.mem, "'", name, "' is in ", file_name(p, d.src))
             if underscored(name) {
                 reject(src, at, cat(p.mem, place, " and stays there, because it starts with _"))
-            }
-            if d.src == p.files and p.script != null {
-                reject(src, at, cat(p.mem, place, ", which has top-level statements, so no file can import it"))
             }
             var instead = ""
             if not underscored(name) and owner == null and library_name(p, name, value) != null {
                 instead = cat3(p.mem, ", or import \"", library_name(p, name, value).module, "\" for the one of the library")
+            }
+            if d.src == p.files and (p.script != null or p.files.id == "") {
+                var why = ", which has top-level statements, so no file can import it"
+                if p.files.id == "" {
+                    place = cat3(p.mem, "'", name, "' is in the program on standard input")
+                    why = ", and no file can import that"
+                }
+                if instead != "" {
+                    instead = cat(p.mem, ". Add", instead[len(", or")..])
+                }
+                reject(src, at, cat3(p.mem, place, why, instead))
             }
             report(src, at, cat5(p.mem, place, ". Add import \"", import_name(p, src, d.src), "\"", instead))
             add_import(src, d.src, false)

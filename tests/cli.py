@@ -332,6 +332,23 @@ println(entries[0].key, len(row.names))
         self.assertEqual(self.check("fn f() { println(count) }", "unknown name")["message"], "unknown name 'count'")
         self.assertIn("unknown name 'sum'", self.check("fn f() { sum += 1 }", "unknown name")["message"])
 
+    def test_a_name_of_another_file_is_not_that_of_the_library(self):
+        # One name never means two functions without a word about it, however the main file comes.
+        self.files(b="fn f() -> int => min(1, 2)", c="fn f() -> int => max(1, 2) + min(1, 2)")
+        own = "fn min(a int, b int) -> int => 99\n"
+        instead = 'mport "std/math" for the one of the library'
+        for file in ("b", "c"):
+            code = f'import "{file}"\n{own}'
+            self.check(code + "fn main() { println(f(), min(1, 2)) }", f"'min' is in main.pylos. Add import \"main\", or i{instead}")
+            # A script says so too, but nothing can import it.
+            self.check(code + "println(f())", f"'min' is in main.pylos, which has top-level statements, so no file can import it. Add i{instead}")
+            for end in ("fn main() { println(f(), min(1, 2)) }", "println(f())"):
+                error = self.invoke("-", data=(code + end).encode(), status=1).stderr.decode()
+                self.assertIn(f"{file}.pylos:1:", error)
+                self.assertIn(f"'min' is in the program on standard input, and no file can import that. Add i{instead}", error)
+        self.files(b='import "std/math"\nfn f() -> int => min(1, 2)')
+        self.assertEqual(self.invoke("-", data=(f'import "b"\n{own}println(f(), " ", min(1, 2))').encode()).stdout, b"1 99\n")
+
     def test_errors_are_those_of_the_program_with_its_imports(self):
         # The first error comes before anything needs the library. It is reported once.
         code = 'fn f() -> int {\n    return "a"\n}\nfn g() {\n    own xs List[int] = List.new()\n    xs.psh(1)\n}\nfn h() {\n    println(qq, "1".to_int() else 0)\n}\n'
