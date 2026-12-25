@@ -8709,6 +8709,63 @@ fn main() {
 }
 """)
 
+    def test_a_loop_warns_like_the_loop_over_its_indexes(self):
+        start = ("struct Bag { items List[int], a [3]int, n byte, m byte }\nfn work(n int) { println(n) }\nfn twice(n int) -> int => n * 2\n"
+                 "var bags = [Bag { items: List.from([1]), a: [1, 2, 3], n: 1, m: 2 }]\n")
+        for body, code in (
+                ("var l = b.items\nl.push(1)", "collection-copy"),
+                ("var c = b\nc.items.push(1)", "collection-copy"),
+                ("println(b.a[3])", "const-index"),
+                ("println(len(b.a[0..5]))", "const-index"),
+                ("println(b.items[len(b.items)])", "const-index"),
+                ("println((b.n + b.m) as int)", "byte-widen"),
+                ("for k in len(b.items)..0 { println(k) }", "empty-range"),
+                ("twice(b.n as int)", "unused-result"),
+                ("spawn work(b.n as int)", "spawn-dropped")):
+            for change in ("", "b.n = 3\n"):
+                with self.subTest(body=body, change=change):
+                    self.code, found = code, []
+                    line = 6 + (change + body).count("\n")
+                    for head, item in (("for b in bags", "b"), ("for i in 0..len(bags)", "bags[i]")):
+                        text = f"{start}{head} {{\n" + re.sub(r"\bb\b", item, change + body) + "\n}\n"
+                        w, = self.warned(text, line)
+                        source = text.split("\n")[line - 1]
+                        at = source[w["column"] - 1:w["end_column"] - 1]
+                        found.append([x.replace("bags[i]", "b") for x in (w["message"], at)])
+                    self.assertEqual(*found)
+        # The original is there after the loop only if the loop is over a place.
+        self.code = "collection-copy"
+        self.warned("fn make() -> List[List[int]] => List.new()\nfor b in make() {\n    var l = b\n    l.push(1)\n    l.free()\n}\n")
+        # The advice, for the items of an array and the entries of a Map.
+        table = 'own m Map[str, List[int]] = Map.new()\nm.set("a", List.new())\n'
+        free = "for e in m { e.value.free() }\n"
+        for wrong, message, right in (
+                (table + "for k, v in m {\n    var l = v\n    l.push(1)\n}\n" + free, "write let l = &v, or store the copy back with v = l", ("var l = v", "let l = &v")),
+                (table + "for k, v in m {\n    var l = v\n    l.push(1)\n}\n" + free, "", ("l.push(1)", "l.push(1)\n    v = l")),
+                (table + "for e in m {\n    var l = e.value\n    l.push(1)\n}\n" + free, "write let l = &e.value", ("var l = e.value", "let l = &e.value")),
+                (table + "for e in m {\n    var l = e\n    l.value.push(1)\n}\n" + free, "use e itself here", ("var l = e\n    l", "e")),
+                ("\nlet q = [List.from([1])]\nfor b in q {\n    var l = b\n    l.push(1)\n}\nprintln(len(q))\n",
+                 "declare q with var, then write let l = &b, or", ("let q", "var q"))):
+            with self.subTest(wrong=wrong, right=right):
+                self.warned(wrong, 5, message=message)
+                fixed = wrong.replace(*right)
+                if right[0] == "let q":
+                    fixed = fixed.replace("var l = b", "let l = &b") + "for b in q { b.free() }\n"
+                self.warned(fixed)
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
+        # A thread that such a loop starts or puts into a list.
+        work = "fn work(n int) { println(n) }\n"
+        self.code = "spawn-dropped"
+        self.warned(work + "fn f() {\n    var ts = alloc(thread, 2)\n    for t in ts { t = spawn work(1) }\n    free(ts)\n}\nf()\n", 4,
+                    message="Write for t in ts { join(t) }")
+        self.warned(work + "fn f() {\n    var ts = alloc(thread, 2)\n    for t in ts { t = spawn work(1) }\n    for t in ts { join(t) }\n    free(ts)\n}\nf()\n")
+        self.warned(work + "var xs = [1, 2]\nfor x in xs {\n    x += 1\n    spawn work(x)\n}\nsleep(0.1)\n")
+        # Changing the items of its own list is no effect of a function.
+        code = "fn f(xs []int) -> int {\n    own ys = List.from(xs)\n    for y in %s { y += 1 }\n    return sum(ys[..])\n}\nvar a = [1, 2]\nf(a[..])\n"
+        self.code = "unused-result"
+        self.warned(code % "ys", 7)
+        self.warned(code % "xs")
+
     def test_spawn_dropped(self):
         self.code = "spawn-dropped"
         work = "fn work(n int) {\n    println(n)\n}\n"

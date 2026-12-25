@@ -73,6 +73,10 @@ struct Binding {
     // The last place that names it, if it was copied that way.
     copied bool
     last int
+    // Whether it is an item of something that is there after the loop.
+    part bool
+    // The let that has to become a var before the item can change, or "".
+    fixed str
     next *Binding
 }
 
@@ -87,6 +91,8 @@ struct Copy {
     inside bool
     // Whether a loop makes the copy again.
     again bool
+    // The let that has to become a var before the original can change, or "".
+    fixed str
     // The first call that changes the copy so that the original is no longer right, and the
     // collection that it changes.
     resized *Node

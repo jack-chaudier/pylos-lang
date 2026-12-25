@@ -810,7 +810,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 `pylos check` also warns about code that is legal and probably not what was meant. A warning changes nothing about what the program does, and only `pylos check --strict` fails on one. The [tooling page](tooling.md#warnings) has an example of each repair.
 
 - `unused-result`: a call whose result is lost, although it does nothing else or its `bool` tells of a failure.
-- `collection-copy`: a change through a copy of a `List`, `Map`, `Heap` or `Builder`, while the original is still used. The original does not get what a `push` or a `set` of a new key adds. A `pop` from a `Heap` or a `remove` moves the items that both have. `pop` and `truncate` on a copy of a `List` change nothing else and get no warning.
+- `collection-copy`: a change through a copy of a `List`, `Map`, `Heap` or `Builder`, while the original is still used. The original does not get what a `push` or a `set` of a new key adds. A `pop` from a `Heap` or a `remove` moves the items that both have. `pop` and `truncate` on a copy of a `List` change nothing else and get no warning. An item of a loop counts as part of what the loop is over, so `var l = b.items` in `for b in bags` is such a copy too.
 - `spawn-dropped`: a thread that nothing joins, alone or in a list, so the end of the program stops it, finished or not. A thread that a loop starts and leaves alone gets no warning if the loop never ends or the program sleeps after it, as a server does.
 - `empty-range`: a loop that is meant to count down, such as `for i in 5..0` or `for i in len(xs) - 1..=0`. A range counts up.
 - `const-index`: an index that is wrong whatever the items are, such as `xs[3]` for a `[3]int`, `xs[len(xs)]` or `xs[-1]`.

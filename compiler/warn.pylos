@@ -7,6 +7,7 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "items"
 import "methods"
 import "parse"
 import "repair"
@@ -237,10 +238,12 @@ struct NameUse {
     // The let or var that declares it, and how many there are.
     made *Node
     count int
-    // Whether it is also the name of something else, such as an item of a loop, and
-    // whether it gets another value.
-    other bool
+    // How often it is the name of something else, such as an item of a loop, and whether
+    // it gets another value.
+    other int
     assigned bool
+    // The loop with an item of that name.
+    loop *Node
 }
 
 fn count_uses(e *Effects, u *NameUse, first *Node) {
@@ -248,7 +251,8 @@ fn count_uses(e *Effects, u *NameUse, first *Node) {
     while n != null {
         e.fuel -= 1
         if e.fuel < 0 {
-            u.other = true
+            u.other = 2
+            u.loop = null
             return
         }
         let k = n.kind
@@ -257,11 +261,14 @@ fn count_uses(e *Effects, u *NameUse, first *Node) {
                 u.made = n
                 u.count += 1
             } else if k == K.Param or k == K.Range or k == K.Each or k == K.If or k == K.While or k == K.Arm or k == K.Case or k == K.Variant or k == K.Match or k == K.Switch {
-                u.other = true
+                u.other += 1
+                if k == K.Each {
+                    u.loop = n
+                }
             }
         }
         if (k == K.Each and n.c != null and n.c.name == u.name) or ((k == K.Arm or k == K.Case) and occurs(n.a, u.name)) {
-            u.other = true
+            u.other += 1
         }
         if k == K.Assign and n.name == "=" and n.a.kind == K.Name and n.a.name == u.name {
             u.assigned = true
@@ -286,13 +293,30 @@ fn occurs(first *Node, name str) -> bool {
     return false
 }
 
+fn uses_of(e *Effects, name str) -> NameUse {
+    var u = NameUse { name: name, made: null, count: 0, other: 0, assigned: false, loop: null }
+    count_uses(e, &u, e.n.a)
+    count_uses(e, &u, e.first)
+    return u
+}
+
+// What the item of a loop stands for, as an index into what the loop is over, or null.
+fn item_place(e *Effects, name str) -> *Node {
+    let u = uses_of(e, name)
+    e.fuel -= 1
+    if u.loop == null or u.other != 1 or u.count > 0 or e.fuel < 0 {
+        return null
+    }
+    let place = node(u.loop.src, K.Index, u.loop.at)
+    place.a = u.loop.a
+    return place
+}
+
 // The let or var that alone declares a name in the function and gives it its only value,
 // or null. With any, one of several will do, and later values too.
 fn declared(e *Effects, name str, any bool) -> *Node {
-    var u = NameUse { name: name, made: null, count: 0, other: false, assigned: false }
-    count_uses(e, &u, e.n.a)
-    count_uses(e, &u, e.first)
-    if u.other or (not any and (u.count != 1 or u.assigned or u.made.flag)) {
+    let u = uses_of(e, name)
+    if u.other > 0 or (not any and (u.count != 1 or u.assigned or u.made.flag)) {
         return null
     }
     return u.made
@@ -305,7 +329,11 @@ fn origin(e *Effects, x *Node) -> *Node {
     if x.kind == K.Name {
         let made = declared(e, x.name, false)
         if made == null {
-            return null
+            let item = item_place(e, x.name)
+            if item == null {
+                return null
+            }
+            return origin(e, item)
         }
         return made.b
     }
@@ -335,7 +363,8 @@ fn origin(e *Effects, x *Node) -> *Node {
 // Whether an assignment changes only a variable of the function or memory that it made.
 fn own_place(e *Effects, place *Node) -> bool {
     if place.kind == K.Name {
-        return declared(e, place.name, true) != null
+        let item = item_place(e, place.name)
+        return declared(e, place.name, true) != null or (item != null and own_place(e, item))
     }
     if place.kind == K.Unary and place.name == "*" and place.a.kind == K.Method and place.a.name == "at" {
         return own_collection(e, place.a.a)
@@ -464,6 +493,41 @@ fn has_collection(ty *Type) -> bool {
     return false
 }
 
+// The item of a loop that does not change it. What is copied from it is part of what the
+// loop is over, which is there for longer than the item.
+fn note_item(b *Body, n *Node, elem *Type) {
+    let item = local(b.scope, n.name)
+    if warns(b) and item != null and has_collection(elem) {
+        item.part = lasting(b, n.a)
+        if probe(b, n.a).ty.kind == T.Array {
+            item.fixed = let_around(b, n.a)
+        }
+    }
+}
+
+// The let that a place is part of, so that nothing can change it, or "".
+fn let_around(b *Body, n *Node) -> str {
+    var place = n
+    while place.kind == K.Field or place.kind == K.Index {
+        let kind = probe(b, place.a).ty.kind
+        if kind == T.Ptr or (place.kind == K.Index and kind != T.Array) {
+            return ""
+        }
+        place = place.a
+    }
+    if place.kind != K.Name {
+        return ""
+    }
+    let root = find_binding(b, place.name)
+    if root == null {
+        return ""
+    }
+    if root.made != null and root.made.kind == K.Let {
+        return root.name
+    }
+    return root.fixed
+}
+
 // Remember a var that starts as a copy of a place with a collection.
 fn note_copy(b *Body, n *Node, item *Binding) {
     if not has_collection(item.v.ty) {
@@ -500,9 +564,10 @@ fn note_copy(b *Body, n *Node, item *Binding) {
     }
     let root = local(s, place.name)
     root.copied = true
+    again = again or root.part
     let param = s.prev == null and root.made == null
     let copy = take(b.mem, sizeof(Copy)) as *Copy
-    *copy = Copy { item: item, root: root, from: from, param: param, inside: param and not reached, again: again, resized: null, ty: null, next: b.copies }
+    *copy = Copy { item: item, root: root, from: from, param: param, inside: param and not reached, again: again, fixed: let_around(b, from), resized: null, ty: null, next: b.copies }
     item.copy = copy
     b.copies = copy
 }
@@ -623,9 +688,12 @@ fn copied_remedy(b *Body, copy *Copy) -> str {
             back = cat5(m, base, ".set(", key, ", ", cat(m, name, ")"))
         }
     } else if from.kind == K.Unary {
-        place = source_of(b, from.a)
+        // The value of a Map in a loop is written as its name.
+        if source_of(b, from.a) != text {
+            place = source_of(b, from.a)
+        }
         back = cat3(m, text, " = ", name)
-    } else if from.kind == K.Index {
+    } else if from.kind == K.Index or (from.kind == K.Name and copy.root.part) {
         back = cat3(m, text, " = ", name)
     }
     var separate = ""
@@ -640,7 +708,14 @@ fn copied_remedy(b *Body, copy *Copy) -> str {
         }
         return cat5(m, head, ", and write let ", name, " = ", cat3(m, place, " here", separate))
     }
-    let head = cat4(m, "To change the original, write let ", name, " = ", place)
+    if from.kind == K.Name and copy.root.part and owner_name(copy.item.v.ty) == "MapEntry" and standard(type_decl(copy.item.v.ty).src) {
+        return cat3(m, "To change the original, use ", text, " itself here")
+    }
+    var first = "write"
+    if copy.fixed != "" {
+        first = cat3(m, "declare ", copy.fixed, " with var, then write")
+    }
+    let head = cat5(m, "To change the original, ", first, " let ", name, cat(m, " = ", place))
     if back != "" {
         return cat3(m, head, ", or store the copy back with ", back)
     }
@@ -704,7 +779,7 @@ fn warn_ending(b *Body) {
                 warn(b, kept.made, "spawn-dropped", cat5(m, "nothing joins this thread, so the end of the program stops it, finished or not. Write join(", kept.name, "), or let _ = ", source_of(b, kept.made.b), " if it may be stopped"))
             }
         } else {
-            var puts = Puts { name: kept.name, put: null, used: false }
+            var puts = Puts { name: kept.name, put: null, used: false, id: b.id }
             thread_uses(&puts, b.first)
             if puts.put != null and not puts.used {
                 let text = cat3(m, "for t in ", kept.name, " { join(t) }")
@@ -722,12 +797,19 @@ struct Puts {
     put *Node
     // Whether they do more than put threads into it, count them and free it.
     used bool
+    // The function that is looked through. See each_loop.
+    id int
 }
 
 fn thread_uses(puts *Puts, first *Node) {
     var n = first
     while n != null {
         let k = n.kind
+        if k == K.Each and n.call != null and n.call_body == puts.id {
+            thread_uses(puts, n.call)
+            n = n.next
+            continue
+        }
         var place = n.a
         var given *Node = null
         if (k == K.Let or k == K.Var) and n.name == puts.name {
@@ -789,7 +871,8 @@ fn detached(first *Node, thread *Node) -> bool {
 fn starts_thread(first *Node, thread *Node) -> bool {
     var n = first
     while n != null {
-        if n == thread or starts_thread(n.a, thread) or starts_thread(n.b, thread) or starts_thread(n.c, thread) or starts_thread(n.d, thread) {
+        // One in a loop that changes its item is a copy.
+        if (n.kind == K.Spawn and n.at == thread.at) or starts_thread(n.a, thread) or starts_thread(n.b, thread) or starts_thread(n.c, thread) or starts_thread(n.d, thread) {
             return true
         }
         n = n.next

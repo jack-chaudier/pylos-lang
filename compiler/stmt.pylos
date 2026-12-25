@@ -1246,6 +1246,7 @@ fn each_loop(b *Body, whole *Node) {
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, fixed)
     mark_pair(b, n, pair)
+    note_item(b, n, elem)
     link_name(b, n.name, n.a, true)
     if n.c != null and n.c.name != "_" {
         link_name(b, n.c.name, n.a, true)
