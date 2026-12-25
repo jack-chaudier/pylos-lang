@@ -735,6 +735,9 @@ fn assign(b *Body, n *Node) {
     if n.name != "=" {
         rhs = binary(b, n.at, n.name[..len(n.name) - 1], freeze(b, place), rhs)
     }
+    if warns(b) {
+        warn_assigned(b, n, place.ty)
+    }
     var home = ""
     var old = ""
     let gathers = not moves and collects(b, place.ty)

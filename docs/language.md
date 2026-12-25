@@ -778,6 +778,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `const-index`: a constant index that a fixed array does not have.
 - `brace-in-string`: `{name}` in a string that is printed or joined, where `name` is a variable.
 - `divide-first`: `done / total * 100` on integers, which loses the remainder first.
+- `byte-widen`: a calculation in bytes, which wraps at 256, whose result is then converted to a wider integer.
 
 ## Limits
 

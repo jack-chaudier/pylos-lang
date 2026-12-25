@@ -117,7 +117,7 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 
 A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` in a program with an error in syntax.
 
-`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range` has `suggest`, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
+`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range` and `byte-widen` have `suggest` where one text is the repair, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
 
 ```sh
 printf 'let name = "Ada"\nprintln("hello {name}")\n' | pylos check --json -
@@ -136,6 +136,7 @@ printf 'let name = "Ada"\nprintln("hello {name}")\n' | pylos check --json -
 | `const-index` | A constant index that a fixed array does not have | An index from 0 to `len(xs) - 1` |
 | `brace-in-string` | `{name}` in a string that is printed or joined, where `name` is a variable | `println("hello ", name)` |
 | `divide-first` | `done / total * 100` on integers, which loses the remainder first | `done * 100 / total` |
+| `byte-widen` | A calculation in bytes, which wraps at 256, whose result is then converted to a wider integer | `(d as int) * 100` |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 

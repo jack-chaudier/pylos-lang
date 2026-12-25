@@ -72,6 +72,7 @@ fn warning_doc(code str) -> str => match code {
     "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
     "brace-in-string" => "// A warning of pylos check: the name of a variable or its field in braces, in a string that is printed or joined. Strings have no interpolation.\nprintln(\"hello {name}\")   // prints the braces\nprintln(\"hello \", name)\n",
     "divide-first" => "// A warning of pylos check: a division of integers whose result is multiplied by a constant. It loses the remainder first.\ndone / total * 100        // 0 until all of it is done\ndone * 100 / total\n(done / total) * 100      // the same as the first, and meant\n",
+    "byte-widen" => "// A warning of pylos check: a calculation in bytes, which wraps at 256, whose result becomes a wider integer after that.\n(d * 100) as int          // at most 255\n(d as int) * 100\n",
     _ => ""
 }
 
@@ -548,4 +549,121 @@ fn warn_divide(b *Body, n *Node, sides Operands) {
     let below = operand(b, left.b)
     let more = operand(b, n.b)
     warn(b, n, "divide-first", cat5(b.mem, "this drops the remainder before it multiplies. Write ", cat5(b.mem, top, " * ", more, " / ", below), ", or (", cat5(b.mem, top, " / ", below, ") * ", more), " if that is meant"))
+}
+
+// An assignment to a place of a type.
+fn warn_assigned(b *Body, n *Node, ty *Type) {
+    var place = n.a
+    while place.kind == K.Field or place.kind == K.Index {
+        place = place.a
+    }
+    if place.kind != K.Name {
+        return
+    }
+    let root = find_binding(b, place.name)
+    // A type that the program wrote down is meant.
+    let sum = n.name == "+=" and (n.b.kind != K.Int or quoted(b, n.b))
+    if sum and n.a.kind == K.Name and ty == b.p.byte_ty and root.made != null and root.made.a == null and root.made.b.kind != K.Cast {
+        root.grown = n
+    }
+}
+
+fn capped(n int) -> int {
+    if n > 256 {
+        return 256
+    }
+    return n
+}
+
+// The most that a calculation with bytes can give, if bytes minus '0' are digits and
+// bytes minus 'a' are letters.
+fn byte_most(b *Body, n *Node, depth int) -> int {
+    if n.kind == K.Int and n.number < 256 {
+        return n.number as int
+    }
+    if n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        if item != null and item.made != null and item.made.kind == K.Let and not item.made.flag and depth < 4 {
+            return byte_most(b, item.made.b, depth + 1)
+        }
+        return 255
+    }
+    if n.kind != K.Binary {
+        return 255
+    }
+    let left = byte_most(b, n.a, depth)
+    let right = byte_most(b, n.b, depth)
+    if n.name == "+" {
+        if (left == 255 and n.b.kind == K.Int) or (right == 255 and n.a.kind == K.Int) {
+            return 255
+        }
+        return capped(left + right)
+    }
+    if n.name == "*" {
+        return capped(left * right)
+    }
+    if n.name == "-" {
+        if n.b.kind == K.Int and quoted(b, n.b) {
+            if n.b.number == '0' {
+                return 9
+            }
+            if n.b.number == 'a' or n.b.number == 'A' {
+                return 25
+            }
+        }
+        if n.b.kind != K.Int and left == 255 {
+            return 256
+        }
+        return left
+    }
+    if n.name == "%" and right > 0 and right < left {
+        return right - 1
+    }
+    if n.name == "&" and right < left {
+        return right
+    }
+    if n.name == "/" and right > 0 {
+        return left / right
+    }
+    if n.name == ">>" and right < 8 {
+        return left >> right
+    }
+    return left
+}
+
+// n is a cast to an integer that holds more than a byte.
+fn warn_wide(b *Body, n *Node) {
+    var x = n.a
+    var direct = true
+    if x.kind == K.Name {
+        direct = false
+        let item = find_binding(b, x.name)
+        if item == null or item.made == null {
+            return
+        }
+        if item.grown != null {
+            warn(b, item.grown, "byte-widen", cat3(b.mem, "this adds as bytes, which keep only 0 to 255, and ", x.name, " is read as a wider number later. Keep the sum in an int, as in var total int = 0 and total += value as int"))
+            return
+        }
+        if item.made.kind != K.Let or item.made.flag or item.made.a != null {
+            return
+        }
+        x = item.made.b
+    }
+    if x.kind == K.Binary and (x.name == "+" or x.name == "-" or x.name == "*") and byte_most(b, x, 0) > 255 {
+        let text = cat5(b.mem, widened(b, x.a), " ", x.name, " ", widened(b, x.b))
+        var suggest *Edit = null
+        // A variable can have other uses, which want a byte.
+        if direct {
+            suggest = repair_of(b, x.at, x.end, text)
+        }
+        warn_at(b.p, b.src, x.at, x.end, "byte-widen", cat(b.mem, "this calculates in bytes, which keep only 0 to 255, before the conversion. Convert first, as in ", text), suggest)
+    }
+}
+
+fn widened(b *Body, n *Node) -> str {
+    if n.kind == K.Int and not quoted(b, n) {
+        return source_of(b, n)
+    }
+    return cat3(b.mem, "(", operand(b, n), " as int)")
 }

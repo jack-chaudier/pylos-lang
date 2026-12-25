@@ -8340,6 +8340,42 @@ fn f(a int, b int, x float) {
 }
 """)
 
+    def test_byte_widen(self):
+        self.code = "byte-widen"
+        warning, = self.warned("""let d = "7"[0] - '0'\nprintln((d * 100) as uint)\n""", 2)
+        edit, = warning["suggest"]["edits"]
+        self.assertEqual((edit["column"], edit["end_column"], edit["text"]), (10, 17, "(d as int) * 100"))
+        self.warned("""let d = "7"[0] - '0'\nprintln(((d as int) * 100) as uint)\n""")
+        self.warned("""fn f(s str) {
+    let d = s[0] - '0'
+    let n = d * 100
+    println(n as int)
+    println((s[0] + s[1]) as int, (s[0] - s[1]) as int)
+    var total = 'a'
+    total += 'b'
+    println(total as int)
+}
+""", 3, 5, 5, 7)
+        self.warned("""fn f(s str) {
+    let d = s[0] - '0'
+    println((d as int) * 100, (s[0] - '0') as int, (s[0] - 'a') as int, (s[0] + 1) as int)
+    println(((s[0] - '0') * 10 + s[1] - '0') as int, (d * 10) as int)
+    var sum byte = 0
+    for c in s { sum += c }
+    println(sum as int)
+    var c = 'a'
+    c += 1
+    println(c as int)
+    println(s[0] * 3 == 9)
+}
+fn g(d byte) {
+    if d > 0 {
+        let d = d / 2
+        println((d + 1) as int)
+    }
+}
+""")
+
 
 class Parallel(unittest.TestSuite):
     """Run tests on every core. Each has its own directory and run cache.
