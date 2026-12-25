@@ -3463,6 +3463,7 @@ fn put(xs *List[str], s str) { xs.push(s) }
             with self.subTest(code=code):
                 found = self.check(pre + code, message)
                 self.assertEqual(found["line"], pre.count("\n") + line)
+                self.assertIn(found["code"], ("ownership", "thread", "arena"))
 
     def accepts(self, pre, cases):
         for code in cases:
@@ -3781,6 +3782,25 @@ let c = argc() > 9
                 self.source.write_text(pre + code + "\nprintln(len(xs))\n")
                 self.check(self.source.read_text())
                 self.invoke("run", "--leaks", "main.pylos")
+
+    def test_a_memory_report_is_certain_after_another_error(self):
+        """A function has at most one, before any other error, and nothing broken makes it doubtful."""
+        use = "let s = concat(1)\nfree(s)\nprintln(s)\n"
+        loop = "fn g() {\nvar xs List[int] = List.new()\nxs.push(1)\nfor x in xs { xs.push(x); stop() }\n}\n"
+        for code, expected in [
+            ("fn f() {\n" + use + "free(s)\nlet z = missing\n}\n", [(4, "ownership"), (6, "unknown-name")]),
+            ("fn f() {\nlet z = missing\n" + use + "}\n", [(2, "unknown-name")]),
+            ("fn f() {\n" + use + "}\nfn g() {\n" + use + "}\n", [(4, "ownership"), (9, "ownership")]),
+            ("let z = missing\n" + use, [(1, "unknown-name")]),
+            # Without its body, stop looks as if it came back.
+            ("fn stop() { die(\"x\" }\n" + loop, [(1, "unclosed")]),
+            ("fn stop() { let y = nope; die(\"x\") }\n" + loop, [(1, "unknown-name")]),
+            ("fn stop() { }\n" + loop, [(5, "ownership")]),
+        ]:
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertEqual([(d["line"], d["code"]) for d in found], expected)
 
     def test_the_item_of_a_changing_loop_is_the_element(self):
         """Such a loop changes the list, and the list can change its item, so check says nothing."""
