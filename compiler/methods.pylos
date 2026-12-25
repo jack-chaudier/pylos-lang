@@ -170,8 +170,9 @@ fn method_habit(owner str, name str) -> str => match owner {
     },
     "List" => match name {
         "append", "add" => "Use push",
-        "get" => "Write xs[i]",
         "peek", "top", "back" => "Use last",
+        "get", "at" => "Write xs[i]",
+        "contains", "includes", "has" => "Write count(xs[..], x) > 0",
         "length", "size" => "Write len(xs)",
         _ => ""
     },

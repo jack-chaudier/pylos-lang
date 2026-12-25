@@ -324,6 +324,9 @@ fn doc_foreign(word str) -> str => match word {
     "null_check", "unwrap", "expect" => "Write let x = f() else die(\"reason\")",
     "foreach" => "Write for x in xs",
     "assert_eq" => "Write assert(a == b)",
+    "null" => "Write none, or null for a pointer",
+    "short" => "The type is i16",
+    "unsigned" => "The type is uint",
     "now", "date" => "Write unix_time(), Date.today() or time()",
     _ => ""
 }
@@ -362,11 +365,42 @@ fn doc_find(s str, word str, whole bool) -> int {
 
 fn doc_letter(c byte) -> bool => c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
 
+// The type here that has the methods of a type of another language.
+fn doc_type(word str) -> str => match word {
+    "vec", "vector", "arraylist", "array" => "List",
+    "dict", "hashmap" => "Map",
+    "string" => "str",
+    "char" => "byte",
+    "stringbuilder" => "Builder",
+    _ => ""
+}
+
 // What a name from another language is here, in the words of the compiler's errors, or "".
-fn doc_habit(mem *Arena, name str) -> str {
+// The owner is the type here that the name is a method of, or "".
+fn doc_habit(mem *Arena, name str, owner str) -> str {
     let dot = method_dot(name)
-    if dot > 0 and method_habit(name[..dot], name[dot + 1..]) != "" {
-        return cat(mem, ". ", method_habit(name[..dot], name[dot + 1..]))
+    if dot > 0 and name[dot + 1..] == "len" {
+        return ". Write len(x)"
+    }
+    if owner != "" {
+        return match method_habit(owner, name[dot + 1..]) {
+            "" => "",
+            _ => cat(mem, ". ", method_habit(owner, name[dot + 1..]))
+        }
+    }
+    if dot > 0 {
+        // Only what is no method, as in os.Exit.
+        let word = name[dot + 1..]
+        if advice(word) != "" {
+            return cat(mem, ". ", advice(word))
+        }
+        if doc_foreign(word) != "" {
+            return cat(mem, ". ", doc_foreign(word))
+        }
+        if doc_small(mem, word) != word {
+            return doc_habit(mem, doc_small(mem, name), "")
+        }
+        return ""
     }
     var out = ""
     if type_habit(name) != "" {
@@ -387,10 +421,7 @@ fn doc_habit(mem *Arena, name str) -> str {
         out = cat(mem, ". ", doc_foreign(doc_small(mem, name)))
     }
     if out == "" and doc_small(mem, name) != name {
-        return doc_habit(mem, doc_small(mem, name))
-    }
-    if out == "" and dot > 0 {
-        return doc_habit(mem, name[dot + 1..])
+        return doc_habit(mem, doc_small(mem, name), "")
     }
     return out
 }
@@ -452,22 +483,39 @@ fn doc_names(answer str, name str) -> bool {
     return false
 }
 
+// Whether a word of a name starts with this.
+fn doc_word(name str, word str) -> bool {
+    for i in 0..len(name) - len(word) + 1 {
+        if name[i..i + len(word)] == word and (i == 0 or name[i - 1] == '_') {
+            return true
+        }
+    }
+    return false
+}
+
 // Search for a name that the library does not have: what other languages call by it, then
-// the names that contain it, then, without such an answer, the first lines of the comments.
-// Print at most 12 entries.
+// the same name in another spelling, the names that contain it and, without such an answer, the
+// first lines of the comments. Print at most 12 entries. With an owner, only its methods count,
+// and one in another spelling is all there is to say.
 fn doc_search(mem *Arena, library *DocItem, name str, owner str) -> bool {
     let first = doc_builtins(mem, library)
-    let habit = doc_habit(mem, name)
+    let habit = doc_habit(mem, name, owner)
     let dot = method_dot(name)
     let word = doc_small(mem, name[dot + 1..])
     let key = doc_key(mem, word)
-    let full = doc_key(mem, name)
+    var full = doc_key(mem, name)
+    if owner != "" {
+        full = doc_key(mem, cat(mem, owner, word))
+    }
     var g = guess(name[dot + 1..])
     var out = buffer(mem)
     var count = 0
-    for step in 0..4 {
+    for step in 0..5 {
+        if step == 2 and count > 0 and owner != "" {
+            break
+        }
         var item = first
-        let typo = step == 3 and count == 0 and habit == ""
+        let typo = step == 4 and count == 0 and habit == ""
         while item != null and count < 12 {
             let own = item.name[method_dot(item.name) + 1..]
             var hit = false
@@ -475,9 +523,12 @@ fn doc_search(mem *Arena, library *DocItem, name str, owner str) -> bool {
                 consider(&g, own)
                 hit = doc_names(habit, own)
             } else if step == 1 {
-                let have = doc_key(mem, item.name)
-                hit = len(key) > 1 and (doc_find(have, full, false) >= 0 or doc_find(doc_key(mem, own), key, false) >= 0)
+                hit = doc_key(mem, item.name) == full or (owner == "" and doc_key(mem, own) == key)
+            } else if step == 2 and len(key) < 4 {
+                hit = len(key) > 1 and doc_word(doc_small(mem, own), key)
             } else if step == 2 {
+                hit = doc_find(doc_key(mem, item.name), full, false) >= 0 or doc_find(doc_key(mem, own), key, false) >= 0
+            } else if step == 3 {
                 hit = habit == "" and len(word) > 2 and doc_find(doc_small(mem, doc_summary(item.comment)), word, true) >= 0
             } else {
                 hit = typo and own == g.best
@@ -502,14 +553,23 @@ fn doc_search(mem *Arena, library *DocItem, name str, owner str) -> bool {
 }
 
 fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
+    let small = doc_small(mem, name)
+    if file == "" and small != "null" and doc_language(small) != "" {
+        stdout(doc_language(small))
+        return 0
+    }
     let dot = method_dot(name)
     var owner = ""
     var item = first
-    while item != null {
-        if dot > 0 and doc_owned_by(item, name[..dot]) {
-            owner = name[..dot]
+    while item != null and dot > 0 {
+        let has = method_dot(item.name)
+        if has > 0 and item.kind == K.Fn and doc_small(mem, item.name[..has]) == small[..dot] {
+            owner = item.name[..has]
         }
         item = item.next
+    }
+    if dot > 0 and owner == "" {
+        owner = doc_type(small[..dot])
     }
     if file == "" and doc_search(mem, first, name, owner) {
         return 0
@@ -611,6 +671,9 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
         doc_named(&out, first, name)
         // str, byte and float have methods and no declaration.
         if out.size == 0 {
+            if file == "" and scalar_name(name) {
+                put(&out, doc_language(name))
+            }
             doc_methods(&out, first, name, "")
         }
         if out.size == 0 and file == "" {

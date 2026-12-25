@@ -4436,7 +4436,7 @@ println(stale(&xs))
         builder = self.doc("Builder")
         self.assertIn("\nstruct Builder\nfn Builder.new() -> Builder  // ", builder)
         self.assertIn('\nimport "std/time"\nfn Builder.add_date(b *Builder, d Date)  // ', builder)
-        self.assertRegex(self.doc("str"), r'(?s)\Aimport "std/text"\n.*fn str\.trim.*\nimport "std/time"\nfn str\.to_date')
+        self.assertRegex(self.doc("str"), r'(?s)\A// Types: .*\nimport "std/text"\n.*fn str\.trim.*\nimport "std/time"\nfn str\.to_date')
         module = self.doc("std/sort")
         self.assertRegex(module, r'\Aimport "std/sort"\n// Stable sorting.*\nfn sort\[T\]\(xs \[\]T\)  // ')
         # A module's C imports and helpers are not listed.
@@ -4530,6 +4530,11 @@ println(stale(&xs))
         for name, answer, first in (
             ("List.append", "Use push", ["List.push"]),
             ("append", "On a List: Use push. On a Builder: Use add", ["Builder.add", "Builder.add_byte", "List.push"]),
+            # Only the type that the question names, in any spelling, answers.
+            ("Vec.append", "Use push", ["List.push"]),
+            ("List.at", "Write xs[i]", []),
+            ("str.len", "Write len(x)", []),
+            ("short", "The type is i16", []),
             ("exit", 'Return a status from fn main() -> int, stop with die("reason") for status 1, or declare extern', ["die"]),
             ("os.Exit", "Return a status from fn main() -> int", ["die"]),
             ("upper", "On a str: Use to_upper", ["byte.to_upper", "str.to_upper"]),
@@ -4552,6 +4557,19 @@ println(stale(&xs))
                 self.assertEqual(names[:len(first)], first)
         self.assertEqual(found("chr"), ("no 'chr'. Write char(c), where c is a byte. Close:", ["char"]))
         self.assertIn("Write s[0] as int", found("ord")[0])
+        for name, method in (("list.push", "List.push"), ("Vec.push", "List.push"), ("map.get", "Map.get"), ("STR.Trim", "str.trim")):
+            self.assertEqual(found(name), (f"no '{name}'. Close:", [method]))
+        self.assertEqual(found("arr.push"), ("no 'arr.push'. Close:", ["List.push", "Heap.push"]))
+        self.assertEqual(found("List.contains")[0], "no 'List.contains'. Write count(xs[..], x) > 0")
+        self.check("fn main() { own xs List[int] = List.new()\nprintln(xs.contains(1)) }", "List[int] has no method 'contains'. Write count(xs[..], x) > 0")
+        self.check("fn main() { own xs List[int] = List.new()\nprintln(count(xs[..], 1) > 0) }")
+        self.assertEqual(found("NULL")[0], "no 'NULL'. Write none, or null for a pointer")
+        # A word of the language in capitals is that word.
+        for name in ("TRUE", "For", "IF", "Match"):
+            self.assertEqual(self.doc(name), self.doc(name.lower()))
+        # A type that has methods here also says what it is.
+        self.assertIn("// Types: `int` (i64)", self.doc("int"))
+        self.assertIn("fn int.abs", self.doc("int"))
         self.assertIn(", functions are not values", found("lambda")[0])
         self.assertIn(", there are no generators", found("yield")[0])
 
