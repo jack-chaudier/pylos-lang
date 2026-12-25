@@ -123,6 +123,8 @@ struct Body {
     mem *Arena
     p *Program
     src *Source
+    // The file whose free methods own calls: src, or the caller's in a library function.
+    viewer *Source
     ret *Type
     scope *Scope
     out Buf
@@ -172,6 +174,7 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     p.body_id += 1
     b.id = p.body_id
     b.src = src
+    b.viewer = src
     b.ret = ret
     b.out = buffer(mem)
     b.storage = buffer(mem)

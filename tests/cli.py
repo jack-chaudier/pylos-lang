@@ -437,10 +437,75 @@ if own o = maybe() {{ println("in") }}""", f"freed {shown or 7}\nfreed {shown or
         self.check(pre + "own a = 3", "this one is borrowed. Write let a")
         self.check(pre + "own a = [3][0]", "this one is borrowed")
 
+    def test_free_all_calls_the_method_that_own_would(self):
+        call = """own one = make(1)
+own xs List[R] = List.new()
+defer free_all(xs[..])
+xs.push(make(2))
+own m Map[int, R] = Map.new()
+defer m.free_values()
+m.set(1, make(3))"""
+        method = 'fn R.free(r *R) {\n    println("free ", r.s)\n    free(r.s)\n}\n'
+        record = "struct R { s str }\nfn make(n int) -> R => R { s: concat(n) }\n"
+        std = 'import "std/list"\nimport "std/map"\n'
+        shown = b"free 3\nfree 2\nfree 1\n"
+        self.files(r=record, whole=record + method, method='import "r"\n' + method)
+        for files, own in (("", record + method), ('import "whole"\n', ""), ('import "r"\n', method), ('import "r"\nimport "method"\n', "")):
+            with self.subTest(files=files):
+                self.script(std + files + own + call, shown)
+        # On a str, a number and a generic type, also behind an optional or a pointer.
+        self.script(std + """fn str.free(s str) {
+    println("str ", s)
+    free(s)
+}
+fn int.free(n int) => println("int ", n)
+struct Box[T] { p *T }
+fn Box.free[T](b *Box[T]) {
+    println("box")
+    free(b.p)
+}
+free_all([concat("a")])
+free_all([7])
+let none_yet ?Box[int] = none
+free_all([none_yet, Box { p: data(alloc(int, 1)) }])
+var last = Box { p: data(alloc(str, 1)) }
+free_all([&last])
+own m Map[int, str] = Map.new()
+m.set(1, concat("b"))
+m.free_values()
+free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
+        # Two files can see different methods for one type. Each call uses the one its file sees.
+        self.files(plain="struct P { n int }", first='import "plain"\nfn P.free(p P) => println("first ", p.n)',
+                   user='import "std/list"\nimport "plain"\nimport "first"\nfn use() => free_all([P { n: 1 }])')
+        pre = 'import "std/list"\nimport "plain"\nimport "user"\nuse()\n'
+        self.script(pre + 'fn P.free(p P) => println("main ", p.n)\nfree_all([P { n: 2 }])', b"first 1\nmain 2\n")
+        self.check(pre + "free_all([P { n: 2 }])", "P has nothing to free. Declare fn P.free, or remove this call")
+        # A generic function of the program passes the call on.
+        self.script(pre + 'fn drop[T](xs []T) => free_all(xs)\nfn str.free(s str) {\n    print("mine ")\n    free(s)\n}\ndrop([concat("a")])\nprintln()',
+                    b"first 1\nmine \n")
+
     def test_free_all_takes_items_that_own_something(self):
         pre = 'import "std/list"\nimport "std/map"\nstruct S { x int }\nvar xs List[str] = List.new()\nvar m Map[int, S] = Map.new()\n'
-        self.assertEqual(self.check(pre + "free_all([1])", "int has nothing")["message"], "int has nothing to free, in free_all[int]")
-        self.check(pre + "m.free_values()", "S has nothing to free, in Map.free_values[int, S]")
+        declare = "S has nothing to free. Declare fn S.free, or remove this call"
+        one = " has nothing to do, because "
+        # A free method with other parameters or with a result that must be tested is for a loop in the program.
+        other = "fn S.free(s *S, n int) => println(s.x, n)\n"
+        gives = "fn S.free(s S) -> ?int => s.x\n"
+        takes = " frees with a method that takes only the {}, and S.free is declared with other parameters. Free each {} in a loop, as in "
+        drops = " would drop the ?int that S.free returns. Free each {} and test the result in a loop, as in "
+        for_items = "for i, _ in xs { xs[i].free(...) }"
+        for_values = "for key, _ in m { m.at(key).free(...) }"
+        for code, message in ((pre + "free_all([1])", f"free_all{one}int has nothing to free. Remove this call"),
+                              (pre + "free_all([S { x: 1 }])", "free_all" + one + declare),
+                              (pre + "m.free_values()", "Map.free_values" + one + declare),
+                              (pre + other + "free_all([S { x: 1 }])", "free_all" + takes.replace("{}", "item") + for_items),
+                              (pre + other + "m.free_values()", "Map.free_values" + takes.replace("{}", "value") + for_values),
+                              (pre + gives + "free_all([S { x: 1 }])", "free_all" + drops.replace("{}", "item") + for_items),
+                              (pre + gives + "m.free_values()", "Map.free_values" + drops.replace("{}", "value") + for_values)):
+            with self.subTest(code=code):
+                error = self.check(code, "S" if "S" in message else "int")
+                self.assertEqual((error["message"], error["line"], error["column"]), (message, code.count("\n") + 1, 1))
+        self.script(pre + other + "var ys = [S { x: 1 }]\nfor i, _ in ys { ys[i].free(2) }\nm.set(1, ys[0])\nfor key, _ in m { m.at(key).free(3) }", b"12\n13\n")
         self.check(pre + "xs.free_all()", "Call the function as free_all(xs[..])")
         for code, reason in (("free_all(xs[..])\nfree_all(xs[..])", "second free of the same memory, in free_all"),
                              ('xs.push("b")\nfree_all(xs[..])', "free of memory that was not allocated, such as a string literal, in free_all")):
@@ -455,7 +520,7 @@ enum E { A, B }
 var o ?int = 1
 """
         for item, ty in (('"a"', "str"), ("S { a: 1 }", "S"), ("E.A", "E"), ("o", "?int")):
-            message = f"sum takes a slice of numbers, not of {ty}, in sum[{ty}]"
+            message = f"sum takes a slice of numbers, not of {ty}"
             with self.subTest(item=item):
                 self.assertEqual(self.check(f"{pre}let x = sum([{item}])", message)["message"], message)
         self.check(pre + "let x = sum([true])", "operator '+' is not defined for bool, in sum[bool]")

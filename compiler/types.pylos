@@ -135,6 +135,9 @@ struct Decl {
     creator *Decl
     // The declaration whose body or members first needed this instance.
     within *Decl
+    // For an instance of a library function, the file of the program that calls it, also
+    // through other library functions. See frees_alike.
+    viewer *Source
     site *Source
     site_at int
 }
@@ -599,10 +602,44 @@ fn runaway(d *Decl, within *Decl, args *TypeArg) -> bool {
     return false
 }
 
+// What a file sees as the free method of a type, or of the one that it holds or points
+// to, or null.
+fn free_in(p *Program, src *Source, ty *Type) -> *Decl {
+    var owner = ty
+    if owner.kind == T.Option {
+        owner = owner.inner
+    }
+    if owner.kind == T.Ptr {
+        owner = owner.inner
+    }
+    return find(p, src, cat(p.mem, owner_name(owner), ".free"), type_decl(owner), -1)
+}
+
+// Whether own means the same in an instance of a library function for two files that call
+// it. A type can have its free method in a file that only one of them imports.
+fn frees_alike(p *Program, args *TypeArg, a *Source, b *Source) -> bool {
+    var item = args
+    while a != b and item != null {
+        if free_in(p, a, item.ty) != free_in(p, b, item.ty) {
+            return false
+        }
+        item = item.next
+    }
+    return true
+}
+
 // Each distinct argument list has one instance. Register it before resolving
 // its members, so a record can point to itself. Functions join the program's
 // declaration list, where the lowering loop reaches them.
 fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl {
+    // Whoever calls a library function decides how it frees what it is given.
+    var viewer *Source = null
+    if d.n.kind == K.Fn and standard(d.src) {
+        viewer = src
+        if standard(src) and p.current != null and p.current.viewer != null {
+            viewer = p.current.viewer
+        }
+    }
     var item *Decl = null
     if p.instance_count > 0 {
         item = p.instances[instance_bucket(d.n, args, len(p.instances))]
@@ -614,7 +651,7 @@ fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl
             a = a.next
             c = c.next
         }
-        if item.n == d.n and a == null {
+        if item.n == d.n and a == null and frees_alike(p, args, viewer, item.viewer) {
             if item.pending and item.creator != p.current {
                 // An earlier body already reported why this one failed.
                 resume(p)
@@ -660,6 +697,7 @@ fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl
     item.pending = true
     item.creator = p.current
     item.within = within
+    item.viewer = viewer
     item.site = p.site
     item.site_at = p.site_at
     add_instance(p, item)

@@ -50,7 +50,7 @@ fn add_cleanup(b *Body, code str) -> *Cleanup {
 
 // The method that frees a value, or null.
 fn free_method(b *Body, ty *Type) -> *Decl {
-    let d = method(b, ty, "free")
+    let d = free_in(b.p, b.viewer, ty)
     if d == null or d.n.kind != K.Fn or expr_count(d.n.a) != 1 or not takes_owner(d.n, owner_name(ty)) {
         return null
     }
@@ -59,6 +59,33 @@ fn free_method(b *Body, ty *Type) -> *Decl {
 
 // Whether free(x) can release a value of this type.
 fn allocation(ty *Type) -> bool => ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Ptr
+
+// Reject freeing the items of a collection in the library, which are of type ty. The
+// program sees neither the own nor its name there, so say what it can write instead.
+fn reject_items(b *Body, n *Node, ty *Type, dropped str) {
+    let m = b.mem
+    let caller = public_name(b.p)
+    let owner = owner_name(ty)
+    let values = n.name == "value"
+    let loop = match values {
+        true => "loop, as in for key, _ in m { m.at(key).free(...) }",
+        false => "loop, as in for i, _ in xs { xs[i].free(...) }"
+    }
+    if dropped != "" {
+        reject(b.src, n.at, cat5(m, caller, " would drop the ", dropped, cat3(m, " that ", owner, ".free returns"), cat4(m, ". Free each ", n.name, " and test the result in a ", loop)))
+    }
+    if free_in(b.p, b.viewer, ty) != null {
+        reject(b.src, n.at, cat5(m, caller, " frees with a method that takes only the ", n.name, cat3(m, ", and ", owner, ".free is declared with other parameters"), cat4(m, ". Free each ", n.name, " in a ", loop)))
+    }
+    if owner == "MapEntry" and standard(type_decl(ty).src) {
+        reject(b.src, n.at, cat(m, caller, " cannot free the entries of a Map. For the values, write m.free_values()"))
+    }
+    var repair = "Remove this call"
+    if (ty.kind == T.Record or ty.kind == T.Tagged) and not standard(type_decl(ty).src) {
+        repair = cat3(m, "Declare fn ", owner, ".free, or remove this call")
+    }
+    reject(b.src, n.at, cat5(m, caller, " has nothing to do, because ", ty.name, " has nothing to free. ", repair))
+}
 
 // own x = value frees x as defer x.free() on the same line would if its type, or the
 // type that it points to, has that method, and else as defer free(x) would.
@@ -82,16 +109,17 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
     let own_method = free_method(b, owner) != null
     if own_method or not allocation(ty) {
         call.kind = K.Method
-        if not own_method and method(b, ty, "free") != null {
+        call.src = b.viewer
+        if standard(b.src) and not own_method {
+            reject_items(b, n, ty, "")
+        }
+        if not own_method and free_in(b.p, b.viewer, ty) != null {
             reject(b.src, n.at, cat5(m, "own frees a value with ", owner_name(ty), ".free, which must take only the value. Write let ", n.name, ", and free it yourself"))
         }
         if not own_method {
             var repair = cat(m, ". Write let ", n.name)
             if (ty.kind == T.Record or ty.kind == T.Tagged) and not standard(type_decl(ty).src) {
                 repair = cat4(m, repair, ", or declare fn ", owner_name(ty), ".free")
-            }
-            if standard(b.src) {
-                reject(b.src, n.at, cat(m, v.ty.name, " has nothing to free"))
             }
             reject(b.src, n.at, cat4(m, "own frees a value at the end of its block, and ", v.ty.name, " has nothing to free", repair))
         }
@@ -105,6 +133,9 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
     }
     let result = expr(b, call, null).ty
     if result.kind == T.Option or result.kind == T.Enum or result.kind == T.Tagged {
+        if standard(b.src) {
+            reject_items(b, n, owner, result.name)
+        }
         reject(b.src, n.at, cat5(m, "nothing would use the ", result.name, " that ", owner_name(owner), cat3(m, ".free returns. Write let ", n.name, ", and defer a function of your own that tests it")))
     }
     if v.ty.kind == T.Option {
@@ -236,7 +267,7 @@ fn check_owned(b *Body, n *Node, from *Node, v Value) {
         ty = ty.inner
     }
     // free_all and Map.free_values own items, as their caller asks.
-    if standard(b.src) or (not allocation(ty) and method(b, ty, "free") == null) {
+    if standard(b.src) or (not allocation(ty) and free_in(b.p, b.viewer, ty) == null) {
         return
     }
     var part = borrowed_part(b, from)

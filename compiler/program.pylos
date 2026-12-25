@@ -73,6 +73,9 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     let n = d.n
     p.args = d.args
     let b = new_body(&mem, p, d.src, d.ty)
+    if d.viewer != null {
+        b.viewer = d.viewer
+    }
     var symbol = cat(&mem, "pyf_", d.symbol)
     var label = c_quote(&mem, n.name)
     if n.kind == K.Test {
@@ -188,7 +191,9 @@ fn report(source *Source, position int, msg str) {
         item.next = p.reported
         p.reported = item
         var full = msg
-        if generic {
+        user = public_caller(user)
+        // A message about a library function can name it itself.
+        if generic and not (standard(user.src) and starts(msg, cat(p.mem, user.n.name, " "))) {
             full = cat5(p.mem, msg, ", in ", user.n.name, "[", cat(p.mem, type_list(p, user.args), "]"))
             if src == source {
                 full = cat5(p.mem, full, " needed at ", display_text(p.mem, user.site.path), ":", number(p.mem, location(user.site, user.site_at)))
@@ -206,6 +211,19 @@ fn report(source *Source, position int, msg str) {
         p.errors += 1
     }
 }
+
+// The library function that the program called, when user is a private one behind it.
+fn public_caller(user *Decl) -> *Decl {
+    var at = user
+    while at != null and standard(at.src) and underscored(at.n.name) and at.within != null and standard(at.within.src) {
+        at = at.within
+    }
+    return at
+}
+
+fn public_name(p *Program) -> str => public_caller(p.current).n.name
+
+fn starts(s str, prefix str) -> bool => len(s) >= len(prefix) and s[..len(prefix)] == prefix
 
 fn resume(p *Program) {
     p.checking = true

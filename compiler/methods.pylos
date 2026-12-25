@@ -76,7 +76,7 @@ fn find_method(b *Body, n *Node) -> *Node {
         ty = ty.inner
     }
     call.name = cat3(b.src.mem, owner_name(ty), ".", n.name)
-    let d = use(b.p, b.src, call.name, type_decl(ty), n.at)
+    let d = use(b.p, n.src, call.name, type_decl(ty), n.at)
     if d == null {
         return null
     }
