@@ -3546,9 +3546,9 @@ let c = arg(0) == "x"
             (freed + "println(s)", "'s' was freed on line 10. " + last, 3),
             (array + "a[0] = 1", "'a' was freed on line 10", 3),
             (array + "for x in a { println(x) }", "'a' was freed on line 10", 3),
-            (array + "println(len(a[1..]))", "'a' was freed on line 10", 3),
+            (array + "println(a[1..][0])", "'a' was freed on line 10", 3),
             (freed + "if c {\nprintln(s) }", "'s' was freed on line 10", 4),
-            (freed + 'let r = Row { s: s, n: 1 }', "'s' was freed on line 10", 3),
+            (freed + 'let r = Row { s: s.trim(), n: 1 }', "'s' was freed on line 10", 3),
             (freed + "println(s.trim())", "'s' was freed on line 10", 3),
             ("let p = data(alloc(Row, 1))\nfree(p)\np.n = 1", "'p' was freed on line 10", 3),
             ("let p = data(alloc(int, 1))\nfree(p)\nprintln(*p)", "'p' was freed on line 10", 3),
@@ -3556,7 +3556,7 @@ let c = arg(0) == "x"
             (make + "let t = skip(s)\nfree(s)\nprintln(t)", "'t' refers to 's', which was freed on line 11", 4),
             ("let a = alloc(int, 2)\nlet p = &a[1]\nfree(a)\n*p = 1", "'p' refers to 'a', which was freed on line 11", 4),
             (make + "let t = s\nfree(t)\nprintln(s)", "'s' was freed as 't' on line 11. " + last, 4),
-            ("fn f() -> str {\n" + freed + "return s }", "'s' was freed on line 11. Use it before the free, or let the caller free it", 4),
+            ("fn f() -> byte {\n" + freed + "return s[0] }", "'s' was freed on line 11. Read it before the free", 4),
             ("for i in 0..2 {\n" + freed + "println(s) }", "'s' was freed on line 11", 4),
             ("fn f[T](x T) {\n" + freed + "println(s, x) }\nf(1); f(true)", "'s' was freed on line 11", 4),
         ])
@@ -3585,6 +3585,76 @@ let c = arg(0) == "x"
             # A free of a collection leaves an empty one.
             "var xs List[int] = List.new()\nxs.push(1)\nxs.free()\nxs.push(2)\nxs.free()",
         ])
+
+    def test_only_reading_or_writing_freed_memory_is_a_use(self):
+        pre = """import "std/io"
+import "std/json"
+import "std/list"
+import "std/map"
+import "std/math"
+import "std/sort"
+import "std/text"
+extern fn puts(s *byte) -> i32
+struct Row { s str, n int }
+fn unlink(live []*int, gone *int) { for i in 0..len(live) { if live[i] == gone { live[i] = null } } }
+fn same(s str) -> str => s
+fn keep(s str) -> str { return s }
+fn older(x int, y int) -> bool => x < y
+var b = Builder.new()
+var m Map[str, int] = Map.new()
+let s = concat("a,b")
+let a = alloc(int, 3)
+let p = data(alloc(Row, 1))
+let q = data(alloc(List[int], 1))
+free(s); free(a); free(p); free(q)
+"""
+        reads = {
+            "s": ["print(s)", 'eprintln("x", s)', "println(pad(s, 9))", "panic(s)", "die(s)", "let t = concat(s, 1)", "println(hash_of(s))",
+                  "println(s[0])", "println(s[1..])", 'println(s == "a")', 'println("b" < s)', 'match s { "a" => println(1), _ => println(2) }',
+                  "for c in s { println(c as int) }", 'for w in s.split(",") { println(w) }', "for w in s.words() { println(w) }",
+                  "println(s.trim())", "let n = s.to_int()", "let n = s.to_float()", 'println(s.starts_with("a"))', 'println(s.ends_with("a"))',
+                  'println(s.find("a") else 0)', 'println(s.contains("a"))', 'let t = s.replace("a", "b")', "let d = json_parse(s)",
+                  "b.add(s)", "b.add(1, s)", "m.set(s, 1)", "*m.at(s) = 1", "let t = io_read(s)", 'println(io_write(s, "x"))', "println(io_exists(s))",
+                  "let _ = puts(data(s))", "println(same(s))", "println(s[0] == 'a' and argc() > 0)"],
+            "a": ["a[0] = 1", "println(a[2])", "for x in a { println(x) }", "for x in a[1..] { println(x) }", "println(sum(a))", "fill(a, 1)", "let c = clone(a)",
+                  "sort(a)", "reverse(a)", "sort_by(a, older)", "a[1] += 1"],
+            "p": ["p.n = 1", "println(p.n)", "let r = *p", "*p = Row { s: \"\", n: 1 }", "println(p.s[0])", "let t = p.s"],
+            "q": ["q.push(1)", "println(q[0])", "q.free()", "for x in q { println(x) }", "let v = q[..]"],
+        }
+        self.rejects(pre, [(use, "'" + name + "' was freed on line 20. ", 1) for name, uses in reads.items() for use in uses])
+        self.rejects(pre, [
+            # The caller gets what is freed already. See check_returned.
+            ("fn f() -> str {\nlet x = concat(1)\nfree(x)\nreturn x }", "'x' was freed on line 23 before the caller gets it. Copy what it refers to before the free, and return the copy, or remove that free and let the caller free x", 4),
+            ("fn f() -> str {\nlet x = concat(1)\nfree(x)\nreturn x[1..] }", "this refers to 'x', which was freed on line 23 before the caller gets it. Copy what it refers to before the free, and return the copy", 4),
+            ("fn f() -> str {\nlet x = concat(1)\nlet y = x.trim()\nfree(x)\nreturn y }", "this refers to 'x', which was freed on line 24", 5),
+            ("fn f() -> ?str {\nlet x = concat(1)\nfree(x)\nif len(x) > 9 {\nreturn same(x) }\nreturn none }", "this refers to 'x', which was freed on line 23", 5),
+            ("fn f() -> Row {\nlet x = concat(1)\nfree(x)\nreturn Row { s: x, n: 1 } }", "'x' was freed on line 23", 4),
+            ("fn f() -> *int {\nlet x = data(alloc(Row, 1))\nfree(x)\nreturn &x.n }", "this refers to 'x', which was freed on line 23", 4),
+            ("fn f() -> []int {\nvar xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.free()\nreturn v }", "this refers to 'xs', which was freed on line 25", 6),
+            # A copy that is made later refers to the freed memory too.
+            ("let t = s\nprintln(t)", "'t' refers to 's', which was freed on line 20", 2),
+            ("let t = s[1..]\nlet u = t\nprintln(u)", "'u' refers to 's', which was freed on line 20", 3),
+            ("var t = p\nt.n = 1", "'t' refers to 'p', which was freed on line 20", 2),
+            ("let t = s\nfree(t)", "'t' was already freed as 's' on line 20", 2),
+        ])
+        # The value of a freed pointer may be copied, passed and compared. These also run.
+        self.source.write_text(pre + """let old = p
+var other = p
+var r = Row { s: s, n: len(s) }
+let all = [s, r.s]
+var live [2]*int = [data(a), &r.n]
+unlink(live[..], data(a))
+println(old == p, other != null, live[0] == null, live[1] == null, len(all), len(s[1..]), len(a))
+println(data(s) == null, len(keep(s)))
+var rows List[str] = List.new()
+rows.push(s)
+rows.free(); b.free(); m.free()
+other = null
+""")
+        self.check(self.source.read_text())
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"truetruetruefalse223\nfalse3\n")
+        # Finding an address does not read it either, though a checked run stops there.
+        self.check(pre + "let inside = &a[1]\nlet field = &p.n\nprintln(inside != field)")
 
     def test_a_use_counts_where_the_free_ran_before_it(self):
         pre = """import "std/list"

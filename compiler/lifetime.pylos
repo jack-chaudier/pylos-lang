@@ -300,7 +300,13 @@ fn link_of(b *Body, n *Node) -> Bond {
         if item.link.tie != Tie.None and keeps_first(b, item) {
             return item.link
         }
-        return link_to(b, Tie.Same, item, n.at)
+        var link = link_to(b, Tie.Same, item, n.at)
+        let found = ended(b, item)
+        if found != null and found.change == "" {
+            // A copy of a value that has ended refers to that memory too.
+            link.order = found.order - 1
+        }
+        return link
     }
     if k == K.Slice {
         let ty = probe(b, n.a).ty
@@ -530,6 +536,10 @@ fn check_returned(b *Body, n *Node) {
     if link.tie == Tie.None {
         return
     }
+    let gone = lost(b, &link)
+    if gone != null and (gone.change == "" or is_free(gone.change)) {
+        reject_lost(b, n, &link, gone)
+    }
     let item = pending(b, &link, n.at)
     if item == null {
         return
@@ -581,15 +591,20 @@ fn ended(b *Body, item *Binding) -> *Mark {
     if item.link.tie == Tie.None or item.link.root.marks == null or not keeps_first(b, item) {
         return null
     }
-    found = item.link.root.marks
-    while found != null and found.order > item.link.order {
+    return lost(b, &item.link)
+}
+
+// What surely ended the memory that a link refers to since the link was made, or null.
+fn lost(b *Body, link *Bond) -> *Mark {
+    var found = link.root.marks
+    while found != null and found.order > link.order {
         // A key that is not written out may be another one.
-        let hit = match item.link.tie {
+        let hit = match link.tie {
             Tie.Items => found.change != "",
-            Tie.Entry => found.change != "" and (found.key == null or same_key(found.key, item.link.key)),
+            Tie.Entry => found.change != "" and (found.key == null or same_key(found.key, link.key)),
             _ => found.change == ""
         }
-        if hit and still(b, &item.link, found.at, found.loop, found.epoch) {
+        if hit and still(b, link, found.at, found.loop, found.epoch) {
             return found
         }
         found = found.next
@@ -602,6 +617,9 @@ fn same_key(x *Node, y *Node) -> bool {
 }
 
 fn line_of(b *Body, at int) -> str => number(b.mem, location(b.src, at))
+
+// Whether a library function that ends views is the free of a collection.
+fn is_free(change str) -> bool => change != "" and change[method_dot(change) + 1..] == "free"
 
 fn reject_use(b *Body, n *Node, item *Binding, found *Mark) {
     let m = b.mem
@@ -617,9 +635,24 @@ fn reject_use(b *Body, n *Node, item *Binding, found *Mark) {
     }
     var advice = ". Move the free after the last use"
     if b.scope.now.kind == K.Return {
-        advice = ". Use it before the free, or let the caller free it"
+        advice = ". Read it before the free"
     }
     reject(b.src, n.at, cat4(m, what, " on line ", line_of(b, found.at), advice))
+}
+
+// Reject the return of what is freed already.
+fn reject_lost(b *Body, n *Node, link *Bond, found *Mark) {
+    let m = b.mem
+    let root = link.root.name
+    var subject = cat3(m, "this refers to '", root, "', which")
+    if n.kind == K.Name and n.name == root {
+        subject = cat3(m, "'", root, "'")
+    }
+    var advice = ". Copy what it refers to before the free, and return the copy"
+    if link.tie == Tie.Same {
+        advice = cat(m, advice, cat(m, ", or remove that free and let the caller free ", root))
+    }
+    reject(b.src, n.at, cat4(m, subject, " was freed", cat3(m, " on line ", line_of(b, found.at), " before the caller gets it"), advice))
 }
 
 fn reject_second(b *Body, n *Node, found *Mark) {
@@ -630,32 +663,8 @@ fn reject_second(b *Body, n *Node, found *Mark) {
     reject(b.src, n.at, cat4(b.mem, what, " on line ", line_of(b, found.at), ". Memory is freed once, so remove one of the two"))
 }
 
-// Whether an expression only compares or shows an address, which freeing leaves alone.
-fn only_address(b *Body, first *Node) -> bool {
-    var n = first
-    while n.kind == K.Cast {
-        n = n.a
-    }
-    if n.kind == K.Call and n.name == "data" and built_in(b, n) and n.a != null and n.a.kind == K.Name {
-        return true
-    }
-    if n.kind != K.Name {
-        return false
-    }
-    let item = find_binding(b, n.name)
-    return item != null and item.v.ty != null and item.v.ty.kind == T.Ptr
-}
-
-fn check_all(b *Body, first *Node) {
-    var n = first
-    while n != null {
-        check_use(b, n)
-        n = n.next
-    }
-}
-
-// Reject an expression that reads or passes on a value that has ended.
-fn check_use(b *Body, n *Node) {
+// Reject reading or writing the memory that an expression refers to, if that has ended.
+fn check_read(b *Body, n *Node) {
     let k = n.kind
     if k == K.Name {
         let item = find_binding(b, n.name)
@@ -667,65 +676,298 @@ fn check_use(b *Body, n *Node) {
         }
         return
     }
-    if k == K.SizeOf or k == K.Held {
+    if k == K.Cast and n.b.kind == K.Ptr {
+        check_read(b, n.a)
         return
     }
-    if k == K.Unary and n.name == "&" and n.a.kind == K.Name {
+    if k == K.Unary and n.name == "&" {
+        check_place(b, n.a)
         return
     }
-    if k == K.Cast and n.b.kind != K.Ptr and only_address(b, n.a) {
-        return
-    }
-    if k == K.Binary and expr_compare(n.name) {
-        for side in [n.a, n.b] {
-            if not only_address(b, side) {
-                check_use(b, side)
-            }
+    if k == K.Slice {
+        let ty = probe(b, n.a).ty
+        if ty != null and allocation(ty) and elements(b, ty).method == null {
+            check_read(b, n.a)
+        } else if ty != null and ty.kind == T.Array {
+            check_place(b, n.a)
         }
         return
     }
-    // The rest of these may not run.
+    if k == K.Call and built_in(b, n) {
+        if n.name == "text" or n.name == "data" or n.name == "view" {
+            check_read(b, n.a)
+        }
+        return
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return
+    }
+    var item = call.a
+    for i in 0..expr_count(d.n.a) {
+        if item == null {
+            return
+        }
+        if returns_parameter(b.p, d, i) {
+            check_read(b, item)
+            return
+        }
+        item = item.next
+    }
+}
+
+// Reject reading or writing a place in memory that has ended.
+fn check_place(b *Body, n *Node) {
+    if n.kind == K.Unary and n.name == "*" {
+        check_read(b, n.a)
+    }
+    if n.kind != K.Field and n.kind != K.Index {
+        return
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null {
+        return
+    }
+    if allocation(ty) {
+        check_read(b, n.a)
+    } else {
+        check_place(b, n.a)
+    }
+}
+
+// Look at what finding a place reads. Its address is found without reading the place.
+fn check_address(b *Body, n *Node) {
+    if n.kind == K.Unary and n.name == "*" {
+        check_use(b, n.a)
+        return
+    }
+    if n.kind != K.Field and n.kind != K.Index {
+        check_use(b, n)
+        return
+    }
+    let ty = probe(b, n.a).ty
+    if ty != null and (ty.kind == T.Array or (ty.kind == T.Record and n.kind == K.Field)) {
+        check_address(b, n.a)
+    } else {
+        check_use(b, n.a)
+        if ty != null and ty.kind == T.Ptr and n.kind == K.Index and elements(b, ty).method != null {
+            check_read(b, n.a)
+        }
+    }
+    if n.kind == K.Index {
+        check_use(b, n.b)
+    }
+}
+
+fn check_all(b *Body, first *Node) {
+    var n = first
+    while n != null {
+        check_use(b, n)
+        n = n.next
+    }
+}
+
+fn is_text(b *Body, n *Node) -> bool => probe(b, n).ty == b.p.str_ty
+
+// Look at values to write, as print and concat take them.
+fn check_text_use(b *Body, first *Node) {
+    var x = first
+    while x != null {
+        var n = x
+        if formats(b, x, "pad") or formats(b, x, "fixed") {
+            n = x.a
+            if n != null {
+                check_all(b, n.next)
+            }
+        }
+        if n != null {
+            check_use(b, n)
+            if is_text(b, n) {
+                check_read(b, n)
+            }
+        }
+        x = x.next
+    }
+}
+
+// Whether a library function reads or writes all that its first argument refers to.
+// Leave out what only keeps it, such as List.push, or may not look, such as Map.has.
+fn reads_first(name str) -> bool => match name {
+    "str.trim", "str.to_int", "str.to_float", "str.to_date", "str.starts_with", "str.ends_with", "str.find", "str.contains", "str.replace" => true,
+    "sum", "fill", "clone", "sort", "sort_by", "sort_with", "reverse", "join", "List.from", "json_parse" => true,
+    "io_read", "io_write", "io_append", "io_rename", "io_remove", "io_exists", "io_make_dir", "io_list", "io_env" => true,
+    _ => false
+}
+
+// A call may only compare an address that it is given or keep it. A built-in or library
+// function that is known to read, and any function in C, looks at the memory.
+fn check_call(b *Body, n *Node) {
+    let x = n.a
+    if built_in(b, n) {
+        if n.name == "assert" {
+            // The values after the condition are evaluated only when it is false.
+            check_use(b, x)
+        } else if n.name == "free" and x != null {
+            check_freed(b, x)
+        } else if n.name == "concat" or n.name == "print" or n.name == "println" or n.name == "eprint" or n.name == "eprintln" or n.name == "die" or n.name == "panic" or n.name == "hash_of" {
+            check_text_use(b, x)
+        } else {
+            check_all(b, x)
+        }
+        return
+    }
+    let d = global(b.p, n)
+    if d != null and standard(d.src) and d.n.name == "Builder.add" and x != null {
+        check_use(b, x)
+        check_read(b, x)
+        check_text_use(b, x.next)
+        return
+    }
+    check_all(b, x)
+    if d == null or d.n.kind != K.Fn or x == null {
+        return
+    }
+    if d.n.flag {
+        var item = x
+        while item != null {
+            check_read(b, item)
+            item = item.next
+        }
+        return
+    }
+    if not standard(d.src) {
+        return
+    }
+    let name = d.n.name
+    // A method of a collection reads the collection that a pointer leads to.
+    if reads_first(name) or (method_dot(name) > 0 and d.n.a != null and d.n.a.a.kind == K.Ptr) {
+        check_read(b, x)
+    }
+    let given = name == "Map.at" or name == "Map.set" or name == "JsonWriter.key" or name == "JsonWriter.add"
+    if given and x.next != null and is_text(b, x.next) {
+        check_read(b, x.next)
+    }
+}
+
+// Look at the argument of free, which must not be freed already.
+fn check_freed(b *Body, x *Node) {
+    var n = x
+    while (n.kind == K.Cast and n.b.kind == K.Ptr) or (n.kind == K.Slice and n.b == null and n.c == null) or (n.kind == K.Call and (n.name == "data" or n.name == "text") and n.a != null) {
+        n = n.a
+    }
+    if n.kind != K.Name {
+        check_use(b, x)
+        return
+    }
+    let item = find_binding(b, n.name)
+    if item == null {
+        return
+    }
+    let found = ended(b, item)
+    if found == null {
+        return
+    }
+    if found.change != "" {
+        reject_use(b, n, item, found)
+    }
+    reject_second(b, n, found)
+}
+
+// Reject an expression that surely reads or writes the memory of a value that has ended.
+// Copying, passing or comparing such a value leaves the memory alone.
+fn check_use(b *Body, n *Node) {
+    let k = n.kind
+    if k == K.Name or k == K.SizeOf or k == K.Held or k == K.Arm {
+        return
+    }
+    if k == K.Unary and n.name == "&" {
+        check_address(b, n.a)
+        return
+    }
+    if k == K.Field or k == K.Index or (k == K.Unary and n.name == "*") {
+        if k == K.Field and named_type(b, n.a) != null {
+            return
+        }
+        check_address(b, n)
+        check_place(b, n)
+        return
+    }
+    if k == K.Slice {
+        let ty = probe(b, n.a).ty
+        if ty != null and ty.kind == T.Array {
+            check_address(b, n.a)
+        } else {
+            check_use(b, n.a)
+            if ty != null and ty.kind == T.Ptr and elements(b, ty).method != null {
+                check_read(b, n.a)
+            }
+        }
+        check_all(b, n.b)
+        check_all(b, n.c)
+        return
+    }
+    // The right side of these may not run.
     if k == K.Default or (k == K.Binary and (n.name == "&&" or n.name == "||")) {
         check_use(b, n.a)
         return
     }
-    if k == K.Arm {
+    if k == K.Match {
+        check_subject(b, n)
         return
     }
-    if k == K.Call and built_in(b, n) and n.a != null {
-        if n.name == "len" and n.a.kind == K.Name {
-            return
+    if k == K.Method {
+        let call = method_call(b, n)
+        if call != null {
+            check_call(b, call)
         }
-        if n.name == "free" and n.a.kind == K.Name {
-            let item = find_binding(b, n.a.name)
-            if item != null {
-                let found = ended(b, item)
-                if found != null {
-                    reject_second(b, n.a, found)
-                }
-            }
-            return
-        }
-        if n.name == "assert" {
-            // The values after the condition are evaluated only when it is false.
-            check_use(b, n.a)
-            return
-        }
-        if n.name == "print" or n.name == "println" or n.name == "eprint" or n.name == "eprintln" or n.name == "die" {
-            var x = n.a
-            while x != null {
-                if not only_address(b, x) or x.kind == K.Call {
-                    check_use(b, x)
-                }
-                x = x.next
-            }
-            return
-        }
+        return
+    }
+    if k == K.Spawn {
+        check_all(b, thread_arguments(b, n))
+        return
+    }
+    if k == K.Call {
+        check_call(b, n)
+        return
     }
     check_all(b, n.a)
     check_all(b, n.b)
     check_all(b, n.c)
     check_all(b, n.d)
+    if k == K.Binary and expr_compare(n.name) and is_text(b, n.a) and is_text(b, n.b) {
+        check_read(b, n.a)
+        check_read(b, n.b)
+    }
+}
+
+// Look at what a match compares. A first pattern of text is always compared.
+fn check_subject(b *Body, n *Node) {
+    check_use(b, n.a)
+    if n.b != null and n.b.a != null and n.b.a.kind == K.Str and is_text(b, n.a) {
+        check_read(b, n.a)
+    }
+}
+
+// Look at what a loop goes through.
+fn check_source(b *Body, n *Node) {
+    check_use(b, n)
+    var ty = probe(b, n).ty
+    if ty != null and allocation(ty) {
+        check_read(b, n)
+    }
+    if n.kind == K.Method {
+        let call = method_call(b, n)
+        if call != null and call.a != null and (call.name == "str.split" or call.name == "str.words" or call.name == "str.lines") {
+            check_read(b, call.a)
+        }
+    }
 }
 
 // Look at what a statement evaluates itself, before the blocks inside it.
@@ -742,6 +984,10 @@ fn check_uses(b *Body, n *Node) {
         if n.a.kind != K.Name {
             check_use(b, n.a)
         }
+    } else if k == K.Each {
+        check_source(b, n.a)
+    } else if k == K.Switch {
+        check_subject(b, n)
     } else if k == K.Range {
         check_use(b, n.a)
         check_use(b, n.b)
@@ -755,7 +1001,7 @@ fn check_uses(b *Body, n *Node) {
                 break
             }
         }
-    } else if (k == K.Expr or k == K.Return or k == K.While or k == K.Each or k == K.Switch) and n.a != null {
+    } else if (k == K.Expr or k == K.Return or k == K.While) and n.a != null {
         check_use(b, n.a)
     }
 }

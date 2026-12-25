@@ -508,13 +508,23 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - A store of such a value through a parameter, as in `*out = a[..]`, `out.p = &x` or `rows.push(a[..])`, when nothing that follows in the function could take it out again. A view of what `own` or a `defer` of the function frees counts too, here and in the next rule.
 - `return` of a thread that was given such a value, as in `return spawn work(&x)`.
 - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
-- A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, but not `len(x)` or a comparison of an address.
+- A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, and `return` of `x` or of a part of it, such as `return x[1..]`.
 - A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first.
 - A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
 - One of these changes to `xs` directly in the body of `for x in xs`, unless a statement after it may leave the loop. A `Map` may remove keys.
 - The misuse of an [owned binding](#owned-bindings).
 
 It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into the values of conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program.
+
+A use reads or writes the memory. These are uses:
+
+- `x[i]`, `*x`, a field through a pointer, and a `for` over `x` or its `split`, `words` or `lines`
+- text that is printed, compared, matched with a text pattern, hashed, or given to `concat`, `panic`, `die` or `Builder.add`
+- an argument of a C function
+- the first argument, or the receiver, of `trim`, `to_int`, `to_float`, `to_date`, `starts_with`, `ends_with`, `find`, `contains`, `replace`, `sum`, `fill`, `clone`, `sort`, `sort_by`, `sort_with`, `reverse`, `json_parse` and the `io_` functions
+- a pointer to a `List`, `Map`, `Builder` or `JsonWriter` whose items or methods are used, a text key for `at` and `set` of a `Map`, and text for `key` and `add` of a `JsonWriter`
+
+Copying the value is not a use, and neither is `len(x)`, a slice of `x`, comparing or printing a pointer, storing it or passing it to a function of the program. A copy still refers to the freed memory, so reading through the copy is a use.
 
 What counts is that the `free` or the change ran before the line, whenever the line runs. The line itself may be in an `if`, a loop, an arm or an `else` block, or after a `return` that may leave the function:
 
