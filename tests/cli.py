@@ -639,7 +639,9 @@ println(s, n)
 
     def test_own_takes_a_new_thread_number_or_bool(self):
         self.script('fn thread.free(t thread) {\n    join(t)\n}\n\nfn work() {}\n\nown a = spawn work()', b"")
-        self.script("fn thread.free(t thread) {\n    println(\"joining\")\n    join(t)\n}\nfn work() => println(\"work\")\nif true { own t = spawn work() }\nprintln(\"end\")".replace("fn work() =>", "fn work() {").replace('println("work")', 'println("work") }'), b"joining\nwork\nend\n")
+        # The thread may print before or after the method starts, so the method prints only once the thread has ended.
+        self.script('fn thread.free(t thread) {\n    join(t)\n    println("joined")\n}\nfn work() {\n    println("work")\n}\n'
+                    'if true { own t = spawn work() }\nprintln("end")', b"work\njoined\nend\n")
         pre = 'fn int.free(x int) => println("free ", x)\nfn bool.free(x bool) => println("free ", x)\nvar n = 4\n'
         for value, shown in (("1 + 2", b"3"), ('len("abc")', b"3"), ("7", b"7"), ("-n", b"-4"), ("n * 2", b"8"), ("n < 5", b"true"), ("not (n < 5)", b"false"), ("true", b"true")):
             with self.subTest(value=value):
