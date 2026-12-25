@@ -935,7 +935,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         if witness != null {
             witness.next = take(b.mem, sizeof(Witness)) as *Witness
             witness = witness.next
-            *witness = Witness { n: arg_node, v: v, read: param == d.params and standard(d.src) and reads_first(d.n.name), next: null }
+            *witness = Witness { n: arg_node, v: v, read: part_read(d, param), next: null }
         }
         param = param.next
         arg_node = arg_node.next

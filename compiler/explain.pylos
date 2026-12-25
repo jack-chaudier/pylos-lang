@@ -41,7 +41,7 @@ fn assert_part(b *Body, call *Node, shown *Node, wanted bool) {
         return
     }
     var sides = Comparison { op: "", left: none_yet(), right: none_yet(), holds: none_yet() }
-    var arguments = Witness { n: null, v: none_yet(), read: false, next: null }
+    var arguments = Witness { n: null, v: none_yet(), read: "", next: null }
     if n.kind == K.Binary and expr_compare(n.name) {
         sides = comparison(b, n, true)
     } else {
@@ -60,7 +60,7 @@ fn assert_part(b *Body, call *Node, shown *Node, wanted bool) {
     if not want and shown == n {
         source_text = cat3(m, "not (", source_text, ")")
     }
-    explain(b, call, n, source_text, sides, arguments.next)
+    explain(b, call, n, source_text, sides, arguments.next, want)
     line(b, "}")
 }
 
@@ -157,7 +157,7 @@ fn show_held(b *Body, out str, v Value, n *Node) {
     }
 }
 
-fn explain(b *Body, call *Node, n *Node, source_text str, sides Comparison, arguments *Witness) {
+fn explain(b *Body, call *Node, n *Node, source_text str, sides Comparison, arguments *Witness, want bool) {
     let m = b.mem
     let left = sides.left
     let right = sides.right
@@ -199,12 +199,13 @@ fn explain(b *Body, call *Node, n *Node, source_text str, sides Comparison, argu
     var item = arguments
     while item != null {
         // A function of the program may not look at its text, or free it.
-        let unread = item.v.ty.kind == T.Str and not item.read
+        let unread = item.v.ty.kind == T.Str and item.read == ""
         if item.n.end > 0 and not literal_node(item.n) and item.v.ty.kind != T.Ptr and showable(item.v.ty) and not unread {
-            line(b, cat5(m, "py_claim_value(", out, ", ", before, cat3(m, ", ", literal(m, source_of(b, item.n)), ");")))
+            let name = literal(m, source_of(b, item.n))
             if item.v.ty.kind == T.Str {
-                line(b, cat5(m, "py_show_str(", out, ", ", item.v.code, ");"))
+                show_read(b, cat5(m, out, ", ", before, ", ", name), item, want)
             } else {
+                line(b, cat5(m, "py_claim_value(", out, ", ", before, cat3(m, ", ", name, ");")))
                 show_held(b, out, item.v, item.n)
             }
             before = "\", \""
@@ -215,4 +216,40 @@ fn explain(b *Body, call *Node, n *Node, source_text str, sides Comparison, argu
         line(b, cat3(m, "py_out_byte(", out, ", ')');"))
     }
     line(b, cat5(m, "py_claim_fail(", out, ", ", loc(b, call.at), ");"))
+}
+
+// Write the first argument of a library function, but only the bytes that the function
+// surely read, given its answer. The others may be freed by now.
+fn show_read(b *Body, start str, item *Witness, want bool) {
+    let m = b.mem
+    var read = item.read
+    var other = "py_text_of(\"\")"
+    var other_name = other
+    let part = item.next
+    if part != null and part.v.ty.kind == T.Str {
+        other = part.v.code
+        if not literal_node(part.n) {
+            other_name = literal(m, source_of(b, part.n))
+        }
+    }
+    if read == "PY_READ_FOUND" and want {
+        read = "PY_READ_SEARCHED"
+    }
+    line(b, cat5(m, cat3(m, "py_claim_read(", start, ", "), item.v.code, ", ", other, cat5(m, ", ", other_name, ", ", read, ");")))
+}
+
+// How a library function reads its first argument, or "" if it may not. Only a function that
+// gives a bool is shown with its arguments, and it goes here once it is known which bytes
+// it reads whatever the answer. starts_with, for one, answers from the lengths if it can.
+fn part_read(d *Decl, param *Member) -> str {
+    if param != d.params or not standard(d.src) {
+        return ""
+    }
+    return match d.n.name {
+        "str.starts_with" => "PY_READ_START",
+        "str.ends_with" => "PY_READ_END",
+        "str.contains" => "PY_READ_FOUND",
+        "io_write", "io_append", "io_rename", "io_remove", "io_exists", "io_make_dir" => "PY_READ_NAME",
+        _ => ""
+    }
 }

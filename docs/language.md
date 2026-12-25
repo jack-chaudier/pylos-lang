@@ -833,7 +833,7 @@ test "halves" {
 | `xs == [1, 2, 3]` | `xs == [1, 2, 3] ([1, 5, ...] == [1, 2, ...])`, or `([2 items] == [1, 2, 3])` |
 | `a == 1 and b == 2` | The first part that is false |
 | `a == 1 or b == 2` | The whole condition, without values |
-| `word.starts_with("x")` | `word.starts_with("x") (word = "half")`, with the arguments that are numbers, `bool` or enums, and text that a function of the library read. Text for a function of the program is left out, since the function may not have looked at it |
+| `word.starts_with("x")` | `word.starts_with("x") (word = "h"...)`, with the arguments that are numbers, `bool` or enums, and of text what a function of the library read. If the lengths gave the answer, they are shown, as in `(len(word) = 0)`. Text for a function of the program is left out, since the function may not have looked at it |
 | `done` | `done` |
 
 Every part is evaluated once. Strings are quoted, and long ones are cut around the first difference, as are long slices and lists. Pointers are addresses, because that is what `==` compares. An argument is shown as it is after the call.

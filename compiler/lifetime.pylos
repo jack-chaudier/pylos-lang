@@ -1595,7 +1595,7 @@ fn check_text_use(b *Body, first *Node) {
     }
 }
 
-// Whether a library function reads or writes all that its first argument refers to.
+// Whether a library function is there to read or write what its first argument refers to.
 // Leave out what only keeps it, such as List.push, or may not look, such as Map.has.
 fn reads_first(name str) -> bool => match name {
     "str.trim", "str.to_int", "str.to_float", "str.to_date", "str.starts_with", "str.ends_with", "str.find", "str.contains", "str.replace", "str.to_lower", "str.to_upper" => true,

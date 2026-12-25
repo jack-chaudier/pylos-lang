@@ -159,8 +159,8 @@ struct Change {
 struct Witness {
     n *Node
     v Value
-    // Whether the call surely read the text that it is.
-    read bool
+    // How a library function read the text that it is, as in py_claim_read, or "".
+    read str
     next *Witness
 }
 

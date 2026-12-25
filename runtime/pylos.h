@@ -933,6 +933,55 @@ PY_COLD void py_claim_value(py_out *out, const char *before, py_str name) {
     py_out_str(out, name);
     py_out_str(out, py_text_of(" = "));
 }
+/* How a library function reads its first argument s: up to a zero byte, or, if s is long
+ * enough to hold the other text, its start or end, all up to where it found the other, or
+ * all places where the other could start. */
+enum { PY_READ_NAME, PY_READ_START, PY_READ_END, PY_READ_FOUND, PY_READ_SEARCHED };
+/* Write the name of s and what was read of it. If nothing was, the lengths gave the answer. */
+PY_COLD void py_claim_read(py_out *out, const char *before, py_str name, py_str s, py_str part, py_str part_name, int read) {
+    int64_t start = 0, end = s.len;
+    if (read != PY_READ_NAME && s.len < part.len) {
+        char digits[24];
+        py_out_str(out, py_text_of(before));
+        for (int side = 0; side < (part_name.len ? 2 : 1); ++side) {
+            py_out_str(out, py_text_of(side ? ", len(" : "len("));
+            py_out_str(out, side ? part_name : name);
+            py_out_str(out, py_text_of(") = "));
+            int size = snprintf(digits, sizeof(digits), "%lld", (long long)(side ? part.len : s.len));
+            py_out_str(out, (py_str){(const uint8_t *)digits, size});
+        }
+        return;
+    }
+    if (read == PY_READ_NAME) {
+        const uint8_t *zero = s.len ? memchr(s.data, 0, (size_t)s.len) : NULL;
+        if (zero) end = zero - s.data + 1;
+    } else if (read == PY_READ_START) {
+        end = part.len;
+    } else if (read == PY_READ_END) {
+        start = s.len - part.len;
+    } else if (read == PY_READ_SEARCHED) {
+        end = s.len - part.len + 1;
+    } else {
+        int64_t at = 0;
+        while (part.len && at + part.len < s.len && memcmp(s.data + at, part.data, (size_t)part.len) != 0) ++at;
+        end = at + part.len;
+    }
+    // The end of what a search read or of a suffix matters most, otherwise the start.
+    if (end - start > PY_SHOWN) {
+        if (read == PY_READ_END || read == PY_READ_FOUND) start = end - PY_SHOWN;
+        else end = start + PY_SHOWN;
+    }
+    // Leave out a character that is cut. A byte that was not read does not say that it is.
+    while (start && start < end && (s.data[start] & 0xc0) == 0x80) ++start;
+    int64_t last = end;
+    while (last > start && end - last < 3 && (s.data[last - 1] & 0xc0) == 0x80) --last;
+    if (end < s.len && last > start) {
+        uint8_t lead = s.data[last - 1];
+        if (end - last + 1 < (lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1)) end = last - 1;
+    }
+    py_claim_value(out, before, name);
+    py_show_part(out, s, start, end);
+}
 // Both sides of a comparison follow its source.
 PY_COLD void py_claim_strings(py_out *out, py_str a, const char *op, py_str b) {
     int64_t same = 0, start, short_end = a.len < b.len ? a.len : b.len;

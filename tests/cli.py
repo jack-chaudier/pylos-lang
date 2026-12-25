@@ -2133,7 +2133,7 @@ let card = Card { suit: "red", good: false }
             ("assert(half(4) == 3)", "half(4) == 3 (2 == 3)"),
             ("assert(7 == half(3))", "7 == half(3) (7 == none)"),
             ('assert(s.contains("x"))', 's.contains("x") (s = "a,b")'),
-            ('assert(not s.contains(","))', 'not s.contains(",") (s = "a,b")'),
+            ('assert(not s.contains(","))', 'not s.contains(",") (s = "a,"...)'),
             ("assert(card.beats(s, two))", "card.beats(s, two) (two = 2)"),
             ("assert(s.starts_with(card.suit))", 's.starts_with(card.suit) (s = "a,b")'),
             ("assert(s ==\n    // why\n    \"\\0\\x01\\n\")", None),
@@ -2167,6 +2167,62 @@ assert(next(&n) == 4)
 fn maybe(n int) -> ?int => n
 let none_yet ?int = none
 println(n, maybe(3) == 3, 3 == maybe(4), maybe(3) != 3, none_yet == 0, none_yet != 0)""", b"4truefalsefalsefalsetrue\n")
+
+    def test_an_assertion_shows_only_text_that_the_call_read(self):
+        self.source.write_text("""fn drop(s str) { free(s) }
+fn main() {
+    var b = Builder.new()
+    for i in 0..30000 { b.add("abcdefgh") }
+    let s = b.take()
+    b.add("y")
+    for i in 0..40000 { b.add("abcdefgh") }
+    let p = b.view()
+    drop(s)
+    match arg(0) {
+        "starts" => assert(s.starts_with(p))
+        "ends" => assert(s.ends_with(p))
+        _ => assert(s.contains(p))
+    }
+}
+""")
+        # The answer comes from the lengths, so the freed text is not touched.
+        for mode in ([], ["--release"], ["--checked"], ["--debug"], ["--sanitize"]):
+            for line, (given, name) in enumerate((("starts", "starts_with"), ("ends", "ends_with"), ("", "contains")), 11):
+                with self.subTest(mode=mode, name=name):
+                    result = self.invoke("run", *mode, "main.pylos", given, status=1)
+                    self.assertEqual(result.stderr.decode(), f"main.pylos:{line}: runtime error: assertion failed: "
+                                     f"s.{name}(p) (len(s) = 240000, len(p) = 320001)\n")
+        long = 'pad("", 200, \'a\')'
+        a = "a" * 120
+        for before, condition, shown in (
+                ('let s = "half"', 's.starts_with("x")', 's = "h"...'),
+                ('let s = "half"', 'not s.starts_with("ha")', 's = "ha"...'),
+                ('let s = "half"', 'not s.starts_with("")', 's = ""...'),
+                ('let s = "half"', 's.starts_with("halves")', "len(s) = 4"),
+                ('let s = "half"', 's.ends_with("x")', 's = ..."f"'),
+                ('let s = "half"', 's.ends_with("half ")', "len(s) = 4"),
+                ('let s = "half"', 'not s.ends_with("half")', 's = "half"'),
+                ('let s = "half"', 's.contains("x")', 's = "half"'),
+                ('let s = "half"', 's.contains("low")', 's = "ha"...'),
+                ('let s = "half"', 'not s.contains("al")', 's = "hal"...'),
+                ('let s = "half"', 'not s.contains("")', 's = ""...'),
+                ('let s = ""', 's.contains("x")', "len(s) = 0"),
+                # A character that was read in part is left out.
+                ('let s = "\\xe2\\x82\\xacb"', 's.starts_with("ab")', 's = ""...'),
+                ('let s = "\\xe2\\x82\\xacb"', 's.starts_with("abc")', 's = "\u20ac"...'),
+                ('let s = "b\\xe2\\x82\\xac"', 's.ends_with("ab")', 's = ...""'),
+                ('let s = "b\\xe2\\x82\\xac"', 's.ends_with("abc")', 's = ..."\u20ac"'),
+                (f"own s = concat({long}, \"b\")", 's.contains("bb")', f's = "{a}"...'),
+                (f"own s = concat({long}, \"b\")", 'not s.contains("ab")', f's = ..."{a[1:]}b"'),
+                (f"own s = concat({long}, \"b\")", f"s.ends_with(s[..150])", f's = ..."{a[1:]}b"'),
+                ('let s = "no/such/file"', "io_exists(s)", 's = "no/such/file"'),
+                ('let s = "no\\0such"', "io_exists(s)", 's = "no\\0"...'),
+                ('let s = ""', "io_exists(s)", 's = ""')):
+            with self.subTest(before=before, condition=condition):
+                self.source.write_text(f"{before}\nassert({condition})")
+                for mode in ("--debug", "--sanitize"):
+                    error = self.invoke("run", mode, "main.pylos", status=1).stderr.decode()
+                    self.assertEqual(error, f"main.pylos:2: runtime error: assertion failed: {condition} ({shown})\n")
 
     def test_inference_prefers_context_and_stays_linear(self):
         self.script("""fn id[T](x T) -> T => x
