@@ -171,7 +171,18 @@ fn driver_format_file(file str, check bool) -> int {
     var mem = arena()
     defer drop_arena(&mem)
     let input = read_source(&mem, file, false)
-    let formatted = format_source(source(&mem, file, input, false))
+    var formatted = format_source(source(&mem, file, input, false))
+    // A dropped ; can leave a line that is laid out in another way.
+    for i in 0..4 {
+        if formatted == input {
+            break
+        }
+        let again = format_source(source(&mem, file, formatted, false))
+        if again == formatted {
+            break
+        }
+        formatted = again
+    }
     if file == "-" and not check {
         stdout(formatted)
     } else if input != formatted and check {

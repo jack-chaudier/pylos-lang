@@ -8813,6 +8813,11 @@ fn long(n int) {
         self.assertEqual(self.invoke("check", "--fix", "main.pylos", status=1).stderr.count(b": def -> fn\n"), 100)
         self.assertLess(time.monotonic() - started, 9)
 
+    def test_fmt_of_a_broken_program_is_stable(self):
+        self.source.write_text("[]for ();+{e}")
+        self.invoke("fmt", "main.pylos")
+        self.invoke("fmt", "--check", "main.pylos")
+
     def test_a_diagnostic_has_a_code_and_an_end(self):
         root = Path(__file__).resolve().parents[1]
         written = set(re.findall(r'return "([a-z-]+)"', (root / "compiler/families.pylos").read_text())) | {"tool"}
