@@ -3,7 +3,9 @@
 // mistakes that happen whenever the call returns.
 import "ast"
 import "core"
+import "decl"
 import "expr"
+import "load"
 import "parse"
 import "types"
 
@@ -35,6 +37,21 @@ struct Trace {
 
 // Whether every result is a view of one parameter, or a pointer into it.
 fn returns_parameter(p *Program, d *Decl, index int) -> bool {
+    if standard(d.src) {
+        return library_part(d.n.name) == index
+    }
+    return follows_parameter(p, d, index)
+}
+
+// What following the results of a library function finds, without reading its body: the
+// parameter that it returns a part of, or -1. The test below compares the two.
+fn library_part(name str) -> int => match name {
+    "str.trim", "JsonWriter.key" => 0,
+    "_Reader._word" => 2,
+    _ => -1
+}
+
+fn follows_parameter(p *Program, d *Decl, index int) -> bool {
     if index > 62 {
         return false
     }
@@ -64,6 +81,9 @@ fn returns_parameter(p *Program, d *Decl, index int) -> bool {
 fn returns_borrowed(p *Program, d *Decl) -> bool {
     if d.n.flag {
         return d.n.name[method_dot(d.n.name) + 1..] == "getenv"
+    }
+    if standard(d.src) {
+        return d.n.name == "io_env"
     }
     return traced(p, d, 63, "", false)
 }
@@ -266,4 +286,36 @@ fn trace_call(t *Trace, at *Statement, n *Node) -> bool {
         item = item.next
     }
     return false
+}
+
+test "what library functions return is known without their bodies" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let code = "import \"std/io\"\nimport \"std/heap\"\nimport \"std/json\"\nimport \"std/list\"\nimport \"std/map\"\nimport \"std/math\"\nimport \"std/sort\"\nimport \"std/text\"\nimport \"std/time\"\n"
+    let root = source(&mem, "example", code, false)
+    var loader = Loader { first: root, last: root, needs: null, before: null }
+    load_visit(&loader, root, 1)
+    let p = new_program(&mem, 4096, false, true)
+    var src = root
+    while src != null {
+        src.program = p as *byte
+        src = src.next
+    }
+    p.files = root
+    var prototypes = buffer(&mem)
+    signatures(p, root, &prototypes)
+    var found = 0
+    var d = p.first
+    while d != null {
+        if d.n.kind == K.Fn and not d.n.flag {
+            for i in 0..expr_count(d.n.a) {
+                let follows = follows_parameter(p, d, i)
+                assert(follows == returns_parameter(p, d, i), d.n.name)
+                found += follows as int
+            }
+            assert(traced(p, d, 63, "", false) == returns_borrowed(p, d), d.n.name)
+        }
+        d = d.next
+    }
+    assert(found == 3)
 }
