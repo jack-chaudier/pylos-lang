@@ -3573,6 +3573,44 @@ arena {
                 self.assertEqual(self.source.read_text(), expected)
                 self.invoke("check", "main.pylos")
 
+    def test_many_arenas_that_run_at_once_share_their_memory(self):
+        import resource
+        self.source.write_text("""import "std/list"
+fn down(n int) -> int {
+    if n == 0 { return 0 }
+    arena {
+        let before = alloc(int, 3)
+        before[0] = n
+        let rest = down(n - 1)
+        let after = alloc(int, 3)
+        assert(before[0] == n and after[0] == 0)
+        after[0] = rest
+        return after[0] + 1
+    }
+}
+println(down(100000) + down(100000))
+arena {
+    // The outer arena needs memory while an inner one runs, a little in each round.
+    let lists = alloc(List[int], 20000)
+    for round in 0..20000 {
+        arena {
+            let scratch = alloc(int, 100)
+            scratch[99] = round
+            for i in 0..9 { lists[round].push(scratch[99] + i) }
+        }
+    }
+    for round in 0..20000 { assert(lists[round][8] == round + 8) }
+}
+""")
+        self.invoke("build", "main.pylos")
+        # Each arena once took 64 KiB of addresses and at least a page of memory.
+        limited = lambda: resource.setrlimit(resource.RLIMIT_AS, (300_000_000, 300_000_000))
+        result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited, timeout=45)
+        self.assertEqual((result.returncode, result.stdout), (0, b"200000\n"), result.stderr)
+        _, status, usage = os.wait4(os.posix_spawn(self.root / "build/main", ["main"], os.environ), 0)
+        self.assertEqual(status, 0)
+        self.assertLess(usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024), 60 << 20)
+
     def test_arena_is_only_a_word_before_a_block(self):
         self.script("""fn arena(n int) -> int => n
 fn go(arena []int) -> int {

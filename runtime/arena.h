@@ -70,13 +70,22 @@ typedef struct py_outgrown {
     size_t room;
 } py_outgrown;
 #define PY_CLASSES 32
-/* The chunk in use is where next and end point. Others are full or hold one block. */
+/* The chunk in use is where next and end point. Others are full or hold one block.
+ *
+ * The arenas of a thread are a stack. One starts at next of the arena around it, in the
+ * same chunk, and gives all of that back at its end, so a small arena needs no chunk of its
+ * own. Meanwhile the outer one has its end at next too. When it still needs memory, for a
+ * collection that grows, it moves on to a chunk that is its alone. From then on the arenas
+ * inside start where it left the old chunk, so that they do not make it move again. */
 typedef struct py_arena {
     struct py_arena *outer;
     int64_t id;
     uint8_t *next, *end, *fresh, *last;
-    py_chunk *chunk, *chunks;
+    py_chunk *chunk, *chunks; // the one in use, and all that it took itself
+    py_chunk *base, *under;   // where it starts, and where those inside do if it is alone
+    uint8_t *from, *left;     // the places in these two
     size_t step;
+    bool alone;
     py_outgrown **spare; // by the power of two in their size, or null
 } py_arena;
 /* The innermost arena that runs, and the one that new memory comes from. They differ
@@ -231,6 +240,7 @@ static inline void py_arena_note(py_arena *a) {
     uint8_t *used = a->fresh > a->next ? a->fresh : a->next;
     if (a->chunk && a->chunk->fresh < used) a->chunk->fresh = used;
 }
+static inline uint8_t *py_chunk_end(py_chunk *c) { return (uint8_t *)c + c->size; }
 /* The current chunk has no room for this block. One that would take much of a new chunk
  * gets a chunk of its own, and the current one stays. */
 __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room, bool *used, const char *file, int line) {
@@ -251,6 +261,11 @@ __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room
         return p;
     }
     py_arena_note(a);
+    if (a != py_inner && !a->alone) {
+        a->alone = true;
+        a->under = a->chunk;
+        a->left = a->end;
+    }
     a->chunk = c;
     a->next = p + room;
     a->end = (uint8_t *)c + c->size;
@@ -301,7 +316,17 @@ static inline void py_arena_begin(py_arena *a, const char *file, int line) {
     static int64_t ids = 1 << 16;
     static _Thread_local int64_t id, last;
     if (id == last) last = (id = __atomic_fetch_add(&ids, 1 << 16, __ATOMIC_RELAXED)) + (1 << 16);
-    *a = (py_arena){.outer = py_inner, .id = id++};
+    py_arena *o = py_inner;
+    *a = (py_arena){.outer = o, .id = id++};
+    if (o) {
+        a->base = a->chunk = o->alone ? o->under : o->chunk;
+        a->from = a->next = o->alone ? o->left : o->next;
+        if (a->base) {
+            a->fresh = !o->alone && a->base->fresh < o->fresh ? o->fresh : a->base->fresh;
+            a->end = py_chunk_end(a->base);
+        }
+        if (!o->alone) o->end = o->next;
+    }
     py_inner = py_now = a;
 }
 /* Keep an ended or outgrown chunk for later if that is little, or return its memory. */
@@ -317,8 +342,15 @@ static void py_chunk_leave(py_chunk *c) {
     }
 }
 static inline void py_arena_end(py_arena *a) {
-    py_inner = py_now = a->outer;
+    py_arena *o = py_inner = py_now = a->outer;
     py_arena_note(a);
+    if (a->base) {
+        PY_HIDE(a->from, (size_t)((a->chunk == a->base ? a->next : py_chunk_end(a->base)) - a->from));
+        if (!o->alone) {
+            o->end = py_chunk_end(o->chunk);
+            if (o->fresh < o->chunk->fresh) o->fresh = o->chunk->fresh;
+        }
+    }
     for (py_chunk *c = a->chunks, *next; c; c = next) {
         next = c->next;
         py_chunk_leave(c);
@@ -333,6 +365,22 @@ static void py_arena_rest(void) {
     py_idle_size = 0;
 }
 
+/* The arena of this thread that this address belongs to, or null, and the chunk that it is
+ * in. An inner arena has the end of a chunk that belongs to an outer one, so ask it first. */
+static py_arena *py_arena_around(const uint8_t *p, py_chunk **in) {
+    for (py_arena *a = py_inner; a; a = a->outer) {
+        py_chunk *c = a->base;
+        if (!c || p < a->from || p >= py_chunk_end(c)) {
+            for (c = a->chunks; c && (size_t)(p - (uint8_t *)c) >= c->size;) c = c->next;
+            if (!c) continue;
+        }
+        // The rest is not in use, or an arena that ended had it.
+        if ((c == a->chunk && p >= a->next) || (a->alone && c == a->under && p >= a->left)) return NULL;
+        *in = c;
+        return a;
+    }
+    return NULL;
+}
 /* Memory of an arena stays until its block ends. */
 static inline void py_free(void *p, const char *file, int line) {
     (void)file, (void)line;
@@ -353,13 +401,6 @@ static inline int64_t py_home_out(int count) {
 PY_COLD _Noreturn void py_strayed(const char *file, int line) {
     py_fail(file, line, "growth of a collection whose arena ended or runs on another thread\n  Make it outside of that arena, so that it can outlive it");
 }
-/* The arena of this thread that this address belongs to, or null. */
-static py_arena *py_arena_around(const uint8_t *p) {
-    for (py_arena *a = py_inner; a; a = a->outer) {
-        for (py_chunk *c = a->chunks; c; c = c->next) if ((size_t)(p - (uint8_t *)c) < c->size) return a;
-    }
-    return NULL;
-}
 static inline int64_t py_home_enter(int64_t *home, const char *file, int line) {
     int64_t was = (int64_t)py_now;
     py_arena *a = py_inner;
@@ -369,7 +410,8 @@ static inline int64_t py_home_enter(int64_t *home, const char *file, int line) {
         if (id > 1 && (!a || a->id != id)) py_strayed(file, line);
     } else {
         a = NULL;
-        if (py_in_arena(home) && !(a = py_arena_around((uint8_t *)home))) py_strayed(file, line);
+        py_chunk *in;
+        if (py_in_arena(home) && !(a = py_arena_around((uint8_t *)home, &in))) py_strayed(file, line);
         *home = a ? a->id : 1;
     }
     py_now = a;
@@ -406,27 +448,23 @@ __attribute__((noinline)) static void py_arena_outgrown(uint8_t *p, size_t bytes
 
 /* The size of the old block is unknown, so copy what can belong to it. */
 PY_COLD void *py_arena_resize(void *old, size_t size, const char *file, int line) {
-    size_t most = 0;
-    for (py_arena *a = py_inner; a; a = a->outer) {
-        if (py_arena_extend(a, old, size)) return old;
-        for (py_chunk *c = a->chunks; c; c = c->next) {
-            if ((uint8_t *)old < (uint8_t *)c || (uint8_t *)old >= (uint8_t *)c + c->size) continue;
+    py_chunk *c;
+    py_arena *a = py_arena_around(old, &c), *now = py_now;
+    if (!a) py_fail(file, line, "resize of memory from an arena that ended, or that another thread runs");
+    if (py_arena_extend(a, old, size)) return old;
+    size_t most;
 #ifdef PY_SANITIZED
-            PY_SHOW((uint8_t *)old - PY_FRONT, PY_FRONT);
-            memcpy(&most, (uint8_t *)old - PY_FRONT, sizeof(most));
+    PY_SHOW((uint8_t *)old - PY_FRONT, PY_FRONT);
+    memcpy(&most, (uint8_t *)old - PY_FRONT, sizeof(most));
 #else
-            most = (size_t)((c == a->chunk ? a->next : c->fresh) - (uint8_t *)old);
+    most = (size_t)((c == a->chunk ? a->next : c->fresh) - (uint8_t *)old);
 #endif
-            py_arena *now = py_now;
-            py_now = a;
-            void *fresh = py_arena_take(size, false, file, line);
-            py_now = now;
-            memcpy(fresh, old, size < most ? size : most);
-            py_free(old, file, line);
-            return fresh;
-        }
-    }
-    py_fail(file, line, "resize of memory from an arena that ended, or that another thread runs");
+    py_now = a;
+    void *fresh = py_arena_take(size, false, file, line);
+    py_now = now;
+    memcpy(fresh, old, size < most ? size : most);
+    py_free(old, file, line);
+    return fresh;
 }
 static inline void *py_resize(void *old, size_t size, const char *file, int line) {
     return py_in_arena(old) ? py_arena_resize(old, size, file, line) : realloc(old, size);
