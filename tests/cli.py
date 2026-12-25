@@ -1015,8 +1015,8 @@ let keys = alloc(int, 2)
             ("sort(rows)", "sort needs items that have an order, and Row has none. Declare fn Row.before(a Row, b Row) -> bool, which says whether a comes before b, or write sort_by(xs, first)"),
             ("sort_by(rows, busyer)", "unknown function 'busyer', did you mean 'busier'?"),
             ("var xs List[Row] = List.new()\nsort_by(xs, busier)", "expected a slice, found List[Row]. Slice it with xs[..]"),
-            ("let f = busier", "unknown name 'busier', functions are not values. Call it with parentheses"),
-            ("apply(busier)", "unknown name 'busier', functions are not values. Call it with parentheses"),
+            ("let f = busier", "unknown name 'busier', functions are not values. Call it, as in busier(...). To choose one while the program runs, match on an enum"),
+            ("apply(busier)", "unknown name 'busier', functions are not values. Call it, as in busier(...). To choose one while the program runs, match on an enum"),
         ):
             with self.subTest(code=code):
                 self.assertEqual(self.check(pre + code, message)["message"], message)
@@ -2288,8 +2288,8 @@ fn change(k *Kind) -> int {
             ("fn f(v ?Value) { match v { Value.Text => {}, _ => {} } }", "?Value may be none. Unwrap it first, as in if let x = value { ... }"),
             ("let v = Value.Text", "'Value.Text' has fields. To make one, write Value.Text(...)"),
             ("let v = Value.Null()", "'Value.Null' has no fields. Write it without parentheses"),
-            ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 argument, got 2"),
-            ("let v = Value.Text(1)", "expected str, found int"),
+            ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 argument, got 2. It takes (text str)"),
+            ("let v = Value.Text(1)", "expected str, found int. Write concat(1), which returns an owned str"),
             ('let v = Value.Text(text: "a")', "arguments have no names. Pass them in order"),
             ('let v = Text("a")', "unknown function 'Text'. It is a case of Value, written Value.Text(...)"),
             ("let v = Null", "unknown name 'Null'. It is a case of Value, written Value.Null"),
@@ -3358,7 +3358,7 @@ x.kids = alloc(int, 5)
                             ("struct P { x int }\nlet x = 1\nlet p = P // c\n\n{\n    x\n}", "goes on the line of its name"),
                             ("struct P { x int, y int }\nfn f() -> P {\n    return P\n    {\n        x: 1\n        y: 2\n    }\n}", "goes on the line of its name"),
                             ("const N = 1\nlet a = N\n{ x: int = 1 }", "expected a newline"), ("const N = 1\nlet a = N\n{ a }", "expected a call or assignment"),
-                            ("let p = { x: 1 }", "expected an expression")):
+                            ("let p = { x: 1 }", "a record starts with its type. Write Point { x: 1 }")):
             with self.subTest(code=code):
                 self.check(code, error)
         # What a block keeps outlives an owned value of the block.
@@ -5244,7 +5244,7 @@ println(stale(&xs))
             ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue, panic or die"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
             ("fn f(p *int) { free(view(p, 1)) }", "write free(p)"),
-            ("for i in range(3) {}", "Write for i in 0..n"),
+            ("for i in range(3) {}", "Write 0..3, as in for i in 0..3"),
             ("for i, x in 0..3 {}", "a range gives one number at a time, so it has one name. Write for i in 0..3"),
             ("for i, x in 5..=0 by -1 {}", "so it has one name. Write for i in 5..=0 by -1"),
             ("for _, x in (1 + 1)..3 {}", "Write for x in (1 + 1)..3"),
@@ -5267,10 +5267,10 @@ println(stale(&xs))
             ('import "std/map"\nstruct It { x int }\nfn f(m Map[str, It]) { for _, item in m { println(item.value) } }', "It has no field 'value'. The two names of a loop"),
             ('import "std/map"\nstruct P { x int }\nfn f(m Map[str, P]) { for i, e in m { println(i.value) } }', "str has no field 'value'. The two names of a loop over a Map"),
             ('import "std/map"\nfn f(m Map[int, int]) { for _, key in m.view() { key = 1 } }', "as in for k, key in m.view(). Then change it with set(k, value)"),
-            ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
-            ("for (int i = 0; i < 3; i++) {}", "write for i in 0..n"),
+            ("for i := 0; i < 3; i += 1 {}", "write for i in 0..3"),
+            ("for (int i = 0; i < 3; i++) {}", "write for i in 0..3"),
             ("for true {}", "or while for a loop with a condition"),
-            ("for {}", "or while for a loop"),
+            ("for {}", "write while true { } for a loop without a condition"),
             ("do { } while true", "with a break at the end"),
             ("if 3 in [3] {}", "in belongs to for"),
             ("var x = 1\nif x = 2 {}", "write == to compare"),
@@ -5304,7 +5304,7 @@ println(stale(&xs))
             ("type P struct { x int }", "write struct Name"),
             ("# note", "A comment starts with //"),
             ("println('hello')", "Use double quotes"),
-            ("let x = str(3)", "write concat(x)"),
+            ("let x = str(3)", "write concat(3)"),
             ('mkdir("a")', "std/io has io_make_dir and io_list"),
             ('printf("%d", 3)', "no placeholders"),
             ("fn f(s string) {}", "Write str"),
@@ -5456,12 +5456,12 @@ println(stale(&xs))
             ("pub fn f() {}", "remove pub", "fn f() {}"),
             ("async fn f() {}", "Use spawn and join", "fn f() {}"),
             ("loop {\n    break\n}", "write while true", "while true {\n    break\n}"),
-            ("let n = 1\nlet s = n > 0 ? 1 : 2", "if cond { a } else { b }",
+            ("let n = 1\nlet s = n > 0 ? 1 : 2", "Write if n > 0 { 1 } else { 2 }",
              "let n = 1\nlet s = if n > 0 { 1 } else { 2 }"),
-            ("println(true ? 1 : 2)", "if cond { a } else { b }", "println(if true { 1 } else { 2 })"),
-            (text + 'let n = "1".to_int() ?? 0', "Write (value else other) for a default", text + 'let n = "1".to_int() else 0'),
+            ("println(true ? 1 : 2)", "Write if true { 1 } else { 2 }", "println(if true { 1 } else { 2 })"),
+            (text + 'let n = "1".to_int() ?? 0', 'Write ("1".to_int() else 0)', text + 'let n = "1".to_int() else 0'),
             (text + 'let n = "1".to_int()?', "let x = value else return none to pass none on", text + 'let n = "1".to_int() else 0'),
-            ("fn f(x int?) {}", "as in ?int", "fn f(x ?int) {}"),
+            ("fn f(x int?) {}", "write ?int", "fn f(x ?int) {}"),
             ("match 1 {\n    1 | 2 => {},\n    _ => {}\n}", "Separate them with a comma",
              "match 1 {\n    1, 2 => {},\n    _ => {}\n}"),
             ("enum E { A, B }\nlet n = match E.A {\n    E.A or E.B => 1\n}", "Separate them with a comma",
@@ -5616,11 +5616,11 @@ println(stale(&xs))
                 self.assertEqual((error["line"], error["column"]), (line, column))
 
     def test_type_errors_say_what_to_write(self):
-        text = "is not defined for str. Use concat(a, b), or pass several values to print"
+        text = "is not defined for str. Use concat({}), or pass several values to print".format
         self.check_places((
-            ('let x = "a" + 5', 1, 9, f"operator '+' {text}"),
-            ('let x = 5 + "a"', 1, 9, f"operator '+' {text}"),
-            ('let n = 5\nprintln("n=%d" % n)', 2, 9, f"operator '%' {text}"),
+            ('let x = "a" + 5', 1, 9, "operator '+' " + text('"a", 5')),
+            ('let x = 5 + "a"', 1, 9, "operator '+' " + text('5, "a"')),
+            ('let n = 5\nprintln("n=%d" % n)', 2, 9, "operator '%' " + text("a, b")),
             ("enum C { Red, Green }\nlet c = C.Gren", 2, 9, "unknown case 'C.Gren', did you mean 'Green'?"),
             ("struct P { name int }\nlet p = P { nam: 1 }", 2, 13, "P has no field 'nam', did you mean 'name'?"),
             ("struct P { x int }\nlet p = P { x: 1, x: 2 }", 2, 19, "duplicate field 'x'"),
@@ -5705,7 +5705,7 @@ println(stale(&xs))
             ('let n = parseInt("1")', 1, 9, "unknown function 'parseInt'. Write let n = s.to_int() else { ... }"),
             ('let n = parseFloat("1")', 1, 9, "unknown function 'parseFloat'. Write let x = s.to_float() else { ... }"),
             ("let x = float64(1)", 1, 9, "unknown function 'float64'. Write x as int or x as float"),
-            ("let s = String(1)", 1, 9, "unknown function 'String'. print and concat take numbers as they are"),
+            ("let s = String(1)", 1, 9, "unknown function 'String'. print takes numbers as they are. For an owned str, write concat(1)"),
             ('let s = "a".strip()', 1, 9, text + "'strip'. Use trim"),
             ('let b = "a".startsWith("a")', 1, 9, text + "'startsWith'. Use starts_with"),
             ('let b = "a".endswith("a")', 1, 9, text + "'endswith'. Use ends_with"),
@@ -5721,6 +5721,120 @@ println(stale(&xs))
         ))
         # Two signs and two stars are operators here.
         self.check("var n = 3\nvar p = &n\nlet x = 2 **p\nlet y = ++n\nlet z = --n")
+
+    def test_an_error_gives_the_code_to_write(self):
+        lib = 'import "std/list"\nimport "std/map"\nimport "std/text"\nstruct P { x int, y int }\n'
+        lib += 'enum Shape { Circle(r float), Square }\nfn find(s str) -> ?int => s.to_int()\nfn change(c *P) {}\n'
+        cases = (
+            # Messages that pointed the wrong way.
+            ("let m Map[str, int] = Map.new()\nprintln(m.get(\"a\", 0))", 'get takes only the key. Write (m.get("a") else 0)'),
+            ('let s = format!("{} {}", 1, 2)', 'there are no macros. Write concat("n = ", n)'),
+            ('if let Some(v) = find("1") { println(v) }', 'An optional holds a plain value. Write if let v = find("1")'),
+            ('while let Ok(v) = find("1") { println(v) }', 'there is no Ok. An optional holds a plain value. Write while let v = find("1")'),
+            ("fn f() {\n    const x = 1\n}", "const belongs at the top level of a file. In a function write let x = 1"),
+            ("let p = P(1, 2)", "it is a struct. Write P { x: 1, y: 2 }"),
+            ("let p = P(1)", "Write P { x: ..., y: ... }"),
+            ("let s = Shape(1)", "it is a type. Name a case, as in Shape.Circle"),
+            ("let xs List[int] = List()", "it is a type. Write List.new()"),
+            ("println(7 // 2)", "this '(' is never closed, because // starts a comment. Integer division is /, as in total / 2"),
+            ('let c = "a"[0]\nprintln(string(c))', "For the character write char(c), for its number concat(c as int)"),
+            ("println(string(3))", "For an owned str, write concat(3)"),
+            ('for line in "a\\nb" { println(line) }', "line is a byte, because a for over a str gives bytes. Write for line in s.lines()"),
+            ('for line in "a\\nb" { println(line.trim()) }', "Write for line in s.lines()"),
+            ('for word in "a b" { println(word) }', "Write for word in s.words()"),
+            # The receiver of a method is not one of its arguments.
+            ("let p = P { x: 1, y: 2 }\nlet b = Builder.new()\nb.add()", "'Builder.add' expects 1 argument, got 0. It takes (s str)"),
+            ("find()", "'find' expects 1 argument, got 0. It takes (s str)"),
+            ('import "std/math"\nlet n = max([1, 2])', "'max' expects 2 arguments, got 1. For a whole slice, start with var best = xs[0] and write best = max(best, x) in a loop"),
+            # Messages that named no repair.
+            ('println("-" * 3)', 'str has no *. Write repeat("-", 3)'),
+            ('println("n" + 3)', 'Use concat("n", 3), or pass several values to print'),
+            ("return 1", "a script has no status. Put the code in fn main() -> int, or stop with die(\"why\")"),
+            ("fn f() { return 1 }", "expected void, found int. For a result, write -> int after the parameters of f"),
+            ("let x = match 1 { 1 => { 2 }, _ => 3 }", "use match as a statement and assign to a var declared before it"),
+            ("let a = 1 if true else 2", "write if true { 1 } else { 2 }"),
+            ("let a = true ? 1 : 2", "there is no ?:. Write if true { 1 } else { 2 }"),
+            ('let a = find("1") ?? 2', 'there is no ??. Write (find("1") else 2)'),
+            ('fn f() -> ?int {\n    let a = find("1")?\n    return a\n}', 'To pass none on, write find("1") else return none'),
+            ("let a int? = 1", "write ?int, with the ? first"),
+            ('let a = find("1") or 2', 'or takes two bools. For a default write (find("1") else 2)'),
+            ('let a = find("1").unwrap()', '?int may be none. Write (find("1") else die("why"))'),
+            ('let a = find("1").unwrap_or(2)', '?int may be none. Write (find("1") else 2)'),
+            ('println(find("1").is_none())', '?int may be none. Write find("1") == none'),
+            ('println(find("1").is_some())', '?int may be none. Write find("1") != none'),
+            ("let p ?P = none\nprintln(p?.x)", "there is no ?. for an optional. Unwrap it first, as in if let x = p { ... x.x ... }"),
+            ("for i in 0..10 step 2 {}", "write 0..10 by 2"),
+            ("for i in (0..10).step_by(2) {}", "write 0..10 by 2"),
+            ("for i in (0..10).rev() {}", "to count down, write 9..=0 by -1"),
+            ("let n = 3\nfor i in (0..n).rev() {}", "to count down, write n - 1..=0 by -1"),
+            ("for i in (0..=3).rev() {}", "to count down, write 3..=0 by -1"),
+            ("let r = (0..3)", "a range is not a value. It stands alone after in, as in for i in 0..3"),
+            ("let xs = [1]\nfor i, x := range xs {}", "write for i, x in xs"),
+            ("let xs = [1]\nfor i := range xs {}", "write for i, _ in xs"),
+            ("let xs = [1]\nfor i, x in enumerate(xs) {}", "Write for i, x in xs"),
+            ("let xs = [1]\nfor (i, x) in xs.iter().enumerate() {}", "write for i, x in xs"),
+            ("let xs = [1]\nfor (const x of xs) {}", "write for x in xs"),
+            ("for (int i = 0; i < 9; i += 2) {}", "write for i in 0..9 by 2"),
+            ("for i := 1; i <= 9; i++ {}", "write for i in 1..=9"),
+            ("for {}", "write while true { }"),
+            ("for x {}", "write for i in 0..n, for item in items, or while for a loop with a condition"),
+            ("let p = P { x: 1, y: 2 }\nprintln(p)", 'cannot print P. Print its fields, as in println(p.x, " ", p.y)'),
+            ("let xs List[int] = List.new()\nprintln(xs)", 'as in for x in xs { print(x, " ") }'),
+            ("let m Map[int, int] = Map.new()\nprintln(m)", 'as in for key, value in m { println(key, " ", value) }'),
+            ("var x = 1\nlet x = 2", "duplicate local 'x'. Assign with x = 2 and declare the first with var, or choose another name"),
+            ('let x = "1"\nlet x = 2', "duplicate local 'x'. The first is str and keeps its type, so choose another name"),
+            ("let xs List[int] = List.new()\nprintln(xs.is_empty())", "Write len(xs) == 0"),
+            ("let n = 1\nprintln(n.to_string())", "Write concat(n), which returns an owned str"),
+            ("let m Map[str, int] = Map.new()\nlet k = m.keys()", "Write for key, value in m"),
+            ('var m Map[str, int] = Map.new()\ndelete(m, "a")', 'Write m.remove("a")'),
+            ('var m Map[str, int] = Map.new()\ndel m["a"]', 'write m.remove("a")'),
+            ('var m Map[str, int] = Map.new()\nm.entry("a").or_insert(0)', 'Write *m.at("a") += 1'),
+            ('let m = {"a": 1}', 'a Map has no literal. Declare it, as in own m Map[str, int] = Map.new(), then write m.set("a", 1) for each entry'),
+            ("let p P = { x: 1, y: 2 }", "a record starts with its type. Write P { x: 1, y: 2 }"),
+            ("let p = P(x=1, y=2)", "write P { x: 1, y: 2 }"),
+            ("find(s=1)", "arguments have no names. Pass them in order"),
+            ("let xs = [2, 1]\nsort(xs, key=1)", "a sort takes the name of a function that says what comes first"),
+            ("fn f(x int = 1) {}", "a parameter has no default value"),
+            ("fn f(xs ...int) {}", "Take a slice, as in xs []int, and pass it [1, 2, 3]"),
+            ("fn (c *P) add(n int) {}", "a method starts with the name of its type. Write fn P.add(c *P, n int)"),
+            ("var a = 1\nvar b = 2\na, b = b, a", "there are no tuples. To swap, write let old = a, then a = b and b = old"),
+            ('v, err := find("1")', 'a function gives one value. Return a struct, or ?T for one that can be missing, and write let v = find("1") else return'),
+            ("let (a, b) = f()", "there are no tuples. Declare each name with a let of its own"),
+            ("total = 1", "unknown name 'total'. To declare it, write let total = 1, or var total = 1 where it changes"),
+            ("let x number = 1", "unknown type 'number'. Write int for a whole number or float for one with a fraction"),
+            ("let xs int[] = []", "write []int, with the brackets first"),
+            ("let s = Shape::Square", "names are joined by a point. Write Shape.Square"),
+            ("let c = &P { x: 1, y: 2 }\nprintln(c->x)", "a point reaches through a pointer too. Write c.x"),
+            ('println(arg(0) else "x")', 'arg gives a str, not an optional. Write arg(0, "x") for a default'),
+            ("var xs = [1]\nprintln(xs[1] else 0)", "Test it, as in if 1 < len(xs) { xs[1] } else { 0 }"),
+            ("go find(1)", "a thread starts with let t = spawn f(x) and ends with join(t)"),
+            ("os.Exit(1)", "Return a status from fn main() -> int, or stop with die(\"why\")"),
+            ("println(sys.argv[1])", "Write arg(i) for an argument and argc() for their number"),
+            ('println(fmt.Sprintf("a"))', "unknown name 'fmt'. Write concat("),
+            ('println(strings.Contains("ab", "a"))', "unknown name 'strings'. A str has methods, as in s.contains(part)"),
+            ("let t = time.now()", "unknown name 'time'. Write time() for seconds as a float"),
+            ("assert_eq(1, 2)", "Write assert(1 == 2)"),
+            ("assert_eq!(1, 2)", "there are no macros. Write assert(1 == 2)"),
+            ("var xs List[int] = List.new()\nxs = append(xs, 1)", "Write xs.push(1) as a statement of its own"),
+            ("var xs List[int] = [1, 2]", "expected List[int], found [2]int. Write List.from([1, 2])"),
+            ('for c in "ab".chars() {}', 'Write for c in "ab", which gives each byte'),
+            ("let xs = [1, 2]\nprintln(xs.contains(2))", "Write count(xs[..], 2) > 0"),
+            ('println(chr(65))', "unknown function 'chr'. Write char(65)"),
+            ('println(ord("a"[0]))', """A character is a number already. Write "a"[0] as int"""),
+            ('let s = "ab"\nlet t str = s[0]', "expected str, found byte. Write char(s[0])"),
+            ("let t str = 3", "expected str, found int. Write concat(3), which returns an owned str"),
+            ('let n int = "3"', 'expected int, found str. Write ("3".to_int() else 0)'),
+            ("match 3 { 1..=5 => {}, _ => {} }", "a pattern is a single value"),
+            ("let xs = [x * 2 for x in ys]", "there are no comprehensions. Fill a List in a loop"),
+            ('let n = "3".parse::<int>()', "a call names no types. To read a number, write s.to_int() or s.to_float()"),
+            ("println(`a`)", "Text stands in double quotes and holds no values"),
+            ("import math", 'write import "std/math"'),
+            ('import "fmt"', "Remove the import. print, println and concat are built in"),
+            ('import "strings"', 'Write import "std/text"'),
+        )
+        for code, message in cases:
+            with self.subTest(code=code):
+                self.check((lib if not code.startswith("import") else "") + code, message)
 
     def test_a_message_names_what_the_program_wrote(self):
         key = "a Map key must be a string, integer, bool or enum, found "
@@ -6040,7 +6154,7 @@ fn long(n int) {
             ('import 1', 1, 8, 'expected a quoted import path'),
             ('x[1..=2]', 1, 4, "slices use an exclusive '..' upper bound"),
             ('x[0:2]', 1, 4, "write a slice with .., as in xs[0..2]"),
-            ('let y = match 3 { 1 => { 5 }, _ => 2 }', 1, 24, "this match gives a value, so write the value alone, without { }"),
+            ('let y = match 3 { 1 => { 5 }, _ => 2 }', 1, 24, "this match gives a value, so write the value alone, without { }. For statements in an arm, use match as a statement and assign to a var declared before it"),
             ('\ufefflet x = 1', 1, 1, 'the file starts with a byte order mark. Save it as UTF-8 without one'),
             ('spawn task', 1, 11, "expected '('"),
             ('/* outer /* nested */', 1, 1, 'unterminated block comment'),
@@ -7002,7 +7116,8 @@ assert(x == y)
             for line, column in (("a, b = b, a", 6), ("a: int = 1", 6), ("a: 1", 6), ("a: b = 1", 6), ("..", 5), ("a, b", 6), ("a: println(1)", 6)):
                 for end in ("}", "} == 1", "}\nif a == 1 {}"):
                     with self.subTest(start=start, line=line, end=end):
-                        found = self.check(f"{head}{start} {{\n    {line}\n{end}", "expected")
+                        found = self.check(f"{head}{start} {{\n    {line}\n{end}",
+                                           "there are no tuples" if " = b, a" in line and start != "match MAX" else "expected")
                         self.assertNotIn("record", found["message"])
                         self.assertEqual(found["line"], 5)
                         if start != "match MAX":

@@ -76,6 +76,16 @@ fn load_reason(mem *Arena, path str) -> str {
     return "could not read source file"
 }
 
+// What to write for a module of another language, or "".
+fn foreign_import(name str) -> str => match name {
+    "io", "fs", "os", "bufio", "sys", "pathlib" => "Write import \"std/io\" for files. arg(i), print and die are built in",
+    "fmt", "stdio", "stdio.h", "console" => "Remove the import. print, println and concat are built in",
+    "math", "json", "list", "map", "sort", "text", "time" => "The library is in std, as in import \"std/text\"",
+    "strings", "string", "strconv", "bytes" => "Write import \"std/text\"",
+    "collections" => "Write import \"std/list\" and import \"std/map\"",
+    _ => ""
+}
+
 fn load_error(mem *Arena, path str, json bool, importer *Source, at int, why str) {
     if importer != null {
         let prefix = cat3(mem, "cannot read '", path, "': ")
@@ -161,7 +171,12 @@ fn load_path(src *Source, item *Node) -> str {
         }
     }
     if access(cstr(mem, path), 0) != 0 {
-        fail(src, item.at, cat(mem, cat3(mem, "cannot import '", name, "': there is no "), path))
+        var rest = path
+        let instead = foreign_import(name)
+        if instead != "" {
+            rest = cat3(mem, path, ". ", instead)
+        }
+        fail(src, item.at, cat(mem, cat3(mem, "cannot import '", name, "': there is no "), rest))
     }
     return path
 }

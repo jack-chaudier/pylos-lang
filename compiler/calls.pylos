@@ -8,6 +8,7 @@ import "core"
 import "enums"
 import "explain"
 import "expr"
+import "habits"
 import "lex"
 import "library"
 import "methods"
@@ -118,6 +119,14 @@ fn unknown_function(b *Body, n *Node) {
     let prefix = cat3(m, "unknown function '", n.name, "'")
     if n.name == "exit" {
         reject(b.src, n.at, cat3(m, prefix, ". ", advice(n.name)))
+    }
+    let named = find(b.p, b.src, n.name, null, -1)
+    if named != null and (named.n.kind == K.Struct or named.n.kind == K.Enum) {
+        called_type(b, n, named)
+    }
+    let given = called_elsewhere(b, n)
+    if given != "" {
+        reject(b.src, n.at, cat3(m, prefix, ". ", given))
     }
     var method = b.p.first
     while method != null {
@@ -758,7 +767,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     if constructed(d.n) != null {
         check_maker(b, n, d)
     }
-    call_arity(b, n, expr_count(d.n.a))
+    if expr_count(n.a) != expr_count(d.n.a) {
+        wrong_count(b, n, d)
+    }
     if d.src.id == "<std/map>" {
         check_key(b, n, d)
     }
@@ -942,6 +953,10 @@ fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name ==
 fn reject_byte(b *Body, n *Node) {
     let m = b.mem
     let shown = source_of(b, n)
+    let loop = byte_loop(b, n)
+    if loop != "" {
+        reject(b.src, n.at, loop)
+    }
     reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write char(", shown, ") for the character, or ", cat(m, operand(b, n), " as int for the number")))
 }
 
@@ -981,7 +996,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
         let ty = item.v.ty
         if printer(ty) == "" {
             let whole = elements(b, ty)
-            var repair = ". Print its parts"
+            var repair = print_parts(b, n, ty)
             if ty.kind == T.Option {
                 repair = ", which may be none. Unwrap it first, as in if let x = value { ... }"
             } else if ty.kind == T.Tagged {

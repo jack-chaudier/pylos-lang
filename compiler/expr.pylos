@@ -6,6 +6,7 @@ import "calls"
 import "checked"
 import "core"
 import "enums"
+import "habits"
 import "lex"
 import "methods"
 import "parse"
@@ -93,6 +94,10 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
 fn wrong_type(b *Body, n *Node, want *Type, v Value) {
     let m = b.mem
     let got = v.ty
+    let text = convert_text(b, n, want, got)
+    if text != "" {
+        reject(b.src, n.at, cat5(m, cat4(m, "expected ", want.name, ", found ", got.name), ". ", text, "", ""))
+    }
     if got.kind == T.Option and got.inner == want {
         let leave = match b.ret.kind {
             T.Void => "return",
@@ -163,13 +168,15 @@ fn need_slice(b *Body, n *Node, v Value, msg str) {
 
 // The source of an expression on one line, without comments. Its tokens stay as
 // they are, so a literal keeps its spaces.
-fn source_of(b *Body, n *Node) -> str {
-    var l = Lexer { src: b.src, s: b.src.text, i: n.at }
+fn source_of(b *Body, n *Node) -> str => source_between(b, n.at, n.end)
+
+fn source_between(b *Body, from int, to int) -> str {
+    var l = Lexer { src: b.src, s: b.src.text, i: from }
     var out = buffer(b.mem)
-    var last = n.at
+    var last = from
     while true {
         let t = lex_next(&l)
-        if t.kind == TK.Eof or t.start >= n.end {
+        if t.kind == TK.Eof or t.start >= to {
             break
         }
         if t.kind != TK.Newline and t.kind != TK.LineComment and t.kind != TK.BlockComment {
@@ -761,6 +768,7 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
 // value else other, where other is evaluated only for none.
 fn expr_default(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
+    check_default(b, n)
     let v = optional(b, n.a, hint)
     var result = unwrapped(b, v)
     line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
@@ -1195,6 +1203,7 @@ fn expr_binary(b *Body, given *Node, hint *Type) -> Value {
     }
     let op = n.name
     let m = b.mem
+    check_operator(b, n)
     if op == "&&" or op == "||" {
         let bool_ty = b.p.bool_ty
         let lhs = value(b, n.a, bool_ty)

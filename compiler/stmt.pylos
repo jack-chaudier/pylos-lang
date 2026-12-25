@@ -6,6 +6,7 @@ import "checked"
 import "core"
 import "enums"
 import "expr"
+import "habits"
 import "items"
 import "methods"
 import "program"
@@ -546,7 +547,7 @@ fn bind_owned(b *Body, n *Node, v Value) {
 // The name _ drops the value, so a block can use it again.
 fn binding(b *Body, n *Node) {
     if n.name != "_" and local(b.scope, n.name) != null {
-        reject(b.src, n.at, cat3(b.mem, "duplicate local '", n.name, "'"))
+        reject(b.src, n.at, cat4(b.mem, "duplicate local '", n.name, "'. ", second_value(b, n)))
     }
     var hint *Type = null
     if n.a != null {
@@ -676,6 +677,7 @@ fn assign(b *Body, n *Node) {
     if owned(b, n.a) != null {
         reject(b.src, n.a.at, cat5(b.mem, "'", n.a.name, "' keeps its first value, which is freed at the end of its block. Write another own, or declare ", n.a.name, " with var and free each value"))
     }
+    check_declared(b, n)
     var steps = buffer(b.mem)
     let place = lower_late(b, n.a, null, &steps)
     if not writable(place) {
@@ -832,6 +834,7 @@ fn return_value(b *Body, n *Node) {
         if n.a != null {
             let v = expr(b, n.a, null)
             if v.ty != b.ret {
+                reject_result(b, n, v.ty)
                 mismatch(b.src, n.a.at, b.ret, v.ty, null, "")
             }
         }

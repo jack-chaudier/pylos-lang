@@ -372,6 +372,8 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     push_byte(&msg, '\'')
     if c == '#' {
         put(&msg, ". A comment starts with //")
+    } else if c == '`' {
+        put(&msg, ". Text stands in double quotes and holds no values. Write each in its place, as in println(\"n = \", n)")
     }
     fail(l.src, start, content(&msg))
 }

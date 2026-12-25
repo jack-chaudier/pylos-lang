@@ -2,6 +2,7 @@
 // Pratt parsing with independent bounds on recursion and constructed height.
 import "ast"
 import "core"
+import "habits"
 import "lex"
 import "types"
 
@@ -108,6 +109,7 @@ fn foreign(word str) -> str => match word {
     "do" => "write while true { }, with a break at the end",
     "use" => "write import with the path in quotes, as in import \"std/text\"",
     "from" => "write import and the quoted path alone, as in import \"std/text\". It adds every name in the module",
+    "go" => "a thread starts with let t = spawn f(x) and ends with join(t)",
     "nil" => "write none, or null for a pointer",
     "None" => "write none",
     "True" => "write true",
@@ -128,8 +130,14 @@ fn parse_habit(p *Parser) {
     if first.kind != TK.Ident {
         return
     }
+    if first.value == "const" {
+        parse_error(p, local_const(p))
+    }
     let next = p.tokens[p.i + 1]
     let word = next.kind == TK.Ident and next.value != "as" and next.value != "and" and next.value != "or"
+    if word and (first.value == "del" or first.value == "delete") {
+        parse_error(p, removal(p))
+    }
     if word or next.kind == TK.Str or next.value == "{" {
         let repair = foreign(first.value)
         if repair != "" {
@@ -198,6 +206,9 @@ fn parse_unclosed(p *Parser) {
         if outdented > open {
             open = outdented
         }
+    }
+    if open >= 0 and hidden_by_comment(p.src, ts[open].start) {
+        fail(p.src, ts[open].start, cat3(p.src.mem, "this '", ts[open].value, "' is never closed, because // starts a comment. Integer division is /, as in total / 2"))
     }
     if open >= 0 {
         var msg = cat3(p.src.mem, "this '", ts[open].value, "' is never closed")
@@ -314,7 +325,10 @@ fn parse_error(p *Parser, msg str) {
         }
     }
     var text = msg
-    let habit = parse_foreign(p, msg)
+    var habit = parse_foreign(p, msg)
+    if habit == "" {
+        habit = foreign_syntax(p, msg)
+    }
     if habit != "" {
         text = habit
     } else if parse_word(p) == "?" {
@@ -362,7 +376,7 @@ fn parse_foreign(p *Parser, msg str) -> str {
         return ""
     }
     if word == "!" and parse_word_at(p, p.i + 1) == "(" {
-        return cat3(p.src.mem, "there are no macros. Write ", before, "(...)")
+        return macro(p)
     }
     if before == "]" and parse_word_at(p, p.i - 2) == "[" and p.tokens[p.i].kind == TK.Ident {
         return "write only the items of an array, as in [1, 2]"
@@ -425,7 +439,7 @@ fn parse_enter(p *Parser) {
 fn parse_word(p *Parser) -> str => parse_word_at(p, p.i)
 
 fn parse_word_at(p *Parser, i int) -> str {
-    if i < 0 {
+    if i < 0 or i >= len(p.tokens) {
         return ""
     }
     let t = p.tokens[i]
@@ -609,7 +623,7 @@ fn parse_item(p *Parser, kind K) -> *Node {
         parse_lines(p)
         if kind == K.Arm {
             if parse_word(p) == "{" {
-                parse_error(p, "this match gives a value, so write the value alone, without { }")
+                parse_error(p, "this match gives a value, so write the value alone, without { }. For statements in an arm, use match as a statement and assign to a var declared before it")
             }
             let word = parse_word(p)
             if word == "return" or word == "break" or word == "continue" {
@@ -730,6 +744,10 @@ fn parse_binding(p *Parser, n *Node) {
     if parse_word(p) == "mut" and p.tokens[p.i + 1].kind == TK.Ident {
         parse_error(p, "write var instead of let mut")
     }
+    let several = several_names(p)
+    if several != "" {
+        parse_error(p, several)
+    }
     n.name = parse_name(p)
     if parse_word(p) == "," {
         parse_error(p, "a value has one name. To return several, use a struct, and ?T for one that can be missing")
@@ -807,6 +825,12 @@ fn parse_function(p *Parser) -> *Node {
     let n = node(p.src, K.Fn, p.tokens[p.i].start)
     n.flag = eat(p, "extern")
     expect(p, "fn")
+    if parse_word(p) == "(" {
+        let method = go_method(p)
+        if method != "" {
+            parse_error(p, method)
+        }
+    }
     n.name = parse_name(p)
     if eat(p, ".") {
         n.name = cat3(p.src.mem, n.name, ".", parse_name(p))
@@ -901,7 +925,7 @@ fn parse_unwrap(p *Parser, n *Node) {
     if n.number == 1 or eat(p, "let") {
         n.name = parse_name(p)
         if parse_word(p) == "." or parse_word(p) == "(" {
-            parse_error(p, "let here unwraps an optional and has no patterns. Test a case with if v == Value.Text, then read v.text")
+            parse_error(p, unwrap_pattern(p))
         }
         expect(p, "=")
     }
@@ -1102,7 +1126,7 @@ fn parse_statement(p *Parser) -> *Node {
         // Other languages put more than one name here.
         let next = p.tokens[p.i + (p.tokens[p.i].kind != TK.Eof) as int].value
         if next != "in" and next != "," {
-            parse_error(p, "write for i in 0..n, for item in items, or while for a loop with a condition")
+            parse_error(p, foreign_loop(p))
         }
         let first = node(p.src, K.Name, p.tokens[p.i].start)
         n.name = parse_name(p)
