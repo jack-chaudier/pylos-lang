@@ -3,6 +3,7 @@
 import "ast"
 import "checked"
 import "core"
+import "lex"
 import "load"
 import "types"
 
@@ -618,12 +619,119 @@ fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
     }
 }
 
+// Pylos carries the heaps of checked runs as objects at the end of its own file, so that
+// the first run need not compile one. After each object comes this mark, the hash of its
+// source and its size. A Pylos without them, as on macOS, compiles the heap instead.
+const native_mark = "pylos-heap"
+const native_mark_size = 42
+
+// Add the heaps to a copy of Pylos.
+fn native_pack(mem *Arena, path str) -> int {
+    let stage = mkdtemp(cstr(mem, cat(mem, path, "-XXXXXX")))
+    if stage == null {
+        perror(cstr(mem, path))
+        return 1
+    }
+    let dir = from_c(stage)
+    defer native_remove(mem, dir)
+    let object = join_path(mem, dir, "heap.o")
+    for code in heap_codes(mem) {
+        var packed = false
+        let why = native_heap(mem, "", dir, native_compiler(mem, false, false, false), code, &packed)
+        if why != "" {
+            return native_error(mem, false, why)
+        }
+        let bytes = native_bytes(mem, cstr(mem, object), 0, -1)
+        var mark = buffer(mem)
+        put(&mark, native_mark)
+        put(&mark, native_hash(mem, "", code))
+        put_hex(&mark, len(bytes) as uint, native_mark_size - mark.size)
+        let file = fopen(cstr(mem, path), cstr(mem, "ab"))
+        if bytes == "" or file == null {
+            perror(cstr(mem, path))
+            return 1
+        }
+        let done = fwrite(data(bytes), 1, len(bytes) as uint, file) == len(bytes) as uint and
+        fwrite(data(content(&mark)), 1, mark.size as uint, file) == mark.size as uint
+        if fclose(file) != 0 or not done {
+            perror(cstr(mem, path))
+            return 1
+        }
+        unlink(cstr(mem, object))
+    }
+    return 0
+}
+
+// The bytes of a file from a place, which counts from the end when it is negative. A
+// negative count means the rest. The result is empty if they are not all there.
+fn native_bytes(mem *Arena, path *byte, from int, count int) -> str {
+    let file = fopen(path, cstr(mem, "rb"))
+    if file == null {
+        return ""
+    }
+    defer fclose(file)
+    var start = from
+    var size = count
+    if fseek(file, 0, 2) != 0 {
+        return ""
+    }
+    let end = ftell(file)
+    if start < 0 {
+        start += end
+    }
+    if size < 0 {
+        size = end - start
+    }
+    if start < 0 or size <= 0 or start + size > end or fseek(file, start, 0) != 0 {
+        return ""
+    }
+    let bytes = view(take(mem, size), size)
+    if fread(data(bytes), 1, size as uint, file) as int != size {
+        return ""
+    }
+    return text(bytes)
+}
+
+// Write the heap for this source that Pylos carries to a file, if it has one. It came from
+// the plain cc of some machine, so it is only for a plain cc.
+fn native_unpack(mem *Arena, code str, object str) -> bool {
+    if getenv(cstr(mem, "CC")) != null {
+        return false
+    }
+    for name in native_settings {
+        if getenv(cstr(mem, name)) != null {
+            return false
+        }
+    }
+    let pylos = cstr(mem, "/proc/self/exe")
+    let wanted = cat(mem, native_mark, native_hash(mem, "", code))
+    var end = 0
+    for i in 0..len(heap_codes(mem)) {
+        let mark = native_bytes(mem, pylos, end - native_mark_size, native_mark_size)
+        if mark == "" or mark[..len(native_mark)] != native_mark {
+            return false
+        }
+        var size = 0
+        for c in mark[len(wanted)..] {
+            size = size * 16 + lex_digit(c)
+        }
+        if mark[..len(wanted)] == wanted {
+            let bytes = native_bytes(mem, pylos, end - native_mark_size - size, size)
+            return bytes != "" and native_write(mem, object, bytes)
+        }
+        end -= native_mark_size + size
+    }
+    return false
+}
+
 // The heap of checked runs is the same for every program, so compile it once
 // and keep the object in the cache. Optimize it, because a checked run spends
 // much of its time there. The result is a file in dir for the linker. It is a
 // link to the entry, which stays whole if another run replaces that one. An
-// empty root means that there is no cache. The result is that of native_compile.
-fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> str {
+// empty root means that there is no cache. The heap that Pylos carries is taken before
+// compiling one if packed is true, which then says whether that happened. The result is
+// that of native_compile.
+fn native_heap(mem *Arena, root str, dir str, compiler Job, code str, packed *bool) -> str {
     let object = join_path(mem, dir, "heap.o")
     var job = native_job(mem, compiler.count + 8)
     job.held = compiler.held
@@ -641,8 +749,13 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> str {
         entry = join_path(mem, root, native_hash(mem, "heap-", key))
         if native_cached(mem, entry, key) and link(cstr(mem, join_path(mem, entry, "heap.o")), cstr(mem, object)) == 0 {
             utimes(cstr(mem, entry), null)
+            *packed = false
             return ""
         }
+    }
+    *packed = *packed and native_unpack(mem, code, object)
+    if *packed {
+        return ""
     }
     let c = join_path(mem, dir, "heap.c")
     if not native_write_code(mem, c, code) {
@@ -668,6 +781,37 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str) -> str {
         native_remove(mem, made)
     }
     return ""
+}
+
+// Compile program.c in dir to program, with the heap if there is one. What build writes
+// comes from the user's C compiler alone, so it takes no heap that Pylos carries. The
+// result is that of native_compile.
+fn native_build(mem *Arena, root str, dir str, compiler Job, heap str, carried bool) -> str {
+    let c = join_path(mem, dir, "program.c")
+    let exe = join_path(mem, dir, "program")
+    if heap == "" {
+        return native_compile(mem, compiler, c, exe)
+    }
+    var packed = carried
+    var why = native_heap(mem, root, dir, compiler, heap, &packed)
+    if why != "" {
+        return why
+    }
+    let object = join_path(mem, dir, "heap.o")
+    var linked = compiler
+    native_arg(&linked, object)
+    why = native_compile(mem, linked, c, exe)
+    if why != "" and packed and not native_interrupted(mem) {
+        // This cc may not link the heap that came with Pylos, so let it compile one. The
+        // cache keeps that for the next program.
+        unlink(cstr(mem, object))
+        packed = false
+        why = native_heap(mem, root, dir, compiler, heap, &packed)
+        if why == "" {
+            why = native_compile(mem, linked, c, exe)
+        }
+    }
+    return why
 }
 
 // Replace the driver with the program. Signals, exit status and terminal
@@ -705,18 +849,10 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
         native_cleanup(mem, dir, c, exe)
         return -1
     }
-    if heap != "" {
-        let why = native_heap(mem, root, dir, compiler, heap)
-        if why != "" {
-            native_cleanup(mem, dir, c, exe)
-            return native_error(mem, json, why)
-        }
-        native_arg(&compiler, join_path(mem, dir, "heap.o"))
-    }
     if getenv(cstr(mem, "CC")) == null and native_darwin(mem) {
         native_quick_link(mem, &compiler, files, dir)
     }
-    let why = native_compile(mem, compiler, c, exe)
+    let why = native_build(mem, root, dir, compiler, heap, true)
     if why != "" {
         native_cleanup(mem, dir, c, exe)
         return native_error(mem, json, why)
@@ -821,14 +957,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         var compiler = native_compiler(mem, release, sanitize, true)
         compiler.held = held
         let heap = heap_code(mem, code)
-        if heap != "" {
-            let why = native_heap(mem, "", dir, compiler, heap)
-            if why != "" {
-                return native_error(mem, json, why)
-            }
-            native_arg(&compiler, join_path(mem, dir, "heap.o"))
-        }
-        let why = native_compile(mem, compiler, c, exe)
+        let why = native_build(mem, "", dir, compiler, heap, not publish)
         if why != "" {
             return native_error(mem, json, why)
         }

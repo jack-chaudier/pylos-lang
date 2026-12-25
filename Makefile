@@ -54,7 +54,11 @@ $(B)/stage1: $(SOURCES) $(B)/embedded.pylos $(SEED)
 	"$(SEED)" build --debug $(MAIN) -o $@
 
 $(B)/stage2: $(B)/stage1
-	$< build $(MAIN) -o $@
+	$< build $(MAIN) -o $@.new
+ifeq ($(shell uname),Linux)
+	$< --pack-heap $@.new
+endif
+	mv $@.new $@
 
 # Stage 2 was built from the first of these files. When the second is equal,
 # building again would give the same compiler.

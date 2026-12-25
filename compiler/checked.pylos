@@ -25,6 +25,12 @@ fn heap_code(mem *Arena, code str) -> str {
     return cat4(mem, "#define PY_HEAP\n", threads, checked_header, heap_source)
 }
 
+// The heaps there are: one for programs with threads and one for the others.
+fn heap_codes(mem *Arena) -> [2]str {
+    let end = "                                "
+    return [heap_code(mem, cat(mem, checked_program, end)), heap_code(mem, cat3(mem, checked_program, checked_threads, end))]
+}
+
 // Stop unless the memory at an address is in use.
 fn check_live(b *Body, code str, at int) {
     if b.p.checked and b.emit {

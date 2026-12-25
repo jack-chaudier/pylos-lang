@@ -353,6 +353,10 @@ fn driver(mem *Arena) -> int {
         stdout("pylos 1.0.1\n")
         return 0
     }
+    // For the Makefile. See native_pack.
+    if first == "--pack-heap" and argc() == 2 {
+        return native_pack(mem, arg(1))
+    }
     var cmd = first
     var i = 1
     if driver_usage(cmd) == "" {

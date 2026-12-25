@@ -1358,7 +1358,8 @@ exit(7)
             for i, run in enumerate(runs):
                 self.assertEqual((*run.communicate(timeout=45), run.returncode), (f"{i}\n".encode(), b"", 0))
             self.assertEqual(len(list(self.cache.glob("run-*"))), 1)
-            self.assertEqual(len(list(self.cache.iterdir())), 2)
+            # Beside it there is only a heap, where Pylos did not bring that.
+            self.assertIn(sorted(path.name.split("-")[0] for path in self.cache.iterdir()), (["run"], ["heap", "run"]))
         finish()
         # Repairing a damaged entry must not disturb a run that just started it.
         for name in ("key", "program", "key"):
@@ -1369,7 +1370,8 @@ exit(7)
             finish()
 
     def test_programs_share_one_heap_that_repairs_itself(self):
-        env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent)}
+        # Only the heap that a plain cc needs comes with Pylos.
+        env = {**os.environ, "PYLOS_CACHE": str(self.cache.parent), "CC": "cc"}
         edits = iter(range(100, 200))
         def run():
             """Start new programs at once, which all need the heap."""
@@ -1396,11 +1398,50 @@ exit(7)
         self.assertEqual((run() / "heap.o").read_bytes(), whole)
         # Threads need a heap of their own. Optimized programs need none.
         self.source.write_text("fn f() {}\njoin(spawn f())")
-        self.invoke("run", "--release", "main.pylos")
+        self.invoke("run", "--release", "main.pylos", CC="cc")
         self.assertEqual(len(list(self.cache.glob("heap-*"))), 1)
-        self.invoke("main.pylos")
+        self.invoke("main.pylos", CC="cc")
         self.assertEqual(len(list(self.cache.glob("heap-*"))), 2)
         self.assertRegex(self.invoke("0.pylos", PYLOS_CACHE="off").stdout, b"^01..\n$")
+
+    @unittest.skipUnless(sys.platform == "linux", "the heap is part of pylos on Linux")
+    def test_pylos_carries_the_heap_of_checked_runs(self):
+        whole = PYLOS.read_bytes()
+        mark = whole[-42:]
+        self.assertEqual(mark[:10], b"pylos-heap")
+        size = int(mark[26:], 16)
+        # Log what the C compiler is asked to do.
+        log = self.root / "log"
+        cc = self.root / "bin/cc"
+        cc.parent.mkdir()
+        cc.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec {shutil.which("cc")} "$@"\n')
+        cc.chmod(0o755)
+        plain = {name: value for name, value in os.environ.items() if name != "CC"}
+        edits = iter(range(100, 200))
+        def run(pylos, code, *flags, **env):
+            log.write_text("")
+            edit = next(edits)
+            self.source.write_text(f"{code}\nlet a = alloc(int, 1)\nprintln(a[0] + {edit})\nfree(a)\n")
+            result = subprocess.run([pylos, "run", *flags, "main.pylos"], cwd=self.root, capture_output=True, timeout=45, env={
+                **plain, "PATH": f"{cc.parent}:{os.environ['PATH']}", "PYLOS_CACHE": str(self.cache.parent), **env})
+            self.assertEqual((result.stdout, result.returncode), (f"{edit}\n".encode(), 0), result.stderr)
+            return len(log.read_text().splitlines())
+        threads = "fn f() {}\njoin(spawn f())"
+        for code in ("", threads):
+            self.assertEqual(run(PYLOS, code), 1)
+            self.assertEqual(run(PYLOS, code, PYLOS_CACHE="off"), 1)
+        self.assertFalse(list(self.cache.glob("heap-*")))
+        # Another C compiler, or another setting for it, compiles a heap of its own.
+        self.assertEqual(run(PYLOS, "", CC=str(cc)), 2)
+        self.assertEqual(run(PYLOS, "", CPATH=str(self.root)), 2)
+        # A copy without the heaps, as strip leaves it, or with one that does not link still runs.
+        # The cache then has a heap for the next program.
+        other = self.root / "other"
+        for contents, first in ((whole[:-1], 2), (whole[:-42 - size] + bytes(size) + mark, 3)):
+            shutil.rmtree(self.cache)
+            other.write_bytes(contents)
+            other.chmod(0o755)
+            self.assertEqual([run(other, threads) for _ in range(2)], [first, 1])
 
     def test_stopping_a_script_stops_its_program(self):
         self.source.write_text('import "std/io"\nlet _ = io_write("ready", "")\nsleep(3.0)\nlet _ = io_write("survived", "")')
