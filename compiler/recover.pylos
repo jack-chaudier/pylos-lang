@@ -725,10 +725,16 @@ fn spread_lost(log *Log, part *Unit) {
 }
 
 fn keep_within(log *Log, before *Lost, part *Unit) {
-    var lost = log.lost
-    while lost != before {
+    var place = &log.lost
+    while *place != before {
+        let lost = *place
         lost.within = part
-        lost = lost.next
+        if is_lost(before, lost.name, part) {
+            // One entry is enough, so that a long function stays quick to read.
+            *place = lost.next
+        } else {
+            place = &lost.next
+        }
     }
 }
 
@@ -791,6 +797,17 @@ fn in_declaration(s str, at int) -> bool {
     return from >= 0 and declares_at(s, from)
 }
 
+fn is_lost(first *Lost, name str, part *Unit) -> bool {
+    var item = first
+    while item != null {
+        if item.name == name and (item.within == null or item.within == part) {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
 fn mentions_lost(log *Log, s str, part *Unit) -> bool {
     var i = 0
     while i < len(s) {
@@ -799,12 +816,8 @@ fn mentions_lost(log *Log, s str, part *Unit) -> bool {
             continue
         }
         let word = right_of(s, i)
-        var item = log.lost
-        while item != null {
-            if item.name == word and (item.within == null or item.within == part) {
-                return true
-            }
-            item = item.next
+        if is_lost(log.lost, word, part) {
+            return true
         }
         i += len(word)
     }
