@@ -509,7 +509,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - `return` of a thread that was given such a value, as in `return spawn work(&x)`.
 - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
 - A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, and `return` of `x` or of a part of it, such as `return x[1..]`.
-- A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first.
+- A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first. A name that is declared as `null`, `[]` or `""` and never changed has no memory, so it may be freed and used again.
 - A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
 - One of these changes to `xs` directly in the body of `for x in xs`, unless a statement after it may leave the loop. A `Map` may remove keys.
 - The misuse of an [owned binding](#owned-bindings).
@@ -544,7 +544,7 @@ assert(ok, "bad ", s)           // accepted: s is read only when ok is false
 let n = count() else die(s)     // accepted: s is read only when count() has no value
 ```
 
-Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of `null`, `free(s.trim())` when there is nothing to trim, and storing an empty slice of a local array. They break the same rules and are errors too.
+Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of an `x` that happens to be `null`, `free(s.trim())` when there is nothing to trim, and storing an empty slice of a local array. They break the same rules and are errors too.
 
 ### Owned bindings
 

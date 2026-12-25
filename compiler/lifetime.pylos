@@ -289,12 +289,30 @@ fn part_at(link Bond, index *Node) -> Bond {
     return part
 }
 
+// Whether a pointer, slice or str visibly has no memory, so that freeing it does nothing.
+fn hollow(b *Body, n *Node) -> bool {
+    if n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        return item != null and item.hollow
+    }
+    if n.kind == K.Slice or n.kind == K.Cast {
+        return hollow(b, n.a)
+    }
+    if n.kind == K.Call and n.a != null and built_in(b, n) and (n.name == "text" or n.name == "data" or n.name == "view") {
+        return hollow(b, n.a)
+    }
+    return n.kind == K.Null or (n.kind == K.Array and n.a == null) or (n.kind == K.Str and n.name == "")
+}
+
 // What a pointer, slice or str refers to.
 fn link_of(b *Body, n *Node) -> Bond {
     let k = n.kind
     if k == K.Name {
         let item = find_binding(b, n.name)
         if item == null or item.v.ty == null or not allocation(item.v.ty) {
+            return unlinked(b)
+        }
+        if item.hollow {
             return unlinked(b)
         }
         if item.link.tie != Tie.None and keeps_first(b, item) {

@@ -3756,6 +3756,31 @@ let c = arg(0) == "x"
             later + "while true { if c { free(s)\nsleep(1.0)\nexit(1) } }",
         ])
 
+    def test_a_second_free_of_nothing_is_accepted(self):
+        pre = "\nfn give(p *int) -> *int => p\nfn fresh() -> str => \"\"\n"
+        # These also run, without a report.
+        self.source.write_text("".join("if true {\n" + code + "\n}\n" for code in [
+            "let p *int = null\nfree(p)\nfree(p)",
+            "var p *int = null\nfree(p)\nlet q = p\nfree(q)\nprintln(p == q)",
+            "let p = null as *int\nfree(p)\nfree(p)",
+            "let a []int = []\nfree(a)\nfree(a)\nfor x in a { println(x) }",
+            'var s = ""\nfree(s)\nfree(s)\nprintln(s, s == "")',
+            'var s = ""\nlet t = s.trim()\nfree(s)\nprintln(t)',
+            "let p *int = null\ndefer free(p)\nfree(p)",
+            "let p *int = null\ndefer free(p)\ndefer free(p)",
+        ]).join(['import "std/text"\n', "fn f() -> *int { let p *int = null\ndefer free(p)\nreturn p }\nassert(f() == null)\n"]))
+        self.check(self.source.read_text())
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"true\ntrue\n\n")
+        # A value from alloc, a call or a parameter may have memory, and so may a variable
+        # that changes.
+        self.rejects(pre, [
+            ("let a = alloc(int, 0)\nfree(a)\nfree(a)", "'a' was already freed on line 5", 3),
+            ("let s = fresh()\nlet t = concat(s)\nfree(t)\nfree(t)", "'t' was already freed on line 6", 4),
+            ("fn f(p *int) {\nfree(p)\nfree(p) }", "'p' was already freed on line 5", 3),
+            ("let p = give(null)\nfree(p)\nfree(p)", "'p' was already freed on line 5", 3),
+            ("var p *int = null\np = data(alloc(int, 1))\nfree(p)\nfree(p)", "'p' was already freed on line 6", 4),
+        ])
+
     def test_local_storage_that_outlives_its_function_is_rejected(self):
         pre = """import "std/list"
 import "std/map"

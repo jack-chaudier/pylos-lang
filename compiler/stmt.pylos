@@ -649,6 +649,7 @@ fn binding(b *Body, n *Node) {
     item.framed = framed
     item.lent = lent
     item.declared = n
+    item.hollow = allocation(place.ty) and not n.flag and hollow(b, n.b) and keeps_first(b, item)
     if item.release != null {
         note_own(b, item.release, n, item.v.ty)
     }

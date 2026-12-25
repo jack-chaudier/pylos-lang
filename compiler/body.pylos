@@ -82,6 +82,8 @@ struct Binding {
     // lifetime.pylos.
     at int
     link Bond
+    // Whether it is known to be null or empty for as long as it lives.
+    hollow bool
     // Whether shared has an answer yet, and the answer.
     sharing bool
     is_shared bool
