@@ -9,6 +9,7 @@ import "enums"
 import "expr"
 import "methods"
 import "program"
+import "steady"
 import "stmt"
 import "types"
 
@@ -359,6 +360,7 @@ fn item_loop(b *Body, n *Node) -> *Node {
     }
     var elem = ty.inner
     var map = false
+    var key *Type = null
     if ty.kind != T.Array and ty.kind != T.Slice {
         let found = accessor(b, ty, "view")
         if found.method == null {
@@ -368,6 +370,7 @@ fn item_loop(b *Body, n *Node) -> *Node {
         map = standard(found.method.src) and owner_name(pointee(ty)) == "Map"
         if map {
             elem = found.result.fields.ty.inner
+            key = member(elem, "key").ty
             if n.c != null {
                 elem = member(elem, "value").ty
             }
@@ -423,6 +426,10 @@ fn item_loop(b *Body, n *Node) -> *Node {
     }
     tie(element, before)
     tie(at, within)
+    if map and b.emit and map_stays(b, &item, key, n.b) {
+        // The loop puts the address of the value there.
+        within.value = take(m, sizeof(Value))
+    }
     var t = Stand { b: b, name: n.name, place: element, entry: entry }
     let body = put_item(&t, n.b)
     if map {

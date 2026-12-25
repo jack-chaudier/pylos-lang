@@ -133,6 +133,9 @@ struct Pin {
     item str
     // The name that the program gave to an index or key with a hidden one, or "".
     also str
+    // The address of the value that the loop is at, a *Value, if the body leaves its Map
+    // alone. Then a use looks nothing up.
+    value *byte
 }
 
 // A file that another one imports.

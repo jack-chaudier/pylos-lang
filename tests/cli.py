@@ -7234,6 +7234,51 @@ println(stale(&xs))
         self.script("struct B { data [2]int, n int }\nfn B.view(b *B) -> []int { b.n += 1; return b.data[..] }\nvar xs = [B { data: [1, 2], .. }]\n"
                     "for x in xs { x[0] += 10; for v in x { v += 100 } }\nprint(xs[0].data)", b"[111, 102]")
 
+    def test_a_loop_that_leaves_its_map_alone_looks_nothing_up(self):
+        start = ("import \"std/math\"\nstruct T { n int, s str, l List[int], b [2]int }\nstruct H { m Map[str, T], n int }\n"
+                 "fn T.bump(t *T) { t.n += 1 }\nfn one(n int) -> int => n + 1\nfn drop(m *Map[str, T]) { m.remove(\"b\") }\n"
+                 "fn made(n int) -> T => T { n: n, s: \"s\", .. }\n")
+        alone = (
+            "for _, v in m { v.n += 1 }", "for e in m { e.value.n += 1; e.value.b[1] = len(e.key) }", "for k, v in m { v.s = concat(k, v.n); println(k, v.s) }",
+            "for _, v in m { v.l.push(v.n); v.l.push(2); total += len(v.l) }", "for _, v in m { if v.n == 2 { continue }; v.n = 0; if v.b[0] == 0 { break } }",
+            "for k, v in m { v.n += (m.get(k) else T { .. }).n + len(m) }", "for _, v in m { for _, w in m { v.n += w.n } }",
+            "for _, v in h.m { h.n += 1; v.n = max(h.n, 2) }", "let p = &h; for _, v in p.m { v = T { n: 5, s: \"x\", .. } }", "for _, v in m { var i = v.n; i += 1; v.n = i }",
+            "for _, v in *q { v.n += 1; total += v.n }",
+        )
+        looked = (
+            "for _, v in m { v.bump() }", "for _, v in m { v.n = one(v.n) }", "for _, v in m { drop(&m); v.n += 1 }", "for _, v in m { drop(q); v.n += 1 }",
+            "for _, v in m { q.remove(\"b\"); v.n += 1 }", "for _, v in m { q.set(\"b\", made(9)); v.n += 1 }", "for _, v in m { m = Map.new(); v.n += 1 }", "for _, v in m { *q = Map.new(); v.n += 1 }",
+            "for _, v in m { defer drop(q); v.n += 1 }", "for _, v in m { let p = &v; p.n += 1 }", "for _, v in m { let c = v.b[..]; c[0] = 1 }",
+            "for _, v in m { let t = spawn drop(q); join(t); v.n += 1 }", "for _, v in m { m.clear(); v.n += 1 }", "for _, v in h.m { h = H { .. }; v.n += 1 }",
+            "for k, v in m { v.s = concat(k); free(v.s); v.s = k }", "for _, v in m { own s = concat(v.s); v.n = len(s) }", "for _, v in m { arena { v.n += 1 } }",
+            "for _, v in m { var p = q; p.clear(); v.n += 1 }", "var bytes [1]byte = ['a']; for _, v in m { bytes[0] = 'z'; v.n += 1 }",
+        )
+        forms = ([], [])
+        for i, line in enumerate(alone + looked):
+            for form, extra in zip(forms, ("", "; let _ = data(\"\")")):
+                at = line.rindex("}")
+                form.append(f"fn f{i}() {{\n    var m Map[str, T] = Map.new(); m.set(\"a\", made(1)); m.set(\"b\", made(2)); m.set(\"c\", made(3))\n"
+                            f"    var h = H {{ m: Map.new(), .. }}; h.m.set(\"a\", made(1)); h.m.set(\"d\", made(2)); let q = &m; var total = 0\n"
+                            f"    {line[:at]}{extra} }}\n    println(m, h, total, len(*q))\n}}\n")
+        for i, line in enumerate(alone + looked):
+            for form, looks in zip(forms, (i >= len(alone), True)):
+                with self.subTest(line=line, looks=looks):
+                    self.source.write_text(start + form[i] + f"f{i}()\n")
+                    code = self.invoke("emit-c", "main.pylos").stdout.decode()
+                    self.assertEqual(re.search(r" \* v\d+ = \w+_Map__held\(", code) is not None, looks)
+        # A method that a loop, an index or len calls by itself counts as a call.
+        self.source.write_text(start + "struct O { a [2]int }\nfn O.view(o *O) -> []int => o.a[..]\n" + forms[0][0] + "f0()\n")
+        self.assertRegex(self.invoke("emit-c", "main.pylos").stdout.decode(), r" \* v\d+ = \w+_Map__held\(")
+        # The other bodies are the same code in both forms.
+        for mode in ((), ("--sanitize",), ("--release",)):
+            with self.subTest(mode=mode):
+                seen = []
+                for form in forms:
+                    form = form[:len(alone)]
+                    self.source.write_text(start + "".join(form) + "".join(f"f{i}()\n" for i in range(len(form))))
+                    seen.append(self.invoke("run", *mode, "main.pylos").stdout)
+                self.assertEqual(*seen)
+
     def test_an_if_that_gives_a_value(self):
         start = "struct P { x int }\nfn owned() -> str => concat(\"a\")\nfn f(a bool, v ?int, s str) -> int {\n    "
         branch = "a branch of an if that gives a value is one value. Declare a var before the if and assign in the branches"

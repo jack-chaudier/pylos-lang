@@ -961,6 +961,13 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         if call == null {
             unknown_method(b, n)
         }
+        if n.pin != null and n.a.next.pin.value != null and b.emit {
+            // Check the lookup and use the address that it would find.
+            b.emit = false
+            expr_call(b, call, hint)
+            b.emit = true
+            return *(n.a.next.pin.value as *Value)
+        }
         return expr_call(b, call, hint)
     }
     if k == K.Spawn and n.flag {

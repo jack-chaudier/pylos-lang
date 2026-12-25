@@ -1305,6 +1305,16 @@ fn each_loop(b *Body, whole *Node) {
     } else {
         bind_first(b, n, b.p.int_ty, i)
     }
+    if n.pin != null and n.pin.value != null {
+        // This loop changes the values of a Map and leaves the rest of it alone.
+        var kept = elem
+        var place = own
+        if not pair {
+            kept = member(elem, "value").ty
+            place = cat(m, item, ".f_value")
+        }
+        *(n.pin.value as *Value) = temp(b, pointer(b.p, kept), cat(m, "&", place))
+    }
     var read = plain(elem, own)
     read.storage = Storage.Indirect
     var v = carried(b, read)
