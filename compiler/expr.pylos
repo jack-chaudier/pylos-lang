@@ -1309,6 +1309,9 @@ fn expr_binary(b *Body, given *Node, hint *Type) -> Value {
         }
     }
     let sides = operands(b, n, want)
+    if warns(b) {
+        warn_overflow(b, n, sides.left, sides.right)
+    }
     return binary(b, n.at, op, sides.left, sides.right)
 }
 
@@ -2183,8 +2186,8 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         low = value(b, n.b, int_ty)
     }
     if n.kind == K.Index {
-        if ty.kind == T.Array and warns(b) {
-            warn_index(b, whole, ty, low)
+        if warns(b) {
+            warn_index(b, whole, ty, low, found.method != null and not standard(found.method.src))
         }
         var check = expr_index_check(b, n.at, low.code, length)
         if ty.kind != T.Array and found.method == null {
@@ -2216,6 +2219,9 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
             high = freeze(b, value(b, n.c, int_ty))
         }
         end = high.code
+        if warns(b) {
+            warn_slice(b, whole, ty, high)
+        }
     }
     let head = cat5(m, "py_bounds(", start, ", ", end, ", ")
     line(b, cat5(m, head, length, ", ", loc(b, n.at), ");"))

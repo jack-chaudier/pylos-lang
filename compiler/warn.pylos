@@ -68,8 +68,9 @@ fn warning_doc(code str) -> str => match code {
     "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nown big = s.to_upper()    // a result that has to be freed\nif not save(path) { println(\"not saved\") }\nlet _ = save(path)        // ignores what it returns\n",
     "collection-copy" => "// A warning of pylos check: a change through a copy of a List, Map, Heap or Builder, while the original is still used. A copy has a length of its own but the same items. Growing the copy can move them away from the original.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\nvar found = m.get(k) else List.new()\nfound.push(1)             // m does not get it\nm.at(k).push(1)           // m gets it\n",
     "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins, alone or in a list. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)                   // waits until it is done\nfor t in ts { join(t) }   // waits for several\nlet _ = spawn work(1)     // may be stopped, and says so\n",
-    "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
-    "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
+    "empty-range" => "// A warning of pylos check: a loop that is meant to count down. A range counts up, so it runs no times, or once.\nfor i in 5..0 {}                    // never runs\nfor i in 5..0 by -1 {}              // 5 4 3 2 1\nfor i in len(xs) - 1..=0 by -1 {}   // from the last index to 0\n",
+    "const-index" => "// A warning of pylos check: an index that stops the program whatever the items are. Indexes count from 0.\nlet xs = [1, 2, 3]\nxs[3]                     // the last index is 2\nxs[len(xs)]               // the same mistake\nxs[-1]                    // does not count from the end\nxs[len(xs) - 1]           // the last item\n",
+    "const-overflow" => "// A warning of pylos check: a calculation with constants whose result does not fit its unsigned type, so it wraps.\nlet b byte = 200 + 100              // 44\nlet n int = 200 + 100\nlet c byte = (200 + 100) as byte    // wraps, and says so\n",
     "byte-widen" => "// A warning of pylos check: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type.\n(a + b) as int            // at most 255\na as int + b as int       // the whole sum\n(a + b) as byte as int    // wraps, and says so\n",
     _ => ""
 }
@@ -777,36 +778,148 @@ fn starts_thread(first *Node, thread *Node) -> bool {
     return false
 }
 
-fn warn_range(b *Body, n *Node, lo Value, hi Value) {
-    let low = lo.exact else {
-        return
+// The number that an expression always has, also through a let with a plain number.
+fn known(b *Body, n *Node, v Value) -> ?int {
+    if v.exact == none and n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        if item != null and item.made != null and item.made.kind == K.Let and not item.made.flag and item.made.b.kind == K.Int {
+            return item.made.b.number as int
+        }
     }
+    return v.exact
+}
+
+// Whether an expression is len(xs), or len(xs) with a number added or taken away.
+fn length_based(b *Body, n *Node) -> bool {
+    if n.kind == K.Binary and (n.name == "+" or n.name == "-") and n.b.kind == K.Int {
+        return length_based(b, n.a)
+    }
+    return n.kind == K.Call and n.name == "len" and built_in(b, n)
+}
+
+fn warn_range(b *Body, n *Node, lo Value, hi Value) {
+    // An end with a name can be a setting that is 0 today.
     let high = hi.exact else {
         return
     }
-    // An end with a name can be a setting that is 0 today.
-    if low > high and n.c == null and only_literals(n.b) {
-        var dots = ".."
-        if n.flag {
-            dots = "..="
-        }
-        let text = cat3(b.mem, source_of(b, n.a), dots, source_of(b, n.b))
-        warn_at(b.p, b.src, n.a.at, n.b.end, "empty-range", cat3(b.mem, "this loop never runs, because a range counts up. To count down, write ", text, " by -1"), repair_of(b, n.b.end, n.b.end, " by -1"))
-    }
-}
-
-fn warn_index(b *Body, n *Node, ty *Type, index Value) {
-    let i = index.exact else {
+    if n.c != null or not only_literals(n.b) {
         return
     }
-    if ty.kind != T.Array or (i >= 0 and i < ty.count) {
+    let m = b.mem
+    // An expression ends before the parentheses around it.
+    let source = b.src.text
+    var start_at = n.a.at
+    while source[start_at - 1] == '(' {
+        start_at -= 1
+    }
+    var end = n.b.end
+    while end < len(source) and source[end] == ')' {
+        end += 1
+    }
+    var dots = ".."
+    if n.flag {
+        dots = "..="
+    }
+    if let low = known(b, n.a, lo) {
+        if low > high {
+            let text = cat3(m, source_of(b, n.a), dots, source_of(b, n.b))
+            warn_at(b.p, b.src, n.a.at, n.b.end, "empty-range", cat3(m, "this loop never runs, because a range counts up. To count down, write ", text, " by -1"), repair_of(b, end, end, " by -1"))
+        }
+        return
+    }
+    // From a length or a number that cannot be negative, so there is nothing to count up.
+    let counts = length_based(b, n.a)
+    if high != 0 or not (counts or lo.ty.kind == T.Unsigned) {
+        return
+    }
+    var start = source_of(b, n.a)
+    if counts {
+        // From the last index to the first.
+        dots = "..="
+        if n.a.kind == K.Call {
+            start = cat(m, start, " - 1")
+        }
+    }
+    let text = cat4(m, start, dots, "0", " by -1")
+    warn_at(b.p, b.src, n.a.at, n.b.end, "empty-range", cat(m, "a range counts up, so this one does not count down to 0. Write ", text), repair_of(b, start_at, end, text))
+}
+
+// An index, or a slice of an array, that is wrong whatever the program does. The flag
+// says that a type of the program has the items, whose len can be anything.
+fn warn_index(b *Body, n *Node, ty *Type, index Value, foreign_items bool) {
+    let m = b.mem
+    let text = source_of(b, n.a)
+    let i = known(b, n.b, index) else {
+        // xs[len(xs)]
+        if not foreign_items and n.b.kind == K.Call and length_based(b, n.b) and (n.a.kind == K.Name or n.a.kind == K.Field) and alike(n.a, n.b.a) {
+            let last = cat3(m, "len(", text, ") - 1")
+            warn_at(b.p, b.src, n.b.at, n.b.end, "const-index", cat5(m, "indexes count from 0, so ", text, cat3(m, " has none at its length, and this one stops the program. Write ", text, "["), last, "] for the last item"), repair_of(b, n.b.at, n.b.end, last))
+        }
+        return
+    }
+    if i < 0 {
+        if i < -1000 {
+            // No count from the end is this large.
+            return
+        }
+        let from_end = cat4(m, "len(", text, ") - ", number(m, 0 - i))
+        warn_at(b.p, b.src, n.b.at, n.b.end, "const-index", cat5(m, "indexes count from 0, so a negative one stops the program. Write ", text, "[", from_end, "] to count from the end"), repair_of(b, n.b.at, n.b.end, from_end))
+        return
+    }
+    if ty.kind != T.Array or i < ty.count {
         return
     }
     var has = " is empty"
     if ty.count > 0 {
-        has = cat(b.mem, " has the indexes 0 to ", number(b.mem, ty.count - 1))
+        has = cat(m, " has the indexes 0 to ", number(m, ty.count - 1))
     }
-    warn(b, n.b, "const-index", cat3(b.mem, source_of(b, n.a), has, ", so this one stops the program"))
+    warn(b, n.b, "const-index", cat3(m, text, has, ", so this one stops the program"))
+}
+
+// The end of a slice of an array.
+fn warn_slice(b *Body, n *Node, ty *Type, end Value) {
+    let i = known(b, n.c, end) else {
+        return
+    }
+    if ty.kind == T.Array and i > ty.count {
+        warn(b, n.c, "const-index", cat5(b.mem, source_of(b, n.a), " has a length of ", number(b.mem, ty.count), ", so a slice to ", cat(b.mem, number(b.mem, i), " stops the program")))
+    }
+}
+
+// A sum or product of two constants in an unsigned type, which wraps. A difference is
+// left alone, because adding 'A' - 'a' to a byte is how a letter changes case.
+fn warn_overflow(b *Body, n *Node, left Value, right Value) {
+    let x = left.exact else {
+        return
+    }
+    let y = right.exact else {
+        return
+    }
+    let ty = left.ty
+    if ty.kind != T.Unsigned or ty.bits == 64 or x < 0 or y < 0 or (n.name != "+" and n.name != "*") {
+        return
+    }
+    // Both are less than 2^32, so a uint holds the result.
+    let whole = match n.name {
+        "+" => x as uint + y as uint,
+        _ => x as uint * y as uint
+    }
+    let wrapped = whole & (((1 as uint) << ty.bits as uint) - 1)
+    if whole == wrapped {
+        return
+    }
+    let m = b.mem
+    var first = source_of(b, n.a)
+    var second = source_of(b, n.b)
+    if not only_literals(n.a) or not only_literals(n.b) {
+        first = cat(m, operand(b, n.a), " as uint")
+        second = cat(m, operand(b, n.b), " as uint")
+    }
+    let sum = cat5(m, cat5(m, "(", first, " ", n.name, " "), second, ") as ", ty.name, "")
+    // It can be more than an int holds.
+    let shown = concat(whole)
+    defer free(shown)
+    warn(b, n, "const-overflow", cat5(m, cat5(m, ty.name, " cannot hold the result ", shown, ", so it wraps to ", number(m, wrapped as int)), ". Use a wider type, or write ", sum, " if it has to wrap", ""))
 }
 
 fn capped(n int) -> int {

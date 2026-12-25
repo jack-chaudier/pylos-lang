@@ -128,7 +128,7 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 
 A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` in a program with an error in syntax.
 
-`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range` and `byte-widen` have `suggest` where one text is the repair, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
+`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range`, `const-index` and `byte-widen` have `suggest` where one text is the repair, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
 
 ```sh
 printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
@@ -143,8 +143,9 @@ printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
 | `unused-result` | A call whose result is lost, although it does nothing else or its `bool` tells of a failure | `let short = s.trim()`, `own` if the result has to be freed, or `let _ =` to ignore it |
 | `collection-copy` | A change through a copy of a `List`, `Map`, `Heap` or `Builder`, while the original is still used. The copy has a length of its own but the same items | `let ys = &xs`, `*List[int]` for a parameter, `m.at(k)` or `&bags[0]` for one inside another, or `m.set(k, l)` after the change |
 | `spawn-dropped` | A thread that nothing joins, alone or in a list, so the end of the program stops it, finished or not | `join(t)`, or `let _ = spawn work()` if it may be stopped |
-| `empty-range` | `for i in 5..0`, which runs no times | `5..0 by -1` |
-| `const-index` | A constant index that a fixed array does not have | An index from 0 to `len(xs) - 1` |
+| `empty-range` | `for i in 5..0` or `for i in len(xs) - 1..=0`, which do not count down | `5..0 by -1`, `len(xs) - 1..=0 by -1` |
+| `const-index` | An index that is wrong whatever the items are, such as `xs[len(xs)]` or `xs[-1]` | `xs[len(xs) - 1]` |
+| `const-overflow` | A sum or product of constants that wraps in its unsigned type | A wider type, or `(200 + 100) as byte` if it has to wrap |
 | `byte-widen` | A sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type | `a as int + b as int`, or `(a + b) as byte as int` if it has to wrap |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.

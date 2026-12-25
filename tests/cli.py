@@ -8760,14 +8760,64 @@ let _ = spawn work(3)
         self.assertEqual((fixed["fixed"], fixed["warnings"]), (0, [warning]))
         self.assertEqual(self.source.read_text(), "for i in 5..0 { println(i) }\n")
         self.warned("const top = 9\nfor i in 5..0 {}\nfor i in 5..=-1 {}\nfor i in top..0 {}\n", 2, 3, 4)
-        self.warned("const none_yet = 0\nlet n = 0\nfor i in 5..0 by -1 {}\nfor i in 0..0 {}\nfor i in 1..none_yet {}\nfor i in 1..n {}\nfor i in n..0 {}\n")
+        self.warned("const none_yet = 0\nvar n = 0\nfor i in 5..0 by -1 {}\nfor i in 0..0 {}\nfor i in 1..none_yet {}\nfor i in 1..n {}\nfor i in n..0 {}\nfor i in n - 2..=0 {}\n")
         entry = self.warned("for i in 5..=0 {}\n", 1)[0]
         self.assertTrue(entry["message"].endswith("write 5..=0 by -1"))
+        # From a length, or a number that cannot be negative, down to 0.
+        for wrong, right, out in (("len(xs) - 1..=0", "len(xs) - 1..=0 by -1", "210"), ("len(xs)..0", "len(xs) - 1..=0 by -1", "210"),
+                                  ("len(xs) - 1..0", "len(xs) - 1..=0 by -1", "210"), ("n..=0", "n..=0 by -1", "3210"), ("(n)..=(0)", "n..=0 by -1", "3210"), ("(6)..(3)", "(6)..(3) by -1", "654"), ("n..0", "n..0 by -1", "321")):
+            with self.subTest(wrong=wrong):
+                code = "fn f(xs []int, n uint) {\n    for i in %s { print(i) }\n    println()\n}\nvar a = [7, 8, 9]\nf(a[..], 3)\n"
+                w, = self.warned(code % wrong, 2)
+                edit, = w["suggest"]["edits"]
+                line = "    for i in " + wrong + " { print(i) }"
+                self.assertEqual(line[:edit["column"] - 1] + edit["text"] + line[edit["end_column"] - 1:], "    for i in " + right + " { print(i) }")
+                self.warned(code % right)
+                self.assertEqual(self.invoke("run", "main.pylos").stdout.decode(), out + "\n")
+        self.warned("fn f(xs []int, n uint, low int) {\n    for i in 0..len(xs) {}\n    for i in len(xs)..9 {}\n    for i in n..1 {}\n    for i in low..=0 {}\n    for i in low..0 {}\n    for i in len(xs) - low..=0 {}\n}\n")
 
     def test_const_index(self):
         self.code = "const-index"
-        self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[3])\nxs[size] = 1\nprintln(xs[-1])\n", 3, 4, 5, message="xs has the indexes 0 to 2")
-        self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[2], xs[size - 1], xs[len(xs) - 1])\nlet ys = xs[..]\nprintln(ys[0])\n")
+        self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[3])\nxs[size] = 1\nlet n = 5\nprintln(xs[n])\n", 3, 4, 6, message="xs has the indexes 0 to 2")
+        self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[2], xs[size - 1], xs[len(xs) - 1], xs[..3], xs[..len(xs)])\nlet ys = xs[..]\nprintln(ys[0])\n")
+        self.warned("var xs = [1, 2, 3]\nprintln(xs[..4])\n", 2, message="xs has a length of 3, so a slice to 4 stops the program")
+        # Counting from the end, and the index after the last one. The repair works.
+        for make, name in (("var xs = [1, 2, 3]\n", "xs"), ("var a = [1, 2, 3]\nlet xs = a[..]\n", "xs"), ("own xs List[int] = List.from([1, 2, 3])\n", "xs"),
+                           ('let s = "123"\n', "s"), ("struct R { xs List[int] }\nvar r = R { xs: List.from([1, 2, 3]) }\ndefer r.xs.free()\n", "r.xs")):
+            for index, right, out in (("-1", f"len({name}) - 1", 3), ("-2", f"len({name}) - 2", 2), (f"len({name})", f"len({name}) - 1", 3)):
+                with self.subTest(make=make, index=index):
+                    shown = f"println(({name}[{index}] as int) % 48)"
+                    n = make.count("\n") + 1
+                    w, = self.warned(make + shown, n, message=f"Write {name}[{right}] ")
+                    edit, = w["suggest"]["edits"]
+                    self.assertEqual(edit["text"], right)
+                    self.warned(make + shown[:edit["column"] - 1] + right + shown[edit["end_column"] - 1:])
+                    self.assertEqual(self.invoke("run", "main.pylos").stdout, b"%d\n" % out)
+        self.warned("fn f(xs []int, ys []int, n int) -> int => xs[len(ys)] + xs[n] + xs[len(xs) - n]\nvar a = [1, 2]\nprintln(f(a[..], a[..1], 1))\n")
+
+    def test_const_overflow(self):
+        self.code = "const-overflow"
+        for wrong, message, wider, kept, out in (
+            ("let b byte = 200 + 100", "byte cannot hold the result 300, so it wraps to 44", "let b int = 200 + 100", "let b byte = (200 + 100) as byte", (300, 44)),
+            ("const p u32 = 3000000000\nconst b = p * 5", "u32 cannot hold the result 15000000000, so it wraps to 2115098112",
+             "const p uint = 3000000000\nconst b = p * 5", "const p u32 = 3000000000\nconst b = (p as uint * 5 as uint) as u32", (15000000000, 2115098112)),
+        ):
+            with self.subTest(wrong=wrong):
+                w, = self.warned(wrong + "\nprintln(b as int)\n", wrong.count("\n") + 1, message=message)
+                self.assertIn(f"Use a wider type, or write {kept.split(' = ')[-1]} if it has to wrap", w["message"])
+                for right, printed in ((wider, out[0]), (kept, out[1])):
+                    self.warned(right + "\nprintln(b as int)\n")
+                    self.assertEqual(self.invoke("run", "main.pylos").stdout, b"%d\n" % printed)
+        self.warned("""const top byte = 255
+let all u32 = 0 - 1
+let shift byte = 'A' - 'a'
+let c = 'b' + shift
+let n = 200 + 100
+let big uint = 18446744073709551615
+var h u32 = 2166136261
+h = (h ^ 5) * 16777619
+println(top + 0 == 255, all, c == 'B', n, big + 1, h, 4000000000 * 2)
+""")
 
     def test_byte_widen(self):
         self.code = "byte-widen"
