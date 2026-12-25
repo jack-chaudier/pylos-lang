@@ -286,7 +286,11 @@ fn reject_kept(b *Body, value *Node, place *Node, verb str) {
         name = owner_name(ty)
     }
     if name == "Heap" or name == "List" or name == "Map" or name == "Builder" or name == "JsonWriter" {
-        reject(b.src, value.at, cat4(m, msg, "Make the ", name, " before the arena and fill it inside"))
+        var other = ""
+        if verb == "keep" and (place.kind == K.Index or place.kind == K.Field) {
+            other = cat5(m, ", or write ", from, " = ", name, cat(m, ".new() and fill ", from))
+        }
+        reject(b.src, value.at, cat5(m, msg, "Make the ", name, " before the arena and fill it inside", other))
     }
     reject(b.src, value.at, cat(m, msg, "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena to where nothing needs this later"))
 }

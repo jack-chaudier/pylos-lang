@@ -5388,6 +5388,9 @@ fn reset(xs *[]int) { *xs = [] }
             # Assigned to a place from outside.
             ("var s = \"\"\narena { s = concat(1) }", kept("s") + text),
             ("var xs List[int] = List.new()\narena { var ys List[int] = List.new(); ys.push(1); xs = ys }", kept("xs") + "Make the List before the arena and fill it inside"),
+            # The copy is empty, so filling it there would be right. The store is rejected all the same.
+            ("var grid List[List[int]] = List.new()\ngrid.push(List.new())\narena { var row List[int] = List.new(); grid[0] = row; grid[0].push(1) }",
+             kept("grid[0]") + "Make the List before the arena and fill it inside, or write grid[0] = List.new() and fill grid[0]"),
             ("var m Map[int, int] = Map.new()\narena { var n Map[int, int] = Map.new(); n.set(1, 2); m = n }", "Make the Map before"),
             ("var b = Builder.new()\narena { var c = Builder.new(); c.add(1); b = c }", "Make the Builder before"),
             ("var w = JsonWriter.new()\narena { var v = JsonWriter.new(); v.add(1); w = v }", "Make the JsonWriter before"),
