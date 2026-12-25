@@ -246,9 +246,19 @@ fn unknown_method(b *Body, n *Node) {
     if n.name == "join" and owner != "thread" and free_fn == null {
         reject(b.src, n.at, cat(m, msg, ". std has no join. Add the pieces to a Builder from std/text"))
     }
+    let of_library = free_fn == null or standard(free_fn.src)
+    if n.name == "free_all" and owner == "Map" and of_library {
+        reject(b.src, n.at, cat4(m, msg, ". For the values, write ", written(b, n.a), ".free_values()"))
+    }
     // These built-ins take nothing that could be the receiver.
     let applies = n.name != "time" and n.name != "argc" and n.name != "stdin" and n.name != "arg"
-    if (intrinsic(n.name) and applies) or (free_fn != null and free_fn.n.kind == K.Fn) {
+    var takes = free_fn != null and free_fn.n.kind == K.Fn
+    if takes and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
+        // Name a function for slices only where the receiver is one or gives one.
+        let whole = elements(b, ty)
+        takes = ty.kind == T.Slice or ty.kind == T.Array or (whole.method != null and whole.result.kind == T.Slice)
+    }
+    if (intrinsic(n.name) and applies) or takes {
         var rest = ")"
         if n.a.next != null {
             rest = ", ...)"

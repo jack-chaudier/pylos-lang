@@ -511,6 +511,25 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
         self.source.write_text(pre + "own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0])")
         self.assertIn("stale view\n  the collection changed at main.pylos:8 by List.push", self.invoke("main.pylos", status=1).stderr.decode())
 
+    def test_hints_for_freeing_a_map_name_free_values(self):
+        pre = 'import "std/list"\nimport "std/map"\nown m Map[str, str] = Map.new()\n'
+        for code in ("m.free_all()", "free_all(m)", "free_all(m.entries())", "own e = m.entries()\nfree_all(e)"):
+            with self.subTest(code=code):
+                self.check(pre + code, "For the values, write m.free_values()")
+        # A program can have its own free_all.
+        self.check('import "std/map"\nfn free_all(m Map[int, int]) {}\nvar m Map[int, int] = Map.new()\nm.free_all()',
+                   "Call the function as free_all(m)")
+
+    def test_a_function_for_slices_is_named_only_for_slices(self):
+        pre = 'import "std/list"\nimport "std/map"\nimport "std/text"\nvar m Map[int, int] = Map.new()\nvar b = Builder.new()\nvar xs List[int] = List.new()\n'
+        for call, ty in (('"abc".count("a")', "str"), ("3.count(3)", "int"), ("m.count(1)", "Map[int, int]"),
+                         ("b.count('a')", "Builder"), ('"a".words().count("a")', "_Words")):
+            with self.subTest(call=call):
+                message = self.check(f"{pre}let n = {call}", "has no method")["message"]
+                self.assertEqual(message, f"{ty} has no method 'count'")
+        self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], ...)")
+        self.check(pre + "var ys = [1]\nlet n = ys.count(1)", "Call the function as count(ys, ...)")
+
     def test_free_all_takes_items_that_own_something(self):
         pre = 'import "std/list"\nimport "std/map"\nstruct S { x int }\nvar xs List[str] = List.new()\nvar m Map[int, S] = Map.new()\n'
         declare = "S has nothing to free. Declare fn S.free, or remove this call"

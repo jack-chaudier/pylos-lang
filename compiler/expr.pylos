@@ -730,6 +730,9 @@ fn instance(b *Body, n *Node, d *Decl, hint *Type) -> *Decl {
                     need_slice(b, given, v, found)
                 }
                 if v.ty.src != null and v.ty.src.id == "<std/map>" {
+                    if n.name == "free_all" and standard(d.src) {
+                        reject(b.src, given.at, cat4(b.mem, found, ". For the values, write ", written(b, given), ".free_values()"))
+                    }
                     reject(b.src, given.at, cat(b.mem, found, ". Pass m.entries(), a copy to free"))
                 }
                 if v.ty.kind != T.Slice {
