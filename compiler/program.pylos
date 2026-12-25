@@ -255,7 +255,8 @@ fn report(source *Source, position int, msg str) {
         seen = seen.next
     }
     // Every instance of a generic function repeats its errors.
-    if seen == null and reported_name(p.log, msg) {
+    let repairs = p.log.wide and source.fix != null and source.fix.sure and not generic
+    if seen == null and reported_name(p.log, msg) and not repairs {
         source.fix = null
     } else if seen == null {
         let item = take(p.log.mem, sizeof(Report)) as *Report
@@ -299,7 +300,7 @@ fn resume(p *Program) {
     p.making = null
     p.scripting = false
     p.attempts += 1
-    if p.current != null and p.errors < 20 and p.attempts < 200 {
+    if p.current != null and (p.log.wide or p.errors < 20 and p.attempts < 200) and not enough(p.log) {
         lower_from(p, p.current.next)
     }
     keep_warnings(p)

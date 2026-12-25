@@ -6,6 +6,7 @@ import "ast"
 import "calls"
 import "core"
 import "families"
+import "fix"
 import "library"
 import "load"
 import "main"
@@ -54,6 +55,26 @@ const most_errors = 20
 const most_restarts = 40
 const most_rounds = 6
 const most_in_part = 3
+// What a check looks at that searches for repairs: so many errors, and so many times the
+// text again, less often for a long one.
+const most_in_wide = 1000
+const most_reads = 200
+const most_bytes = 20000000
+
+// Whether a check found as much as it is asked for.
+fn enough(log *Log) -> bool {
+    if not log.wide {
+        return log.count >= most_errors
+    }
+    let reads = min_end(most_reads, most_restarts + most_bytes / (len(log.task.code) + 1))
+    return log.sure >= most_repairs or log.count >= most_in_wide or log.restarts >= reads
+}
+
+// How many errors one function can have before the rest of it is left alone.
+fn part_limit(log *Log) -> int => match log.wide {
+    true => most_in_wide,
+    false => most_in_part
+}
 
 fn line_break(c byte) -> bool => c == '\n' or c == '\r'
 
@@ -465,7 +486,7 @@ fn start_again(log *Log) {
 // that is not possible, so that the run ends with what is known.
 fn recover(src *Source, at int, whole bool) {
     let log = src.log
-    if log.task == null or log.count >= most_errors or log.restarts >= most_restarts or src.unit == -2 or src.id != "" and src.id[0] == '<' {
+    if log.task == null or enough(log) or (not log.wide and log.restarts >= most_restarts) or src.unit == -2 or src.id != "" and src.id[0] == '<' {
         return
     }
     let s = src.text
@@ -515,6 +536,10 @@ fn recover(src *Source, at int, whole bool) {
         "fn" => find_body(s, from, to),
         _ => -1
     }
+    let taken = take(log.mem, sizeof(Broken)) as *Broken
+    taken.text = text_copy(log.mem, s[from..to])
+    taken.next = log.taken
+    log.taken = taken
     lose_lines(src, from, to)
     if not whole and body >= 0 and after_break(s, body + 1) < to and at <= to and at > after_space(s, body + 1 + (s[body] == '=') as int) {
         let item = take(src.log.mem, sizeof(Skipped)) as *Skipped
@@ -630,7 +655,7 @@ fn refuse(log *Log, src *Source, at int, msg str) {
 // Take the wrong statements out of their functions and check those again, so that an
 // error does not hide the ones after it. Return when there is nothing more to find.
 fn go_on(log *Log) {
-    if log.task == null or log.refused == null or log.count >= most_errors or log.rounds >= most_rounds {
+    if log.task == null or log.refused == null or enough(log) or (not log.wide and log.rounds >= most_rounds) {
         return
     }
     var item = log.refused
@@ -643,7 +668,7 @@ fn go_on(log *Log) {
     }
     var part = log.parts
     while part != null {
-        if part.src != null and part.errors < most_in_part {
+        if part.src != null and part.errors < part_limit(log) {
             spread_lost(log, part)
         }
         part = part.next
@@ -675,8 +700,8 @@ fn leave_out(log *Log, item *Refused) {
     let from = body_start(s, start)
     let to = body_end(s, start)
     let first = find_statement(s, from, to, item.at, false)
-    if first < 0 or part.errors >= most_in_part or (start >= 0 and s[from - 1] != '{') {
-        part.errors = most_in_part
+    if first < 0 or part.errors >= part_limit(log) or (start >= 0 and s[from - 1] != '{') {
+        part.errors = part_limit(log)
         if start >= 0 {
             let done = take(src.log.mem, sizeof(Skipped)) as *Skipped
             done.at = start
@@ -848,17 +873,38 @@ fn mentions_lost(log *Log, s str, part *Unit) -> bool {
 // Whether an earlier round took a wrong statement out of the function around an offset.
 fn has_error(log *Log, src *Source, at int) -> bool => find_part(log, src.path, unit_around(src.text, at)) != null
 
+// Whether a part that was taken out has a name, so that it can declare it. No program
+// declares True and the like.
+fn can_declare(log *Log, name str) -> bool {
+    if name != "" and foreign(name) != "" {
+        return false
+    }
+    var part = log.taken
+    while part != null {
+        var i = 0
+        while i < len(part.text) {
+            let word = right_of(part.text, i)
+            if word == name or name == "" {
+                return true
+            }
+            i += max_end(len(word), 1)
+        }
+        part = part.next
+    }
+    return false
+}
+
 // Whether an error can come from what an earlier one took out of the program.
 fn follows(log *Log, src *Source, at int, msg str) -> bool {
     if log.restarts == 0 {
         return false
     }
     let code = family(src.mem, msg, false)
-    if log.unparsed and begins(code, "unknown-") {
+    if begins(code, "unknown-") and (log.nameless or can_declare(log, first_quoted(msg))) {
         return true
     }
     let part = find_part(log, src.path, unit_around(src.text, at))
-    if part != null and (part.errors >= most_in_part or not has_any(code, ["unknown-", "wrong-type", "wrong-operator", "argument-count"])) {
+    if part != null and (part.errors >= part_limit(log) or not has_any(code, ["unknown-", "wrong-type", "wrong-operator", "argument-count"])) {
         return true
     }
     // What a statement left out would have joined or freed.

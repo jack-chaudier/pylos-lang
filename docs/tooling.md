@@ -86,7 +86,7 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 - A failure without a source position, such as a missing entry file, has null values for `file`, `line`, `column`, `end_line` and `end_column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
 
-`pylos check --fix FILE` makes every repair that stands as a `fix`. It makes those of one check together and checks the text again, because a repair can uncover the next error, also on the same line. A repair that leaves its error as it was is taken back. The file is written once, at the end, and one with a second hard link is written in place, so both names stay one file. `--fix` then reports the errors that remain, as `check` does, and exits with status 1 if there are any. It does not change imported files, and it stops after 100 repairs.
+`pylos check --fix FILE` makes every repair that stands as a `fix`. It makes those of one check together and checks the text again, because a repair can uncover the next error, also on the same line. It looks at up to 1,000 errors at a time and not only at the ones that a report has room for. A repair is taken back when it leaves its error as it was, gives its own line a new error in syntax, or leaves a bracket or quote open that was not open before. A new error in syntax on another line was there already, hidden by the first one of its function. The file is written once, at the end, and one with a second hard link is written in place, so both names stay one file. `--fix` then reports the errors that remain, as `check` does, and exits with status 1 if there are any. It does not change imported files. It stops after 100 repairs, and says on standard error when there are more to make, so run it again then.
 
 Each repair is one line on standard error, in the order of the file, and so is each one that was taken back:
 
@@ -96,7 +96,7 @@ main.pylos:9: def -> fn
 repaired 2 errors in main.pylos
 ```
 
-With `--json` the object also has `fixed`, the number of repairs, and the lists `edits` and `undone`. Their entries have `line`, `old` and `new`, and those of `undone` have the error as `message`. Lines count in the file as it was written.
+With `--json` the object also has `fixed`, the number of repairs, the lists `edits` and `undone`, and `stopped_at_limit`, which is true when there are more repairs to make. The entries of the lists have `line`, `old` and `new`, and those of `undone` have the error that was left or came as `message`. Lines count in the file as it was written.
 
 | `code` | Errors |
 | --- | --- |

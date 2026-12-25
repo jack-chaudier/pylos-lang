@@ -17,6 +17,12 @@ struct Edit {
     sure bool
 }
 
+// The text of a part that was taken out.
+struct Broken {
+    text str
+    next *Broken
+}
+
 // A report. They print in the order of the text, file by file.
 struct Entry {
     path str
@@ -24,6 +30,8 @@ struct Entry {
     msg str
     // The message as it is written, in either form.
     text str
+    // Whether it was found before types were checked.
+    early bool
     // The certain repair of an error in the program's own file, for check --fix.
     fix *Edit
     next *Entry
@@ -35,6 +43,8 @@ struct Log {
     // Set in a process of check --fix, which has the text of the program already.
     fixing bool
     entries *Entry
+    // The entry that came last.
+    latest *Entry
     count int
     // What to start again after an error in syntax, and the files read so far.
     task *Task
@@ -54,8 +64,14 @@ struct Log {
     unshown int
     // Set when a broken part ended too early, so statements after it can belong to it.
     unsure bool
-    // Set when a part could not be parsed. It can be what declares a name that is missing.
-    unparsed bool
+    // The parts that could not be parsed. They can declare a name that is missing.
+    taken *Broken
+    // Set when a declaration without its name was reported.
+    nameless bool
+    // Set in a check that looks for certain repairs alone and past what a report shows, and
+    // how many it found.
+    wide bool
+    sure int
     // The unknown names that were reported.
     unknown *Lost
 }
@@ -197,13 +213,22 @@ fn record(log *Log, src *Source, at int, msg str) {
         entry.fix.from = src.fix.from
         entry.fix.to = src.fix.to
         entry.fix.text = text_copy(log.mem, src.fix.text)
+        log.sure += 1
     }
     entry.msg = text_copy(log.mem, msg)
     entry.path = src.path
     entry.at = at
-    entry.text = text_copy(log.mem, diagnostic(src, at, msg))
+    entry.early = src.program == null
+    if not log.wide {
+        entry.text = text_copy(log.mem, diagnostic(src, at, msg))
+    }
     src.fix = null
     var place = &log.entries
+    // Most errors come in the order of the text.
+    if log.latest != null and log.latest.path == entry.path and log.latest.at <= at {
+        place = &log.latest.next
+    }
+    log.latest = entry
     while *place != null and (*place).path != entry.path {
         place = &(*place).next
     }

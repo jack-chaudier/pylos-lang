@@ -2233,7 +2233,7 @@ fn check_declared(b *Body, n *Node) {
     }
     if name.name == "own" {
         // The name that is missing can be used later.
-        b.p.log.unparsed = true
+        b.p.log.nameless = true
         reject(b.src, name.at, glue(b.mem, ["own needs a name, as in own s = ", source_of(b, n.b)]))
     }
     let given = glue(b.mem, [name.name, " = ", source_of(b, n.b)])

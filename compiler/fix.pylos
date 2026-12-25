@@ -3,6 +3,7 @@
 // once, at the end.
 import "ast"
 import "core"
+import "families"
 import "load"
 import "main"
 import "native"
@@ -16,8 +17,9 @@ struct Made {
     old str
     new str
     shown str
-    // The error that a repair left as it was, so that it was taken back.
+    // The error that a repair left as it was, or gave, so that it was taken back.
     reason str
+    gives bool
     next *Made
 }
 
@@ -41,6 +43,13 @@ fn put_field(out *Buf, s str) {
 
 fn put_number(out *Buf, n int) {
     put_field(out, number(out.mem, n))
+}
+
+fn put_flag(out *Buf, set bool) {
+    put_number(out, match set {
+        true => 1,
+        false => 0
+    })
 }
 
 fn take_field(s str, at *int) -> str {
@@ -74,11 +83,8 @@ fn send_errors(log *Log) {
         put_number(&out, entry.at)
         put_field(&out, entry.msg)
         put_field(&out, entry.text)
-        var own = 0
-        if entry.fix != null {
-            own = 1
-        }
-        put_number(&out, own)
+        put_flag(&out, entry.early)
+        put_flag(&out, entry.fix != null)
         if entry.fix != null {
             put_number(&out, entry.fix.from)
             put_number(&out, entry.fix.to)
@@ -89,10 +95,11 @@ fn send_errors(log *Log) {
     stdout(content(&out))
 }
 
-fn find_errors(task *Task, text str) -> Checked {
+fn find_errors(task *Task, text str, wide bool) -> Checked {
     let mem = task.mem
     task.log = new_log(mem, task.json)
     task.log.fixing = true
+    task.log.wide = wide
     task.code = text
     let child = driver_child(task) else {
         perror(cstr(mem, "cannot start another process"))
@@ -118,6 +125,7 @@ fn find_errors(task *Task, text str) -> Checked {
         entry.at = take_number(s, &at)
         entry.msg = take_field(s, &at)
         entry.text = take_field(s, &at)
+        entry.early = take_number(s, &at) == 1
         if take_number(s, &at) == 1 {
             let edit = take(mem, sizeof(Edit)) as *Edit
             edit.from = take_number(s, &at)
@@ -267,10 +275,150 @@ fn print_changes(mem *Arena, path str, text str, list *Made, made bool) {
         })
         stderr(cat3(mem, place, item.shown, match made {
             true => "\n",
-            false => cat3(mem, " would leave: ", item.reason, "\n")
+            false => cat4(mem, match item.gives {
+                    true => " would give: ",
+                    false => " would leave: "
+                }, item.reason, "\n", "")
         }))
         item = item.next
     }
+}
+
+// The text with the first repairs of a round, as many as count says.
+fn repaired(mem *Arena, good str, round *Entry, count int) -> str {
+    var text = buffer(mem)
+    var at = 0
+    var part = round
+    for _ in 0..count {
+        put(&text, good[at..part.fix.from])
+        put(&text, part.fix.text)
+        at = part.fix.to
+        part = part.next
+    }
+    put(&text, good[at..])
+    return content(&text)
+}
+
+// Where a place in the text is after the repairs of a round.
+fn place_after(round *Entry, at int) -> int {
+    var place = at
+    var part = round
+    while part != null {
+        let edit = part.fix
+        if at >= edit.to and edit.to > edit.from or at > edit.from and edit.to == edit.from {
+            place += len(edit.text) - (edit.to - edit.from)
+        }
+        part = part.next
+    }
+    return place
+}
+
+// Whether an error is about brackets, quotes and the like, which a repair must not break.
+fn breaks(mem *Arena, item *Entry) -> bool => has_any(family(mem, item.msg, item.early), ["syntax", "unclosed", "character"])
+
+// Whether the text before the repairs of a round had an error too.
+fn had(known Checked, round *Entry, item *Entry) -> bool {
+    var entry = known.entries
+    while entry != null {
+        if entry.path == item.path and entry.msg == item.msg and place_after(round, entry.at) == item.at {
+            return true
+        }
+        entry = entry.next
+    }
+    return false
+}
+
+// Whether one of the errors is about a bracket or quote without its other one.
+fn unclosed(mem *Arena, found Checked, path str) -> *Entry {
+    var entry = found.entries
+    while entry != null and (entry.path != path or family(mem, entry.msg, false) != "unclosed") {
+        entry = entry.next
+    }
+    return entry
+}
+
+// What a message says before the form to write.
+fn mistake(msg str) -> str {
+    for i in 1..len(msg) {
+        if msg[i] == ' ' and msg[i - 1] == '.' {
+            return msg[..i]
+        }
+    }
+    return msg
+}
+
+fn refuse_repair(mem *Arena, good str, undone **Made, part *Entry, reason str, gives bool) {
+    let item = new_made(mem, good, part.fix)
+    item.reason = reason
+    item.gives = gives
+    add_made(undone, item)
+}
+
+// Note the repairs of a round that have to be taken back, and return whether there are any.
+// One left its error as it was. Another broke the text: it gave its own line an error in
+// syntax that no repair helps, or it took a bracket away. An error in syntax on a later line
+// was hidden by the first, because a function shows one at a time, and so was the same
+// mistake once more on the line.
+fn take_back(task *Task, good str, known Checked, round *Entry, size int, found Checked, undone **Made) -> bool {
+    let mem = task.mem
+    let path = task.input
+    var any = false
+    var part = round
+    while part != null {
+        if still_stands(found, path, place_after(round, part.at), part.msg) {
+            refuse_repair(mem, good, undone, part, part.msg, false)
+            any = true
+        }
+        part = part.next
+    }
+    if any {
+        return true
+    }
+    let after = repaired(mem, good, round, size)
+    var entry = found.entries
+    while entry != null {
+        if entry.path == path and entry.fix == null and breaks(mem, entry) and not had(known, round, entry) {
+            // An error at the start of a line can come from the end of the one before.
+            var start = entry.at
+            while start > 0 and has_part(" \t\r\n", after[start - 1..start]) {
+                start -= 1
+            }
+            let from = row_start(after, start)
+            let to = row_end(after, entry.at)
+            part = round
+            while part != null {
+                let at = place_after(round, part.fix.to)
+                if at >= from and at <= to and mistake(part.msg) != mistake(entry.msg) and not refused(*undone, part.fix) {
+                    refuse_repair(mem, good, undone, part, entry.msg, true)
+                    any = true
+                }
+                part = part.next
+            }
+        }
+        entry = entry.next
+    }
+    let open = unclosed(mem, found, path)
+    if any or open == null or unclosed(mem, known, path) != null {
+        return any
+    }
+    // The least number of repairs that gives the error ends with the one that does.
+    var low = 1
+    var high = size
+    while low < high {
+        let middle = (low + high) / 2
+        let half = find_errors(task, repaired(mem, good, round, middle), true)
+        if half.done and unclosed(mem, half, path) != null {
+            high = middle
+        } else {
+            low = middle + 1
+        }
+    }
+    part = round
+    for _ in 1..low {
+        part = part.next
+    }
+    refuse_repair(mem, good, undone, part, open.msg, true)
+    return true
 }
 
 // Check a file, make the repairs that its errors name, and report what is left.
@@ -278,33 +426,35 @@ fn driver_fix(task *Task) -> int {
     let mem = task.mem
     let path = task.input
     let original = read_source(mem, path, task.json)
-    let first = find_errors(task, original)
-    if not first.done {
+    var known = find_errors(task, original, true)
+    if not known.done {
         return 1
     }
     var good = original
-    var known = first
     var made *Made = null
     var undone *Made = null
     var count = 0
-    while count < most_repairs {
+    var limited = false
+    while true {
+        limited = false
         // Every repair of one check that touches no other is made at once.
-        var text = buffer(mem)
         var round *Entry = null
         var last = &round
         var size = 0
         var at = 0
         var entry = known.entries
-        while entry != null and count + size < most_repairs {
+        while entry != null {
             let edit = entry.fix
             if edit != null and (edit.from > at or round == null) and not refused(undone, edit) {
+                if count + size == most_repairs {
+                    limited = true
+                    break
+                }
                 let part = take(mem, sizeof(Entry)) as *Entry
                 *part = *entry
                 part.next = null
                 *last = part
                 last = &part.next
-                put(&text, good[at..edit.from])
-                put(&text, edit.text)
                 at = edit.to
                 size += 1
             }
@@ -313,37 +463,18 @@ fn driver_fix(task *Task) -> int {
         if round == null {
             break
         }
-        put(&text, good[at..])
-        let found = find_errors(task, content(&text))
+        let text = repaired(mem, good, round, size)
+        let found = find_errors(task, text, true)
         if not found.done {
             return 1
         }
-        // Without those that left their error as it was, the others are made again.
-        var useless = false
-        var part = round
-        while part != null {
-            var place = part.at
-            var other = round
-            while other != null {
-                if part.at >= other.fix.to and other.fix.to > other.fix.from or part.at > other.fix.from and other.fix.to == other.fix.from {
-                    place += len(other.fix.text) - (other.fix.to - other.fix.from)
-                }
-                other = other.next
-            }
-            if still_stands(found, path, place, part.msg) {
-                let item = new_made(mem, good, part.fix)
-                item.reason = part.msg
-                add_made(&undone, item)
-                useless = true
-            }
-            part = part.next
-        }
-        if useless {
+        // Without those that are taken back, the others are made again.
+        if take_back(task, good, known, round, size, found, &undone) {
             continue
         }
         // From the last to the first, so that the places of the rest still hold.
         for i in size - 1..=0 by -1 {
-            part = round
+            var part = round
             for _ in 0..i {
                 part = part.next
             }
@@ -352,23 +483,35 @@ fn driver_fix(task *Task) -> int {
             shift(undone, part.fix)
             add_made(&made, item)
         }
-        good = content(&text)
+        good = text
         known = found
         count += size
     }
-    var status = (known.entries != null or (task.strict and known.warnings != "")) as int
+    var lost = false
     if count > 0 and (read_source(mem, path, task.json) != original or not native_replace(mem, path, good)) {
         // Nothing was repaired, so report the file as it is.
         stderr(cat(mem, path, " changed during the check or cannot be written, so nothing was repaired\n"))
         good = original
-        known = first
         made = null
         undone = null
         count = 0
-        status = 1
+        limited = false
+        lost = true
     }
+    if known.entries != null or lost {
+        // What is left is said as check says it.
+        known = find_errors(task, good, false)
+        if not known.done {
+            return 1
+        }
+    }
+    let status = (lost or known.entries != null or (task.strict and known.warnings != "")) as int
     if task.json {
-        let changes = cat5(mem, ",\"fixed\":", number(mem, count), ",\"edits\":[", json_changes(mem, good, made), cat3(mem, "],\"undone\":[", json_changes(mem, good, undone), "]"))
+        var changes = cat5(mem, ",\"fixed\":", number(mem, count), ",\"edits\":[", json_changes(mem, good, made), cat3(mem, "],\"undone\":[", json_changes(mem, good, undone), "]"))
+        changes = cat(mem, changes, match limited {
+            true => ",\"stopped_at_limit\":true",
+            false => ",\"stopped_at_limit\":false"
+        })
         stdout(json_report(mem, status == 0, joined_entries(mem, known.entries, true), known.warnings, known.unshown, changes))
         return status
     }
@@ -381,6 +524,9 @@ fn driver_fix(task *Task) -> int {
                     1 => " error in ",
                     _ => " errors in "
                 }, path, "\n"))
+    }
+    if limited {
+        stderr(cat3(mem, "stopped after ", number(mem, count), " repairs, and there are more to make. Run it again\n"))
     }
     return status
 }

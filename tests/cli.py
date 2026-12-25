@@ -8655,7 +8655,7 @@ fn long(n int) {
         self.source.write_text(good)
         run = self.invoke("check", "main.pylos", "--fix")
         self.assertEqual((run.stdout, run.stderr, self.source.read_text()), (b"", b"", good))
-        self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout), {"ok": True, "diagnostics": [], "warnings": [], "fixed": 0, "edits": [], "undone": []})
+        self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout), {"ok": True, "diagnostics": [], "warnings": [], "fixed": 0, "edits": [], "undone": [], "stopped_at_limit": False})
         # An imported file is reported and not changed.
         (self.root / "other.pylos").write_text("fn f() { println(True) }\n")
         self.source.write_text('import "other"\nprintln(1)\n')
@@ -8859,6 +8859,50 @@ fn long(n int) {
         # A private name keeps its pub, which says that something may be wrong.
         hidden = "struct P { x int }\npub fn P._f(p P) => println(p.x)\nP { x: 1 }._f()"
         self.assertEqual(self.fixed(hidden)[0], hidden)
+
+    def test_check_fix_never_breaks_the_syntax(self):
+        syntax = {"syntax", "unclosed", "character"}
+        for code, undone in (
+            ("fn f(c bool) {\n    if c { return # done }\n    println(1)\n}\nf(true)", 0),
+            ("fn f(c bool) {\n    if c # first {}\n    println(1)\n}\nf(true)", 1),
+            ("fn f() -> int { return 1 # always }\nprintln(f())", 0),
+            ("var xs = List.from([1])\nxs.length -= 1", 0),
+            ("var xs = List.from([1])\nxs.length++", 0)):
+            with self.subTest(code=code):
+                text, report = self.fixed(code)
+                self.assertEqual((text, report["fixed"], len(report["undone"])), (code, 0, undone))
+        self.assertEqual((report["ok"], "fix" in report["diagnostics"][0], "suggest" in report["diagnostics"][0]), (False, False, False))
+        # The others of the same check stay.
+        text, report = self.fixed("let mut a = True\nif a # first {}\nprintln(a)")
+        self.assertEqual(text, "var a = true\nif a # first {}\nprintln(a)")
+        self.assertEqual([item["message"] for item in report["undone"]], ["expected '{'"])
+        # An error on another line was hidden by the first.
+        text, report = self.fixed("fn f() {\n    let mut a = 1\n    println(a)\n    let = 2\n}\nf()")
+        self.assertEqual((text.splitlines()[1], report["undone"]), ("    var a = 1", []))
+        self.assertIn(report["diagnostics"][0]["code"], syntax)
+
+    def test_check_fix_looks_past_the_report(self):
+        # The report has room for three errors of a function and 20 in all.
+        broken = "".join(f"fn f{i}() -> bool {{\n    println(a{i})\n    println(b{i})\n    println(c{i})\n    println(d{i})\n    return True\n}}\n" for i in range(30))
+        text, report = self.fixed(broken)
+        self.assertEqual((text.count("return true"), report["fixed"], len(report["diagnostics"])), (30, 30, 20))
+        self.assertEqual(report["stopped_at_limit"], False)
+        text, report = self.fixed("println(True)\n" * 101)
+        self.assertEqual((report["fixed"], report["stopped_at_limit"]), (100, True))
+        self.source.write_text("println(True)\n" * 101)
+        run = self.invoke("check", "--fix", "main.pylos", status=1)
+        self.assertIn(b"stopped after 100 repairs, and there are more to make. Run it again", run.stderr)
+        text, report = self.fixed("println(True)\n" * 100)
+        self.assertEqual((report["ok"], report["fixed"], report["stopped_at_limit"]), (True, 100, False))
+
+    def test_a_syntax_error_hides_only_the_names_it_can_declare(self):
+        self.source.write_text("fn bad() {\n    let = 1\n}\nfn good() {\n    println(lost)\n    println(True)\n}\ngood()\nbad()\n")
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+        self.assertEqual([(item["line"], item["code"]) for item in report], [(2, "syntax"), (5, "unknown-name"), (6, "unknown-name")])
+        # The header of twice is gone, and with it what would declare the name.
+        self.source.write_text("fn twice(a int -> int {\n    return a * 2\n}\nprintln(twice(2))\n")
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+        self.assertEqual([item["line"] for item in report], [1])
 
     def test_fmt_of_a_broken_program_is_stable(self):
         self.source.write_text("[]for ();+{e}")
