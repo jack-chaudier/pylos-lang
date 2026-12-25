@@ -149,7 +149,7 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
 
 // The functions of the library whose result, or what it holds, belongs to the caller.
 fn gives_owned(name str) -> bool => match name {
-    "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "str.to_lower" => true,
+    "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "str.to_lower", "str.to_upper", "join" => true,
     "List.new", "List.pop", "List.remove", "Map.new", "Map.remove" => true,
     "Map.entries", "Map.entries_by_key", "Map.entries_by_value" => true,
     "_Split.to_list", "_Words.to_list", "_Lines.to_list" => true,
@@ -202,7 +202,7 @@ fn borrowed_part(b *Body, n *Node) -> *Node {
 // Whether own may free the result of a call.
 fn gives_away(b *Body, call *Node) -> bool {
     let name = call.name
-    if built_in(b, name) {
+    if built_in(b, call) {
         if name == "text" or name == "data" or name == "view" {
             return borrowed_part(b, call.a) == null
         }

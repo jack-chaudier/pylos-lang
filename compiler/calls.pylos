@@ -23,12 +23,24 @@ const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic",
 // same name, so that they do not break a program that has one.
 fn gives_way(name str) -> bool => name == "die" or name == "char"
 
-// Whether a call means a built-in function. A program may have its own join.
-fn built_in(b *Body, name str) -> bool {
-    return intrinsic(name) and ((name != "join" and not gives_way(name)) or find(b.p, b.src, name, null, -1) == null)
+// Whether a call means a built-in function. A program may have its own join, and the
+// library's join(parts, separator) takes more than a thread.
+fn built_in(b *Body, call *Node) -> bool {
+    let name = call.name
+    if not intrinsic(name) {
+        return false
+    }
+    if name != "join" and not gives_way(name) {
+        return true
+    }
+    if name == "join" and expr_count(call.a) > 1 {
+        return false
+    }
+    let d = find(b.p, b.src, name, null, -1)
+    return d == null or standard(d.src)
 }
 
-fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and n.name == "die" and built_in(b, "die")
+fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and n.name == "die" and built_in(b, n)
 
 // Whether a call ends the program, so that no value is needed from it.
 fn never(b *Body, n *Node) -> bool => (n.kind == K.Call and n.name == "panic") or is_die(b, n)
@@ -90,6 +102,7 @@ fn advice(name str) -> str => match name {
     "int", "float", "int64", "float64" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str",
     "chr" => "Write char(c), where c is a byte",
     "ord" => "Write s[0] as int, or 'a' as int for a character",
+    "repeat" => "For a character n times, write pad(\"\", n, '-') in print or concat",
     "range" => "Write for i in 0..n",
     "enumerate" => "Write for i, x in xs",
     "rename", "remove", "exists" => "std/io has io_rename, io_remove and io_exists",
@@ -306,7 +319,7 @@ fn first_part(b *Body, n *Node) -> *Node {
     if n.kind == K.Method {
         call = method_call(b, n)
     }
-    if call != null and call.kind == K.Call and not built_in(b, call.name) {
+    if call != null and call.kind == K.Call and not built_in(b, call) {
         let d = global(b.p, call)
         if d != null and constructed(d.n) != null {
             return call.a
@@ -385,7 +398,7 @@ fn only_owned(b *Body, n *Node, found **Binding) -> bool {
     if call.name == "arg" and expr_count(call.a) > 1 {
         return only_owned(b, call.a.next, found)
     }
-    if built_in(b, call.name) {
+    if built_in(b, call) {
         return true
     }
     let d = global(b.p, call)
@@ -485,7 +498,7 @@ fn stored(b *Body, n *Node) -> *Binding {
     if call.name == "arg" and expr_count(call.a) > 1 {
         return stored(b, call.a.next)
     }
-    if built_in(b, call.name) {
+    if built_in(b, call) {
         return null
     }
     let d = global(b.p, call)
@@ -679,7 +692,7 @@ fn entry_call(b *Body, place *Node) -> *Node {
     if x.kind == K.Method {
         call = method_call(b, x)
     }
-    if call == null or call.kind != K.Call or built_in(b, call.name) {
+    if call == null or call.kind != K.Call or built_in(b, call) {
         return null
     }
     let d = global(b.p, call)
@@ -1180,7 +1193,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if (name == "_enter" or name == "_leave" or name == "_outgrown") and standard(b.src) {
         return home(b, n)
     }
-    if not built_in(b, name) {
+    if not built_in(b, n) {
         return call_named(b, n, hint)
     }
     b.brief = false

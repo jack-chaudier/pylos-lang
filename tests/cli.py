@@ -429,6 +429,14 @@ println(m.free_values(2))""", b'2\nmine 0\n'),
 fn str.to_lower(s str, n int) -> int => n
 fn to_lower(s str) -> str => "mine"
 println("A".to_lower(4), to_lower("A"), 'A'.to_lower() == 'a')""", b'4minetrue\n'),
+                ("""import "std/text"
+fn str.to_upper(s str) -> int => len(s)
+fn join(b *Builder, items []int) {
+    for i, item in items { b.add(pad("", i), item) }
+}
+var b = Builder.new()
+join(&b, [1, 2])
+println(b.view(), "abc".to_upper())""", b"1 23\n"),
                 # The library's own code still means its own names.
                 ("""fn sort_by(x int) -> int => x
 fn memcpy(x int) -> int => x
@@ -461,6 +469,36 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
         pre = 'import "std/text"\nlet s = "a,b"\n'
         self.check(pre + 'let x = s.split(",").collect()', "_Split has no method 'collect'. Use to_list")
         self.check(pre + "let x = s.lines()[0]", "Use a for loop, or call to_list() first and free the list")
+
+    def test_join_of_texts_and_of_threads(self):
+        self.source.write_text("""import "std/text"
+fn double(p *int) { *p *= 2 }
+var n = 4
+let t = spawn double(&n)
+join(t)
+own s = join(["a", "b"], ", ")
+println(s, n)
+""")
+        for modes in ([], ["run", "--release"], ["run", "--sanitize"], ["run", "--leaks"]):
+            self.assertEqual(self.invoke(*modes, "main.pylos").stdout, b"a, b8\n")
+        # Without the import, and only when two arguments ask for it.
+        self.source.write_text(self.source.read_text().removeprefix('import "std/text"\n'))
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"a, b8\n")
+        self.script("println(\"a\".to_upper() == \"A\")\nown s = join([], \"\")\nfn f() -> str { return join([\"a\"], \"b\") }\nown t = f()\nprintln(len(s), t)", b"true\n0a\n")
+        self.source.write_text('fn f() {}\njoin(spawn f())\nown xs List[int] = List.new()\nprintln(min(1, 2))')
+        found = self.invoke("emit-c", "main.pylos").stdout
+        self.source.write_text('import "std/list"; import "std/math"; ' + self.source.read_text())
+        self.assertEqual(self.invoke("emit-c", "main.pylos").stdout, found)
+        self.check("own s = join(1, 2, 3)", "'join' expects 2 arguments, got 3")
+        pre = 'own w = "a b".words().to_list()\n'
+        for code, rule in ((pre + 'own s = w.join(", ")', 'Write join(w[..], ", ")'), (pre + 'own s = ",".join(w)', 'Write join(w[..], ",")'),
+                           (pre + 'own s = "a".words().join("")', 'Write own parts = "a".words().to_list(), then join(parts[..], "")'),
+                           ('let s = ", ".join(["a"])', 'Write join(["a"], ", ")'),
+                           (pre + 'own s = join(w, ",")', "Slice it with [..]"), (pre + 'own s = join([1], ",")', "expected str, found int"),
+                           (pre + "join(w[..])", "expected thread, found []str"), (pre + 'fn f() -> str { arena { return join(["a"], "") } }', "cannot return memory of the arena"),
+                           ('println("-".repeat(3))', """write pad("", n, '-')"""), ('println(repeat("-", 3))', """write pad("", n, '-')""")):
+            with self.subTest(code=code):
+                self.check(code, rule)
 
     def test_count_needs_a_slice_of_items_with_equality(self):
         pre = 'import "std/list"\nenum F { A(x int), B }\nvar xs List[int] = List.new()\n'
@@ -4255,7 +4293,10 @@ println(stale(&xs))
             ("append", "On a List: Use push. On a Builder: Use add", ["Builder.add", "Builder.add_byte", "List.push"]),
             ("exit", 'Return a status from fn main() -> int, stop with die("reason") for status 1, or declare extern', ["die"]),
             ("os.Exit", "Return a status from fn main() -> int", ["die"]),
-            ("upper", "On a str: ", ["byte.to_lower", "byte.to_upper", "str.to_lower"]),
+            ("upper", "On a str: Use to_upper", ["byte.to_upper", "str.to_upper"]),
+            ("toUpperCase", "On a str: Use to_upper", ["byte.to_upper", "str.to_upper"]),
+            ("strings.Join", 'Write join(parts, ", "), which returns an owned str', ["join", "join"]),
+            ("repeat", 'For a character n times, write pad("", n, ', ["pad"]),
             ("strlen", "Write len(s)", ["len"]),
             ("substr", "Write s[start..end]", []),
             ("HashMap", "Use Map", ["Map"]),
@@ -4432,7 +4473,7 @@ println(stale(&xs))
             ('import "std/text"\nlet s = "a".split(",")[0]', "one item after the other"),
             ('import "std/text"\nfor s in "a".split(\',\') {}', 'Use double quotes, as in ","'),
             ('let c = "a"[0]\nif c == "a" {}', "A byte has single quotes"),
-            ('import "std/text"\nlet s = "a".upper()', "A byte has to_upper"),
+            ('import "std/text"\nlet s = "a".upper()', "Use to_upper, which returns an owned str"),
             ('import "std/text"\nlet s = "a".toLowerCase()', "Use to_lower, which returns an owned str"),
             ('import "std/text"\nvar b = Builder.new()\nb.append("a")', "Use add"),
             ("var xs = [1]\nxs.push(2)", "An array keeps its size"),
@@ -4547,8 +4588,7 @@ println(stale(&xs))
             (total + "var xs = [1]\nprintln(total(xs))", "Slice it with xs[..]", total + "var xs = [1]\nprintln(total(xs[..]))"),
             ("const A [1]int = [1]\nA[0] = 2", "'A' is a const. Copy it into a var",
              "const A [1]int = [1]\nvar a = A\na[0] = 2"),
-            (text + 'let s = ",".join(["a"])', "Add the pieces to a Builder",
-             text + 'var b = Builder.new()\nb.add("a")'),
+            (text + 'let s = ",".join(["a"])', 'Write join(["a"], ",")', text + 'let s = join(["a"], ",")\nassert(s == "a")'),
             ('let s = "a"\ns.push("b", 1)', "str has no method 'push'", 'let s = "a"'),
             ("fn f(x int) -> ?int {\n    return Some(x)\n}", "write x instead of Some(x)",
              "fn f(x int) -> ?int {\n    return x\n}"),
@@ -4832,7 +4872,7 @@ println(stale(&xs))
             ('let i = "a".indexOf("a")', 1, 9, text + "'indexOf'. Use find"),
             ('let c = "a".charAt(0)', 1, 9, text + "'charAt'. Write s[i], which is a byte"),
             ('let n = "a".length()', 1, 9, text + "'length'. Write len(s)"),
-            ('let s = "a".toUpperCase()', 1, 9, text + "'toUpperCase'. A byte has to_upper and to_lower"),
+            ('let s = "a".toUpperCase()', 1, 9, text + "'toUpperCase'. Use to_upper, which returns an owned str"),
             ('import "std/list"\nlet xs List[int] = List.new()\nprintln(xs.size())', 3, 9, "has no method 'size'. Write len(xs)"),
             ('import "std/map"\nlet m Map[int, int] = Map.new()\nprintln(m.containsKey(1))', 3, 9, "has no method 'containsKey'. Use has"),
             ('import "std/map"\nvar m Map[int, int] = Map.new()\nm.put(1, 2)', 3, 1, "has no method 'put'. Use set"),

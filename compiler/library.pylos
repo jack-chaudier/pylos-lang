@@ -5,6 +5,7 @@ import "ast"
 import "body"
 import "calls"
 import "core"
+import "expr"
 import "load"
 import "main"
 import "program"
@@ -156,7 +157,8 @@ fn library_visit(p *Program, src *Source, first *Node, methods bool) {
     while n != null {
         let k = n.kind
         var found *LibraryName = null
-        if not methods and (k == K.Call or k == K.Named or k == K.Name or k == K.Record) {
+        // join of one argument waits for a thread.
+        if not methods and (k == K.Call or k == K.Named or k == K.Name or k == K.Record) and (n.name != "join" or expr_count(n.a) > 1) {
             found = library_name(p, n.name, k == K.Name)
             if found != null and (in_program(p, n.name) or find(p, src, n.name, null, -1) != null) {
                 found = null
@@ -187,7 +189,7 @@ fn library_visit(p *Program, src *Source, first *Node, methods bool) {
 // Go on with the module that has a name of the library. Return only when there is none,
 // so that the caller reports the name.
 fn library_find(p *Program, src *Source, name str, owner *Decl, at int, value bool) {
-    if standard(src) or (owner != null and not standard(owner.src)) or underscored(name) or intrinsic(name) or builtin_type(p, name) != null {
+    if standard(src) or (owner != null and not standard(owner.src)) or underscored(name) or (intrinsic(name) and name != "join") or builtin_type(p, name) != null {
         return
     }
     let found = library_name(p, name, value)

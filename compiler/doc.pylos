@@ -302,6 +302,7 @@ fn doc_foreign(word str) -> str => match word {
     "substr" => "Write s[start..end]",
     "strcmp" => "Write a == b or a < b",
     "strcat" => "Write concat(a, b), which returns an owned str",
+    "join", "implode" => "Write join(parts, \", \"), which returns an owned str",
     "strdup", "copy" => "Write concat(s) for a str and clone(xs) for a slice",
     "atoi", "strtol" => "Write s.to_int()",
     "atof", "strtod" => "Write s.to_float()",
@@ -374,7 +375,7 @@ fn doc_habit(mem *Arena, name str) -> str {
         out = cat3(mem, out, ". ", advice(name))
     }
     for owner in ["str", "List", "Map", "Builder"] {
-        if method_habit(owner, name) != "" {
+        if method_habit(owner, name) != "" and method_habit(owner, name) != advice(name) {
             out = cat5(mem, out, ". On a ", owner, ": ", method_habit(owner, name))
         }
     }

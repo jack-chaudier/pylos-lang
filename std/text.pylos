@@ -379,6 +379,25 @@ fn str.to_lower(s str) -> str {
     return text(lower)
 }
 
+// A copy of s with its ASCII letters in upper case.
+// The result is owned, so free it. Other bytes stay, so accented letters keep their case.
+fn str.to_upper(s str) -> str {
+    let upper = alloc(byte, len(s))
+    for i, c in s { upper[i] = c.to_upper() }
+    return text(upper)
+}
+
+// The parts in one str, with separator between each two, as in join(names[..], ", ").
+// The result is owned, so free it. No parts give "". Pass a List or array as xs[..].
+fn join(parts []str, separator str) -> str {
+    var b = Builder.new()
+    for i, part in parts {
+        if i > 0 { b.add(separator) }
+        b.add(part)
+    }
+    return b.take()
+}
+
 // A copy of s with each from replaced by to, from left to right.
 // The result is owned, so free it. An empty from stops the program.
 fn str.replace(s str, from str, to str) -> str {

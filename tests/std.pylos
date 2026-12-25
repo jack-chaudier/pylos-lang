@@ -1037,6 +1037,37 @@ test "to_lower copies a str" {
     assert(copy == same and data(copy) != data(same))
 }
 
+test "to_upper copies a str" {
+    own s = "HeLLo, \xc3\xa9 z{`".to_upper()
+    own empty = "".to_upper()
+    own one = "a".to_upper()
+    assert(s == "HELLO, \xc3\xa9 Z{`" and empty == "" and one == "A")
+    let same = "ABC"
+    own copy = same.to_upper()
+    assert(copy == same and data(copy) != data(same))
+}
+
+test "join puts a separator between the parts" {
+    own none_at_all = join([], ", ")
+    own one = join(["a"], ", ")
+    own blank = join(["", "", ""], "-")
+    own plain = join(["π", "é", "z"], "")
+    assert(none_at_all == "" and one == "a" and blank == "--" and plain == "πéz")
+    own words = " red  green ".words().to_list()
+    own s = join(words[..], " → ")
+    own back = s.split(" → ").to_list()
+    assert(s == "red → green" and len(back) == 2 and back[1] == "green")
+    var parts = ["x", one]
+    own copy = join(parts[..], "")
+    assert(copy == "xa" and data(copy) != data(one))
+    var kept = Builder.new()
+    defer kept.free()
+    arena {
+        kept.add(join(words[1..], ","), "|".to_upper(), join(words[..], ",").to_upper())
+    }
+    assert(kept.view() == "green|RED,GREEN")
+}
+
 enum Level { Low, Middle, High }
 
 test "sorted copies of a map take every type of key" {

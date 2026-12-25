@@ -177,7 +177,8 @@ fn method_habit(owner str, name str) -> str => match owner {
         "length", "size" => "Write len(s)",
         "substring", "slice" => "Write s[start..end]",
         "lower", "toLowerCase" => "Use to_lower, which returns an owned str",
-        "upper", "to_upper", "toUpperCase" => "A byte has to_upper and to_lower. Write each to a Builder",
+        "upper", "toUpperCase" => "Use to_upper, which returns an owned str",
+        "repeat" => "For a character n times, write pad(\"\", n, '-') in print or concat",
         _ => ""
     },
     _ => ""
@@ -217,8 +218,26 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List"))
     }
     let free_fn = find(b.p, b.src, n.name, null, -1)
-    if n.name == "join" and owner != "thread" and free_fn == null {
-        reject(b.src, n.at, cat(m, msg, ". std has no join. Add the pieces to a Builder from std/text"))
+    if n.name == "join" and owner != "thread" and (free_fn == null or standard(free_fn.src)) {
+        // Python writes ", ".join(parts), and others parts.join(", ").
+        var parts = n.a
+        var separator = n.a.next
+        if owner == "str" {
+            parts = separator
+            separator = n.a
+        }
+        if parts != null and separator != null {
+            var before = ". Write "
+            var given = operand(b, parts)
+            let ty = probe(b, parts).ty
+            if ty != null and method(b, ty, "to_list") != null {
+                before = cat3(m, ". Write own parts = ", source_of(b, parts), ".to_list(), then ")
+                given = "parts[..]"
+            } else if ty != null and (owner_name(ty) == "List" or (ty.kind == T.Array and not array_literal(parts))) {
+                given = cat(m, given, "[..]")
+            }
+            reject(b.src, n.at, cat5(m, msg, before, "join(", given, cat3(m, ", ", source_of(b, separator), ")")))
+        }
     }
     let of_library = free_fn == null or standard(free_fn.src)
     if n.name == "free_all" and owner == "Map" and of_library {

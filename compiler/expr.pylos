@@ -428,7 +428,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
     if k == K.Method {
         return probe(b, method_call(b, n))
     }
-    if k == K.Call and built_in(b, op) {
+    if k == K.Call and built_in(b, n) {
         return probe_intrinsic(b, n)
     }
     if k == K.Call or k == K.Record {
