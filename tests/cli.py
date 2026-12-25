@@ -5085,6 +5085,153 @@ var row = Row { n: 1, .. }
                     result = self.invoke(*command[1:], str(i), exe=command[0], status=status)
                     self.assertIn(f"main.pylos:{line}: runtime error: {message}", result.stderr.decode())
 
+    def test_optimized_checks_look_again_after_a_free(self):
+        # An optimized program looks once at what stays the same, and before a loop instead of
+        # in it. Each case has a place where an earlier look does not count any more.
+        head = """import "std/list"
+import "std/map"
+import "std/sort"
+struct Box { items []int, n int }
+fn total(xs []int) -> int {
+    var n = 0
+    for x in xs { n += x }
+    return n
+}
+fn fields(b *Box) -> int {
+    var n = 0
+    for i in 0..len(b.items) { n += b.items[i] }
+    return n
+}
+fn drop(xs []int, really bool) {
+    if really { free(xs) }
+}
+fn deep(xs []int, n int) {
+    if n > 0 { deep(xs, n - 1) } else { drop(xs, true) }
+}
+fn lookups(m Map[int, int], n int) -> int {
+    var sum = 0
+    for i in 0..n { sum += m.get(i) else 0 }
+    return sum
+}
+fn change(m Map[int, int]) {
+    var copy = m
+    copy.set(-1, 1)
+}
+fn set(b *Box, xs []int) { b.items = xs }
+struct Trader { id int, cash int }
+fn pay(ts *List[Trader], k int) {
+    for i in 0..len(ts) { ts[i].cash += k }
+}
+fn pay_most(ts *List[Trader], k int) {
+    for i in 0..len(ts) {
+        ts[i].cash += k
+        if ts[i].id == 5 { ts.clear(); continue }
+    }
+}
+fn pay_other(ts *List[Trader], k int) {
+    for i in 0..len(ts) {
+        ts[i].cash += k
+        if ts[i].id == 5 { *ts = List.new(); continue }
+    }
+}
+fn pay_values(m *Map[int, Trader], k int) {
+    for e in m { m.at(e.key).cash += k }
+}
+fn drop_items(ts []Trader, really bool) {
+    if really { free(ts) }
+}
+let op = arg(0)
+let yes = argc() > 0
+let xs = alloc(int, 100)
+let ys = alloc(int, 100)
+xs[0] = 1
+var box = Box { items: ys, n: 0 }
+var m Map[int, int] = Map.new()
+for i in 0..9 { m.set(i, i) }
+var ts List[Trader] = List.new()
+for i in 0..9 { ts.push(Trader { id: i, cash: 0 }) }
+var tm Map[int, Trader] = Map.new()
+for i in 0..9 { tm.set(i, Trader { id: i, cash: 0 }) }
+"""
+        freed = "use of freed memory"
+        cases = [
+            ("drop(xs, yes); println(total(xs))", freed, 7),
+            ("drop(xs, yes); println(total(xs[..0]))", None, 0),
+            ("println(xs[1]); drop(xs, yes); println(xs[1])", freed, 0),
+            ("println(xs[1]); deep(xs, 3); println(xs[1])", freed, 0),
+            ("println(xs[1]); if xs[0] == 1 { drop(xs, yes) }; println(xs[1])", freed, 0),
+            ("println(xs[1]); if xs[0] == 2 { println() } else { drop(xs, yes) }; println(xs[1])", freed, 0),
+            ("if xs[0] == 2 { println(ys[1]) } else { drop(ys, yes) }; println(ys[1])", freed, 0),
+            ("var zs = xs; println(zs[1]); drop(ys, yes); zs = ys; println(zs[1])", freed, 0),
+            ("var zs = xs; drop(ys, yes); for i in 0..9 { println(zs[1]); if i == 5 { zs = ys } }", freed, 0),
+            ("drop(ys, yes); for i in 0..9 { let zs = if i == 5 { ys } else { xs }; println(zs[1]) }", freed, 0),
+            ("for i in 0..9 { println(xs[i]); if i == 5 { drop(xs, yes) } }", freed, 0),
+            ("for i in 0..9 { for j in 0..9 { ys[j] += xs[j] }; if i == 5 { drop(ys, yes) } }", freed, 0),
+            ("var i = 0; while true { ys[i] = 1; i += 1; if i == 9 { break } }; drop(ys, yes); ys[0] = 1", freed, 0),
+            ("drop(ys, yes); println(fields(&box))", freed, 12),
+            ("drop(xs, yes); let b = &box; for i in 0..9 { println(b.items[1]); if i == 5 { b.items = xs } }", freed, 0),
+            ("drop(xs, yes); for i in 0..9 { println(box.items[1]); if i == 5 { set(&box, xs) } }", freed, 0),
+            ("let p = &xs[1]; *p = 1; drop(xs, yes); *p = 1", freed, 0),
+            ("drop(ys, yes); var both = [xs, ys]; for zs in both { println(zs[1]) }", freed, 0),
+            ("var both = [xs, xs]; println(both[1][1]); drop(ys, yes); both[1] = ys; println(both[1][1])", freed, 0),
+            ("drop(xs, yes); sort(xs)", freed, 0),
+            ("var few List[int] = List.new(); few.push(1); let old = few.view(); println(old[0]); for i in 0..99 { few.push(i) }; println(old[0])", "stale view", 0),
+            ("var copy = m; for i in 0..9 { println(m.get(i) else 0, m.has(i)) }; copy.set(-1, 1); println(m.get(1) else 0)", "a copy of this Map", 0),
+            ("change(m); println(lookups(m, 0)); println(lookups(m, 9))", "a copy of this Map", 23),
+            ("for i in 0..9 { println(m.get(i) else 0); if i == 5 { change(m) } }", "a copy of this Map", 0),
+            ("println(lookups(m, 9))", None, 0),
+            ("pay(&ts, 3); pay(&ts, 4); println(ts[8].cash); for i in 0..9 { ts[i].cash += 1 }; println(ts[8].cash)", None, 0),
+            ("pay(&ts, 9223372036854775807); pay(&ts, 1)", "9223372036854775807 \\+ 1 overflows int", 33),
+            ("pay(&ts, 3); drop_items(ts[..], yes); pay(&ts, 3)", freed, 33),
+            ("drop_items(ts[..], yes); for i in 0..9 { ts[i].cash += 1 }", freed, 0),
+            ("pay_most(&ts, 1)", "index 6 is out of bounds for length 0", 37),
+            ("pay_other(&ts, 1)", "index 6 is out of bounds for length 0", 43),
+            ("pay_values(&tm, 3); pay_values(&tm, 4); println(tm.at(8).cash)", None, 0),
+            ("pay_values(&tm, 9223372036854775807); pay_values(&tm, 1)", "9223372036854775807 \\+ 1 overflows int", 48),
+        ]
+        first = head.count("\n") + 1
+        self.source.write_text(head + "\n".join(
+            f'if op == "{i}" {{ {case[0]} }}' for i, case in enumerate(cases)))
+        self.invoke("build", "--checked", "main.pylos", timeout=200)
+        for i, (code, message, line) in enumerate(cases):
+            with self.subTest(code=code):
+                results = [self.invoke(*command, str(i), exe=exe, status=1 if message else 0)
+                           for exe, command in ((PYLOS, ["main.pylos"]), (self.root / "build/main", []))]
+                self.assertEqual(results[1].stdout, results[0].stdout)
+                for result in results:
+                    if message:
+                        self.assertRegex(result.stderr.decode(), f"^main.pylos:{line or first + i}: runtime error: {message}")
+                    else:
+                        self.assertEqual(result.stderr, b"")
+
+    def test_a_loop_looks_at_what_it_goes_over_once(self):
+        self.source.write_text("""struct Trader { id int, cash int }
+fn pay(xs []Trader, k int) {
+    for i in 0..len(xs) { xs[i].cash += k }
+}
+fn raise(ts *List[Trader], k int) {
+    for i in 0..len(ts) { ts[i].cash += k }
+}
+let xs = alloc(Trader, 9)
+pay(xs, 3)
+var ts List[Trader] = List.new()
+ts.push(Trader { id: 1, cash: 2 })
+raise(&ts, 3)
+println(xs[8].cash, " ", ts[0].cash)
+""")
+        cc = self.root / "cc"
+        cc.write_text("#!/bin/sh\nfor a in \"$@\"; do case $a in */program.c) cp \"$a\" \"$KEEP\";; esac; done\nexec cc \"$@\"\n")
+        cc.chmod(0o755)
+        self.assertEqual(self.invoke("run", "--checked", "main.pylos", CC=str(cc), KEEP=str(self.root / "kept.c"), timeout=200).stdout, b"3 5\n")
+        code = (self.root / "kept.c").read_text()
+        for name in ("pay", "raise"):
+            with self.subTest(name=name):
+                body = re.search(r"^static void pyf_" + name + r"\([^\n]*\) \{\n.*?^\}\n\n", code, re.M | re.S)[0]
+                fast = re.search(r"^if \((?:sure|fixed)\d+ \) \{\n(.*?)^\} else \{$", body, re.M | re.S)[1]
+                self.assertNotIn("py_live", fast)
+                self.assertIn("py_overflow", fast)
+                self.assertIn("py_live", body)
+
     def test_optimized_checks_see_what_another_thread_frees(self):
         # The loop calls nothing, so only the other thread can free what it reads.
         self.source.write_text("""extern fn usleep(us u32) -> i32

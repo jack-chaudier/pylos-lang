@@ -297,6 +297,16 @@ fn note_taken(b *Body, list *Taken, part *Node, name str) {
     line(b, "}")
 }
 
+// _live_all(xs) in the library looks at all items before a sort moves them. An optimized
+// program does not look at each of them again then. See once.pylos.
+fn check_every(b *Body, n *Node) {
+    if sited(b.p) {
+        let m = b.mem
+        let items = freeze(b, value(b, n.a, null)).code
+        line(b, cat5(m, "py_live_all((", items, ").data, (", items, cat5(m, ").len, sizeof(*(", items, ").data), ", loc(b, n.at), ");")))
+    }
+}
+
 // _enter(&xs._home) and _leave(was) in the library send new memory to the arena that a
 // collection belongs to, or for null to none. _outgrown(items) before the _leave frees old storage, which
 // that arena can then use again.

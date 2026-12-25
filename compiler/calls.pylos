@@ -1331,6 +1331,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         }
         return plain(b.p.void_ty, "")
     }
+    if name == "_live_all" and standard(b.src) {
+        check_every(b, n)
+        return plain(b.p.void_ty, "")
+    }
     if (name == "_enter" or name == "_leave" or name == "_outgrown") and standard(b.src) {
         return home(b, n)
     }

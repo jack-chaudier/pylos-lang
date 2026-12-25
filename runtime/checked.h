@@ -158,6 +158,25 @@ static inline __attribute__((always_inline)) void py_fast_item(const void *p, co
     if (py_all_live(data, bytes)) seen->epoch = now;
     seen->left = 32;
 }
+/* Whether all of a slice is in one block that is in use, if that is easy to tell: it starts
+ * where the block does, or it is short. Loops ask it before they start. See once.pylos. */
+static inline __attribute__((always_inline)) bool py_sure(const void *p, int64_t bytes) {
+    if (bytes <= 0 || !PY_INSIDE(p)) return false;
+    if (PY_NOTED(p)) return ((const py_block *)p)[-1].size >= (uint64_t)bytes && !(PY_NOTE_OF(p) & PY_EXPIRED);
+    return bytes <= 17 && PY_MARK(p) & PY_MARK((const uint8_t *)p + bytes - 1) & PY_USED;
+}
+/* The latest slice that was sure, for a loop that reads its slice again and again. */
+typedef struct { const void *data; int64_t bytes; } py_kept;
+static inline __attribute__((always_inline)) bool py_same(py_kept *kept, const void *data, int64_t bytes) {
+    if (kept->data == data && kept->bytes == bytes) return true;
+    if (!py_sure(data, bytes)) return false;
+    kept->data = data, kept->bytes = bytes;
+    return true;
+}
+static inline void py_fast_all(const void *p, int64_t len, int64_t size, const py_place *site) {
+    if (!py_sure(p, len * size))
+        for (int64_t i = 0; i < len; ++i) py_fast_live((const uint8_t *)p + i * size, site);
+}
 static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int64_t bytes, const py_place *site) {
     const uint8_t *old;
     memcpy(&old, slot, sizeof(old));
@@ -169,6 +188,10 @@ static __attribute__((noinline, cold)) void py_slow_count(const void *p, int64_t
     // The heap knows whether storage that is gone was just taken for a call.
     if (!PY_NOTED(p) || PY_COUNT_OF(p)) (py_check_count)(p, count, site->file, site->line);
 }
+/* Whether the storage of a map has its number, asked once before a loop. */
+static inline __attribute__((always_inline)) bool py_fits_count(const void *p, int64_t count) {
+    return PY_INSIDE(p) && PY_MARK(p) & PY_FIRST && PY_COUNT_OF(p) == PY_COUNTED(count);
+}
 static inline __attribute__((always_inline)) void py_fast_check_count(const void *p, int64_t count, const py_place *site) {
     // The storage of a collection starts where its block does.
     if (PY_INSIDE(p) && !(PY_MARK(p) & PY_FIRST && PY_COUNT_OF(p) == PY_COUNTED(count))) py_slow_count(p, count, site);
@@ -178,6 +201,7 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
 #define py_live(p, file, line) PY_AT(py_fast_live(p, &site), file, line)
 #define py_live_item(p, slice, seen, file, line) \
     PY_AT(py_fast_item(p, (slice).data, (slice).len * (int64_t)sizeof(*(slice).data), &seen, &site), file, line)
+#define py_live_all(p, len, size, file, line) PY_AT(py_fast_all(p, len, size, &site), file, line)
 #define py_live_text(s, file, line) PY_AT(py_fast_text(s, &site), file, line)
 #define py_live_for_c(p, file, line) PY_AT(py_fast_for_c(p, &site), file, line)
 #define py_note_count(p, count, file, line) py_keep_count(p, count)

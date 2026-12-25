@@ -61,8 +61,12 @@ fn _sort[T, O](xs []T, order O) {
         limit += 2
         size /= 2
     }
+    _live_all(xs)
     _quick(data(xs) as *_Slot[T], data(spare) as *_Slot[T], count, limit, false, order)
 }
+
+// The compiler knows this one. A program with checks looks at every item.
+fn _live_all[T](items []T) {}
 
 // Reverse a slice in place, which turns ascending order into descending.
 // Items with equal keys end up in the opposite order.

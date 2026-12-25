@@ -12,6 +12,7 @@ import "families"
 import "load"
 import "main"
 import "methods"
+import "once"
 import "parse"
 import "reach"
 import "recover"
@@ -507,7 +508,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         put(&made, "}\n")
         outermost(p, &made, "main", "int ", "(int argc, char **argv)")
         put(&made, cat3(mem, "return py_run_tests(py_tests, ", number(mem, p.test_id), ", py_constants, argc, argv);\n}\n"))
-        put(&out, reached(mem, content(&made)))
+        finished(p, &out, content(&made))
         return content(&out)
     }
     outermost(p, &made, "main", "int ", "(int argc, char **argv)")
@@ -523,6 +524,14 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         status = "py_script_status"
     }
     put(&made, cat3(mem, "return py_finish(", finishing(p, status), ");\n}\n"))
-    put(&out, reached(mem, content(&made)))
+    finished(p, &out, content(&made))
     return content(&out)
+}
+
+fn finished(p *Program, out *Buf, code str) {
+    var kept = reached(p.mem, code)
+    if sited(p) {
+        kept = check_once(p.mem, kept)
+    }
+    put(out, kept)
 }
