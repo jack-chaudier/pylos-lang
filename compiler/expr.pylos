@@ -6,12 +6,14 @@ import "calls"
 import "checked"
 import "core"
 import "enums"
+import "equal"
 import "habits"
 import "lex"
 import "methods"
 import "parse"
 import "program"
 import "repair"
+import "show"
 import "stmt"
 import "threads"
 import "types"
@@ -1313,6 +1315,10 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
         if optional_left != (right != null and right.kind == T.Option) {
             return compare_optional(b, n, optional_left, right)
         }
+        let items = compare_items(b, n)
+        if items.holds.ty != null {
+            return items
+        }
     }
     check_numbers(b, n, null)
     let sides = operands(b, n, null)
@@ -1393,20 +1399,24 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if ty.kind == T.Str and not expr_compare(op) {
         reject(b.src, at, cat(b.mem, msg, ". For the number in a str, write (s.to_int() else 0)"))
     }
+    if op == "==" or op == "!=" {
+        var also = ""
+        if ty.kind == T.Tagged {
+            also = cat5(b.mem, ". To test only the case, write value == ", owner_name(ty), ".", ty.variants.name, "")
+        }
+        reject(b.src, at, cat4(b.mem, msg, ". ", incomparable(b, ty, "", null), also))
+    }
     if ty.kind == T.Option {
         reject(b.src, at, cat(b.mem, msg, ". Unwrap it with (value else default) or if let x = value { }"))
     }
     if ty.kind == T.Tagged {
-        reject(b.src, at, cat5(b.mem, msg, ". Test the case with value == ", owner_name(ty), cat(b.mem, ".", ty.variants.name), ", or compare fields"))
+        reject(b.src, at, cat(b.mem, msg, ". Match on it and compare its fields"))
     }
     if b.src.id == "<std/sort>" {
         reject(b.src, at, cat5(b.mem, msg, ". Use sort_by(xs, first) with a fn first(a ", ty.name, ", b ", cat(b.mem, ty.name, ") -> bool")))
     }
     if expr_compare(op) and (ty.kind == T.Array or ty.kind == T.Slice or elements(b, ty).method != null) {
         reject(b.src, at, cat(b.mem, msg, ". Compare the items in a loop"))
-    }
-    if (op == "==" or op == "!=") and ty.kind == T.Record {
-        reject(b.src, at, cat3(b.mem, msg, ". ", incomparable(b, ty, "")))
     }
     if expr_compare(op) and ty.kind == T.Record and ty.src == b.src {
         reject(b.src, at, cat(b.mem, msg, ". Compare its fields"))
@@ -1481,38 +1491,6 @@ fn folded(b *Body, at int, op str, left Value, right Value) -> ?int {
     return result
 }
 
-// Why two records cannot be compared, or "" if every field can be. The path leads to
-// the record from the operands.
-fn incomparable(b *Body, ty *Type, path str) -> str {
-    let m = b.mem
-    var f = ty.fields
-    while f != null {
-        if hidden(b, ty.src, f.name) {
-            // What the other file keeps to itself may not be part of the value.
-            let place = match path {
-                "" => "It",
-                _ => cat5(m, "Its field '", path[1..], "' has type ", ty.name, ", which")
-            }
-            return cat5(m, place, " has fields that only ", file_name(b.p, ty.src), " can see, because they start with _", "")
-        }
-        f = f.next
-    }
-    f = ty.fields
-    while f != null {
-        let place = cat3(m, path, ".", f.name)
-        if f.ty.kind == T.Record {
-            let inner = incomparable(b, f.ty, place)
-            if inner != "" {
-                return inner
-            }
-        } else if not equatable(f.ty) {
-            return cat5(m, "Its field '", place[1..], "' has type ", f.ty.name, ", which has none. Compare the fields that matter")
-        }
-        f = f.next
-    }
-    return ""
-}
-
 // Whether == is an operation of C, or a comparison of strings.
 fn equatable(ty *Type) -> bool =>
 numeric(ty) or ty.kind == T.Bool or ty.kind == T.Ptr or ty.kind == T.Enum or ty.kind == T.Str
@@ -1520,8 +1498,7 @@ numeric(ty) or ty.kind == T.Bool or ty.kind == T.Ptr or ty.kind == T.Enum or ty.
 // Records are equal when each field is. The first that differs ends the comparison.
 fn compare_records(b *Body, at int, op str, left Value, right Value) -> Value {
     let m = b.mem
-    let reason = incomparable(b, left.ty, "")
-    if reason != "" {
+    if incomparable(b, left.ty, "", null) != "" {
         expr_unsupported(b, at, op, left.ty)
     }
     let x = freeze(b, left)
@@ -1567,8 +1544,11 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
         }
         return temp(b, b.p.bool_ty, cat5(m, head, a, ", ", c, ")"))
     }
-    if eq and ty.kind == T.Record {
+    if eq and ty.kind == T.Record and not is_map(ty) and not has_elements(b, ty) {
         return compare_records(b, at, op, left, right)
+    }
+    if eq and has_items(b, ty) {
+        return compare_whole(b, at, op, left, right)
     }
     if expr_compare(op) and ty.kind == T.Str {
         return temp(b, b.p.bool_ty, cat5(m, cat3(m, "py_str_cmp(", a, ", "), c, ") ", op, " 0"))

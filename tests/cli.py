@@ -607,7 +607,8 @@ println(s, n)
         pre = 'import "std/list"\nenum F { A(x int), B }\nvar xs List[int] = List.new()\n'
         self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], ...)")
         self.check(pre + "let n = count(xs, 1)", "found List[int]. Slice it with [..]")
-        self.check(pre + "let n = count([F.B], F.B)", "operator '==' is not defined for F")
+        self.check("fn f(xs []Json) -> int => count(xs, Json.Null)", "operator '==' is not defined for Json. It has fields that only std/json can see, because they start with _. "
+                   "To test only the case, write value == Json.Null, in count[Json]")
 
     def test_entries_by_value_need_ordered_values(self):
         pre = 'import "std/map"\nstruct S { x int }\nenum F { A(x int), B }\n'
@@ -1071,7 +1072,7 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
             ("let c = coin()\nmatch c { Coin.Some => println(c._worth), _ => {} }", "'_worth" + stays),
             ("fn peek[T](x T) -> int => x._cents\nprintln(peek(a))", "'_cents" + stays + ". Call x.cents(), in peek[Account] needed at main.pylos:10"),
             ("println(a == a)", "operator '==' is not defined for Account. It has fields that only bank.pylos can see, because they start with _"),
-            ("println(m == m)", "operator '==' is not defined for Map[int, int]. It has fields that only std/map can see, because they start with _"), ("struct S { a Account }\nlet s = S { a }\nprintln(s == s)", "operator '==' is not defined for S. Its field 'a' has type Account, which has fields that only bank.pylos can see, because they start with _"),
+            ("struct S { a Account }\nlet s = S { a }\nprintln(s == s)", "operator '==' is not defined for S. Its field 'a' has type Account, which has fields that only bank.pylos can see, because they start with _"),
             ("println(xs._count)", "'_count' stays in std/list, because it starts with _. Use len(xs), or xs.truncate(n) to keep the first n"),
             ("println(xs.count)", "List[int] has no field 'count'. Use len(xs), or xs.truncate(n) to keep the first n"), ("xs.items[0] = 1", "List[int] has no field 'items'. Use xs[..]"),
             ("println(len(m.entries))", "Map[int, int] has no field 'entries'. Call m.entries()"),
@@ -2279,7 +2280,6 @@ fn change(k *Kind) -> int {
             (arm % "x => {}", "unknown name 'x'. A pattern binds nothing. Write _ for the remaining cases"),
             ("fn f(n int) { match n { 1 => {}, x => {} } }", "unknown name 'x'. A pattern binds nothing. Write _ for the remaining cases"),
             (arm % 'Value.Text if v.text == "a" => {}', "a pattern is only the name of a case. Put the condition inside the arm"),
-            ('fn f(v Value) -> bool => v != Value.Text("a")', "a comparison tests only the case. Write v != Value.Text and compare its fields"),
             ("extern fn f(v Value)", "C has no enums with fields. Declare a pointer to one"),
             ("extern fn f() -> Value", "C has no enums with fields. Declare a pointer to one"),
             ("fn f() -> Value => Value.Null\nprintln(f().text)",
@@ -2294,7 +2294,7 @@ fn change(k *Kind) -> int {
             ("let v = Null", "unknown name 'Null'. It is a case of Value, written Value.Null"),
             ("let v = Value", "unknown name 'Value', it is a type. Name a case, as in Value.Null"),
             ("let v = Value.Null\nprintln(v.txt)", "Value has no field 'txt', did you mean 'text'?"),
-            ("let v = Value.Null\nlet same = v == v", "operator '==' is not defined for Value. Test the case with value == Value.Null, or compare fields"),
+            ("let v = Value.Null\nlet same = v < v", "operator '<' is not defined for Value. Match on it and compare its fields"),
             ("let same = 1 == Value.Null", "cannot compare int with Value.Null"),
             ("let n = Value.Null as int", "cannot cast Value to int"),
             ("let h = hash_of(Value.Null)", "hash_of expects a string, integer, bool or enum, found Value"),
@@ -5630,14 +5630,19 @@ println(stale(&xs))
             ('let s = "5"\nlet n = s as f32', 2, 9, 'cannot cast str to f32. Write s.to_float(), which gives a ?float'),
             ("let n = 5\nlet s = n as str", 2, 9, "cannot cast int to str. Write concat(n), which returns an owned str"),
             ("struct P { x int }\nlet p = P { x: 1 }\nlet b = p < p", 3, 9, "operator '<' is not defined for P. Compare its fields"),
-            ("struct P { x int, y []int }\nstruct Q { p P }\nlet q = Q { .. }\nlet b = q == q", 4, 9,
-             "operator '==' is not defined for Q. Its field 'p.y' has type []int, which has none. Compare the fields that matter"),
-            ("enum E { A(x int), B }\nstruct P { e E }\nlet p = P { .. }\nlet b = p != p", 4, 9, "Its field 'e' has type E, which has none"),
-            ("struct P { o ?int }\nlet p = P { .. }\nlet b = p != p", 3, 9, "Its field 'o' has type ?int, which has none"),
-            ("struct P { o [2]int }\nlet p = P { .. }\nlet b = p != p", 3, 9, "Its field 'o' has type [2]int, which has none"),
-            ('import "std/list"\nstruct P { l List[int] }\nlet p = P { l: List.new() }\nlet b = p == p', 4, 9, "Its field 'l' has type List[int], which has fields that only std/list can see, because they start with _"),
-            ("let xs = [1, 2]\nlet b = xs == xs", 2, 9, "operator '==' is not defined for [2]int. Compare the items in a loop"),
-            ('import "std/list"\nlet xs List[int] = List.new()\nlet b = xs == xs', 3, 9, "is not defined for List[int]. Compare the items in a loop"),
+            ("struct P { x int, y thread }\nstruct Q { p P }\nlet q = Q { .. }\nlet b = q == q", 4, 9,
+             "operator '==' is not defined for Q. Its field 'p.y' has type thread, which has none. Compare the fields that matter"),
+            ("struct P { h ?Heap[int] }\nlet p = P { .. }\nlet b = p != p", 3, 9, "Its field 'h' has type Heap[int], which has fields that only std/heap can see, because they start with _"),
+            ("fn f(a []thread, b []thread) -> bool => a == b", 1, 41, "operator '==' is not defined for []thread. Its item has type thread, which has none"),
+            ("struct W { t thread }\nfn f(a List[W]) -> bool => a == a", 2, 28, "Its part '[].t' has type thread, which has none"),
+            ("fn f(a thread, b thread) -> bool => a == b", 1, 37, "operator '==' is not defined for thread. A thread has none. Keep a number with it and compare that"),
+            ("println([1, 2] < [1, 3])", 1, 9, "operator '<' is not defined for [2]int. Compare the items in a loop"),
+            ("own xs = List.from([1])\nlet b = xs < xs", 2, 9, "is not defined for List[int]. Compare the items in a loop"),
+            ("let a ?int = 1\nlet b = a < a", 2, 9, "operator '<' is not defined for ?int. Unwrap it"),
+            ('own xs = List.from([1])\nlet b = xs == ["a"]', 2, 16, "expected int, found str"),
+            ('var xs = [1]\nvar ys = ["a"]\nlet b = xs[..] == ys[..]', 3, 9, "expected []int, found []str"),
+            ("let xs = [1, 2]\nlet b = xs == [1, 2, 3]", 2, 15, "expected [2]int, found [3]int"),
+            ("own xs = List.from([1])\nlet b = xs == 1", 2, 9, "expected List[int], found int"),
             ("enum E { A, B, A }", 1, 16, "duplicate case 'A'"),
             ("enum E { }", 1, 1, "an enum needs at least one case"),
         ))
@@ -7470,6 +7475,47 @@ assert(x == y)
                 self.assertEqual(self.invoke("main.pylos", status=1).stderr.decode(), f"main.pylos:4: runtime error: assertion failed: o == none{shown}\n")
         self.source.write_text('struct P { y ?str }\nlet s = concat("a", 1)\nlet o ?P = P { y: s }\nfree(s)\nassert(o == none)\n')
         self.assertIn("use of freed memory", self.invoke("main.pylos", status=1).stderr.decode())
+
+    def test_a_failed_assert_shows_the_collections_it_compared(self):
+        self.source.write_text("""enum E { A(x int), B }
+struct P { e E, at *int }
+own a = List.from([1, 2])
+var m Map[str, int] = Map.new()
+own long = List.from([0; 50])
+own other = List.from(long[..])
+other[30] = 1
+let part ?E = E.A(1)
+var x = 1
+match arg(0) {
+    "0" => assert(a == [1], "n ", 3),
+    "1" => assert([1, 2] != a),
+    "2" => assert(part == none),
+    "3" => assert(E.A(1) == E.B or a == [2]),
+    "4" => assert(long == other),
+    "5" => assert(E.A(1) == E.A(2)),
+    "6" => assert(P { e: E.B, at: null } == P { e: E.B, at: &x }),
+    _ => {
+        m.set("k", 1)
+        let old = m
+        m.free()
+        assert(m == Map.new())
+        assert(old == old)
+    }
+}
+""")
+        zeros = ", ".join("0" * 5)
+        for case, shown in enumerate((
+            ":11: runtime error: assertion failed: n 3: a == [1] ([1, 2] == [1])\n",
+            ":12: runtime error: assertion failed: [1, 2] != a ([1, 2] != [1, 2])\n",
+            ":13: runtime error: assertion failed: part == none (E.A(1) == none)\n",
+            ":14: runtime error: assertion failed: E.A(1) == E.B or a == [2]\n",
+            f":15: runtime error: assertion failed: long == other ([..., {zeros}, 0, {', '.join('0' * 13)}, ...] == [..., {zeros}, 1, {', '.join('0' * 13)}, ...]). They differ from item 30 on, and have 50 and 50 items\n",
+            ":16: runtime error: assertion failed: E.A(1) == E.A(2) (E.A(1) == E.A(2))\n",
+            ":17: runtime error: assertion failed: P { e: E.B, at: null } == P { e: E.B, at: &x } (P { e: E.B, at: ")):
+            for mode in ([], ["--sanitize"], ["--release"]):
+                with self.subTest(case=case, mode=mode):
+                    self.assertIn(shown, self.invoke("run", *mode, "main.pylos", str(case), status=1).stderr.decode())
+        self.assertIn(b":23: runtime error: use of freed memory", self.invoke("main.pylos", "7", status=1).stderr)
 
     def test_whole_values_reach_every_stream(self):
         self.source.write_text("""struct P { x int, tags []str }

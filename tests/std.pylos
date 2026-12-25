@@ -1046,6 +1046,8 @@ test "count finds equal items" {
     assert(count(bytes[..], 'a') == 2 and count(bytes[..], 'c') == 0 and count(bytes[..0], 'a') == 0)
     assert(count([7], 7) == 1 and count(["x", "", "x"], "x") == 2 and count([true, false], false) == 1)
     assert(count([0.0 / 0.0, -0.0], 0.0) == 1)
+    let two ?int = 2
+    assert(count([two, none, two], two) == 2 and count([[1], [2]], [2]) == 1)
     let cell = Cell { row: 1, col: 2 }
     own cells List[Cell] = List.new()
     assert(count(cells[..], cell) == 0)

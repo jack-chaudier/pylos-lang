@@ -130,8 +130,8 @@ fn finish_helper(p *Program, name str, header str, h *Body) {
 }
 
 // Where a value starts, for the functions that show its parts.
-fn showing(b *Body, brief str, at int) -> str {
-    return cat5(b.mem, "&(py_seen){.all = &(py_showing){PY_FOLLOWED, ", brief, ", ", loc(b, at), "}}")
+fn showing(b *Body, brief str, from str, at int) -> str {
+    return cat5(b.mem, "&(py_seen){.all = &(py_showing){PY_FOLLOWED, ", brief, ", ", from, cat3(b.mem, ", ", loc(b, at), "}}"))
 }
 
 fn say(b *Body, out str, words str) {
@@ -276,6 +276,7 @@ fn show_items(h *Body, v Value, id str, braces bool) {
         line(h, "py_out_byte(out, '{');")
     } else {
         line(h, "py_out_byte(out, '[');")
+        line(h, "if (all->brief && !up->up) i = all->from;\nif (i) py_show_more(out), ++count;")
     }
     line(h, "for (; i < end; ++i) {")
     var cell = cat(m, cells, "[i]")
@@ -390,5 +391,5 @@ fn print_whole(b *Body, out str, v Value, at int) {
         print_value(b, out, text)
         return
     }
-    show(b, cat(m, "&", out), v, showing(b, "false", at), false)
+    show(b, cat(m, "&", out), v, showing(b, "false", "0", at), false)
 }

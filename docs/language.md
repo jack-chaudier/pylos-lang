@@ -60,7 +60,8 @@ let ratio = (count as float) / 4.0
 - Addition, subtraction, negation and multiplication of unsigned integers wrap at the declared width. On signed integers, a result that does not fit fails `check` between integer literals and named constants, and otherwise stops a program built without optimization. An optimized program wraps, with `--sanitize` too. Compute in the unsigned type where wrapping is meant, as in `(x as uint * 31) as int`. `<<` and `as` drop high bits in every build. Division truncates toward zero. Integer division or remainder by zero and signed minimum divided or reduced modulo −1 fail. A shift count can have any integer type and must be in `0..width`, and the result has the type of the shifted value. Signed right shift extends the sign on supported targets. Floating arithmetic uses the host floating-point environment, and `%` is for integers only.
 - `as` converts between any two numeric types, between pointer types and between a pointer and an integer. It turns `bool` and values of an enum without fields into integers and integers into `bool`. An integer keeps its low bits when narrowed. A float truncates toward zero and fails for NaN or a value outside the target's range. The range is checked before truncating, so `-0.5 as uint` fails. No integer converts to an enum.
 - `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
-- `==` and `!=` compare two records of the same type field by field, and pointers in them by address. A record with a field that has no `==`, such as a slice, an array, an optional or an enum with fields, cannot be compared, nor can one with a field starting with `_` outside the file that declares it.
+- `==` and `!=` compare two values of the same type by their parts: records field by field, slices and arrays item by item, optionals and [enums with fields](#enums-with-fields) by what they hold, and pointers by address. A `List` can also stand beside a slice, an array or a literal, as in `xs == [1, 2]`, and a `Builder` beside a `str`. Two values of `Map` are equal when they hold the same keys with equal values, in any order. Floats keep their own rule, so a value with a NaN in it is not equal to itself.
+- A `thread` has no `==`, and neither has a type with a field that starts with `_` outside the file that declares it, or a value with such a part.
 
 An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or the result of a `match` or `if`. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
 
@@ -229,7 +230,7 @@ A case can declare fields in parentheses, each with a name and a type. `Value.Te
 - Fields of different cases share storage. A value holds a four-byte tag and its largest case, with alignment. It can be a little larger, because a shared field has the same offset in every case. Zeroed storage, as from `alloc` or `Map.at`, holds the first case with zeroed fields.
 - An enum contains itself only through a pointer, slice or `List`, like a record.
 - A generic enum infers its type arguments like a function. A case that does not mention a parameter takes it from the expected type, as in `return Parsed.Error(1, "...")`.
-- Whole values cannot be compared, hashed or converted to a number. A pointer to a field, or a slice of an array in one, is invalid once the case changes. The compiler does not check that.
+- `==` compares two whole values, the case and its fields. `value == Shape.Circle` only tests the case. Values cannot be hashed or converted to a number. A pointer to a field, or a slice of an array in one, is invalid once the case changes. The compiler does not check that.
 
 ## Optional values
 
@@ -262,7 +263,7 @@ assert(n == 0 and quarter(6) == none)
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
 - `panic(...)` and `die(...)` end the program, so they can stand where a default, an arm of a `match` or a branch of an `if` gives a value of any type, as in `(s.to_int() else die("not a number: ", s)) + 1` and `_ => panic("no such case")`. At least one arm or branch must give a value.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`. With `own` in the place of `let`, the block also [frees](#owned-bindings) x.
-- `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared. Zeroed storage is `none`.
+- `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals are equal when both are `none` or hold equal values. Zeroed storage is `none`.
 
 ### Failures with a reason
 
@@ -798,7 +799,7 @@ test "halves" {
 | `word.starts_with("x")` | `word.starts_with("x") (word = "half")`, with the arguments that can be printed and are not literals |
 | `done` | `done` |
 
-Every part is evaluated once. Strings are quoted, and long ones are cut around the first difference. An argument is shown as it is after the call.
+Every part is evaluated once. Strings are quoted, and long ones are cut around the first difference, as are long slices and lists. Pointers are addresses, because that is what `==` compares. An argument is shown as it is after the call.
 
 `pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. Running the program normally skips the tests. Each test runs in a new process, after the others are done, and sees no arguments and an empty standard input. It passes when its block ends. A test that calls `die` fails, and so does one that calls the C function `exit`, even with status 0. Threads that still run when the block ends are stopped. The [tooling page](tooling.md#the-test-protocol) has the options, limits and JSON format.
 

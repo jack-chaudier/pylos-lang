@@ -1,0 +1,267 @@
+// Equality of values with parts: slices, arrays, optionals, enums with fields and the
+// collections of the library. Each such type that a program compares gets one function
+// in C. Records are compared field by field in expr.pylos.
+import "arena"
+import "ast"
+import "body"
+import "calls"
+import "checked"
+import "core"
+import "enums"
+import "expr"
+import "methods"
+import "show"
+import "types"
+
+// Whether equality of this type needs a function of its own.
+fn has_items(b *Body, ty *Type) -> bool {
+    return ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option or ty.kind == T.Tagged or is_map(ty) or has_elements(b, ty)
+}
+
+// The type of the items that a slice, an array or a List has, or null.
+fn items_of(b *Body, ty *Type) -> *Type {
+    if ty == null {
+        return null
+    }
+    if ty.kind == T.Slice or ty.kind == T.Array {
+        return ty.inner
+    }
+    if has_elements(b, ty) and elements(b, ty).result.kind == T.Slice {
+        return elements(b, ty).result.inner
+    }
+    return null
+}
+
+// Those items as a slice with a name in C.
+fn items_in(b *Body, v Value) -> Value {
+    var items = v
+    if v.ty.kind == T.Record {
+        items = viewed(b, v)
+    } else if v.ty.kind == T.Array {
+        items = as_slice(b, v)
+    }
+    return temp(b, items.ty, items.code)
+}
+
+// How a sentence about a part of a value starts.
+fn placed_part(b *Body, path str) -> str {
+    let m = b.mem
+    if path == "" {
+        return "It"
+    }
+    if path[0] == '.' {
+        return cat3(m, "Its field '", path[1..], "'")
+    }
+    return match path {
+        "[]" => "Its item",
+        _ => cat3(m, "Its part '", path, "'")
+    }
+}
+
+// Why two values of a type cannot be compared, or "" if they can. The path leads to the
+// type from the operands.
+fn incomparable(b *Body, ty *Type, path str, up *Outer) -> str {
+    let m = b.mem
+    if equatable(ty) or around(up, ty) {
+        return ""
+    }
+    var next = Outer { ty: ty, up: up }
+    if ty.kind == T.Option {
+        return incomparable(b, ty.inner, path, &next)
+    }
+    if ty.kind == T.Slice or ty.kind == T.Array {
+        return incomparable(b, ty.inner, cat(m, path, "[]"), &next)
+    }
+    if is_map(ty) {
+        return incomparable(b, ty.args.next.ty, cat(m, path, "[]"), &next)
+    }
+    if has_elements(b, ty) {
+        return incomparable(b, elements(b, ty).result, path, &next)
+    }
+    if ty.kind != T.Record and ty.kind != T.Tagged {
+        if path == "" {
+            return cat3(m, "A ", ty.name, " has none. Keep a number with it and compare that")
+        }
+        return cat4(m, placed_part(b, path), " has type ", ty.name, ", which has none. Compare the fields that matter")
+    }
+    var f = ty.fields
+    while f != null {
+        if hidden(b, type_decl(ty).src, f.name) {
+            // What the other file keeps to itself may not be part of the value.
+            var place = "It"
+            if path != "" {
+                place = cat4(m, placed_part(b, path), " has type ", ty.name, ", which")
+            }
+            return cat4(m, place, " has fields that only ", file_name(b.p, type_decl(ty).src), " can see, because they start with _")
+        }
+        f = f.next
+    }
+    f = ty.fields
+    while f != null {
+        let reason = incomparable(b, f.ty, cat3(m, path, ".", f.name), &next)
+        if reason != "" {
+            return reason
+        }
+        f = f.next
+    }
+    return ""
+}
+
+// The index of the first items that differ, or the shorter length.
+fn first_difference(b *Body, item *Type, x str, y str, at int) -> str {
+    let m = b.mem
+    if not b.emit {
+        return ""
+    }
+    return cat5(m, comparer(b, slice_type(b.p, item)), "(", x, ", ", cat4(m, y, ", ", loc(b, at), ")"))
+}
+
+// C that is true when two values are equal.
+fn equality(b *Body, at int, x Value, y Value) -> str {
+    let m = b.mem
+    if not b.emit {
+        return ""
+    }
+    if x.ty.kind == T.Array {
+        return equality(b, at, as_slice(b, x), as_slice(b, y))
+    }
+    if x.ty.kind == T.Slice {
+        let end = cat5(m, "(", x.code, ").len == (", y.code, ").len")
+        return cat5(m, "(", end, " && ", first_difference(b, x.ty.inner, x.code, y.code, at), cat3(m, " == (", x.code, ").len)"))
+    }
+    return cat5(m, comparer(b, x.ty), "(", x.code, ", ", cat4(m, y.code, ", ", loc(b, at), ")"))
+}
+
+fn compare_whole(b *Body, at int, op str, left Value, right Value) -> Value {
+    if incomparable(b, left.ty, "", null) != "" {
+        expr_unsupported(b, at, op, left.ty)
+    }
+    let same = equality(b, at, freeze(b, left), freeze(b, right))
+    return match op {
+        "==" => temp(b, b.p.bool_ty, same),
+        _ => temp(b, b.p.bool_ty, cat(b.mem, "!", same))
+    }
+}
+
+// Leave the function unless two parts are equal.
+fn require_same(h *Body, ty *Type, x str, y str) {
+    let same = binary(h, 0, "==", plain(ty, x), plain(ty, y))
+    line(h, cat3(h.mem, "if (!(", same.code, ")) return false;"))
+}
+
+// The function that compares two values of a type.
+fn comparer(b *Body, ty *Type) -> str {
+    let p = b.p
+    let found = helper(p, "same", ty)
+    if not found.fresh {
+        return found.name
+    }
+    var mem = arena()
+    let m = &mem
+    let h = body_for(m, b, "file, line")
+    var result = "bool"
+    if ty.kind == T.Slice {
+        result = "int64_t"
+        line(h, "int64_t i = 0, end = x.len < y.len ? x.len : y.len;")
+        line(h, "for (; i < end; ++i) {")
+        check_live(h, "&x.data[i]", 0)
+        check_live(h, "&y.data[i]", 0)
+        let same = binary(h, 0, "==", plain(ty.inner, "x.data[i]"), plain(ty.inner, "y.data[i]"))
+        line(h, cat3(m, "if (!(", same.code, ")) break;\n}\nreturn i;"))
+    } else if ty.kind == T.Option {
+        line(h, "if (!x.f_some || !y.f_some) return x.f_some == y.f_some;")
+        require_same(h, ty.inner, "x.f_value", "y.f_value")
+        line(h, "return true;")
+    } else if is_map(ty) {
+        // The order of the keys does not matter.
+        let entry = map_entries(ty).inner
+        let get = method(h, ty, "get")
+        let symbol = instantiate_at(h, 0, get, ty.args).symbol
+        line(h, "if (x.f__count != y.f__count) return false;")
+        line(h, "for (int64_t i = 0; i < x.f__end; ++i) {")
+        let cell = map_entry(h, "x")
+        check_live(h, cat(m, "&", cell), 0)
+        let other = temp(h, option_type(p, entry.fields.next.ty), cat5(m, "pyf_", symbol, "(y, ", cell, ".f_key)")).code
+        line(h, cat3(m, "if (!", other, ".f_some) return false;"))
+        require_same(h, entry.fields.next.ty, cat(m, cell, ".f_value"), cat(m, other, ".f_value"))
+        line(h, "}\nreturn true;")
+    } else if ty.kind == T.Record {
+        let left = viewed(h, plain(ty, "x"))
+        let right = viewed(h, plain(ty, "y"))
+        line(h, cat3(m, "return ", binary(h, 0, "==", left, right).code, ";"))
+    } else {
+        line(h, "if (x.tag != y.tag) return false;\nswitch (x.tag) {")
+        var variant = ty.variants
+        while variant != null {
+            var field = variant.a
+            if field != null {
+                line(h, cat3(m, "case ", decimal(m, variant.number), ": {"))
+            }
+            while field != null {
+                require_same(h, member(ty, field.name).ty, cat(m, "x.f_", field.name), cat(m, "y.f_", field.name))
+                field = field.next
+            }
+            if variant.a != null {
+                line(h, "break;\n}")
+            }
+            variant = variant.next
+        }
+        line(h, "}\nreturn true;")
+    }
+    finish_helper(p, found.name, cat5(m, "static ", result, " ", found.name, cat5(m, "(", ty.c, " x, ", ty.c, " y, const char *file, int line)")), h)
+    drop_arena(&mem)
+    return found.name
+}
+
+// Compare a List, an array and a slice by their items, whichever of them each side is,
+// and a Builder with a str. The result has no type if n is another kind of comparison.
+fn compare_items(b *Body, n *Node) -> Comparison {
+    let none_of = plain(null, "")
+    let left = probe(b, n.a).ty
+    let right = probe(b, n.b).ty
+    var item = items_of(b, left)
+    if item == null or array_literal(n.a) {
+        item = items_of(b, right)
+    }
+    let literals = array_literal(n.a) or array_literal(n.b)
+    let texts = left != right and left != null and right != null and (left == b.p.str_ty or right == b.p.str_ty) and stands_for_text(b, left) and stands_for_text(b, right)
+    if not texts and (item == null or (left == right and not literals) or (left != null and right != null and left.kind == T.Array and right.kind == T.Array)) {
+        return Comparison { op: "", left: none_of, right: none_of, holds: none_of }
+    }
+    let x = freeze(b, item_side(b, n.a, item))
+    let y = freeze(b, item_side(b, n.b, item))
+    var holds = none_of
+    if texts {
+        holds = binary(b, n.at, n.name, text_of(b, x), text_of(b, y))
+    } else {
+        if items_of(b, x.ty) == null or items_of(b, y.ty) == null {
+            mismatch(b.src, n.at, x.ty, y.ty, null, "")
+        }
+        holds = binary(b, n.at, n.name, items_in(b, x), items_in(b, y))
+    }
+    return Comparison { op: n.name, left: x, right: y, holds: holds }
+}
+
+fn stands_for_text(b *Body, ty *Type) -> bool => ty.kind == T.Str or (has_elements(b, ty) and elements(b, ty).result.kind == T.Str)
+
+fn text_of(b *Body, v Value) -> Value {
+    if v.ty.kind == T.Str {
+        return v
+    }
+    return viewed(b, v)
+}
+
+// A literal takes the type of its items from the other side.
+fn item_side(b *Body, n *Node, item *Type) -> Value {
+    if item == null or not array_literal(n) {
+        return value(b, n, null)
+    }
+    if n.a == null {
+        return value(b, n, slice_type(b.p, item))
+    }
+    let count = match n.kind {
+        K.Repeat => n.number,
+        _ => expr_count(n.a) as uint
+    }
+    return value(b, n, array_type(b.p, b.src, n.at, count, item))
+}

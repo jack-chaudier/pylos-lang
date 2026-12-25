@@ -6,6 +6,7 @@ import "body"
 import "calls"
 import "checked"
 import "core"
+import "equal"
 import "expr"
 import "methods"
 import "program"
@@ -109,7 +110,7 @@ fn literal_node(n *Node) -> bool {
 }
 
 // A side by itself is not a part of a value, so an enum has only its case.
-fn show_side(b *Body, out str, v Value, at int) {
+fn show_side(b *Body, out str, v Value, from str, at int) {
     if v.ty != null and v.ty.kind == T.Enum {
         print_value(b, cat3(b.mem, "(*", out, ")"), v)
     } else if v.ty != null and v.ty.kind == T.Option and v.ty.inner.kind == T.Enum {
@@ -119,7 +120,7 @@ fn show_side(b *Body, out str, v Value, at int) {
         say(b, out, "none")
         line(b, "}")
     } else {
-        show(b, out, v, showing(b, "true", at), true)
+        show(b, out, v, showing(b, "true", from, at), true)
     }
 }
 
@@ -145,11 +146,25 @@ fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Wi
         if left.ty == b.p.str_ty and right.ty == b.p.str_ty {
             line(b, cat5(m, cat4(m, "py_claim_strings(", out, ", ", left.code), ", ", op, ", ", cat(m, right.code, ");")))
         } else {
+            // Long slices that are nearly equal differ somewhere in the middle.
+            var from = "0"
+            var note = ""
+            let item = items_of(b, left.ty)
+            if item != null and item == items_of(b, right.ty) {
+                let x = items_in(b, left).code
+                let y = items_in(b, right).code
+                let same = temp(b, b.p.int_ty, first_difference(b, item, x, y, call.at)).code
+                note = cat5(m, same, ", ", x, ".len, ", cat(m, y, ".len);"))
+                from = cat5(m, "py_show_from(", same, ", ", x, cat4(m, ".len, ", y, ".len", ")"))
+            }
             line(b, cat(m, add, "py_text_of(\" (\"));"))
-            show_side(b, out, left, call.at)
+            show_side(b, out, left, from, call.at)
             line(b, cat4(m, add, "py_text_of(", op, "));"))
-            show_side(b, out, right, call.at)
+            show_side(b, out, right, from, call.at)
             line(b, cat3(m, "py_out_byte(", out, ", ')');"))
+            if note != "" {
+                line(b, cat5(m, "py_show_note(", out, ", ", note, ""))
+            }
         }
     }
     var before = "\" (\""
@@ -157,7 +172,7 @@ fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Wi
     while item != null {
         if item.n.end > 0 and not literal_node(item.n) and item.v.ty.kind != T.Ptr and showable(item.v.ty) {
             line(b, cat5(m, "py_claim_value(", out, ", ", before, cat3(m, ", ", literal(m, source_of(b, item.n)), ");")))
-            show_side(b, out, item.v, call.at)
+            show_side(b, out, item.v, "0", call.at)
             before = "\", \""
         }
         item = item.next

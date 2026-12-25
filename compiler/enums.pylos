@@ -314,9 +314,6 @@ fn compare_case(b *Body, n *Node) -> Value {
         variant = named_case(b, name)
     }
     if variant == null {
-        if n.b.kind == K.Method and named_constructor(b.p, n.b) {
-            reject(b.src, n.b.at, cat5(m, "a comparison tests only the case. Write ", written(b, n.a), cat3(m, " ", n.name, " "), n.b.a.name, cat3(m, ".", n.b.name, " and compare its fields")))
-        }
         return plain(null, "")
     }
     let v = enum_place(b, given.at, value(b, given, null))
