@@ -1,0 +1,16 @@
+// OK twin of stale_reserve_insert: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.reserve(64)
+    xs.push(5)
+    xs.insert(0, 1)
+    let five = &xs[1]
+    println(*five)
+}
+
+test "run" {
+    main()
+}

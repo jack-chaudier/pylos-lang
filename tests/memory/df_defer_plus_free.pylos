@@ -1,0 +1,25 @@
+// MISTAKE: an explicit free on one path of a function that also defers free. mistake-line=4 use-line=7
+fn report(n int) {
+    let msg = concat("count ", n)
+    defer free(msg)
+    if n == 0 {
+        println("empty")
+        drop(msg)
+        return
+    }
+    println(msg)
+}
+
+fn main() {
+    report(2)
+    report(0)
+    println("done")
+}
+
+test "run" {
+    main()
+}
+
+fn drop[T](x T) {
+    free(x)
+}

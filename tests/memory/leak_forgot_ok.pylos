@@ -1,0 +1,10 @@
+// OK twin of leak_forgot: the corrected program, no mistake.
+fn main() {
+    let s = concat("hello ", 1)
+    defer free(s)
+    println(s)
+}
+
+test "run" {
+    main()
+}

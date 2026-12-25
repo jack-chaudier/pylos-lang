@@ -1,0 +1,14 @@
+// OK twin of uaf_write: the corrected program, no mistake.
+fn main() {
+    let old = alloc(int, 4)
+    defer free(old)
+    let scores = alloc(int, 4)
+    defer free(scores)
+    scores[0] = 10
+    old[0] = -1
+    println(scores[0])
+}
+
+test "run" {
+    main()
+}

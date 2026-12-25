@@ -1,0 +1,22 @@
+// MISTAKE: Map keys are views of a Builder that is cleared for each record. mistake-line=11 use-line=13
+import "std/map"
+import "std/text"
+
+fn main() {
+    var seen Map[str, int] = Map.new()
+    defer seen.free()
+    var b = Builder.new()
+    defer b.free()
+    for i in 0..4 {
+        b.clear()
+        b.add("id", i)
+        seen.set(b.view(), i)
+    }
+    for e in seen {
+        println(e.key, "=", e.value)
+    }
+}
+
+test "run" {
+    main()
+}

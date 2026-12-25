@@ -1,0 +1,12 @@
+// MISTAKE: a str is printed after it was freed. mistake-line=4 use-line=7
+fn main() {
+    let s = concat("hello ", 1)
+    if argc() == 0 { free(s) }
+    let t = concat("XXXXX ", 2)
+    defer free(t)
+    println(s)
+}
+
+test "run" {
+    main()
+}

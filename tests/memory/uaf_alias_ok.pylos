@@ -1,0 +1,15 @@
+// OK twin of uaf_alias: the corrected program, no mistake.
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    a[0] = 7
+    let b = a
+    let c = alloc(int, 4)
+    defer free(c)
+    c[0] = 99
+    println(b[0])
+}
+
+test "run" {
+    main()
+}

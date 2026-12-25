@@ -1,0 +1,27 @@
+// OK twin of thread_defer_order: the corrected program, no mistake.
+fn sum_into(xs []int, out *int) {
+    sleep(0.05)
+    for x in xs {
+        *out += x
+    }
+    free(xs)
+}
+
+fn start(out *int) -> thread {
+    let buf = alloc(int, 3)
+    for i in 0..3 {
+        buf[i] = i + 1
+    }
+    return spawn sum_into(buf, out)
+}
+
+fn main() {
+    var total = 0
+    let t = start(&total)
+    join(t)
+    println(total)
+}
+
+test "run" {
+    main()
+}

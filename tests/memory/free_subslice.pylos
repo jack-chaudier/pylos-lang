@@ -1,0 +1,16 @@
+// MISTAKE: a subslice is freed instead of the whole slice. mistake-line=7 use-line=-
+fn main() {
+    let a = alloc(int, 8)
+    let tail = a[2..]
+    tail[0] = 3
+    println(tail[0])
+    drop(tail)
+}
+
+test "run" {
+    main()
+}
+
+fn drop[T](x T) {
+    free(x)
+}

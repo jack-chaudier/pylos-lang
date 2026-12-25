@@ -1,0 +1,13 @@
+// OK twin of free_trim: the corrected program, no mistake.
+import "std/text"
+
+fn main() {
+    let raw = concat("  padded  ")
+    defer free(raw)
+    let clean = raw.trim()
+    println(clean)
+}
+
+test "run" {
+    main()
+}

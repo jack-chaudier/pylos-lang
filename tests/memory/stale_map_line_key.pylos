@@ -1,0 +1,23 @@
+// MISTAKE: Map keys are slices of a line that is freed after each iteration. mistake-line=12 use-line=14
+import "std/map"
+import "std/text"
+
+fn make_line(i int) -> str => concat("word", i, " rest")
+
+fn main() {
+    var count Map[str, int] = Map.new()
+    defer count.free()
+    for i in 0..4 {
+        let line = make_line(i)
+        defer free(line)
+        let word = line[0..5]
+        *count.at(word) += 1
+    }
+    for e in count {
+        println(e.key, " ", e.value)
+    }
+}
+
+test "run" {
+    main()
+}

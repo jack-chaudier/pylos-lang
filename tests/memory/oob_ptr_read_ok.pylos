@@ -1,0 +1,24 @@
+// OK twin of oob_ptr_read: the corrected program, no mistake.
+fn sum(p *int, n int) -> int {
+    var total = 0
+    for i in 0..n {
+        total += p[i]
+    }
+    return total
+}
+
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    let b = alloc(int, 4)
+    defer free(b)
+    for i in 0..4 {
+        a[i] = 1
+        b[i] = 100
+    }
+    println(sum(data(a), 4))
+}
+
+test "run" {
+    main()
+}

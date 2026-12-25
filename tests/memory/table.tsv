@@ -1,0 +1,163 @@
+program	with --checked	the ordinary report, or the error of check
+df_alias	same	df_alias.pylos:8: runtime error: second free of the same memory
+df_alias_ok	same	
+df_defer_plus_free	same	df_defer_plus_free.pylos:4: runtime error: second free of the same memory
+df_defer_plus_free_ok	same	
+df_direct	same	df_direct.pylos:6: runtime error: second free of the same memory
+df_direct_ok	same	
+df_items_twice	same	df_items_twice.pylos:19: runtime error: second free of the same memory
+df_items_twice_ok	same	
+df_list_byvalue	same	df_list_byvalue.pylos:16: runtime error: second free of the same memory, in List.free (<std/list>:154)
+df_list_byvalue_ok	same	
+enum_field_ptr	differs (enum)	enum_field_ptr.pylos:13: runtime error: invalid memory access at 0x4d2 in C code, often for a wrong pointer or for freeing or resizing memory that is not its own
+enum_field_ptr_ok	same	
+enum_wrong_field	same	enum_wrong_field.pylos:7: runtime error: Shape.Box has no field 'radius'
+enum_wrong_field_ok	same	
+ffi_c_keeps_pointer	same	ffi_c_keeps_pointer.pylos:13: runtime error: invalid memory access at 0x0 in C code, often for a wrong pointer or for freeing or resizing memory that is not its own
+ffi_c_keeps_pointer_ok	same	
+ffi_c_overflow	same	
+ffi_c_overflow_ok	same	
+ffi_freed_to_c	same	ffi_freed_to_c.pylos:9: runtime error: use of freed memory
+ffi_freed_to_c_ok	same	
+ffi_no_terminator	same	
+ffi_no_terminator_ok	same	
+ffi_no_terminator_owned	same	
+ffi_no_terminator_owned_ok	same	
+free_arg	same	free_arg.pylos:9: runtime error: free of memory that was not allocated, such as a string literal
+free_arg_ok	same	
+free_borrowed_param	same	free_borrowed_param.pylos:9: runtime error: second free of the same memory
+free_borrowed_param_ok	same	
+free_list_view	same	free_list_view.pylos:6: runtime error: second free of the same memory, in List.free (<std/list>:154)
+free_list_view_ok	same	
+free_literal_direct	refused	status 1
+free_literal_path	same	free_literal_path.pylos:13: runtime error: free of memory that was not allocated, such as a string literal
+free_literal_path_ok	same	
+free_middle_ptr	same	free_middle_ptr.pylos:19: runtime error: free of a part of an allocation
+free_middle_ptr_ok	same	
+free_stack	same	free_stack.pylos:4: runtime error: stopped by the C library, often for freeing or resizing memory that is not its own, such as memory from alloc
+free_stack_ok	same	
+free_subslice	same	free_subslice.pylos:15: runtime error: free of a part of an allocation
+free_subslice_ok	same	
+free_trim	same	free_trim.pylos:16: runtime error: free of a part of an allocation
+free_trim_ok	same	
+leak_early_return	same	leak_early_return.pylos:3: leak: 800 bytes in 1 block, never freed
+leak_early_return_ok	same	
+leak_forgot	same	leak_forgot.pylos:3: leak: 8 bytes in 1 block, never freed
+leak_forgot_ok	same	
+leak_list_items	same	leak_list_items.pylos:8: leak: 18 bytes in 3 blocks, never freed
+leak_list_items_ok	same	
+leak_map_keys	same	leak_map_keys.pylos:8: leak: 9 bytes in 3 blocks, never freed
+leak_map_keys_ok	same	
+leak_overwrite	same	leak_overwrite.pylos:3: leak: 6 bytes in 1 block, never freed
+leak_overwrite_ok	same	
+null_data_empty	same	null_data_empty.pylos:2: runtime error: null pointer
+null_data_empty_ok	same	
+null_deref	same	null_deref.pylos:7: runtime error: null pointer
+null_deref_ok	same	
+oob_bytes_struct_field	same	oob_bytes_struct_field.pylos:12: runtime error: access outside allocated memory
+oob_bytes_struct_field_ok	same	
+oob_far_index	same	
+oob_far_index_ok	same	
+oob_neg_index	same	oob_neg_index.pylos:2: runtime error: access outside allocated memory
+oob_neg_index_ok	same	
+oob_one_byte_read	same	
+oob_one_byte_read_ok	same	
+oob_one_byte_write	same	oob_one_byte_write.pylos:9: runtime error: write past the end of allocated memory
+oob_one_byte_write_ok	same	
+oob_ptr_read	same	oob_ptr_read.pylos:5: runtime error: access outside allocated memory
+oob_ptr_read_ok	same	
+oob_ptr_write_loop	same	oob_ptr_write_loop.pylos:6: runtime error: access outside allocated memory
+oob_ptr_write_loop_ok	same	
+oob_view_n	same	oob_view_n.pylos:10: runtime error: access outside allocated memory
+oob_view_n_ok	same	
+ovf_alloc_i64	same	ovf_alloc_i64.pylos:2: runtime error: 4611686018427387905 * 4 overflows int. If it should wrap, as in a hash, compute in uint: (a as uint * b as uint) as int
+ovf_alloc_i64_ok	same	
+ovf_i32_alloc	same	ovf_i32_alloc.pylos:2: runtime error: 65536 * 65537 overflows i32. If it should wrap, as in a hash, compute in u32: (a as u32 * b as u32) as i32
+ovf_i32_alloc_ok	same	
+ovf_mul_index	same	ovf_mul_index.pylos:8: runtime error: 65536 * 65536 overflows i32. If it should wrap, as in a hash, compute in u32: (a as u32 * b as u32) as i32
+ovf_mul_index_ok	same	
+ovf_narrow_cast	same	ovf_narrow_cast.pylos:8: runtime error: access outside allocated memory
+ovf_narrow_cast_ok	same	
+ovf_uint_count	same	ovf_uint_count.pylos:6: runtime error: access outside allocated memory
+ovf_uint_count_ok	same	
+ovf_uint_sub	same	ovf_uint_sub.pylos:8: runtime error: invalid view
+race_counter	differs (race)	
+race_counter_ok	same	
+race_list_push	differs (race)	race_list_push.pylos:6: runtime error: stale view, in _grow (<std/list>:63)
+race_list_push_ok	same	
+race_no_wait	same	
+race_no_wait_ok	same	
+stack_list_store	refused	status 1
+stack_list_store_ok	same	
+stack_slice_return	refused	status 1
+stack_slice_return_ok	same	
+stack_slice_via_var	refused	status 1
+stack_slice_via_var_ok	same	
+stack_spawn	refused	status 1
+stack_spawn_ok	same	
+stack_struct_ptr	refused	status 1
+stack_struct_ptr_ok	same	
+stack_struct_slice	refused	status 1
+stack_struct_slice_ok	same	
+stale_builder_add	same	stale_builder_add.pylos:12: runtime error: stale view
+stale_builder_add_ok	same	
+stale_builder_clear	same	stale_builder_clear.pylos:11: runtime error: stale view
+stale_builder_clear_ok	same	
+stale_clear_refill	same	stale_clear_refill.pylos:13: runtime error: stale view
+stale_clear_refill_ok	same	
+stale_clear_view	same	
+stale_clear_view_ok	same	
+stale_elem_push	same	stale_elem_push.pylos:12: runtime error: stale view
+stale_elem_push_ok	same	
+stale_for_push	same	stale_for_push.pylos:9: runtime error: stale view
+stale_for_push_ok	same	
+stale_loop_map	same	stale_loop_map.pylos:10: runtime error: a copy of this Map changed the entries that they share, in Map.view (<std/map>:230)
+stale_loop_map_ok	same	
+stale_map_at	same	stale_map_at.pylos:11: runtime error: stale view
+stale_map_at_ok	same	
+stale_map_builder_key	same	stale_map_builder_key.pylos:16: runtime error: stale view
+stale_map_builder_key_ok	same	
+stale_map_line_key	same	stale_map_line_key.pylos:17: runtime error: use of freed memory
+stale_map_line_key_ok	same	
+stale_map_remove	same	stale_map_remove.pylos:11: runtime error: use of a removed entry
+stale_map_remove_ok	same	
+stale_push_via_fn	same	stale_push_via_fn.pylos:24: runtime error: stale view
+stale_push_via_fn_ok	same	
+stale_remove_shift	same	stale_remove_shift.pylos:12: runtime error: stale view
+stale_remove_shift_ok	same	
+stale_reserve_insert	same	
+stale_reserve_insert_ok	same	
+stale_slice_push	same	stale_slice_push.pylos:12: runtime error: stale view
+stale_slice_push_ok	same	
+thread_defer_order	refused	status 1
+thread_defer_order_ok	same	
+thread_free_before_join	same	thread_free_before_join.pylos:4: runtime error: use of freed memory
+thread_free_before_join_ok	same	
+thread_no_join	same	
+thread_no_join_ok	same	
+uaf_alias	same	uaf_alias.pylos:10: runtime error: use of freed memory
+uaf_alias_ok	same	
+uaf_defer_block	same	uaf_defer_block.pylos:11: runtime error: use of freed memory
+uaf_defer_block_ok	same	
+uaf_defer_return	same	uaf_defer_return.pylos:11: runtime error: use of freed memory
+uaf_defer_return_ok	same	
+uaf_direct	same	uaf_direct.pylos:7: runtime error: use of freed memory
+uaf_direct_ok	same	
+uaf_field	same	uaf_field.pylos:16: runtime error: use of freed memory
+uaf_field_list	same	uaf_field_list.pylos:17: runtime error: use of freed memory
+uaf_field_list_ok	same	
+uaf_field_ok	same	
+uaf_loop	same	uaf_loop.pylos:7: runtime error: use of freed memory
+uaf_loop_list	same	uaf_loop_list.pylos:11: runtime error: use of freed memory
+uaf_loop_list_ok	same	
+uaf_loop_ok	same	
+uaf_ptr	same	uaf_ptr.pylos:14: runtime error: use of freed memory
+uaf_ptr_ok	same	
+uaf_subslice	same	uaf_subslice.pylos:8: runtime error: use of freed memory
+uaf_subslice_ok	same	
+uaf_write	same	uaf_write.pylos:8: runtime error: use of freed memory
+uaf_write_ok	same	
+uninit_pop_ptr	same	
+uninit_pop_ptr_ok	same	
+uninit_reserve	same	
+uninit_reserve_ok	same	

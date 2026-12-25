@@ -1,0 +1,20 @@
+// OK twin of oob_bytes_struct_field: the corrected program, no mistake.
+struct Frame {
+    px *i32,
+    n int
+}
+
+fn main() {
+    let store = alloc(i32, 6)
+    let f = Frame { px: data(store), n: 6 }
+    let v = view(f.px, f.n)
+    for i in 0..len(v) {
+        v[i] = 1
+    }
+    println("filled ", len(v))
+    free(store)
+}
+
+test "run" {
+    main()
+}

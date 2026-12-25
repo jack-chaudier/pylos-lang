@@ -1,0 +1,32 @@
+// MISTAKE: a loop changes the items of a List after they were freed. mistake-line=25 use-line=11
+import "std/list"
+
+struct Trader {
+    id int
+    cash int
+}
+
+fn pay(traders *List[Trader], more int) {
+    for i in 0..len(traders) {
+        traders[i].cash += more
+    }
+}
+
+fn drop(items []Trader) {
+    free(items)
+}
+
+fn main() {
+    var traders List[Trader] = List.new()
+    for i in 0..20 {
+        traders.push(Trader { id: i, cash: 0 })
+    }
+    pay(&traders, 3)
+    drop(traders[..])
+    pay(&traders, 4)
+    println(traders[19].cash)
+}
+
+test "run" {
+    main()
+}

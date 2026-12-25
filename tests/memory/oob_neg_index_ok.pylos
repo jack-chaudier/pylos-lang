@@ -1,0 +1,17 @@
+// OK twin of oob_neg_index: the corrected program, no mistake.
+fn last(p *int, n int) -> int {
+    if n == 0 {
+        return 0
+    }
+    return p[n - 1]
+}
+
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    println(last(data(a), 0))
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,14 @@
+// MISTAKE: a thread is never joined, so its work is lost at exit. mistake-line=8 use-line=-
+fn save(n int) {
+    sleep(0.05)
+    println("saved ", n)
+}
+
+fn main() {
+    let t = spawn save(1)
+    println("ok")
+}
+
+test "run" {
+    main()
+}

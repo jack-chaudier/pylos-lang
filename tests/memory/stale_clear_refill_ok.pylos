@@ -1,0 +1,18 @@
+// OK twin of stale_clear_refill: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var batch List[int] = List.new()
+    defer batch.free()
+    batch.push(1)
+    batch.push(2)
+    let first = batch[0] + batch[1]
+    batch.clear()
+    batch.push(30)
+    batch.push(40)
+    println(first)
+}
+
+test "run" {
+    main()
+}

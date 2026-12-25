@@ -1,0 +1,24 @@
+// OK twin of race_list_push: the corrected program, no mistake.
+import "std/list"
+
+fn fill(xs *List[int]) {
+    for i in 0..200000 {
+        xs.push(i)
+    }
+}
+
+fn main() {
+    var xs List[int] = List.new()
+    var ys List[int] = List.new()
+    let a = spawn fill(&xs)
+    let b = spawn fill(&ys)
+    join(a)
+    join(b)
+    println(len(xs) + len(ys))
+    xs.free()
+    ys.free()
+}
+
+test "run" {
+    main()
+}

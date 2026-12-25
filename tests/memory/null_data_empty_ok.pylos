@@ -1,0 +1,15 @@
+// OK twin of null_data_empty: the corrected program, no mistake.
+fn first(s str) -> byte {
+    if len(s) == 0 {
+        return 0
+    }
+    return s[0]
+}
+
+fn main() {
+    println(first("") as int)
+}
+
+test "run" {
+    main()
+}

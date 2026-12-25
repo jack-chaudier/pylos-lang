@@ -1,0 +1,18 @@
+// OK twin of leak_early_return: the corrected program, no mistake.
+fn check(n int) -> bool {
+    let buf = alloc(int, 100)
+    defer free(buf)
+    buf[0] = n
+    if buf[0] < 0 {
+        return false
+    }
+    return true
+}
+
+fn main() {
+    println(check(1), " ", check(-1))
+}
+
+test "run" {
+    main()
+}

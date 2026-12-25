@@ -1,0 +1,20 @@
+// OK twin of df_defer_plus_free: the corrected program, no mistake.
+fn report(n int) {
+    let msg = concat("count ", n)
+    defer free(msg)
+    if n == 0 {
+        println("empty")
+        return
+    }
+    println(msg)
+}
+
+fn main() {
+    report(2)
+    report(0)
+    println("done")
+}
+
+test "run" {
+    main()
+}

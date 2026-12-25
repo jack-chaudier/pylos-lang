@@ -1,0 +1,18 @@
+// OK twin of stale_slice_push: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i in 0..8 {
+        xs.push(i)
+    }
+    xs.push(8)
+    let head = xs[0..2]
+    head[0] = 100
+    println(xs[0])
+}
+
+test "run" {
+    main()
+}

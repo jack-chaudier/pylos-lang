@@ -1,0 +1,16 @@
+// MISTAKE: a pointer from m.at is read after its key was removed. mistake-line=10 use-line=11
+import "std/map"
+
+fn main() {
+    var m Map[str, int] = Map.new()
+    defer m.free()
+    m.set("a", 1)
+    m.set("b", 2)
+    let a = m.at("a")
+    if argc() == 0 { m.remove("a") }
+    println(*a)
+}
+
+test "run" {
+    main()
+}

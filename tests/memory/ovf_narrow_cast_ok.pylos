@@ -1,0 +1,15 @@
+// OK twin of ovf_narrow_cast: the corrected program, no mistake.
+fn main() {
+    let n = 70000
+    let buf = alloc(byte, n)
+    let p = data(buf)
+    for i in 0..n {
+        p[i] = 'a'
+    }
+    println(len(buf))
+    free(buf)
+}
+
+test "run" {
+    main()
+}

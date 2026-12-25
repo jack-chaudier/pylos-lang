@@ -1,0 +1,14 @@
+// OK twin of ffi_freed_to_c: the corrected program, no mistake.
+extern fn puts(s *byte) -> i32
+
+fn main() {
+    let msg = concat("hello\0")
+    defer free(msg)
+    let other = concat("WRONG\0")
+    defer free(other)
+    puts(data(msg))
+}
+
+test "run" {
+    main()
+}

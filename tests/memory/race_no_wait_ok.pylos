@@ -1,0 +1,16 @@
+// OK twin of race_no_wait: the corrected program, no mistake.
+fn work(out *int) {
+    sleep(0.05)
+    *out = 42
+}
+
+fn main() {
+    var result = 0
+    let t = spawn work(&result)
+    join(t)
+    println(result)
+}
+
+test "run" {
+    main()
+}

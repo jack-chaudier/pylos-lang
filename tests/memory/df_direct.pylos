@@ -1,0 +1,16 @@
+// MISTAKE: the same str is freed twice. mistake-line=6 use-line=5
+fn main() {
+    let s = concat("x", 1)
+    println(s)
+    if argc() == 0 { free(s) }
+    free(s)
+    let a = concat("y", 2)
+    let b = concat("z", 3)
+    println(a, b)
+    free(a)
+    free(b)
+}
+
+test "run" {
+    main()
+}

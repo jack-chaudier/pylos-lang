@@ -1,0 +1,16 @@
+// MISTAKE: a view is kept past an inner block whose defer frees the owner. mistake-line=6 use-line=11
+fn main() {
+    var first = ""
+    if argc() == 0 {
+        let s = concat("alpha,", "beta")
+        defer free(s)
+        first = s[0..5]
+    }
+    let t = concat("omega,", "zeta")
+    defer free(t)
+    println(first)
+}
+
+test "run" {
+    main()
+}
