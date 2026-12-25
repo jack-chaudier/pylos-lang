@@ -8,6 +8,7 @@ import "enums"
 import "expr"
 import "lex"
 import "methods"
+import "show"
 import "stmt"
 import "threads"
 import "types"
@@ -333,14 +334,17 @@ fn collects(b *Body, ty *Type) -> bool {
     if ty.kind == T.Array {
         return collects(b, ty.inner)
     }
-    if not b.p.arenas or (ty.kind != T.Record and ty.kind != T.Tagged) {
+    if not b.p.arenas or (ty.kind != T.Record and ty.kind != T.Tagged) or ty.fields == null {
         return false
     }
-    var field = ty.fields
-    while field != null and not (field.name == "_home" and standard(type_decl(ty).src)) and not collects(b, field.ty) {
-        field = field.next
+    if ty.collect == 0 {
+        var field = ty.fields
+        while field != null and not (field.name == "_home" and standard(type_decl(ty).src)) and not collects(b, field.ty) {
+            field = field.next
+        }
+        ty.collect = 1 + (field != null) as int
     }
-    return field != null
+    return ty.collect == 2
 }
 
 // A collection that is read out of memory without storage does not say where its storage
@@ -385,6 +389,49 @@ fn give_home(b *Body, ty *Type, place str, home str, old str) {
         line(b, cat5(m, "py_home_set(&", place, ".f__home, ", place, cat5(m, ".f_", ty.fields.name, ".len, ", where, ");")))
         return
     }
+    if parts(ty) <= some_parts {
+        give_homes(b, ty, place, home, old)
+    } else if b.emit {
+        home_large(b, ty, place, home, old)
+    }
+}
+
+// The same through a function for the type.
+fn home_large(b *Body, ty *Type, place str, home str, old str) {
+    let p = b.p
+    var work = "home"
+    var from = home
+    var second = "int64_t home"
+    if old != "" {
+        work = match home {
+            read_from => "from",
+            _ => "kept"
+        }
+        from = cat(b.mem, "&", old)
+        second = cat3(b.mem, "const ", ty.c, " *old")
+    }
+    let found = helper(p, work, ty)
+    line(b, cat5(b.mem, found.name, "(&", place, ", ", cat(b.mem, from, ");")))
+    if not found.fresh {
+        return
+    }
+    var mem = arena()
+    let m = &mem
+    let h = body_for(m, b, "\"\", 0")
+    if work == "home" {
+        give_homes(h, ty, "(*to)", "home", "")
+    } else if work == "from" {
+        give_homes(h, ty, "(*to)", read_from, "(*old)")
+    } else {
+        give_homes(h, ty, "(*to)", "", "(*old)")
+    }
+    finish_helper(p, found.name, cat5(m, "static void ", found.name, "(", ty.c, cat3(m, " *to, ", second, ")")), h)
+    drop_arena(&mem)
+}
+
+// Give each field its home.
+fn give_homes(b *Body, ty *Type, place str, home str, old str) {
+    let m = b.mem
     var field = ty.fields
     while field != null {
         let name = cat(m, ".f_", field.name)

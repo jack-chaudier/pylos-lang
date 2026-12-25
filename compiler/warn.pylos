@@ -709,16 +709,17 @@ fn has_collection(ty *Type) -> bool {
     if collection(ty) {
         return true
     }
-    if ty.kind == T.Record {
+    if ty.kind != T.Record or ty.fields == null {
+        return false
+    }
+    if ty.holds == 0 {
         var field = ty.fields
-        while field != null {
-            if has_collection(field.ty) {
-                return true
-            }
+        while field != null and not has_collection(field.ty) {
             field = field.next
         }
+        ty.holds = 1 + (field != null) as int
     }
-    return false
+    return ty.holds == 2
 }
 
 // The item of a loop that does not change it. What is copied from it is part of what the

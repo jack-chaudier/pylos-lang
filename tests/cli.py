@@ -1823,9 +1823,105 @@ fn point(p *[]byte, to []byte) { *p = to }
                 self.assertLess(broken, clean + (24 << 20))
 
     def test_types_that_double_at_every_level_check_at_once(self):
-        records = "".join(f"struct S{i} {{ a S{i - 1}, b S{i - 1} }}\n" for i in range(1, 45))
-        self.source.write_text("struct S0 { a int }\n" + records + "fn f(x S44) {}\nprintln(1)\n")
+        # Every look through what a type holds, and all code that is written for each part of one.
+        uses = """fn a(x {T}) {{ }}
+fn b(x *{T}) -> {I} => {P}
+fn c(x *{T}, y *{T}) -> bool => *x == *y
+fn d(x *{T}, y *{T}) {{ assert(*x == *y) }}
+fn e(x *{T}) -> str => concat(*x)
+fn g(x *{T}) {{ let t = spawn k(x); join(t) }}
+fn k(x *{T}) {{ }}
+fn h(x *{T}, xs []{T}) -> {T} {{
+    arena {{ println(1) }}
+    *x = xs[0]
+    xs[0] = xs[1]
+    return *x
+}}
+fn i(xs []{T}) {{ for s in xs {{ var c = s; let p = &c; c = *p }} }}
+println(1)
+"""
+        shapes = {
+            "records": ("struct S{i} {{ a S{j}, b S{j} }}", "x.a", "S39"), "arrays": ("struct S{i} {{ a [1]S{j}, b [1]S{j} }}", "x.a", "[1]S39"),
+            "optionals": ("struct S{i} {{ a ?S{j}, b ?S{j} }}", "x.a", "?S39"), "enums": ("enum S{i} {{ A(x S{j}), B(y S{j}) }}", "x.x", "S39"),
+        }
+        for leaf in ("int", "str", "List[int]"):
+            for name, (shape, part, inner) in shapes.items():
+                with self.subTest(name=name, leaf=leaf):
+                    types = "".join(shape.format(i=i, j=i - 1) + "\n" for i in range(1, 41))
+                    self.source.write_text(f"struct S0 {{ v {leaf} }}\n" + types + uses.format(T="S40", I=inner, P=part))
+                    self.invoke("check", "main.pylos")
+                    self.invoke("emit-c", "main.pylos")
+            with self.subTest(name="generic types", leaf=leaf):
+                inner = "P[" * 39 + "S0" + "]" * 39
+                self.source.write_text(f"struct S0 {{ v {leaf} }}\nstruct P[T] {{ a T, b T }}\n" + uses.format(T=f"P[{inner}]", I=inner, P="x.a"))
+                self.invoke("check", "main.pylos")
+                self.invoke("emit-c", "main.pylos")
+        # Two looks give up after a few levels, but ten fields at each make those many.
+        types = "".join(f"struct S{i} {{ {', '.join(f'f{j} S{i - 1}' for j in range(10))} }}\n" for i in range(1, 9))
+        self.source.write_text("struct S0 { v int }\n" + types + """fn f(m *Map[str, S8], y *S8) { for _, v in m { v.f0 = y.f0 } }
+fn g(xs *List[int], y *S8) { xs.push(sizeof(S8)); println(y == null) }
+var xs = [1]
+let p = xs[..]
+var l List[int] = List.new()
+g(&l, null)
+println(p[0], " ", l[0])
+l.free()
+""")
         self.invoke("check", "main.pylos")
+        self.assertEqual(self.invoke("run", "main.pylos").stdout, b"true\n1 800000000\n")
+
+    def test_large_records_compare_show_and_move_like_small_ones(self):
+        # A type with many parts gets functions of its own for this work.
+        self.source.write_text("struct S0 { v str, l List[int] }\n" + "".join(f"struct S{i} {{ a S{i - 1}, b S{i - 1} }}\n" for i in range(1, 8)) + """
+enum E { None, Some(x S7), Two(x S7, n int) }
+struct H { e E, s [2]S7 }
+fn grow(l *List[int]) { for i in 0..20 { l.push(i) } }
+fn main() {
+    var x = S7 { .. }
+    x.b.a.b.a.b.a.b.v = "deep"
+    var y = x
+    println(x == y)
+    y.b.a.b.a.b.a.b.v = "Deep"
+    println(x == y, " ", x != y)
+    var h = H { .. }
+    arena {
+        var z = x
+        z.a.a.a.a.a.a.a.v = "z"
+        h.s[1] = z
+        h.e = E.Two(z, 3)
+        grow(&h.s[1].b.b.b.b.b.b.b.l)
+        if h.e == E.Two { grow(&h.e.x.b.b.b.b.b.b.b.l) }
+        var w = h
+        grow(&w.s[0].a.a.a.a.a.a.a.l)
+    }
+    println(len(h.s[1].b.b.b.b.b.b.b.l), " ", h.s[1].b.b.b.b.b.b.b.l[19], " ", h.s[1].a.a.a.a.a.a.a.v)
+    if h.e == E.Two {
+        println(h.e.x.b.b.b.b.b.b.b.l[19])
+        h.e.x.b.b.b.b.b.b.b.l.free()
+    }
+    h.s[1].b.b.b.b.b.b.b.l.free()
+    assert(x == y)
+}
+""")
+        for mode in ((), ("--sanitize",), ("--release",)):
+            with self.subTest(mode=mode):
+                result = self.invoke("run", *mode, "main.pylos", status=1)
+                self.assertEqual(result.stdout, b"true\nfalse true\n20 19 z\n19\n")
+                shown = result.stderr.decode()
+                self.assertIn("x == y (S7 { a: S6 { a: S5 {", shown)
+                self.assertEqual((shown.count('v: "deep"'), shown.count('v: "Deep"')), (1, 1))
+        # The comparison ended before it came to the string that was freed.
+        self.source.write_text("struct S0 { n int, v str }\n" + "".join(f"struct S{i} {{ a S{i - 1}, b S{i - 1} }}\n" for i in range(1, 8)) + """
+fn main() {
+    var x = S7 { .. }
+    x.b.b.b.b.b.b.b.v = concat("text ", 1)
+    var y = x
+    y.a.a.a.a.a.a.a.n = 1
+    free(x.b.b.b.b.b.b.b.v)
+    assert(x == y)
+}
+""")
+        self.assertRegex(self.invoke("run", "main.pylos", status=1).stderr, b"main.pylos:16: runtime error: use of freed memory")
 
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing

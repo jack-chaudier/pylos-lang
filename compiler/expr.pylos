@@ -1613,8 +1613,16 @@ fn compare_records(b *Body, at int, op str, left Value, right Value) -> Value {
     while f != null {
         line(b, cat3(m, "if (", same, ") {"))
         let part = cat(m, ").f_", f.name)
-        let holds = binary(b, at, "==", plain(f.ty, cat3(m, "(", x.code, part)), plain(f.ty, cat3(m, "(", y.code, part)))
-        line(b, cat4(m, same, " = ", holds.code, ";"))
+        let first = plain(f.ty, cat3(m, "(", x.code, part))
+        let second = plain(f.ty, cat3(m, "(", y.code, part))
+        var holds = ""
+        if f.ty.kind == T.Record and parts(f.ty) > some_parts {
+            note_place(b, at)
+            holds = equality(b, at, first, second)
+        } else {
+            holds = binary(b, at, "==", first, second).code
+        }
+        line(b, cat4(m, same, " = ", holds, ";"))
         line(b, "}")
         f = f.next
     }

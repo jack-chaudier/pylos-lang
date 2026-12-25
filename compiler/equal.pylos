@@ -63,40 +63,44 @@ fn placed_part(b *Body, path str) -> str {
 // Why two values of a type cannot be compared, or "" if they can. The path leads to the
 // type from the operands.
 fn incomparable(b *Body, ty *Type) -> str {
-    var all *Passed = null
-    return incomparable_part(b, ty, "", &all)
-}
-
-fn incomparable_part(b *Body, ty *Type, path str, all **Passed) -> str {
-    let m = b.mem
-    if equatable(ty) or passed(b, all, ty) {
+    // The program that compares the whole value asked before.
+    if b.where != "" {
         return ""
     }
+    return incomparable_part(b, ty, null, new_look(b))
+}
+
+fn incomparable_part(b *Body, ty *Type, way *Way, look int) -> str {
+    let m = b.mem
+    if equatable(ty) or passed(look, ty) {
+        return ""
+    }
+    var next = Way { before: way, field: "" }
     if ty.kind == T.Option {
-        return incomparable_part(b, ty.inner, path, all)
+        return incomparable_part(b, ty.inner, way, look)
     }
     if ty.kind == T.Slice or ty.kind == T.Array {
-        return incomparable_part(b, ty.inner, cat(m, path, "[]"), all)
+        return incomparable_part(b, ty.inner, &next, look)
     }
     if is_map(ty) {
-        return incomparable_part(b, ty.args.next.ty, cat(m, path, "[]"), all)
+        return incomparable_part(b, ty.args.next.ty, &next, look)
     }
     if has_elements(b, ty) {
-        return incomparable_part(b, elements(b, ty).result, path, all)
+        return incomparable_part(b, elements(b, ty).result, way, look)
     }
     if ty.kind != T.Record and ty.kind != T.Tagged {
-        if path == "" {
+        if way == null {
             return cat3(m, "A ", ty.name, " has none. Keep a number with it and compare that")
         }
-        return cat4(m, placed_part(b, path), " has type ", ty.name, ", which has none. Compare the fields that matter")
+        return cat4(m, placed_part(b, way_text(m, way)), " has type ", ty.name, ", which has none. Compare the fields that matter")
     }
     var f = ty.fields
     while f != null {
         if hidden(b, type_decl(ty).src, f.name) {
             // What the other file keeps to itself may not be part of the value.
             var place = "It"
-            if path != "" {
-                place = cat4(m, placed_part(b, path), " has type ", ty.name, ", which")
+            if way != null {
+                place = cat4(m, placed_part(b, way_text(m, way)), " has type ", ty.name, ", which")
             }
             return cat4(m, place, " has fields that only ", file_name(b.p, type_decl(ty).src), " can see, because they start with _")
         }
@@ -104,7 +108,8 @@ fn incomparable_part(b *Body, ty *Type, path str, all **Passed) -> str {
     }
     f = ty.fields
     while f != null {
-        let reason = incomparable_part(b, f.ty, cat3(m, path, ".", f.name), all)
+        next.field = f.name
+        let reason = incomparable_part(b, f.ty, &next, look)
         if reason != "" {
             return reason
         }
@@ -162,8 +167,7 @@ fn require_same(h *Body, ty *Type, x str, y str) {
 // comparison of a value that is in itself. Only a NaN differs from itself, so a type with a
 // float needs the look, unless following it might have no end.
 fn same_storage(h *Body, ty *Type, both str) -> bool {
-    var all *Passed = null
-    if holds_type(h, ty, null, &all) and not holds_itself(h, ty) {
+    if holds_type(h, ty, null, new_look(h)) and not holds_itself(h, ty) {
         return false
     }
     line(h, cat3(h.mem, "if (", both, ") {"))
@@ -227,8 +231,12 @@ fn comparer(b *Body, ty *Type) -> str {
         require_same(h, entry.fields.next.ty, cat(m, cell, ".f_value"), cat(m, other, ".f_value"))
         line(h, "}\nreturn true;")
     } else if ty.kind == T.Record {
-        let left = viewed(h, plain(ty, "x"))
-        let right = viewed(h, plain(ty, "y"))
+        var left = plain(ty, "x")
+        var right = plain(ty, "y")
+        if has_elements(h, ty) {
+            left = viewed(h, left)
+            right = viewed(h, right)
+        }
         line(h, cat3(m, "return ", binary(h, 0, "==", left, right).code, ";"))
     } else {
         line(h, "if (x.tag != y.tag) return false;\nswitch (x.tag) {")

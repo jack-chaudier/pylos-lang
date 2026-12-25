@@ -597,11 +597,19 @@ fn may_reach(ty *Type, depth int) -> bool {
     if ty == null or depth > 8 {
         return true
     }
-    return match ty.kind {
+    // What does not reach one from here does not from further up either.
+    if depth < ty.apart {
+        return false
+    }
+    let reaches = match ty.kind {
         T.Ptr, T.Slice, T.Option, T.Array => may_reach(ty.inner, depth + 1),
         T.Record, T.Tagged => (type_decl(ty) != null and standard(type_decl(ty).src)) or fields_reach(ty, depth),
         _ => false
     }
+    if not reaches and not (ty.kind == T.Record and ty.fields == null) {
+        ty.apart = depth + 1
+    }
+    return reaches
 }
 
 fn fields_reach(ty *Type, depth int) -> bool {

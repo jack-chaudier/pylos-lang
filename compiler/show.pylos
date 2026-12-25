@@ -11,38 +11,47 @@ import "methods"
 import "reach"
 import "types"
 
-// The types that a look through what a type holds came to.
-struct Passed {
-    ty *Type
-    next *Passed
+// The way from a value to a part of it that a look through its type came to, backwards.
+struct Way {
+    before *Way
+    field str // empty for an item
+}
+
+fn way_text(mem *Arena, way *Way) -> str {
+    if way == null {
+        return ""
+    }
+    let before = way_text(mem, way.before)
+    if way.field == "" {
+        return cat(mem, before, "[]")
+    }
+    return cat3(mem, before, ".", way.field)
+}
+
+// Start a look through what a type holds. The number marks the types that it comes to.
+fn new_look(b *Body) -> int {
+    b.p.walks += 1
+    return b.p.walks
 }
 
 // Whether the look was here before. Once is enough, because the first reason ends it.
-fn passed(b *Body, all **Passed, ty *Type) -> bool {
-    var item = *all
-    while item != null {
-        if item.ty == ty {
-            return true
-        }
-        item = item.next
-    }
-    item = take(b.mem, sizeof(Passed)) as *Passed
-    *item = Passed { ty: ty, next: *all }
-    *all = item
-    return false
+fn passed(look int, ty *Type) -> bool {
+    let before = ty.walked == look
+    ty.walked = look
+    return before
 }
 
 // Whether a type holds a given one, by value or in storage of its own, or for null a float.
-fn holds_type(b *Body, ty *Type, given *Type, all **Passed) -> bool {
+fn holds_type(b *Body, ty *Type, given *Type, look int) -> bool {
     if ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option {
-        return ty.inner == given or holds_type(b, ty.inner, given, all)
+        return ty.inner == given or holds_type(b, ty.inner, given, look)
     }
-    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(b, all, ty) {
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(look, ty) {
         return given == null and ty.kind == T.Float
     }
     var f = ty.fields
     while f != null {
-        if f.ty == given or holds_type(b, f.ty, given, all) {
+        if f.ty == given or holds_type(b, f.ty, given, look) {
             return true
         }
         f = f.next
@@ -52,8 +61,7 @@ fn holds_type(b *Body, ty *Type, given *Type, all **Passed) -> bool {
 
 // Whether a value of this type can be in itself, so that following it may have no end.
 fn holds_itself(b *Body, ty *Type) -> bool {
-    var all *Passed = null
-    return holds_type(b, ty, ty, &all)
+    return holds_type(b, ty, ty, new_look(b))
 }
 
 // Stop the program before following the parts of a value uses up the stack.
@@ -106,34 +114,34 @@ fn followed(b *Body, ty *Type) -> bool {
 // Why a value of this type has no text, or "" if it has one. The path leads to it
 // from the value that the program prints.
 fn unshown(b *Body, ty *Type) -> str {
-    var all *Passed = null
-    return unshown_part(b, ty, "", &all)
+    return unshown_part(b, ty, null, new_look(b))
 }
 
-fn unshown_part(b *Body, ty *Type, path str, all **Passed) -> str {
+fn unshown_part(b *Body, ty *Type, way *Way, look int) -> str {
     let m = b.mem
     if ty.kind == T.Thread {
-        if path == "" {
+        if way == null {
             return ". It has no text. Wait for it with join"
         }
-        return cat3(m, ". Its part '", path[1..], "' is a thread, which has no text")
+        return cat3(m, ". Its part '", way_text(m, way)[1..], "' is a thread, which has no text")
     }
     if ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option {
-        return unshown_part(b, ty.inner, path, all)
+        return unshown_part(b, ty.inner, way, look)
     }
-    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(b, all, ty) {
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(look, ty) {
         return ""
     }
     if is_map(ty) {
-        return unshown_part(b, ty.args.next.ty, path, all)
+        return unshown_part(b, ty.args.next.ty, way, look)
     }
     if has_elements(b, ty) {
-        return unshown_part(b, elements(b, ty).result, path, all)
+        return unshown_part(b, elements(b, ty).result, way, look)
     }
     var f = ty.fields
     while f != null {
         if not internal(ty, f.name) {
-            let reason = unshown_part(b, f.ty, cat3(m, path, ".", f.name), all)
+            var next = Way { before: way, field: f.name }
+            let reason = unshown_part(b, f.ty, &next, look)
             if reason != "" {
                 return reason
             }
@@ -214,7 +222,11 @@ fn show(b *Body, out str, v Value, seen str, flat bool) {
         say(b, out, "none")
         line(b, "}")
     } else if flat and ty.kind == T.Record and not has_elements(b, ty) and not is_map(ty) {
-        show_fields(b, out, v, record_head(b, ty), " }", seen, true)
+        if parts(ty) <= some_parts {
+            show_fields(b, out, v, record_head(b, ty), " }", seen, true)
+        } else if b.emit {
+            line(b, cat5(m, flat_shower(b, ty), "(", out, ", ", cat4(m, v.code, ", ", seen, ");")))
+        }
     } else if ty.kind == T.Str and flat {
         line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
     } else if ty.kind == T.Str {
@@ -301,6 +313,20 @@ fn shower(b *Body, ty *Type, object bool) -> str {
     }
     finish_helper(p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, const py_around *up)"), h)
     drop_arena(&mem)
+    return found.name
+}
+
+// The function that shows a large record in an assertion.
+fn flat_shower(b *Body, ty *Type) -> str {
+    let found = helper(b.p, "flat", ty)
+    if found.fresh {
+        var mem = arena()
+        let m = &mem
+        let h = body_for(m, b, "up->all->file, up->all->line")
+        show_fields(h, "out", plain(ty, "v"), record_head(h, ty), " }", "up", true)
+        finish_helper(b.p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, const py_around *up)"), h)
+        drop_arena(&mem)
+    }
     return found.name
 }
 

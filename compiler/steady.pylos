@@ -145,6 +145,10 @@ fn leads_nowhere(ty *Type, text bool, depth int) -> bool {
     if depth > 8 {
         return false
     }
+    // What is near enough here is so from further up too.
+    if depth < ty.leaves[text as int] {
+        return true
+    }
     if is_list(ty) {
         return leads_nowhere(ty.args.ty, text, depth + 1)
     }
@@ -161,6 +165,9 @@ fn leads_nowhere(ty *Type, text bool, depth int) -> bool {
                 return false
             }
             field = field.next
+        }
+        if ty.fields != null {
+            ty.leaves[text as int] = depth + 1
         }
         return true
     }

@@ -89,14 +89,29 @@ fn check_fields(b *Body, v Value, at int) {
         check_text(b, inner, at)
         check_fields(b, inner, at)
         line(b, "}")
-    } else if v.ty.kind == T.Record {
-        var f = v.ty.fields
-        while f != null {
-            let field = plain(f.ty, cat4(m, "(", v.code, ").f_", f.name))
-            check_text(b, field, at)
-            check_fields(b, field, at)
-            f = f.next
+    } else if v.ty.kind == T.Record and parts(v.ty) <= some_parts {
+        check_each(b, v, at)
+    } else if v.ty.kind == T.Record and b.emit and refers(v.ty) {
+        let found = helper(b.p, "texts", v.ty)
+        line(b, cat5(m, found.name, "(", v.code, ", ", cat(m, loc(b, at), ");")))
+        if found.fresh {
+            var mem = arena()
+            let h = body_for(&mem, b, "file, line")
+            check_each(h, plain(v.ty, "v"), 0)
+            finish_helper(b.p, found.name, cat5(&mem, "static void ", found.name, "(", v.ty.c, " v, const char *file, int line)"), h)
+            drop_arena(&mem)
         }
+    }
+}
+
+fn check_each(b *Body, v Value, at int) {
+    let m = b.mem
+    var f = v.ty.fields
+    while f != null {
+        let field = plain(f.ty, cat4(m, "(", v.code, ").f_", f.name))
+        check_text(b, field, at)
+        check_fields(b, field, at)
+        f = f.next
     }
 }
 
