@@ -156,7 +156,29 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         // 0.5 as int would compile and be 0.
         reject(b.src, n.at, cat5(m, "expected ", target.name, ", found ", got.name, ". Write a whole number, or make what receives it a float"))
     }
+    bytes_and_text(b, n, target, got)
     mismatch(b.src, n.at, target, got, n, cat(m, operand(b, n), " "))
+}
+
+// A str and a slice of bytes hold the same and are two types. Both ways borrow.
+fn bytes_and_text(b *Body, n *Node, want *Type, got *Type) {
+    let m = b.mem
+    let msg = cat4(m, "expected ", want.name, ", found ", got.name)
+    let given = source_of(b, n)
+    if want.kind == T.Str and got.kind == T.Slice and got.inner == b.p.byte_ty {
+        reject(b.src, n.at, cat4(m, msg, ". Write ", rewrite(b, n, cat3(m, "text(", given, ")")), ", which borrows the bytes"))
+    }
+    if got.kind == T.Str and want.kind == T.Slice and want.inner == b.p.byte_ty {
+        // No edit, because a function of str is often what was meant, and nothing may write to these bytes.
+        var name = given
+        var first = ""
+        if n.kind != K.Name and n.kind != K.Field {
+            name = free_name(b, "s", "whole")
+            first = cat5(m, "let ", name, " = ", given, " and then ")
+        }
+        let bytes = cat5(m, "view(data(", name, "), len(", name, "))")
+        reject(b.src, n.at, cat4(m, msg, ". A str has functions of its own, which pylos doc str lists. For its bytes, only to read, write ", first, bytes))
+    }
 }
 
 // What to compare a value with to see whether it is empty or zero, or "".

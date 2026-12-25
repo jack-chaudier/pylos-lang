@@ -376,7 +376,7 @@ fn parse_error(p *Parser, msg str) {
     if record != "" {
         fail(p.src, p.tokens[p.body].start, cat3(p.src.mem, "a record in the header of if, while, for or match needs parentheses, as in (", record, " { ... }). Without them its brace starts the body"))
     }
-    let name = begins(msg, "expected an identifier")
+    let name = begins(msg, "expected an identifier") or begins(msg, "expected a value")
     if parse_word(p) == "else" {
         let next = parse_word_at(p, p.i + 1)
         let ends = (next == "panic" or next == "die" or next == "exit") and parse_word_at(p, p.i + 2) == "("
@@ -595,7 +595,10 @@ fn parse_finish(p *Parser) {
     parse_separators(p)
 }
 
-fn parse_name(p *Parser) -> str {
+fn parse_name(p *Parser) -> str => parse_name_as(p, "an identifier")
+
+// A name that is of the given kind where it stands: an identifier, a type or a value.
+fn parse_name_as(p *Parser, what str) -> str {
     let t = p.tokens[p.i]
     if t.kind != TK.Ident {
         parse_error(p, "expected an identifier")
@@ -604,7 +607,7 @@ fn parse_name(p *Parser) -> str {
         parse_error(p, "try is a reserved word without a meaning. Choose another name, or handle a failure with let x = value else return")
     }
     if parse_keyword(t.value) {
-        parse_error(p, cat3(p.src.mem, "expected an identifier, found keyword '", t.value, "'. Choose another name"))
+        parse_error(p, keyword_for(p, what))
     }
     p.i += 1
     return t.value
@@ -655,7 +658,7 @@ fn parse_type(p *Parser) -> *Node {
         if p.tokens[p.i].kind != TK.Ident {
             parse_error(p, "expected a type")
         }
-        n.name = parse_name(p)
+        n.name = parse_name_as(p, "a type")
         if parse_word(p) == "." {
             let word = parse_word_at(p, p.i - 3)
             if (word == "let" or word == "var") and parse_word_at(p, p.i + 2) != "=" {
@@ -1644,7 +1647,7 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         n.a = parse_type(p)
         expect(p, ")")
     } else {
-        n.name = parse_name(p)
+        n.name = parse_name_as(p, "a value")
         if eat(p, "(") {
             n.kind = K.Call
             n.a = parse_list(p, ")", K.Expr)

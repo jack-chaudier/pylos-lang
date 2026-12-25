@@ -243,8 +243,11 @@ fn uses_reserved(src *Source, at int) -> bool {
 }
 
 fn reserve_word(log *Log, msg str) {
-    let start = "expected an identifier, found keyword '"
-    if begins(msg, start) {
+    var start = "expected an identifier, found keyword '"
+    if begins(msg, "expected a value") {
+        start = "expected a value, found keyword '"
+    }
+    if begins(msg, start) and has_part(msg, "hoose another name") {
         let item = take(log.mem, sizeof(Lost)) as *Lost
         item.name = text_copy(log.mem, right_of(msg, len(start)))
         item.next = log.reserved

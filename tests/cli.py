@@ -7522,6 +7522,44 @@ println(stale(&xs))
                 self.assertEqual(self.edited(head + wrong, item["suggest"]), head + right)
                 self.check(head + right)
 
+    def test_a_keyword_is_a_name_only_where_a_name_belongs(self):
+        for code, message in (
+            ("struct Node { test ?*Node }", "expected an identifier, found keyword 'test'. Choose another name"),
+            ("let match = 3", "expected an identifier, found keyword 'match'. Choose another name"),
+            ("fn f(for int) {}", "expected an identifier, found keyword 'for'. Choose another name"),
+            ("let x = test", "expected a value, found keyword 'test'. If it is meant as a name, choose another name"),
+            ("return let x = 1", "expected a value, found keyword 'let'. Declare the variable on a line of its own and use its name here"),
+            ("match var {}", "expected a value, found keyword 'var'. Declare the variable on a line of its own and use its name here"),
+            ("let x = while true {}", "expected a value, found keyword 'while'. A loop has no value. Let it change a var that stands before it"),
+            ("let x = return 1", "expected a value, found keyword 'return'. return is a statement and has no value"),
+            ("let x = and 1", "expected a value, found keyword 'and', which stands after a value"),
+            ("let x = struct { a int }", "expected a value, found keyword 'struct'. Declare it at the top of the file and use its name here"),
+            ("let x =\nlet y = 2", "the line before ends in '=', so a value has to follow"),
+            ("let x if = 1", "expected a type, found keyword 'if'"),
+            ("let var x = 1", "expected an identifier, found keyword 'var'. One word declares a variable. Write let x or var x"),
+            ("struct S {\n    a int\n    fn f(s *S) {}\n}", "A method stands outside the braces of its type, as in fn S.f(x *S)"),
+            ("struct S[T] {\n    a T\n    fn f(self) {}\n}", "A method stands outside the braces of its type, as in fn S.f[T](x *S[T])"),
+        ):
+            with self.subTest(code=code):
+                item = self.check(code, message)
+                self.assertTrue(item["message"].endswith(message), item["message"])
+        for code, right in (("struct S { a int, var x int }", "struct S { a int, x int }"), ("fn f(let x int) {}", "fn f(x int) {}"),
+                            ("for i, let x in [1] {}", "for i, x in [1] {}"), ("let let x = 1", "let x = 1")):
+            with self.subTest(code=code):
+                self.assertEqual(self.edited(code, self.check(code, "found keyword")["suggest"]), right)
+                self.check(right)
+
+    def test_str_and_bytes_name_the_way_across(self):
+        head = "fn size(b []byte) -> int => len(b)\nfn show(s str) { println(s) }\nstruct M { body str }\nlet m = M { body: \"a b\" }\n"
+        item = self.check(head + "println(size(m.body))", "A str has functions of its own, which pylos doc str lists. For its bytes, only to read, write view(data(m.body), len(m.body))")
+        self.assertNotIn("suggest", item)
+        self.check(head + "println(size(view(data(m.body), len(m.body))))")
+        self.check(head + 'println(size("ab"))', 'write let s = "ab" and then view(data(s), len(s))')
+        self.check(head + "fn f(b []int) {}\nf(m.body)", "expected []int, found str")
+        code = head + "fn f(b []byte) { show(b[1..]) }"
+        item = self.check(code, "expected str, found []byte. Write text(b[1..]), which borrows the bytes")
+        self.assertEqual(self.edited(code, item["suggest"]), head + "fn f(b []byte) { show(text(b[1..])) }")
+
     def test_a_suggestion_does_not_break_the_syntax(self):
         for code in ("struct R { a int?[], b int }", "enum Shape {\n    Circle ?? (radius float),\n    Dot\n}",
                      "let x = { 1 } ?? 2", "for y of R { 1 } {}"):

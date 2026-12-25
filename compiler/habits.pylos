@@ -815,6 +815,102 @@ fn unwrap_pattern(p *Parser) -> str {
     return glue(mem, ["there is no ", name, ". An optional holds a plain value. Write ", binding])
 }
 
+// Where the name of the struct or enum stands whose braces a token is in, or 0.
+fn type_around(p *Parser, at int) -> int {
+    var depth = 0
+    var i = at - 1
+    while i > 0 {
+        let word = parse_word_at(p, i)
+        if kind_at(p, i) == TK.Symbol {
+            if word == "}" or word == ")" {
+                depth += 1
+            } else if word == "(" or word == "{" {
+                if depth == 0 {
+                    break
+                }
+                depth -= 1
+            }
+        }
+        i -= 1
+    }
+    while i > 0 and kind_at(p, i) != TK.Newline and parse_word_at(p, i) != "struct" and parse_word_at(p, i) != "enum" {
+        i -= 1
+    }
+    if kind_at(p, i) == TK.Ident and (parse_word_at(p, i) == "struct" or parse_word_at(p, i) == "enum") {
+        return i + 1
+    }
+    return 0
+}
+
+fn binds(word str) -> bool => word == "let" or word == "var" or word == "const" or word == "own"
+
+// A keyword where a name or a type belongs. It is a name of the program only if no other
+// name follows it, as one does in struct S { var x int }.
+fn keyword_for_name(p *Parser, what str) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    let found = glue(mem, ["expected ", what, ", found keyword '", word, "'"])
+    if kind_at(p, p.i + 1) == TK.Ident and not parse_keyword(parse_word_at(p, p.i + 1)) {
+        let next = parse_word_at(p, p.i + 1)
+        let before = parse_word_at(p, p.i - 1)
+        if binds(word) and before == word {
+            drop(p, p.i)
+            return glue(mem, [found, ". It stands here twice. Write ", word, " ", next])
+        }
+        if binds(word) and p.i > 0 and binds(before) {
+            return glue(mem, [found, ". One word declares a variable. Write ", before, " ", next, " or ", word, " ", next])
+        }
+        let after = parse_word_at(p, p.i + 2)
+        if binds(word) and what == "an identifier" and before != "fn" and before != "struct" and before != "enum" and before != "." {
+            swap(p, p.i, p.i + 2, next)
+            return glue(mem, [found, ". Leave it out here and write only ", next])
+        }
+        if word == "fn" and (after == "(" or after == "[") {
+            let owner = type_around(p, p.i)
+            if owner > 0 {
+                var close = owner + 1
+                if parse_word_at(p, close) == "[" {
+                    close = value_end(p, close + 1, "]") + 1
+                }
+                let of = between(p, owner + 1, close, "")
+                let name = parse_word_at(p, owner)
+                return glue(mem, [found, ". A method stands outside the braces of its type, as in fn ", name, ".", next, of, "(x *", name, of, ")"])
+            }
+        }
+    }
+    if what == "a type" {
+        return found
+    }
+    return cat(mem, found, ". Choose another name")
+}
+
+fn keyword_for(p *Parser, what str) -> str {
+    // yield has no meaning yet, so it can only be a name.
+    if parse_word(p) == "yield" {
+        return keyword_for_name(p, "an identifier")
+    }
+    if what == "a value" {
+        return keyword_for_value(p)
+    }
+    return keyword_for_name(p, what)
+}
+
+// A keyword where a value belongs.
+fn keyword_for_value(p *Parser) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    let found = glue(mem, ["expected a value, found keyword '", word, "'"])
+    return match word {
+        "let", "var", "const" => glue(mem, [found, ". Declare the variable on a line of its own and use its name here"]),
+        "while", "for" => cat(mem, found, ". A loop has no value. Let it change a var that stands before it"),
+        "return", "break", "continue", "defer" => glue(mem, [found, ". ", word, " is a statement and has no value"]),
+        "and", "or", "as" => glue(mem, [found, ", which stands after a value"]),
+        "else" => cat(mem, found, ". It follows the block of an if, or a value that can be none"),
+        "struct", "enum", "import", "extern", "fn" => glue(mem, [found, ". Declare it at the top of the file and use its name here"]),
+        _ => cat(mem, found, ". If it is meant as a name, choose another name")
+    }
+}
+
 // if var x = f(), found at var. A let takes the value, and a var of its own changes it.
 fn unwrap_var(p *Parser) -> str {
     let mem = p.src.mem
@@ -1175,7 +1271,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     if (word == "}" or word == ")" or word == "]") and msg == "expected an expression" and p.i > 0 and kind_at(p, p.i - 1) == TK.Newline and p.src.unit == p.tokens[p.i].start {
         return glue(mem, ["nothing is open for this '", word, "' to close. Remove it, or the one above that closed too much"])
     }
-    if begins(msg, "expected an identifier") and p.i > 0 and kind_at(p, p.i - 1) == TK.Newline and declares_at(p.src.given, p.tokens[p.i].start) and
+    if (begins(msg, "expected a value") or (begins(msg, "expected an identifier") and declares_at(p.src.given, p.tokens[p.i].start))) and p.i > 0 and kind_at(p, p.i - 1) == TK.Newline and
     has_any(last_word(p), ["'='", "=>'", "'+'", "'-'", "'*'", "'/'", "'%'", "'=='", "'!='", "'<'", "'>'", "'<='", "'>='", "'and'", "'or'", "'not'"]) {
         return glue(mem, ["the line before ends in ", last_word(p), ", so a value has to follow"])
     }
