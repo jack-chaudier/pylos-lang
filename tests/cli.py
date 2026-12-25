@@ -1404,18 +1404,52 @@ exit(7)
         self.assertEqual(len(list(self.cache.glob("heap-*"))), 2)
         self.assertRegex(self.invoke("0.pylos", PYLOS_CACHE="off").stdout, b"^01..\n$")
 
+    def compilers(self):
+        """A cc and a clang for PATH that log their names and arguments."""
+        log = self.root / "log"
+        both = []
+        for name in ("cc", "clang"):
+            file = self.root / "bin" / name
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(f'#!/bin/sh\necho {name} "$@" >> {log}\nexec {shutil.which(name) or shutil.which("cc")} "$@"\n')
+            file.chmod(0o755)
+            both.append(file)
+        return log, *both
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS has one compiler")
+    def test_clang_compiles_checked_runs(self):
+        log, cc, clang = self.compilers()
+        plain = {name: value for name, value in os.environ.items() if name != "CC"}
+        edits = iter(range(100, 200))
+        def used(*command, edit=True, **env):
+            """The compilers that a command starts, in turn."""
+            log.write_text("")
+            if edit:
+                self.source.write_text(f"println({next(edits)})\ntest \"a\" {{ assert(true) }}\n")
+            result = subprocess.run([PYLOS, *command, "main.pylos"], cwd=self.root, capture_output=True, timeout=45, env={
+                **plain, "PATH": f"{cc.parent}:{os.environ['PATH']}", "PYLOS_CACHE": str(self.cache.parent), **env})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return [line.split()[0] for line in log.read_text().splitlines()], result.stderr
+        for command in (["run"], ["run", "--debug"], ["run", "--leaks"], ["test"]):
+            self.assertEqual(used(*command), (["clang"], b""))
+        for command in (["run", "--release"], ["build"], ["run", "--sanitize"], ["test", "--release"]):
+            self.assertEqual(used(*command), (["cc"], b""))
+        # CC always wins. It compiles a heap once.
+        self.assertEqual(used("run", CC=str(cc)), (["cc", "cc"], b""))
+        self.assertEqual(used("run", CC=str(cc)), (["cc"], b""))
+        # A clang that does not work is tried once.
+        clang.write_text(f"#!/bin/sh\necho clang >> {log}\necho no headers >&2\nexit 1\n")
+        self.assertEqual(used("run"), (["clang", "cc", "cc"], b"no headers\n"))
+        self.assertEqual(used("run", edit=False)[1], b"")
+        self.assertEqual(used("run"), (["cc"], b""))
+
     @unittest.skipUnless(sys.platform == "linux", "the heap is part of pylos on Linux")
     def test_pylos_carries_the_heap_of_checked_runs(self):
         whole = PYLOS.read_bytes()
         mark = whole[-42:]
         self.assertEqual(mark[:10], b"pylos-heap")
         size = int(mark[26:], 16)
-        # Log what the C compiler is asked to do.
-        log = self.root / "log"
-        cc = self.root / "bin/cc"
-        cc.parent.mkdir()
-        cc.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec {shutil.which("cc")} "$@"\n')
-        cc.chmod(0o755)
+        log, cc, _ = self.compilers()
         plain = {name: value for name, value in os.environ.items() if name != "CC"}
         edits = iter(range(100, 200))
         def run(pylos, code, *flags, **env):

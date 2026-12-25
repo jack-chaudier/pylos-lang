@@ -42,6 +42,15 @@ jobs:
           fi
       - run: make -j4 check
       - run: make sanitize
+      # These systems have a clang, which compiles checked runs when CC is not set.
+      - name: Test checked runs with GCC too
+        if: runner.os == 'Linux'
+        env:
+          CC: gcc
+        run: |
+          ./pylos test tests/semantics.pylos
+          ./pylos test tests/std.pylos
+          python3 tests/cli.py target/bootstrap/stage2
 
   # The one check that a pull request needs, whatever the list of systems is.
   gate:

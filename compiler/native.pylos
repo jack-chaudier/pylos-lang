@@ -787,31 +787,43 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str, packed *bo
 // comes from the user's C compiler alone, so it takes no heap that Pylos carries. The
 // result is that of native_compile.
 fn native_build(mem *Arena, root str, dir str, compiler Job, heap str, carried bool) -> str {
-    let c = join_path(mem, dir, "program.c")
-    let exe = join_path(mem, dir, "program")
-    if heap == "" {
-        return native_compile(mem, compiler, c, exe)
-    }
     var packed = carried
-    var why = native_heap(mem, root, dir, compiler, heap, &packed)
-    if why != "" {
+    let why = native_attempt(mem, root, dir, compiler, heap, &packed)
+    let clang = from_c(compiler.argv[0]) == "clang" and getenv(cstr(mem, "CC")) == null
+    if why == "" or native_interrupted(mem) or not (packed or clang) {
         return why
     }
-    let object = join_path(mem, dir, "heap.o")
-    var linked = compiler
-    native_arg(&linked, object)
-    why = native_compile(mem, linked, c, exe)
-    if why != "" and packed and not native_interrupted(mem) {
-        // This cc may not link the heap that came with Pylos, so let it compile one. The
-        // cache keeps that for the next program.
-        unlink(cstr(mem, object))
-        packed = false
-        why = native_heap(mem, root, dir, compiler, heap, &packed)
-        if why == "" {
-            why = native_compile(mem, linked, c, exe)
-        }
+    // The C compiler may not link the heap that came with Pylos, and a clang may be there
+    // without what it needs. Let cc compile both, and let the cache keep the heap and that
+    // clang does not work for the next program.
+    unlink(cstr(mem, join_path(mem, dir, "heap.o")))
+    packed = false
+    var other = compiler
+    if clang {
+        other.argv[0] = cstr(mem, "cc")
     }
-    return why
+    let second = native_attempt(mem, root, dir, other, heap, &packed)
+    if second == "" and clang {
+        native_write(mem, join_path(mem, root, native_no_clang), "")
+    }
+    return second
+}
+
+// A file in the cache that says to use cc although there is a clang.
+const native_no_clang = "clang-does-not-work"
+
+fn native_attempt(mem *Arena, root str, dir str, compiler Job, heap str, packed *bool) -> str {
+    var linked = compiler
+    if heap == "" {
+        *packed = false
+    } else {
+        let why = native_heap(mem, root, dir, compiler, heap, packed)
+        if why != "" {
+            return why
+        }
+        native_arg(&linked, join_path(mem, dir, "heap.o"))
+    }
+    return native_compile(mem, linked, join_path(mem, dir, "program.c"), join_path(mem, dir, "program"))
 }
 
 // Replace the driver with the program. Signals, exit status and terminal
@@ -826,6 +838,13 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
     // Nobody can point a debugger at a cached program, and symbols cost
     // time on every edit.
     var compiler = native_compiler(mem, release, false, false)
+    // Clang compiles a program without optimization with fewer instructions than GCC.
+    let slow = join_path(mem, root, native_no_clang)
+    let clang = not release and getenv(cstr(mem, "CC")) == null and not native_darwin(mem) and
+    native_which(mem, "clang") != "" and access(cstr(mem, slow), 0) != 0
+    if clang {
+        compiler.argv[0] = cstr(mem, "clang")
+    }
     let heap = heap_code(mem, code)
     let key = native_key(mem, &compiler, cat(mem, code, heap))
     let entry = join_path(mem, root, native_hash(mem, "run-", key))
