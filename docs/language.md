@@ -675,7 +675,7 @@ Point { x: 1, y: -2 } Shape.Circle(Point { x: 1, y: -2 }, 2.5) none
 - A `str` in another value is quoted and escaped, but bytes that are not UTF-8 stay as they are. An enum has its type, as in `Hue.Red`, and a `byte` is a number. By themselves they are `a`, `Red` and an error.
 - An optional is its value or `none`. A slice, an array and a `List` are their items in brackets. A `Map` has its entries in order in braces, a `Builder` is its text, and a `Json` is JSON.
 - A pointer in another value shows the record, enum with fields, slice or array that it leads to, or `null`. Any other pointer, and one that is printed by itself, is an address. A pointer that leads back to a value around it is written as `...`, as is a slice of the same items as one around it, and each pointer after the first 100.
-- What a program cannot see of a value is written as `..`, alone and in another value. So a `Heap` is `Heap { .. }`, `s.words()` is `{ .. }` because its type has no name to write, and a pointer in another value to a type of C such as `struct FILE {}` leads to `FILE { .. }`. Fields that start with `_` in the program's own files are shown. A value with a `thread` in it cannot be printed. The time to print grows with the square of how deep values nest, so do not print a list of many thousand nodes that way.
+- What a program cannot see of a value is written as `..`, alone and in another value. So a `Heap` is `Heap { .. }`, `s.words()` is `{ .. }` because its type has no name to write, and a pointer in another value to a type of C such as `struct FILE {}` leads to `FILE { .. }`. Fields that start with `_` in the program's own files are shown. A value with a `thread` in it cannot be printed.
 
 ## Imports and the standard library
 
@@ -805,7 +805,7 @@ test "foreign call" {
 
 Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Enums with fields have no such layout, so pass a pointer that C does not look into. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
-A failed `assert` shows its condition as written, with the values in it. If several parts all have to hold, as with `and`, it shows the first that did not.
+A failed `assert` shows its condition as written, with the values in it. If several parts all have to hold, as with `and`, it shows the first that did not. The message is the same in every build. It reads only memory that the condition used, so it shows two sides up to the first part that differs, and `...` for what `==` did not get to. Slices of other lengths differ before any item, so they show how many they have, as in `[3 items]`.
 
 ```pylos
 import "std/text"
@@ -829,9 +829,11 @@ test "halves" {
 | Condition | Shown when it is false |
 | --- | --- |
 | `half(n) == 3` | `half(n) == 3 (2 == 3)`, or `(none == 3)` |
+| `p == Point { x: 1, y: 2 }` | `p == Point { x: 1, y: 2 } (Point { x: 0, ... } == Point { x: 1, ... })` |
+| `xs == [1, 2, 3]` | `xs == [1, 2, 3] ([1, 5, ...] == [1, 2, ...])`, or `([2 items] == [1, 2, 3])` |
 | `a == 1 and b == 2` | The first part that is false |
 | `a == 1 or b == 2` | The whole condition, without values |
-| `word.starts_with("x")` | `word.starts_with("x") (word = "half")`, with the arguments that can be printed and are not literals |
+| `word.starts_with("x")` | `word.starts_with("x") (word = "half")`, with the arguments that are numbers, `bool` or enums, and text that a function of the library read. Text for a function of the program is left out, since the function may not have looked at it |
 | `done` | `done` |
 
 Every part is evaluated once. Strings are quoted, and long ones are cut around the first difference, as are long slices and lists. Pointers are addresses, because that is what `==` compares. An argument is shown as it is after the call.

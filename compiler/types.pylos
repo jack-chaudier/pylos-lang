@@ -275,6 +275,8 @@ struct Helper {
     work str
     ty *Type
     number str
+    // Whether it is told where the outermost of its kind began, because it may go deep.
+    deep bool
     next *Helper
 }
 

@@ -1,0 +1,361 @@
+// What a failed comparison shows of its sides: as far as the comparison read them, up to the
+// first difference. The rest may be memory that the program freed and never uses again, so
+// "..." or a length stands for it. The text does not depend on how a program is built.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "equal"
+import "expr"
+import "methods"
+import "show"
+import "types"
+
+// How many items or keys a value has that the comparison did not look at.
+fn tell_count(b *Body, out str, size str, end str) {
+    line(b, cat5(b.mem, "py_tell_count(", out, ", ", size, cat3(b.mem, ", ", c_quote(b.mem, end), ");")))
+}
+
+// Write only what a value holds itself. The source shows the text of a literal already.
+fn tell_held(b *Body, out str, v Value, literal bool) {
+    let m = b.mem
+    let ty = v.ty
+    if ty == null {
+        say(b, out, "none")
+    } else if ty.kind == T.Option {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+        tell_held(b, out, plain(ty.inner, cat3(m, "(", v.code, ").f_value")), literal)
+        line(b, "} else {")
+        say(b, out, "none")
+        line(b, "}")
+    } else if ty.kind == T.Str {
+        if literal {
+            line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
+        } else {
+            line(b, cat5(m, "py_out_str(", out, ", py_text_of((", v.code, ").len ? \"...\" : \"\\\"\\\"\"));"))
+        }
+    } else if ty.kind == T.Array {
+        let i = fresh(b)
+        let count = number(m, ty.count)
+        say(b, out, "[")
+        line(b, cat5(m, "for (int64_t ", i, " = 0; ", i, cat5(m, " < ", count, "; ++", i, ") {")))
+        line(b, cat5(m, "if (", i, ") py_out_str(", out, ", py_text_of(\", \"));"))
+        line(b, cat5(m, "if (", i, " == PY_TOLD) {\npy_out_str(", out, ", py_text_of(\"...\"));\nbreak;\n}"))
+        tell_held(b, out, plain(ty.inner, cat5(m, "(", v.code, ").data[", i, "]")), literal)
+        line(b, "}")
+        say(b, out, "]")
+    } else if ty.kind == T.Slice {
+        tell_count(b, out, cat3(m, "(", v.code, ").len"), "[] item")
+    } else if is_map(ty) {
+        tell_count(b, out, cat3(m, "(", v.code, ").f__count"), "{} key")
+    } else if has_elements(b, ty) {
+        tell_held(b, out, viewed(b, v), false)
+    } else if parts(ty) > some_parts {
+        if b.emit {
+            line(b, cat5(m, held_teller(b, ty), "(", out, ", ", cat(m, v.code, ");")))
+        }
+    } else {
+        tell_parts(b, out, v)
+    }
+}
+
+fn tell_parts(b *Body, out str, v Value) {
+    let ty = v.ty
+    if ty.kind == T.Record {
+        tell_fields(b, out, v, plain(null, ""), record_head(b, ty), " }")
+    } else if ty.kind == T.Tagged {
+        tell_cases(b, out, v, plain(null, ""))
+    } else {
+        tell_alone(b, out, v)
+    }
+}
+
+// The same through a function for the type.
+fn held_teller(b *Body, ty *Type) -> str {
+    let found = helper(b, "held", ty)
+    if found.fresh {
+        var mem = arena()
+        let h = body_for(&mem, b, "\"\", 0")
+        tell_parts(h, "out", plain(ty, "v"))
+        finish_helper(b.p, found.name, cat5(&mem, "static void ", found.name, "(py_out *out, ", ty.c, " v)"), h)
+        drop_arena(&mem)
+    }
+    return found.name
+}
+
+// A number, bool, pointer or enum without fields.
+fn tell_alone(b *Body, out str, v Value) {
+    if v.ty.kind == T.Enum {
+        say(b, out, cat(b.mem, owner_name(v.ty), "."))
+    }
+    print_value(b, cat3(b.mem, "(*", out, ")"), v)
+}
+
+// Write a value as far as a comparison with the other read it. The result is C that is true
+// if they are equal up to its end.
+fn tell(b *Body, out str, v Value, other Value, how str) -> str {
+    let m = b.mem
+    let ty = v.ty
+    if ty.kind == T.Option {
+        let same = fresh(b)
+        line(b, cat5(m, "bool ", same, " = (", v.code, cat3(m, ").f_some == (", other.code, ").f_some;")))
+        line(b, cat5(m, "if ((", v.code, ").f_some && ", same, ") {"))
+        let held = plain(ty.inner, cat3(m, "(", v.code, ").f_value"))
+        let part = tell(b, out, held, plain(ty.inner, cat3(m, "(", other.code, ").f_value")), how)
+        line(b, cat4(m, same, " = ", part, ";\n} else {"))
+        tell_held(b, out, v, false)
+        line(b, "}")
+        return same
+    }
+    if ty.kind == T.Str {
+        line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
+        return cat5(m, "py_str_eq(", v.code, ", ", other.code, ")")
+    }
+    if ty.kind == T.Array {
+        return tell(b, out, as_slice(b, v), as_slice(b, other), how)
+    }
+    if has_elements(b, ty) {
+        return tell(b, out, viewed(b, v), viewed(b, other), how)
+    }
+    if ty.kind == T.Slice or ty.kind == T.Record or ty.kind == T.Tagged {
+        if not b.emit {
+            return "true"
+        }
+        let same = fresh(b)
+        line(b, cat5(m, "bool ", same, " = ", teller(b, ty), cat5(m, "(", out, ", ", v.code, cat5(m, ", ", other.code, ", ", how, ");"))))
+        return same
+    }
+    tell_alone(b, out, v)
+    return cat5(m, "(", v.code, ") == (", other.code, ")")
+}
+
+// Leave the function after a part that differs, with "..." for the parts that follow.
+fn stop_telling(b *Body, same str, more bool, tail str) {
+    let m = b.mem
+    if not more {
+        say(b, "out", tail)
+        line(b, cat3(m, "return ", same, ";"))
+        return
+    }
+    line(b, cat3(m, "if (!(", same, ")) {"))
+    say(b, "out", cat(m, ", ...", tail))
+    line(b, "return false;\n}")
+}
+
+// The fields of a record. Without the other one this only writes what it holds itself.
+fn tell_fields(b *Body, out str, v Value, other Value, head str, tail str) {
+    let m = b.mem
+    var before = head
+    var f = v.ty.fields
+    if f == null {
+        say(b, out, cat(m, owner_name(v.ty), " {}"))
+        if other.ty != null {
+            line(b, "return true;")
+        }
+        return
+    }
+    while f != null {
+        let part = plain(f.ty, cat4(m, "(", v.code, ").f_", f.name))
+        let shown = not internal(v.ty, f.name)
+        if shown {
+            say(b, out, cat3(m, before, f.name, ": "))
+            before = ", "
+        }
+        if other.ty == null {
+            if shown {
+                tell_held(b, out, part, false)
+            }
+        } else if shown {
+            let same = tell(b, out, part, plain(f.ty, cat4(m, "(", other.code, ").f_", f.name)), "how")
+            stop_telling(b, same, f.next != null, tail)
+        }
+        f = f.next
+    }
+    if other.ty == null {
+        if holds_internal(v.ty) {
+            say(b, out, cat(m, before, ".."))
+        }
+        say(b, out, tail)
+    }
+}
+
+fn holds_internal(ty *Type) -> bool {
+    var f = ty.fields
+    while f != null {
+        if internal(ty, f.name) {
+            return true
+        }
+        f = f.next
+    }
+    return false
+}
+
+fn tell_cases(b *Body, out str, v Value, other Value) {
+    let m = b.mem
+    let json = is_json(v.ty)
+    line(b, cat3(m, "switch ((", v.code, ").tag) {"))
+    var variant = v.ty.variants
+    while variant != null {
+        line(b, cat3(m, "case ", decimal(m, variant.number), ": {"))
+        let name = cat3(m, owner_name(v.ty), ".", variant.name)
+        var before = cat(m, name, "(")
+        var item = variant.a
+        if json {
+            let end = match variant.name {
+                "Object" => "{} key",
+                _ => "[] item"
+            }
+            if item == null {
+                say(b, out, "null")
+            } else {
+                let f = member(v.ty, item.name)
+                let part = plain(f.ty, cat4(m, "(", v.code, ").f_", f.name))
+                if f.ty.kind == T.Slice {
+                    tell_count(b, out, cat3(m, "(", part.code, ").len"), end)
+                } else {
+                    tell_held(b, out, part, false)
+                }
+            }
+            item = null
+        } else if item == null {
+            say(b, out, name)
+        }
+        while item != null {
+            let f = member(v.ty, item.name)
+            let part = plain(f.ty, cat4(m, "(", v.code, ").f_", f.name))
+            var tail = ""
+            if item.next == null {
+                tail = ")"
+            }
+            if internal(v.ty, f.name) {
+                say(b, out, cat3(m, before, "..", tail))
+            } else {
+                say(b, out, before)
+                if other.ty == null {
+                    tell_held(b, out, part, false)
+                    say(b, out, tail)
+                } else {
+                    let same = tell(b, out, part, plain(f.ty, cat4(m, "(", other.code, ").f_", f.name)), "how")
+                    stop_telling(b, same, item.next != null, ")")
+                }
+            }
+            before = ", "
+            item = item.next
+        }
+        line(b, "break;\n}")
+        variant = variant.next
+    }
+    line(b, "}")
+}
+
+// The function that writes a value of a type with parts. It returns whether the other one is
+// equal, so that what is around it stops there too.
+fn teller(b *Body, ty *Type) -> str {
+    let p = b.p
+    let found = helper(b, "tell", ty)
+    if not found.fresh {
+        return found.name
+    }
+    var mem = arena()
+    let m = &mem
+    let h = body_for(m, b, "\"\", 0")
+    let v = plain(ty, "v")
+    let other = plain(ty, "other")
+    if is_map(ty) {
+        tell_keys(h, v, other)
+    } else if ty.kind == T.Slice {
+        tell_items(h, v, other)
+    } else if ty.kind == T.Record {
+        tell_fields(h, "out", v, other, record_head(h, ty), " }")
+    } else {
+        line(h, "if (v.tag != other.tag) {")
+        tell_held(h, "out", v, false)
+        line(h, "return false;\n}")
+        tell_cases(h, "out", v, other)
+        line(h, "return true;")
+    }
+    finish_helper(p, found.name, cat5(m, "static bool ", found.name, "(py_out *out, ", ty.c, cat3(m, " v, ", ty.c, " other, py_telling how)")), h)
+    drop_arena(&mem)
+    return found.name
+}
+
+fn tell_items(h *Body, v Value, other Value) {
+    let m = h.mem
+    let ty = v.ty
+    var unread = "v.len != other.len || !v.len"
+    if shared_is_equal(h, ty) {
+        unread = cat(m, unread, " || v.data == other.data")
+    }
+    // The comparison ended before it read an item, or this is as deep as the message goes.
+    line(h, cat3(m, "if (", unread, " || ++how.depth > PY_TOLD_DEPTH) {"))
+    tell_held(h, "out", v, false)
+    line(h, "return v.len == other.len && how.depth <= PY_TOLD_DEPTH;\n}")
+    line(h, "int64_t i = 0, count = 0, same = v.len;")
+    line(h, "if (v.len > PY_TOLD) {")
+    line(h, cat3(m, "same = ", first_difference(h, ty.inner, "v", "other", 0), ";"))
+    line(h, "i = py_tell_from(same, v.len);\n}")
+    say(h, "out", "[")
+    line(h, "if (i) py_out_str(out, py_text_of(\"...\")), ++count;")
+    line(h, "for (; i < v.len; ++i) {")
+    line(h, "if (count++) py_out_str(out, py_text_of(\", \"));")
+    line(h, "if (count > PY_TOLD) {")
+    say(h, "out", "...]")
+    line(h, "return same == v.len;\n}")
+    let part = tell(h, "out", plain(ty.inner, "v.data[i]"), plain(ty.inner, "other.data[i]"), "how")
+    line(h, cat3(m, "if (!(", part, ")) {\nif (i + 1 < v.len) py_out_str(out, py_text_of(\", ...\"));"))
+    say(h, "out", "]")
+    line(h, "return false;\n}\n}")
+    say(h, "out", "]")
+    line(h, "return true;")
+}
+
+// The comparison goes over the keys of its left side and looks each up in the right one, so
+// both sides show their values for these keys, in that order.
+fn tell_keys(h *Body, v Value, other Value) {
+    let m = h.mem
+    let ty = v.ty
+    let entry = map_entries(ty).inner
+    let held = entry.fields.next.ty
+    var unread = "v.f__count != other.f__count || !v.f__count"
+    if shared_is_equal(h, ty) {
+        unread = cat(m, unread, " || (v.f__entries.data == other.f__entries.data && v.f__end == other.f__end)")
+    }
+    line(h, cat3(m, "if (", unread, " || ++how.depth > PY_TOLD_DEPTH) {"))
+    tell_held(h, "out", v, false)
+    line(h, "return v.f__count == other.f__count && how.depth <= PY_TOLD_DEPTH;\n}")
+    line(h, cat3(m, ty.c, " left = how.turned ? other : v, right = how.turned ? v : other;", ""))
+    let symbol = instantiate_at(h, 0, library_method(h, ty, "get"), ty.args).symbol
+    let cell = "left.f__entries.data[i]"
+    let get = cat5(m, "pyf_", symbol, "(right, ", cell, ".f_key)")
+    let some = option_type(h.p, held)
+    // How many entries are equal before the first that is not.
+    line(h, "int64_t same = 0, from = 0, count = 0, at = 0;\nif (v.f__count > PY_TOLD) {\nfor (int64_t i = 0; i < left.f__end; ++i) {")
+    map_entry(h, "left")
+    let found = temp(h, some, get).code
+    let equal = binary(h, 0, "==", plain(held, cat(m, cell, ".f_value")), plain(held, cat3(m, "(", found, ").f_value")))
+    line(h, cat5(m, "if (!(", found, ").f_some || !(", equal.code, ")) break;\n++same;\n}\nfrom = py_tell_from(same, v.f__count);\n}"))
+    say(h, "out", "{")
+    line(h, "if (from) py_out_str(out, py_text_of(\"...\")), ++count;")
+    line(h, "for (int64_t i = 0; i < left.f__end; ++i) {")
+    map_entry(h, "left")
+    line(h, "if (at++ < from) continue;\nif (count++) py_out_str(out, py_text_of(\", \"));\nif (count > PY_TOLD) {")
+    say(h, "out", "...}")
+    line(h, "return same == v.f__count;\n}")
+    let there = temp(h, some, get).code
+    line(h, cat3(m, "if (!(", there, ").f_some && how.turned) {"))
+    say(h, "out", "...}")
+    line(h, "return false;\n}")
+    let key = plain(entry.fields.ty, cat(m, cell, ".f_key"))
+    tell(h, "out", key, key, "how")
+    say(h, "out", ": ")
+    line(h, cat3(m, "bool equal = (", there, ").f_some;\nif (equal) {"))
+    let mine = temp(h, held, cat5(m, "how.turned ? (", there, ").f_value : ", cell, ".f_value"))
+    let its = temp(h, held, cat5(m, "how.turned ? ", cell, ".f_value : (", there, ").f_value"))
+    line(h, cat3(m, "equal = ", tell(h, "out", mine, its, "how"), ";\n} else {"))
+    tell_held(h, "out", plain(held, cat(m, cell, ".f_value")), false)
+    line(h, "}\nif (!equal) {\nif (at < v.f__count) py_out_str(out, py_text_of(\", ...\"));")
+    say(h, "out", "}")
+    line(h, "return false;\n}\n}")
+    say(h, "out", "}")
+    line(h, "return true;")
+}

@@ -157,6 +157,8 @@ struct Change {
 struct Witness {
     n *Node
     v Value
+    // Whether the call surely read the text that it is.
+    read bool
     next *Witness
 }
 
@@ -279,6 +281,8 @@ struct Body {
     path str
     // Code for the file and line of every report, in a function that is told them.
     where str
+    // Whether that function is told where the outermost comparison began on the stack.
+    deep bool
     // Where the next call lists its arguments, for a failed assertion.
     witness *Witness
     // Where the latest memory check is in out, the slice that the latest place

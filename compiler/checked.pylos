@@ -410,7 +410,7 @@ fn home_large(b *Body, ty *Type, place str, home str, old str) {
         from = cat(b.mem, "&", old)
         second = cat3(b.mem, "const ", ty.c, " *old")
     }
-    let found = helper(p, work, ty)
+    let found = helper(b, work, ty)
     line(b, cat5(b.mem, found.name, "(&", place, ", ", cat(b.mem, from, ");")))
     if not found.fresh {
         return

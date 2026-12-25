@@ -1912,7 +1912,7 @@ fn main() {
                 shown = result.stderr.decode()
                 self.assertIn("x == y (S7 { a: S6 { a: S5 {", shown)
                 self.assertEqual((shown.count('v: "deep"'), shown.count('v: "Deep"')), (1, 1))
-        # The comparison ended before it came to the string that was freed.
+        # The comparison ended before it came to the string that was freed, and so does the message.
         self.source.write_text("struct S0 { n int, v str }\n" + "".join(f"struct S{i} {{ a S{i - 1}, b S{i - 1} }}\n" for i in range(1, 8)) + """
 fn main() {
     var x = S7 { .. }
@@ -1923,7 +1923,7 @@ fn main() {
     assert(x == y)
 }
 """)
-        self.assertRegex(self.invoke("run", "main.pylos", status=1).stderr, b"main.pylos:16: runtime error: use of freed memory")
+        self.assertRegex(self.invoke("run", "main.pylos", status=1).stderr, rb"main.pylos:16: runtime error: assertion failed: x == y \(S7 { a: .*S0 { n: 0, \.\.\. }, \.\.\. }.* == S7 { .*S0 { n: 1, \.\.\. }")
 
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing
@@ -2132,7 +2132,8 @@ let card = Card { suit: "red", good: false }
             ("assert(7 == half(3))", "7 == half(3) (7 == none)"),
             ('assert(s.contains("x"))', 's.contains("x") (s = "a,b")'),
             ('assert(not s.contains(","))', 'not s.contains(",") (s = "a,b")'),
-            ("assert(card.beats(s, two))", 'card.beats(s, two) (s = "a,b", two = 2)'),
+            ("assert(card.beats(s, two))", "card.beats(s, two) (two = 2)"),
+            ("assert(s.starts_with(card.suit))", 's.starts_with(card.suit) (s = "a,b")'),
             ("assert(s ==\n    // why\n    \"\\0\\x01\\n\")", None),
             ('assert(one == 2, "cell ", two, " of ", fixed(1.0, 2))', "cell 2 of 1.00: one == 2 (1 == 2)"),
             ('assert(false, "stop")', "stop: false"),
@@ -9256,20 +9257,18 @@ let y = make(2, s)
 free(s)
 assert(x == y)
 """)
-        shown = 'P { a: 1, b: In { f: 1.5, s: "q\\n" }, c: C.Green, ok: true, n: No {} }'
-        other = 'P { a: 2, b: In { f: 1.5, s: "w" }, c: C.Green, ok: true, n: No {} }'
+        # The first field decides, so the message leaves out the rest, whose string can be gone.
+        shown, other = "P { a: 1, ... }", "P { a: 2, ... }"
         for count, report in ((0, f':8: runtime error: assertion failed: x == make(2, "w") ({shown} == {other})'),
-                              (1, ':9: runtime error: assertion failed: note 3: maybe == x.b (none == In { f: 1.5, s: "q\\n" })'),
+                              (1, ':9: runtime error: assertion failed: note 3: maybe == x.b (none == In { f: 1.5, s: ... })'),
                               (2, ":10: runtime error: assertion failed: No {} != No {} (No {} != No {})"),
-                              # The first field decides, but the string is gone when it would be shown.
-                              (3, ":14: runtime error: use of freed memory")):
+                              (3, f":14: runtime error: assertion failed: x == y ({shown} == {other})")):
             for mode in ([], ["run", "--sanitize"], ["run", "--release"]):
-                if count < 3 or not mode:
-                    with self.subTest(count=count, mode=mode):
-                        self.assertIn(report + "\n", self.invoke(*mode, "main.pylos", *"abc"[:count], status=1).stderr.decode())
+                with self.subTest(count=count, mode=mode):
+                    self.assertIn(report + "\n", self.invoke(*mode, "main.pylos", *"abc"[:count], status=1).stderr.decode())
 
     def test_a_failed_assert_shows_an_optional_record_if_it_can(self):
-        for fields, value, shown in (("y ?str", 'y: "a"', ' (P { x: 1, y: "a" } == none)'), ("y ?str", "y: none", " (P { x: 1, y: none } == none)"),
+        for fields, value, shown in (("y ?str", 'y: "a"', ' (P { x: 1, y: ... } == none)'), ("y ?str", "y: none", " (P { x: 1, y: none } == none)"),
                                      ("y []int", "y: []", " (P { x: 1, y: [] } == none)"),
                                      ("y List[int]", "y: List.new()", " (P { x: 1, y: [] } == none)"), ("y [1]int", "y: [2]", " (P { x: 1, y: [2] } == none)"),
                                      ("y ?thread", "y: none", "")):
@@ -9277,7 +9276,7 @@ assert(x == y)
                 self.source.write_text(f'import "std/list"\nstruct P {{ x int, {fields} }}\nlet o ?P = P {{ x: 1, {value} }}\nassert(o == none)\n')
                 self.assertEqual(self.invoke("main.pylos", status=1).stderr.decode(), f"main.pylos:4: runtime error: assertion failed: o == none{shown}\n")
         self.source.write_text('struct P { y ?str }\nlet s = concat("a", 1)\nlet o ?P = P { y: s }\nfree(s)\nassert(o == none)\n')
-        self.assertIn("use of freed memory", self.invoke("main.pylos", status=1).stderr.decode())
+        self.assertIn("assertion failed: o == none (P { y: ... } == none)", self.invoke("main.pylos", status=1).stderr.decode())
 
     def test_a_failed_assert_shows_the_collections_it_compared(self):
         self.source.write_text("""enum E { A(x int), B }
@@ -9308,17 +9307,84 @@ match arg(0) {
 """)
         zeros = ", ".join("0" * 5)
         for case, shown in enumerate((
-            ":11: runtime error: assertion failed: n 3: a == [1] ([1, 2] == [1])\n",
+            ":11: runtime error: assertion failed: n 3: a == [1] ([2 items] == [1])\n",
             ":12: runtime error: assertion failed: [1, 2] != a ([1, 2] != [1, 2])\n",
             ":13: runtime error: assertion failed: part == none (E.A(1) == none)\n",
             ":14: runtime error: assertion failed: E.A(1) == E.B or a == [2]\n",
-            f":15: runtime error: assertion failed: long == other ([..., {zeros}, 0, {', '.join('0' * 13)}, ...] == [..., {zeros}, 1, {', '.join('0' * 13)}, ...]). They differ from item 30 on, and have 50 and 50 items\n",
+            f":15: runtime error: assertion failed: long == other ([..., {zeros}, 0, ...] == [..., {zeros}, 1, ...]). They differ from item 30 on, and have 50 items\n",
             ":16: runtime error: assertion failed: E.A(1) == E.A(2) (E.A(1) == E.A(2))\n",
             ":17: runtime error: assertion failed: P { e: E.B, at: null } == P { e: E.B, at: &x } (P { e: E.B, at: ")):
             for mode in ([], ["--sanitize"], ["--release"]):
                 with self.subTest(case=case, mode=mode):
                     self.assertIn(shown, self.invoke("run", *mode, "main.pylos", str(case), status=1).stderr.decode())
         self.assertIn(b":23: runtime error: use of freed memory", self.invoke("main.pylos", "7", status=1).stderr)
+
+    def test_a_failed_assert_reads_nothing_that_its_condition_did_not(self):
+        # Large blocks leave the program when it frees them, so a look at them would crash.
+        pre = """struct Row { name str, cells []int, more ?str }
+enum E { A(n int, xs []int), B(s str) }
+fn words() -> str { return concat(pad("", 300000, 'a')) }
+fn row(name str) -> Row => Row { name, cells: alloc(int, 100000), more: words() }
+fn drop(r Row) { free(r.cells); free(r.more else "") }
+fn bad(s str, n int) -> bool => n > 9
+let p = row("p")
+let q = row("q")
+let s = words()
+var m Map[str, Row] = Map.new()
+var k Map[str, Row] = Map.new()
+m.set("a", p)
+k.set("a", q)
+let maybe ?Row = p
+var rows = [p]
+let n = 1
+drop(p); drop(q); free(s)
+"""
+        for condition, shown in (("p == q", '(Row { name: "p", ... } == Row { name: "q", ... })'),
+                                 ("[p, p] == [q, q]", '([Row { name: "p", ... }, ...] == [Row { name: "q", ... }, ...])'),
+                                 ("rows[..] == rows[..0]", "([1 item] == [])"), ("m == k", '({"a": Row { name: "p", ... }} == {"a": Row { name: "q", ... }})'),
+                                 ("maybe == none", "(Row { name: ..., cells: [100000 items], more: ... } == none)"),
+                                 ("maybe == q", '(Row { name: "p", ... } == Row { name: "q", ... })'),
+                                 ("E.A(1, p.cells) == E.A(2, q.cells)", "(E.A(1, ...) == E.A(2, ...))"),
+                                 ("E.A(1, p.cells) == E.B(s)", "(E.A(1, [100000 items]) == E.B(...))"),
+                                 ("[1, 2, 3] == [1, 5, 3]", "([1, 2, ...] == [1, 5, ...])"), ("bad(s, n)", "(n = 1)")):
+            for mode in ("--debug", "--checked", "--release"):
+                with self.subTest(condition=condition, mode=mode):
+                    self.source.write_text(f"{pre}assert({condition})\n")
+                    result = self.invoke("run", mode, "main.pylos", status=1)
+                    self.assertEqual(result.stderr.decode(), f"main.pylos:18: runtime error: assertion failed: {condition} {shown}\n")
+
+    def test_the_depth_of_a_program_is_not_that_of_a_value(self):
+        self.source.write_text("""struct Node { id int, kids []Node }
+fn dive(depth int, a []Node, b []Node) -> int {
+    if depth == 0 { return match a == b { true => 1, _ => 0 } }
+    return dive(depth - 1, a, b) + 1
+}
+fn run(depth int, out *int) {
+    own a = alloc(Node, 1)
+    own b = alloc(Node, 1)
+    if a == b { *out += 1 }
+    *out += dive(depth, a, b)
+}
+fn chain(depth int, ends bool) -> []Node {
+    let all = alloc(Node, depth)
+    for i in 0..depth - 1 { all[i].kids = all[i + 1..i + 2] }
+    if not ends { all[depth - 1].kids = all[..1] }
+    return all[..1]
+}
+var n = 0
+run(1000, &n)
+join(spawn run(arg(0).to_int() else 0, &n))
+println(n)
+// Printing takes time in proportion to the depth, and still finds what is in itself.
+own deep = concat(chain(arg(1).to_int() else 0, true))
+own ring = concat(chain(1000, false))
+var i = 0
+for c in ring { i += match c { 'i' => 1, _ => 0 } }
+println(len(deep), " ", i, " ", ring.contains("kids: ...") and not ring.contains("kids: []"))
+""")
+        for mode, depth, nested in (("--debug", 1200000, 100000), ("--release", 1200000, 100000), ("--sanitize", 60000, 1000)):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke("run", mode, "main.pylos", str(depth), str(nested)).stdout.decode(), f"{depth + 1004}\n{24 * nested + 2} 2000 true\n")
 
     def test_a_script_returns_its_status(self):
         self.source.write_text("""struct T { n int }
@@ -10587,7 +10653,7 @@ test "stale" {
 }
 fn keeps(s str) -> bool { free(s); return false }
 test "shows no freed text" { assert(keeps(concat("a", "b"))) ; }
-test "shows freed text safely" { let s = concat("a", "b"); assert(keeps(s)) }
+test "shows no text that its function may free" { let s = concat("a", "b"); assert(keeps(s)) }
 test "shifts" {
     let p = data(alloc(int, 2)) as *byte
     println((&p[1] as *int)[0])
@@ -10601,7 +10667,7 @@ test "fine" {}
         self.assertIn("freed by thread", stale["output"])
         self.assertNotIn("Shadow bytes", stale["output"])
         self.assertRegex(tests["shifts"]["output"], r"main\.pylos:14:\d+: runtime error: load of misaligned address")
-        self.assertIn("(s = freed memory)", tests["shows freed text safely"]["message"])
+        self.assertEqual(tests["shows no text that its function may free"]["message"], "assertion failed: keeps(s)")
         self.assertEqual(result["passed"], 1)
 
     def test_memory_errors_and_leaks_fail_like_any_other(self):
@@ -10635,7 +10701,7 @@ fn wait() { sleep(9.0) }
         status, line, message, *_ = seen("twice")
         self.assertRegex(message, r"^second free of the same memory, in List.free \(<std/list>:\d+\)\n  64 bytes allocated at main.pylos:10 by List.push")
         self.assertEqual((status, line), ("failed", 10))
-        self.assertIn('(concat("a", "b") = freed memory)', tests["freed text"]["message"])
+        self.assertEqual(tests["freed text"]["message"], 'assertion failed: keeps(concat("a", "b"))')
         self.assertEqual(seen("leaks"), ("leaked", 12, "leak: 16 bytes in 1 block, never freed", [], "said\n"))
         self.assertEqual(seen("leaks after one that left a thread")[:2], ("leaked", 15))
 

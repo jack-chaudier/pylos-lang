@@ -10,8 +10,6 @@
 #if defined(__SANITIZE_ADDRESS__) || defined(PY_ASAN)
 const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0:detect_stack_use_after_return=1"; }
-void *__asan_region_is_poisoned(void *, __SIZE_TYPE__);
-#define PY_FREED(p, size) __asan_region_is_poisoned((void *)(p), (size_t)(size))
 #define PY_SANITIZED 1
 #endif
 
@@ -499,7 +497,6 @@ PY_COLD _Noreturn void py_bad_slice(int64_t start, int64_t end, int64_t len, con
 /* A checked run has its own of these, in heap.c. */
 #ifdef PY_CHECKED
 bool py_usable(const void *p);
-#define PY_FREED(p, size) !py_usable(p)
 void *py_alloc(size_t size, int64_t count, const char *file, int line);
 void *py_resize(void *old, size_t size, const char *file, int line);
 void py_free(void *p, const char *file, int line);
@@ -928,13 +925,6 @@ PY_COLD void py_show_part(py_out *out, py_str s, int64_t start, int64_t end) {
 enum { PY_SHOWN = 120 };
 PY_COLD void py_show_str(py_out *out, py_str s) {
     int64_t end = s.len < PY_SHOWN ? s.len : PY_SHOWN;
-#ifdef PY_FREED
-    // The call that failed may have freed its argument.
-    if (s.len > 0 && PY_FREED(s.data, end)) {
-        py_out_str(out, py_text_of("freed memory"));
-        return;
-    }
-#endif
     while (end < s.len && end > 0 && (s.data[end] & 0xc0) == 0x80) --end;
     py_show_part(out, s, 0, end);
 }
@@ -966,7 +956,7 @@ PY_COLD void py_claim_strings(py_out *out, py_str a, const char *op, py_str b) {
         py_show_part(out, s, start, end);
     }
     py_out_byte(out, ')');
-    char note[96];
+    char note[128];
     int size = snprintf(note, sizeof(note), ". They differ from byte %lld on, and have %lld and %lld bytes",
                         (long long)same, (long long)a.len, (long long)b.len);
     if (same < a.len || same < b.len) py_out_str(out, (py_str){(const uint8_t *)note, size});

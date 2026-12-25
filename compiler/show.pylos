@@ -1,4 +1,4 @@
-// Write a whole value as the source does, for print and for a failed assertion. Each
+// Write a whole value as the source does, for print. Each
 // type gets one function in C, which exists only if the program shows a value of it.
 import "ast"
 import "body"
@@ -65,9 +65,9 @@ fn holds_itself(b *Body, ty *Type) -> bool {
 }
 
 // Stop the program before following the parts of a value uses up the stack.
-fn follow(b *Body, ty *Type, message str) {
+fn follow(b *Body, ty *Type, start str, message str) {
     if holds_itself(b, ty) {
-        line(b, cat5(b.mem, "py_deep(", loc(b, 0), ", ", c_quote(b.mem, message), ");"))
+        line(b, cat5(b.mem, "py_deep(", start, ", ", loc(b, 0), cat3(b.mem, ", ", c_quote(b.mem, message), ");")))
     }
 }
 
@@ -166,9 +166,11 @@ struct Found {
     name str
     number str
     fresh bool
+    deep bool
 }
 
-fn helper(p *Program, work str, ty *Type) -> Found {
+fn helper(b *Body, work str, ty *Type) -> Found {
+    let p = b.p
     var item = p.helpers
     while item != null and (item.ty != ty or item.work != work) {
         item = item.next
@@ -177,10 +179,10 @@ fn helper(p *Program, work str, ty *Type) -> Found {
     if fresh {
         p.helper_count += 1
         item = take(p.mem, sizeof(Helper)) as *Helper
-        *item = Helper { work: work, ty: ty, number: number(p.mem, p.helper_count), next: p.helpers }
+        *item = Helper { work: work, ty: ty, number: number(p.mem, p.helper_count), deep: work == "same" and holds_itself(b, ty), next: p.helpers }
         p.helpers = item
     }
-    return Found { name: cat4(p.mem, "py", work, "_", item.number), number: item.number, fresh: fresh }
+    return Found { name: cat4(p.mem, "py", work, "_", item.number), number: item.number, fresh: fresh, deep: item.deep }
 }
 
 fn finish_helper(p *Program, name str, header str, h *Body) {
@@ -193,8 +195,8 @@ fn finish_helper(p *Program, name str, header str, h *Body) {
 }
 
 // Where a value starts, for the functions that show its parts.
-fn showing(b *Body, brief str, from str, at int) -> str {
-    return cat5(b.mem, "&(py_around){.all = &(py_showing){PY_FOLLOWED, ", brief, ", ", from, cat3(b.mem, ", ", loc(b, at), "}}"))
+fn showing(b *Body, at int) -> str {
+    return cat3(b.mem, "&(py_around){.all = &(py_showing){PY_FOLLOWED, ", loc(b, at), ", (uintptr_t)__builtin_frame_address(0), NULL, 0}}")
 }
 
 fn say(b *Body, out str, words str) {
@@ -208,46 +210,37 @@ fn as_slice(b *Body, v Value) -> Value {
     return plain(ty, cat5(m, "((", ty.c, "){(", v.code, cat3(m, ").data, ", number(m, v.ty.count), "})")))
 }
 
-// Show a value as a part of another. The code seen gives what is around it. In an
-// assertion, flat records need no function of their own.
-fn show(b *Body, out str, v Value, seen str, flat bool) {
+// Show a value as a part of another. The code seen gives what is around it.
+fn show(b *Body, out str, v Value, seen str) {
     let m = b.mem
     let ty = v.ty
     if ty == null {
         say(b, out, "none")
     } else if ty.kind == T.Option {
         line(b, cat3(m, "if ((", v.code, ").f_some) {"))
-        show(b, out, plain(ty.inner, cat3(m, "(", v.code, ").f_value")), seen, flat)
+        show(b, out, plain(ty.inner, cat3(m, "(", v.code, ").f_value")), seen)
         line(b, "} else {")
         say(b, out, "none")
         line(b, "}")
-    } else if flat and ty.kind == T.Record and not has_elements(b, ty) and not is_map(ty) {
-        if parts(ty) <= some_parts {
-            show_fields(b, out, v, record_head(b, ty), " }", seen, true)
-        } else if b.emit {
-            line(b, cat5(m, flat_shower(b, ty), "(", out, ", ", cat4(m, v.code, ", ", seen, ");")))
-        }
-    } else if ty.kind == T.Str and flat {
-        line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
     } else if ty.kind == T.Str {
         line(b, cat5(m, "py_show_text(", out, ", ", v.code, cat3(m, ", ", seen, ");")))
     } else if ty.kind == T.Enum {
         say(b, out, cat(m, owner_name(ty), "."))
         print_value(b, cat3(m, "(*", out, ")"), v)
     } else if ty.kind == T.Array {
-        show(b, out, as_slice(b, v), seen, flat)
-    } else if ty.kind == T.Slice or ty.kind == T.Record or ty.kind == T.Tagged or (ty.kind == T.Ptr and not flat and followed(b, ty)) {
+        show(b, out, as_slice(b, v), seen)
+    } else if ty.kind == T.Slice or ty.kind == T.Record or ty.kind == T.Tagged or (ty.kind == T.Ptr and followed(b, ty)) {
         if b.emit {
             line(b, cat5(m, shower(b, ty, false), "(", out, ", ", cat4(m, v.code, ", ", seen, ");")))
         }
-    } else if ty.kind == T.Ptr and not flat {
+    } else if ty.kind == T.Ptr {
         line(b, cat5(m, "py_show_address(", out, ", ", v.code, ");"))
     } else {
         print_value(b, cat3(m, "(*", out, ")"), v)
     }
 }
 
-fn show_fields(b *Body, out str, v Value, head str, tail str, seen str, flat bool) {
+fn show_fields(b *Body, out str, v Value, head str, tail str, seen str) {
     let m = b.mem
     var before = head
     var hidden_part = false
@@ -260,7 +253,7 @@ fn show_fields(b *Body, out str, v Value, head str, tail str, seen str, flat boo
             hidden_part = true
         } else {
             say(b, out, cat3(m, before, f.name, ": "))
-            show(b, out, plain(f.ty, cat4(m, "(", v.code, ").f_", f.name)), seen, flat)
+            show(b, out, plain(f.ty, cat4(m, "(", v.code, ").f_", f.name)), seen)
             before = ", "
         }
         f = f.next
@@ -282,7 +275,7 @@ fn shower(b *Body, ty *Type, object bool) -> str {
     if object {
         work = "object"
     }
-    let found = helper(p, work, ty)
+    let found = helper(b, work, ty)
     if not found.fresh {
         return found.name
     }
@@ -293,7 +286,7 @@ fn shower(b *Body, ty *Type, object bool) -> str {
     if ty.kind == T.Slice or is_map(ty) {
         show_items(h, v, found.number, object or is_map(ty))
     } else if ty.kind == T.Ptr {
-        line(h, "if (!v || up->all->brief) {\npy_show_address(out, v);\nreturn;\n}")
+        line(h, "if (!v) {\npy_show_address(out, v);\nreturn;\n}")
         line(h, cat3(m, "if (py_shown_around(up, v, 0, ", found.number, ") || !up->all->left) {\npy_show_more(out);\nreturn;\n}"))
         check_live(h, "v", 0)
         line(h, "--up->all->left;")
@@ -301,32 +294,19 @@ fn shower(b *Body, ty *Type, object bool) -> str {
             // This stands for a type of C, whose fields the program does not know.
             say(h, "out", cat(m, record_head(h, ty.inner), ".. }"))
         } else {
-            line(h, cat3(m, "py_around now = {up, v, 0, ", found.number, ", up->all};"))
-            show(h, "out", plain(ty.inner, "(*v)"), "&now", false)
+            line(h, cat3(m, "py_around now = {up, v, 0, ", found.number, ", up->all};\npy_go_in(&now);"))
+            show(h, "out", plain(ty.inner, "(*v)"), "&now")
+            line(h, "py_go_out(&now);")
         }
     } else if has_elements(h, ty) {
-        show(h, "out", viewed(h, v), "up", false)
+        show(h, "out", viewed(h, v), "up")
     } else if ty.kind == T.Tagged {
         show_case(h, v)
     } else {
-        show_fields(h, "out", v, record_head(h, ty), " }", "up", false)
+        show_fields(h, "out", v, record_head(h, ty), " }", "up")
     }
-    finish_helper(p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, const py_around *up)"), h)
+    finish_helper(p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, py_around *up)"), h)
     drop_arena(&mem)
-    return found.name
-}
-
-// The function that shows a large record in an assertion.
-fn flat_shower(b *Body, ty *Type) -> str {
-    let found = helper(b.p, "flat", ty)
-    if found.fresh {
-        var mem = arena()
-        let m = &mem
-        let h = body_for(m, b, "up->all->file, up->all->line")
-        show_fields(h, "out", plain(ty, "v"), record_head(h, ty), " }", "up", true)
-        finish_helper(b.p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, const py_around *up)"), h)
-        drop_arena(&mem)
-    }
     return found.name
 }
 
@@ -351,23 +331,19 @@ fn show_items(h *Body, v Value, id str, braces bool) {
     var items = "v"
     var size = "v.len"
     if map {
-        if h.p.checked {
-            line(h, "if (!up->all->brief)")
-            check_map(h, "v")
-        }
+        check_map(h, "v")
         items = "v.f__entries"
         size = "v.f__end"
     }
     let cells = cat(m, items, ".data")
-    follow(h, v.ty, "this value is nested too deeply to print")
+    follow(h, v.ty, "up->all->start", "this value is nested too deeply to print")
     line(h, cat3(m, "py_showing *all = up->all;\nint64_t i = 0, end = ", size, ", count = 0;"))
     line(h, cat5(m, "if (end > 0 && py_shown_around(up, ", cells, ", end, ", id, ")) {\npy_show_more(out);\nreturn;\n}"))
-    line(h, cat5(m, "py_around now = {up, ", cells, ", end, ", id, ", all};"))
+    line(h, cat5(m, "py_around now = {up, ", cells, ", end, ", id, ", all};\npy_go_in(&now);"))
     if braces {
         line(h, "py_out_byte(out, '{');")
     } else {
         line(h, "py_out_byte(out, '[');")
-        line(h, "if (all->brief && !up->up) i = all->from;\nif (i) py_show_more(out), ++count;")
     }
     line(h, "for (; i < end; ++i) {")
     var cell = cat(m, cells, "[i]")
@@ -377,22 +353,18 @@ fn show_items(h *Body, v Value, id str, braces bool) {
         item = map_entries(v.ty).inner
     }
     line(h, "if (count++) py_out_str(out, py_text_of(\", \"));")
-    line(h, "if (all->brief && count > PY_SHOWN_ITEMS) {\npy_show_more(out);\nbreak;\n}")
-    line(h, "#ifdef PY_FREED")
-    line(h, cat5(m, "if (all->brief && PY_FREED(&", cell, ", sizeof(", cell, "))) {"))
-    line(h, "py_out_str(out, py_text_of(\"freed memory\"));\nbreak;\n}\n#endif")
     if h.p.checked {
-        line(h, cat5(m, "if (!all->brief) (py_live)(&", cell, ", ", h.where, ");"))
+        line(h, cat5(m, "(py_live)(&", cell, ", ", h.where, ");"))
     }
     if braces {
         let key = item.fields
-        show(h, "out", plain(key.ty, cat3(m, cell, ".f_", key.name)), "&now", false)
+        show(h, "out", plain(key.ty, cat3(m, cell, ".f_", key.name)), "&now")
         say(h, "out", ": ")
-        show(h, "out", plain(key.next.ty, cat3(m, cell, ".f_", key.next.name)), "&now", false)
+        show(h, "out", plain(key.next.ty, cat3(m, cell, ".f_", key.next.name)), "&now")
     } else {
-        show(h, "out", plain(item, cell), "&now", false)
+        show(h, "out", plain(item, cell), "&now")
     }
-    line(h, "}")
+    line(h, "}\npy_go_out(&now);")
     if braces {
         line(h, "py_out_byte(out, '}');")
     } else {
@@ -419,7 +391,7 @@ fn show_case(h *Body, v Value) {
                 let f = member(v.ty, item.name)
                 if not internal(v.ty, f.name) {
                     say(h, "out", before)
-                    show(h, "out", plain(f.ty, cat(m, "v.f_", f.name)), "up", false)
+                    show(h, "out", plain(f.ty, cat(m, "v.f_", f.name)), "up")
                     before = ", "
                     any = true
                 } else {
@@ -458,7 +430,7 @@ fn show_json(h *Body, v Value, variant *Node) {
     } else if variant.name == "Object" {
         line(h, cat5(m, shower(h, f.ty, true), "(out, ", part.code, ", up);", ""))
     } else {
-        show(h, "out", part, "up", false)
+        show(h, "out", part, "up")
     }
 }
 
@@ -490,5 +462,5 @@ fn print_whole(b *Body, out str, v Value, at int) {
         return
     }
     note_place(b, at)
-    show(b, cat(m, "&", out), v, showing(b, "false", "0", at), false)
+    show(b, cat(m, "&", out), v, showing(b, at))
 }
