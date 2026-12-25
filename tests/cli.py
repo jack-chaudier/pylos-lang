@@ -4836,14 +4836,15 @@ test "leaky" {
 }
 test "stale" {
     let a = alloc(int, 3)
-    free(a)
+    if len(a) == 3 { free(a) }
     a[0] = 1
 }
 """)
+        # check rejects a certain use after a free, so the free stands under a condition and only the run can tell.
         leak = b"main.pylos:2: leak: 24 bytes in 1 block, never freed\n"
         self.assertEqual(self.invoke("run", "--checked", "main.pylos").stderr, b"")
         self.assertEqual(self.invoke("run", "--checked", "--leaks", "main.pylos", status=1).stderr, leak)
-        self.assertIn(b"use of freed memory", self.invoke("--checked", "-e", "let a = alloc(int, 1)", "-e", "free(a)", "-e", "println(a[0])", status=1).stderr)
+        self.assertIn(b"use of freed memory", self.invoke("--checked", "-e", "let a = alloc(int, 1)", "-e", "if len(a) == 1 { free(a) }", "-e", "println(a[0])", status=1).stderr)
         # Each kind of program has its own place in the cache.
         self.assertEqual(self.invoke("run", "--release", "main.pylos").stderr, b"")
         self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr, leak)
