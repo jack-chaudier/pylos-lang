@@ -6966,7 +6966,8 @@ println(stale(&xs))
             ("let (a, b) = f()", "there are no tuples. Declare each name with a let of its own"),
             ("total = 1", "unknown name 'total'. To declare it, write let total = 1, or var total = 1 where it changes"),
             ("let x number = 1", "unknown type 'number'. Write int for a whole number or float for one with a fraction"),
-            ("let xs int[] = []", "write []int, with the brackets first"),
+            ("let xs int[] = f()", "write []int, with the brackets first"),
+            ("let xs int[] = []", "write own xs List[int] = List.new()"),
             ("let s = Shape::Square", "names are joined by a point. Write Shape.Square"),
             ("struct Cell { x int }\nvar p = Cell { x: 1 }\nlet c = &p\nprintln(c->x)", "a point reaches through a pointer too. Write c.x"),
             ('println(arg(0) else "x")', 'arg gives a str, not an optional. Write arg(0, "x") for a default'),
@@ -7830,7 +7831,7 @@ fn long(n int) {
             ("fn f() throws {}", "write the result type after ->"),
             ("let n u64 = 1\nprint(int(n))", "Write n as int"),
             ("let x = 2.5\nprint(int(x))", "Write x as int"),
-            ("var xs int[] = [1]", "with the brackets first"),
+            ("var xs int[] = [1]", "Write var xs = [1]"),
         ):
             with self.subTest(code=code):
                 self.assertNotIn('"fix"', json.dumps(self.check(code, error)))
@@ -9424,6 +9425,17 @@ fn cyclic() -> List[N] {
             ("own xs = List.from([1])\n", "if xs.equals([1]) { println(1) }", "Write xs == [1]", "if xs == [1] { println(1) }", "1\n"),
             ("own xs = List.from([1])\n", "if !xs.equals([1]) { println(1) }\nprintln(2)", "Write (xs == [1])", "if !(xs == [1]) { println(1) }\nprintln(2)", "2\n"),
             ("", "println(1)\nexit(0)", "Write return 0 to end the script with that status", "println(1)\nreturn 0", "1\n"),
+            # at makes a new value of zeros, which is a number or an empty List.
+            ("own m Map[str, int] = Map.new()\n", 'm.entry("a", 0) += 1', 'Write *m.at("a") += 1', '*m.at("a") += 1\nprintln(m)', '{"a": 1}\n'),
+            ("own m Map[str, List[int]] = Map.new()\n", 'm.setdefault("a", List.new())', 'Write m.at("a").push(x)', 'm.at("a").push(1)\nprintln(m)\nm.at("a").free()', '{"a": [1]}\n'),
+            ("own m Map[str, str] = Map.new()\n", 'm.setdefault("a", "x")', 'Write if not m.has("a") { m.set("a", "x") }', 'if not m.has("a") { m.set("a", "x") }\nprintln(m)', '{"a": "x"}\n'),
+            # Only a function with an optional result passes none on.
+            ("", 'fn f(s str) -> int {\n    let n = s.to_int()?\n    return n\n}\nprintln(f("4"))', 'write (s.to_int() else other) for a default, or let x = s.to_int() else die("why")',
+             'fn f(s str) -> int {\n    let x = s.to_int() else die("why")\n    return x + (s.to_int() else 0)\n}\nprintln(f("4"))', "8\n"),
+            ("", 'fn f(s str) -> ?int {\n    let n = s.to_int()?\n    return n\n}\nprintln(f("4"))', "write s.to_int() else return none",
+             'fn f(s str) -> ?int {\n    let n = s.to_int() else return none\n    return n\n}\nprintln(f("4"))', "4\n"),
+            ("", "let xs int[] = [1, 2]\nprintln(xs)", "Write let xs = [1, 2]", "let xs = [1, 2]\nprintln(xs)", "[1, 2]\n"),
+            ("", "var xs int[] = []\nprintln(xs)", "write own xs List[int] = List.new()", "own xs List[int] = List.new()\nprintln(xs)", "[]\n"),
             ("", "println(arg())", "'arg' expects 1 or 2 arguments, got 0. Write arg(i), or arg(i, default)", 'println(arg(0, "none"))', "none\n"),
         ):
             with self.subTest(wrong=wrong, before=before):

@@ -738,6 +738,16 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     if word == "[" and after == "]" and (msg == "expected '='" or listed) and scalar_name(before) {
         let next = parse_word_at(p, p.i + 2)
         let named = parse_word_at(p, p.i - 3)
+        if next == "=" and parse_word_at(p, p.i + 3) == "[" {
+            // A literal is an array, which is no slice.
+            let empty = parse_word_at(p, p.i + 4) == "]"
+            let start = line_start(p, p.i)
+            if empty {
+                return glue(mem, ["for a list that grows, write own ", parse_word_at(p, p.i - 2), " List[", before, "] = List.new()"])
+            }
+            let end = value_end(p, p.i + 3, "")
+            return cat(mem, "a literal has its type already. Write ", swap(p, start, end, glue(mem, [between(p, start, p.i - 1, "var xs"), " = ", between(p, p.i + 3, end, "[1, 2]")])))
+        }
         swap(p, p.i - 1, p.i + 2, cat(mem, "[]", before))
         if parse_word_at(p, line_start(p, p.i)) == "fn" and kind_at(p, p.i - 2) == TK.Ident and (named == "(" or named == ",") and (next == ")" or next == ",") {
             certain(p.src)
@@ -776,6 +786,26 @@ fn unneeded_import(p *Parser) -> str {
     return "names of the library need no import. Remove the line"
 }
 
+// Whether the function around the current token has an optional result.
+fn passes_none(p *Parser) -> bool {
+    var i = p.i
+    while i > 0 and not (parse_word_at(p, i) == "fn" and (i == 0 or kind_at(p, i - 1) == TK.Newline)) {
+        i -= 1
+    }
+    for k in i..p.i {
+        if parse_word_at(p, i) != "fn" or (parse_word_at(p, k) == "}" and parse_indent(p, k) == 0 and kind_at(p, k - 1) == TK.Newline) {
+            return false
+        }
+    }
+    while i < p.i and parse_word_at(p, i) != "{" and parse_word_at(p, i) != "=>" {
+        if parse_word_at(p, i) == "->" {
+            return parse_word_at(p, i + 1) == "?"
+        }
+        i += 1
+    }
+    return false
+}
+
 // c ? a : b, a ?? b, f()? and int?, found at the first question mark.
 fn question(p *Parser, msg str) -> str {
     let mem = p.src.mem
@@ -805,6 +835,9 @@ fn question(p *Parser, msg str) -> str {
     let ended = kind_at(p, p.i + 1) == TK.Newline or parse_word_at(p, p.i + 1) == "}"
     if from == p.i or not ended {
         return ""
+    }
+    if not passes_none(p) {
+        return glue(mem, ["there is no ? after a value. Nothing takes a none from here, so write (", value, " else other) for a default, or let x = ", value, " else die(\"why\")"])
     }
     if parse_word_at(p, from - 1) == "=" {
         swap(p, p.i, p.i + 1, " else return none")
@@ -1504,13 +1537,34 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
         return match n.name {
             "keys" => glue(m, ["Write for key, value in ", place]),
             "values", "items", "iter" => glue(m, ["Write for key, value in ", place]),
-            "entry", "setdefault", "getOrInsert" => glue(m, ["Write *", place, ".at(", given, ") += 1, where at adds a zero for a new key"]),
+            "entry", "setdefault", "getOrInsert" => new_entry(b, n, type_argument(ty.args, "V").ty, glue(m, [place, ".at(", given, ")"])),
             "delete", "pop", "del", "erase" => cat(m, "Write ", restate(b, n, glue(m, [place, ".remove(", given, ")"]))),
             "getOrDefault", "get_or_default" => glue(m, ["Write (", place, ".get(", given, ") else 0)"]),
             _ => ""
         }
     }
     return ""
+}
+
+// m.entry(key) and m.setdefault(key, value). at gives a pointer to the value.
+fn new_entry(b *Body, n *Node, item *Type, at str) -> str {
+    let m = b.mem
+    let place = operand(b, n.a)
+    if item != null and numeric(item) {
+        return glue(m, ["Write *", at, " += 1, where at adds a zero for a new key"])
+    }
+    if item != null and owner_name(item) == "List" {
+        return glue(m, ["Write ", at, ".push(x), where at adds an empty List for a new key"])
+    }
+    if n.a.next == null {
+        return ""
+    }
+    var value = "value"
+    if n.a.next.next != null {
+        value = source_of(b, n.a.next.next)
+    }
+    let key = source_of(b, n.a.next)
+    return cat(m, "Write ", restate(b, n, glue(m, ["if not ", place, ".has(", key, ") { ", place, ".set(", key, ", ", value, ") }"])))
 }
 
 // What to write where a loop over a str was meant to give lines or words, and n is a byte.
