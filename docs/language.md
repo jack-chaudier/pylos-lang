@@ -860,7 +860,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 
 ## Warnings
 
-`pylos check` also warns about code that is legal and probably not what was meant. A warning changes nothing about what the program does, and only `pylos check --strict` fails on one. The [tooling page](tooling.md#warnings) has an example of each repair.
+`pylos check` also warns about code that is legal and probably not what was meant. A warning changes nothing about what the program does, and only `pylos check --strict` fails on one. The [tooling page](tooling.md#warnings) has an example of each repair. Code that constants keep from running, such as the block of `if n > 4` with `const n = 3`, gets no warning.
 
 - `unused-result`: a call whose result is lost, although it does nothing else or its `bool` tells of a failure.
 - `collection-copy`: a change through a copy of a `List`, `Map`, `Heap` or `Builder`, while the original is still used. The original does not get what a `push` or a `set` of a new key adds. A `pop` from a `Heap` or a `remove` moves the items that both have. `pop` and `truncate` on a copy of a `List` change nothing else and get no warning. An item of a loop counts as part of what the loop is over, so `var l = b.items` in `for b in bags` is such a copy too.
@@ -868,7 +868,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `empty-range`: a loop that is meant to count down, such as `for i in 5..0` or `for i in len(xs) - 1..=0`. A range counts up.
 - `const-index`: an index that is wrong whatever the items are, such as `xs[3]` for a `[3]int`, `xs[len(xs)]` or `xs[-1]`.
 - `const-overflow`: a sum or product of constants that wraps in its unsigned type, as in `let b byte = 200 + 100`.
-- `byte-widen`: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type, as in `(a + b) as int`. If it has to wrap, `(a + b) as byte as int` says so.
+- `byte-widen`: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type, as in `(a + b) as int`. If it has to wrap, `(a + b) as byte as int` says so. A letter that changes case, as in `(c + ('a' - 'A')) as int`, gets none, because no ASCII letter wraps there.
 - `loop-change`: a change of a list in the loop over that list, under a condition or where the list may have room for it, when nothing after it leaves the loop.
 
 ## Limits

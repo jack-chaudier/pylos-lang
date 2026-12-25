@@ -1348,11 +1348,16 @@ fn branches(b *Body, first *Node) -> bool {
     var n = first
     var exits = true
     var jumps = false
+    let dead = b.dead
     // Each block starts from what the variables held before the first.
     var changes *Change = null
     while true {
+        var holds ?int = none
         if n.name == "" {
             let cond = value(b, n.a, b.p.bool_ty)
+            if warns(b) {
+                holds = constant_of(b, n.a)
+            }
             line(b, cat3(b.mem, "if (", cond.code, ") {"))
             enter(b, false)
         } else {
@@ -1362,7 +1367,10 @@ fn branches(b *Body, first *Node) -> bool {
             bind_unwrapped(b, n, v)
         }
         let start = b.changes
+        let around = b.dead
+        b.dead += (holds == 0) as int
         let left = statements(b, n.b)
+        b.dead = around + (holds == 1) as int
         add_changes(&changes, take_changes(b, start))
         let chained = n.c != null and n.c.kind == K.If and n.c.next == null
         if chained and not left {
@@ -1388,6 +1396,7 @@ fn branches(b *Body, first *Node) -> bool {
         leave(b)
         exits = exits and right
     }
+    b.dead = dead
     repeat_changes(b, changes)
     if jumps {
         line(b, cat(b.mem, done, ":;"))
@@ -1404,11 +1413,14 @@ fn match_statement(b *Body, n *Node) -> bool {
     var exits = true
     var changes *Change = null
     var arm = n.b
+    var arms = first_arm(b, n)
     while arm != null {
+        next_arm(b, &arms, arm)
         if arm.c != null {
             subject = next_condition(b, arm, &cases)
         }
         match_arm(b, subject, arm, cases)
+        begin_arm(b, &arms, arm, cases.ty)
         enter(b, false)
         let start = b.changes
         if not statements(b, arm.b) {
@@ -1419,6 +1431,7 @@ fn match_statement(b *Body, n *Node) -> bool {
         leave(b)
         arm = arm.next
     }
+    b.dead = arms.around
     match_end(b, n, cases)
     repeat_changes(b, changes)
     if not exits {
@@ -1532,8 +1545,12 @@ fn statements(b *Body, first *Node) -> bool {
         } else if k == K.While {
             line(b, "for (;;) {")
             enter(b, true)
+            let dead = b.dead
             if n.name == "" {
                 let cond = value(b, n.a, b.p.bool_ty)
+                if warns(b) and constant_of(b, n.a) == 0 {
+                    b.dead += 1
+                }
                 line(b, cat3(b.mem, "if (!(", cond.code, ")) break;"))
             } else {
                 let v = optional(b, n.a, null)
@@ -1541,6 +1558,7 @@ fn statements(b *Body, first *Node) -> bool {
                 bind_unwrapped(b, n, v)
             }
             statements(b, n.b)
+            b.dead = dead
             mark(b, n.at)
             endless = endless or (n.name == "" and n.a.kind == K.Bool and n.a.flag and not b.scope.broken)
             leave(b)

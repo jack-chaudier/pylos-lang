@@ -10975,6 +10975,31 @@ h = (h ^ 5) * 16777619
 println(top + 0 == 255, all, c == 'B', n, big + 1, h, 4000000000 * 2)
 """)
 
+    def test_code_that_constants_keep_from_running(self):
+        head = ("const n = 3\nconst off = false\nconst wide = n > 8\nconst full byte = 200\nenum Mode { A, B }\nconst mode = Mode.A\nfn work() {}\n"
+                "fn f(x byte, y byte) {\n    var a = [1, 2, 3]\n    own xs List[int] = List.from([1, 2])\n    a[0] = xs[0]\n    ")
+        end = "\n}\nf(1, 2)\n"
+        line = head.count("\n") + 1
+        for self.code, wrong in (("const-index", "println(a[9])"), ("const-overflow", "println((full * 2) as int)"), ("byte-widen", "println((x + y) as int)"),
+                                 ("empty-range", "for i in 5..0 { println(i) }"), ("unused-result", '"a".trim()'), ("spawn-dropped", "spawn work()"),
+                                 ("collection-copy", "var l = xs; l.push(1); println(len(xs))"), ("loop-change", "for v in xs { if v > 1 { xs.push(v) } }")):
+            with self.subTest(wrong=wrong):
+                dead = ("if off { @ }", "if n > 4 { @ }", "if wide { @ }", "if n == 3 { println(1) } else { @ }", "if len(a) > 3 { @ }", "if x > 2 and off { @ }",
+                        "if n == 1 { @ } else if n == 3 { println(2) } else if x > 1 { @ } else { @ }", "let k = 0; if k > 0 { @ }", "while off { @ }",
+                        "match n { 1, 2 => { @ }, 3 => { println(5) }, _ => { @ } }", "match mode { Mode.B => { @ }, Mode.A => {} }", "if full + 50 > 255 { @ }")
+                for shape in dead:
+                    # A block of its own, for the names in it.
+                    self.warned(head + "{ " + shape.replace("@", wrong) + " }" + end)
+                for shape in ("if n > 2 { @ }", "if x > 4 { @ }", "if off { println(1) } else { @ }", "match n { 3 => { @ }, _ => {} }", "match x { 3 => { @ }, _ => {} }",
+                              "var k = 0; if k == 0 { k = 1; @ }", "let n = x; if n > 4 { @ }"):
+                    self.warned(head + "{ " + shape.replace("@", wrong) + " }" + end, line)
+        self.code = "const-index"
+        for shape in ("println(if n > 4 { a[3] } else { a[0] })", "println(match n { 5 => a[5], 3 => a[0], _ => a[9] })", "println(n > 4 and a[9] > 1)",
+                      "println(n == 3 or a[9] > 1)", "println(if n > 0 { a[n - 1] } else { a[n - 4] })"):
+            self.warned(head + shape + end)
+        for shape in ("println(if n > 2 { a[3] } else { a[0] })", "println(x > 2 and a[9] > 1)", "println(off and a[0] > 1, a[9])"):
+            self.warned(head + shape + end, line)
+
     def test_byte_widen(self):
         self.code = "byte-widen"
         head = "struct C { r byte, g byte }\nfn f(a byte, b byte, c C, s str) {\n    println("
@@ -11001,6 +11026,32 @@ println(top + 0 == 255, all, c == 'B', n, big + 1, h, 4000000000 * 2)
                 for right in (line[12:], first + after, kept):
                     self.warned(head + right + call)
                     self.assertEqual(self.invoke("run", "main.pylos").stdout.decode() == out + "\n", right != kept, right)
+        # The advice gives the whole result also where a part of it wraps before a / or a %.
+        given = {"a": 200, "b": 100, "c": 3}
+        for x in ("a + b * b / 2", "(a + b) / 3 + a", "a * b % 7 + a", "(c - a) * 2 + a + b", "c - a + b * 2", "a - (b - a) + b",
+                  "(a >> 1) * 3", "(a + b) * (a + b) * (a + b)", "(a + b) % 7 * b", "-c + a * 2", "(a * b & 0xf0) + a"):
+            for ty in ("int", "u32", "i32", "uint", "u16", "float"):
+                value = eval(x.replace("/", "//"), {}, given)
+                if not 0 <= value < 1 << (15 if ty == "u16" else 31):
+                    continue
+                with self.subTest(x=x, ty=ty):
+                    code = "fn f(a byte, b byte, c byte) {\n    println(%s)\n}\nf(200, 100, 3)\n"
+                    w, = self.warned(code % f"({x}) as {ty}", 2)
+                    self.warned(code % w["message"].split("Convert first, as in ")[1].split(", or write ")[0])
+                    self.assertEqual(self.invoke("run", "main.pylos").stdout.decode(), f"{value}\n")
+        # A letter that changes case, digits, and a rotation, of which the lost bits are meant.
+        self.warned("""const capital byte = 'A'
+const small byte = 'a'
+fn f(s str, c byte, b byte) {
+    println((c + ('a' - 'A')) as int, (c + (small - capital)) as int, (c + 'a' - 'A') as int, (c - 'a' + 'A') as int, (c + ('A' - 'a')) as int)
+    println((c - '0') as int, ((c - 'a' + 13) % 26 + 'a') as int, (c | 0x20) as int, (c ^ 0x20) as int, (b >> 4) as int)
+    println((capital + (c - small)) as int, ((b << 1 | b >> 7) + 1) as int, ((b << 3 | b >> 5) + c) as int)
+    var n = 0
+    for d in s { n = n * 10 + (d - '0') as int }
+    println(n)
+}
+f("12", 'q', 17)
+""")
         self.warned("""fn hex(c byte) -> byte => if c.is_digit() { c - '0' } else { c - 'a' + 10 }
 fn f(s str, a byte, b byte) {
     let digit = s[0] - '0'

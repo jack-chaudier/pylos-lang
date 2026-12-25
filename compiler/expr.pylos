@@ -1319,7 +1319,12 @@ fn expr_binary(b *Body, given *Node, hint *Type) -> Value {
             head = "if (!"
         }
         line(b, cat3(m, head, result.code, ") {"))
+        let dead = b.dead
+        if warns(b) and constant_of(b, n.a) == (op == "||") as int {
+            b.dead += 1
+        }
         let rhs = value(b, n.b, bool_ty)
+        b.dead = dead
         line(b, cat4(m, result.code, " = ", rhs.code, ";"))
         line(b, "}")
         return result
@@ -2759,11 +2764,14 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     var arm = n.b
     var origin = Origin.View
     var gives = false
+    var arms = first_arm(b, n)
     while arm != null {
+        next_arm(b, &arms, arm)
         if arm.c != null {
             subject = next_condition(b, arm, &cases)
         }
         match_arm(b, subject, arm, cases)
+        begin_arm(b, &arms, arm, cases.ty)
         if never(b, arm.b) {
             expr(b, arm.b, null)
             line(b, "}")
@@ -2784,6 +2792,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
         line(b, "}")
         arm = arm.next
     }
+    b.dead = arms.around
     if not gives and n.flag {
         reject(b.src, n.at, "no branch of this if gives a value. Write it as a statement")
     }

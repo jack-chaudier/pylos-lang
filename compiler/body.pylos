@@ -255,6 +255,8 @@ struct Body {
     first *Node
     begun *Binding
     copies *Copy
+    // How many conditions around the current code say that it never runs. See constant_of.
+    dead int
     // The statements of the outermost arena block around this one.
     arena *Node
     // The statement being lowered, and what threads.pylos notes on the way.
