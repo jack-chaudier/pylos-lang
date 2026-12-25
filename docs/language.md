@@ -776,6 +776,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `spawn-dropped`: a thread that nothing joins, so the end of the program stops it.
 - `empty-range`: `for i in 5..0`, which runs no times.
 - `const-index`: a constant index that a fixed array does not have.
+- `brace-in-string`: `{name}` in a string that is printed or joined, where `name` is a variable.
 
 ## Limits
 

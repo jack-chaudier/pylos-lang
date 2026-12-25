@@ -70,6 +70,7 @@ fn warning_doc(code str) -> str => match code {
     "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
     "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
     "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
+    "brace-in-string" => "// A warning of pylos check: the name of a variable or its field in braces, in a string that is printed or joined. Strings have no interpolation.\nprintln(\"hello {name}\")   // prints the braces\nprintln(\"hello \", name)\n",
     _ => ""
 }
 
@@ -462,4 +463,62 @@ fn warn_index(b *Body, n *Node, ty *Type, index Value) {
         has = cat(b.mem, " has the indexes 0 to ", number(b.mem, ty.count - 1))
     }
     warn(b, n.b, "const-index", cat3(b.mem, source_of(b, n.a), has, ", so this one stops the program"))
+}
+
+fn name_byte(c byte) -> bool => c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
+
+// Whether text is a variable, or a field of one, as in user.name.
+fn names_value(b *Body, text str) -> bool {
+    var ty *Type = null
+    var start = 0
+    for i in 0..len(text) + 1 {
+        if i < len(text) and name_byte(text[i]) {
+            continue
+        }
+        if i < len(text) and text[i] != '.' {
+            return false
+        }
+        let part = text[start..i]
+        if part == "" or (part[0] >= '0' and part[0] <= '9') {
+            return false
+        }
+        if start == 0 {
+            let item = find_binding(b, part)
+            if item == null {
+                return false
+            }
+            ty = item.v.ty
+        } else {
+            if ty.kind == T.Ptr {
+                ty = ty.inner
+            }
+            let f = member(ty, part)
+            if f == null {
+                return false
+            }
+            ty = f.ty
+        }
+        start = i + 1
+    }
+    return true
+}
+
+// A literal to write that has the name of a variable in braces.
+fn warn_braces(b *Body, n *Node) {
+    let s = b.src.text
+    var open = -1
+    for i in n.at..n.end {
+        if s[i] == '{' {
+            open = i
+        } else if s[i] == '}' and open >= 0 {
+            let name = s[open + 1..i]
+            if names_value(b, name) {
+                if s[open - 1] == '$' {
+                    open -= 1
+                }
+                warn_at(b.p, b.src, open, i + 1, "brace-in-string", cat5(b.mem, "a string has no interpolation, so this writes the braces. Pass the value on its own, as in println(\"", name, " = \", ", name, ")"), null)
+            }
+            open = -1
+        }
+    }
 }

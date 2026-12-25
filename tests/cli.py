@@ -8098,6 +8098,37 @@ class Warnings(Commands):
         for cmd in ("run", "test", "build", "emit-c"):
             self.assertIn(b"unknown option '--strict'", self.invoke(cmd, "--strict", "main.pylos", status=1).stderr)
 
+    def test_the_channel(self):
+        code = 'let name = "Zoë"\nprintln("é {name}")\n'
+        self.source.write_text(code)
+        text = ("main.pylos:2:12: warning: a string has no interpolation, so this writes the braces. "
+                'Pass the value on its own, as in println("name = ", name)\n  |\n2 | println("é {name}")\n  |            ^\n')
+        self.assertEqual(self.invoke("check", "main.pylos").stderr.decode(), text)
+        self.assertEqual(self.invoke("check", "--strict", "main.pylos", status=1).stderr.decode(), text)
+        result = self.invoke("check", "--json", "main.pylos")
+        self.assertEqual(result.stderr, b"")
+        entry, = json.loads(result.stdout)["warnings"]
+        self.assertEqual(entry, {"file": "main.pylos", "line": 2, "column": 12, "message": entry["message"],
+                                 "code": "brace-in-string", "end_line": 2, "end_column": 18})
+        # Nothing but check looks for them.
+        self.source.write_text(code + 'test "t" {\n    let n = 1\n    println("{n}")\n}\n')
+        for args in (["run"], ["test"], ["build"], ["emit-c"]):
+            self.assertEqual(self.invoke(*args, "main.pylos").stderr, b"", args)
+        self.assertEqual(self.invoke("test", "--json", "main.pylos").stdout[:29], b'{"ok":true,"diagnostics":[],"')
+        # They come after the errors, in the order of the lines, once for each place.
+        self.source.write_text('import "part"\nfn show[T](x T) {\n    println("{x}")\n}\nfn f() {\n    let n = 1\n'
+                               '    println("{n}", q)\n}\nfn g() -> int => "a"\nshow(1)\nshow("a")\n')
+        (self.root / "part.pylos").write_text('fn part(x int) {\n    println("{x}")\n}\n')
+        result = self.invoke("check", "main.pylos", status=1).stderr.decode()
+        self.assertEqual(re.findall(r"^(\S+): (error|warning)", result, re.M), [
+            ("main.pylos:7:20", "error"), ("main.pylos:9:18", "error"),
+            ("main.pylos:3:14", "warning"), ("main.pylos:7:14", "warning"), ("part.pylos:2:14", "warning")])
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)
+        self.assertEqual((report["ok"], len(report["diagnostics"]), len(report["warnings"])), (False, 2, 3))
+        # The reload for a name of the library neither loses nor repeats one.
+        self.source.write_text(code + "own xs List[int] = List.new()\nxs.push(4)\n")
+        self.assertEqual(len(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"]), 1)
+
     def test_every_code_is_explained(self):
         codes = re.findall(r'^    "([a-z-]+)" => "// A warning', (ROOT / "compiler/warn.pylos").read_text(), re.M)
         used = re.findall(r'"([a-z]+(?:-[a-z]+)*)", cat[2-5]?\(', (ROOT / "compiler/warn.pylos").read_text())
@@ -8287,6 +8318,14 @@ let _ = spawn work(3)
         self.code = "const-index"
         self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[3])\nxs[size] = 1\nprintln(xs[-1])\n", 3, 4, 5, message="xs has the indexes 0 to 2")
         self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[2], xs[size - 1], xs[len(xs) - 1])\nlet ys = xs[..]\nprintln(ys[0])\n")
+
+    def test_brace_in_string(self):
+        self.code = "brace-in-string"
+        head = "struct U {\n    name str\n}\nfn f(u *U, n int) {\n"
+        for call in ('print("{n}")', 'println("a ${n}")', 'eprintln("{u.name}")', 'die("{n}", 1)', 'panic("no {n}")', 'let s = concat("{n}", "a")\nfree(s)'):
+            with self.subTest(call=call):
+                self.warned(head + call + "\n}\n", 5)
+        self.warned(head + 'println("{", n, "} {} {m} {n: 1} {u.age} { n } {n")\nprintln("n = ", n, u.name)\nlet s = "{n}"\nprintln(s)\n}\n')
 
 
 class Parallel(unittest.TestSuite):

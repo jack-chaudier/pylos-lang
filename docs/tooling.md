@@ -119,6 +119,14 @@ A warning is about code that is legal and probably not what was meant. `check` p
 
 `warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range` has `suggest`, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
 
+```sh
+printf 'let name = "Ada"\nprintln("hello {name}")\n' | pylos check --json -
+```
+
+```json
+{"ok":true,"diagnostics":[],"warnings":[{"file":"-","line":2,"column":16,"message":"a string has no interpolation, so this writes the braces. Pass the value on its own, as in println(\"name = \", name)","code":"brace-in-string","end_line":2,"end_column":22}]}
+```
+
 | Code | What it is about | What to write |
 | --- | --- | --- |
 | `unused-result` | A call whose result is lost, although it does nothing else or its `bool` tells of a failure | `let short = s.trim()` |
@@ -126,6 +134,7 @@ A warning is about code that is legal and probably not what was meant. `check` p
 | `spawn-dropped` | A thread that nothing joins, so the end of the program stops it | `join(t)` |
 | `empty-range` | `for i in 5..0`, which runs no times | `5..0 by -1` |
 | `const-index` | A constant index that a fixed array does not have | An index from 0 to `len(xs) - 1` |
+| `brace-in-string` | `{name}` in a string that is printed or joined, where `name` is a variable | `println("hello ", name)` |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 
