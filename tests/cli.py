@@ -775,6 +775,37 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         for code in ("struct Date { x int }\nprintln(Date { x: 1 }.days())", "println(fabs(1.0))", "let x _Split = 1"):
             self.assertNotIn("import", self.check(code, "")["message"])
 
+    def test_sort_with_needs_a_fitting_method(self):
+        pre = 'import "std/sort"\nstruct R { n int }\nvar xs = [2, 3, 1]\n'
+        call = "\nsort_with(xs[..], R { n: 1 })"
+        form = "sort_with needs R.before in the form fn R.before(order R, a int, b int) -> bool"
+        found = self.check(pre + call, "sort_with asks R.before whether a comes before b, and there is none. Declare fn R.before(order R, a int, b int) -> bool")
+        self.assertEqual((found["file"], found["line"], found["column"]), ("main.pylos", 5, 1))
+        for method in ("(a int, b int) -> bool => true", "(r *R, a int, b int) -> bool => true", "(r R, a str, b str) -> bool => true",
+                       "(r R, a int, b int) -> int => 1", "(r R, a int) -> bool => true", "(r R, a int, b int, c int) -> bool => true",
+                       "() -> bool => true", "[T](r R, a T, b T) -> int => 1", "[T, U](r R, a T, b T) -> bool => true"):
+            with self.subTest(method=method):
+                found = self.check(pre + "fn R.before" + method + call, form)
+                self.assertEqual((found["file"], found["line"]), ("main.pylos", 5))
+        for call, rule in (("fn less(a int, b int) -> bool => a < b\nsort_with(xs[..], less)", "To sort by a function, write sort_by(xs[..], less)"),
+                           ("sort_with(xs[..], 3)", "sort_with takes a record with a method before, as in struct ByTotal { totals Map[str, int] }, found int"),
+                           ("sort_with(xs[..], xs)", "found [3]int"), ("sort_with(xs[..], nope)", "unknown name 'nope'"),
+                           ("sort_with(xs, R { n: 1 })", "Slice it with xs[..]"), ("sort_with(xs[..])", "'sort_with' expects 2 arguments, got 1"),
+                           ("fn go[T](ys []T) { sort_with(ys, R { n: 1 }) }\ngo(xs[..])", "in go[int] needed at main.pylos:5")):
+            with self.subTest(call=call):
+                self.check(pre + call, rule)
+        # The method can be in another file than the record, and only there.
+        self.files(record="struct R { n int }", order="""import "std/sort"
+import "record"
+fn R.before(r R, a int, b int) -> bool => a * r.n < b * r.n
+fn arrange(xs []int, n int) { sort_with(xs, R { n }) }""")
+        show = "for x in xs { print(x) }\n"
+        self.script('import "std/sort"\nimport "order"\nvar xs = [2, 3, 1]\narrange(xs[..], 1)\n' + show + "arrange(xs[..], -1)\n" + show, b"123321")
+        # A program's own sort_with comes first.
+        self.script('import "std/sort"\nfn sort_with(a int, b int) -> int => a + b\nprintln(sort_with(1, 2))', b"3\n")
+        self.source.write_text(pre + "fn R.before(r R, a int, b int) -> bool { panic(\"no order\") }\nsort_with(xs[..], R { n: 1 })")
+        self.assertEqual(self.invoke("main.pylos", status=1).stderr, b"main.pylos:4: panic: no order\n  called from main.pylos:5\n")
+
     def test_sort_by_takes_only_a_fitting_function(self):
         pre = """import "std/list"
 import "std/map"

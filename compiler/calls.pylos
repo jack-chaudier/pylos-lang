@@ -223,6 +223,76 @@ fn pass_order(b *Body, n *Node, sort_by *Decl) -> *Decl {
     return instantiate_at(b, n.at, sort_by, args)
 }
 
+// sort_with(xs, order) and a Heap ask a method of the program which of two items comes
+// first. Report one that does not fit where the program calls the library.
+fn check_order(b *Body, n *Node, d *Decl) {
+    let name = d.n.name
+    let sorts = name == "sort_with"
+    if not standard(d.src) or not (sorts or name == "Heap.push" or name == "Heap.pop") {
+        return
+    }
+    let m = b.mem
+    if sorts and n.a != null and n.a.next != null and n.a.next.kind == K.Name and lookup(b, n.a.next).ty == null {
+        let f = global(b.p, n.a.next)
+        if f != null and f.n.kind == K.Fn {
+            reject(b.src, n.a.next.at, cat5(m, "sort_with takes a record with a method before. To sort by a function, write sort_by(", source_of(b, n.a), ", ", f.n.name, ")"))
+        }
+    }
+    let args = infer(b, n, d, null).args
+    if args == null {
+        return
+    }
+    let item = type_argument(args, "T").ty
+    var owner = item
+    if sorts {
+        owner = type_argument(args, "O").ty
+    }
+    let kind = pointee(owner).kind
+    if kind == T.Slice or kind == T.Array or kind == T.Option or kind == T.Ptr or (sorts and kind != T.Record and kind != T.Enum and kind != T.Tagged) {
+        if sorts {
+            reject(b.src, n.at, cat(m, "sort_with takes a record with a method before, as in struct ByTotal { totals Map[str, int] }, found ", owner.name))
+        }
+        reject(b.src, n.at, cat3(m, "a Heap asks its items which comes first, and ", item.name, " cannot have a method. Put it in a struct"))
+    }
+    let title = cat(m, owner_name(pointee(owner)), ".before")
+    var shape = cat5(m, title, "(a ", item.name, ", b ", cat(m, item.name, ") -> bool"))
+    if sorts {
+        shape = cat5(m, title, "(order ", owner.name, ", a ", cat4(m, item.name, ", b ", item.name, ") -> bool"))
+    }
+    var f = method_in(b.p, b.viewer, owner, "before")
+    if f == null {
+        reject(b.src, n.at, cat5(m, name, " asks ", title, " whether a comes before b, and there is none. Declare fn ", shape))
+    }
+    if f.n.kind == K.Fn and f.n.d != null {
+        var found *TypeArg = null
+        var param = f.n.a
+        for i in 0..expr_count(f.n.a) {
+            var ty = item
+            if i == 0 {
+                ty = owner
+                if param.a.kind != K.Ptr {
+                    ty = pointee(ty)
+                }
+            }
+            found = unify(b, f, found, param.a, ty)
+            param = param.next
+        }
+        found = type_arguments(b, f, found)
+        if found != null {
+            f = instantiate_at(b, n.at, f, found)
+        }
+    }
+    var a = f.params
+    var fits = f.ty == b.p.bool_ty and a != null and (a.ty == owner or a.ty == pointee(owner))
+    if fits and sorts {
+        a = a.next
+        fits = a != null and a.ty == item
+    }
+    if not fits or a.next == null or a.next.ty != item or a.next.next != null {
+        reject(b.src, n.at, cat4(m, name, " needs ", title, cat(m, " in the form fn ", shape)))
+    }
+}
+
 // The library finds a key by its hash. Say so where the program uses the map.
 fn check_key(b *Body, n *Node, d *Decl) {
     let found = probe(b, n.a).ty
@@ -813,6 +883,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         check_key(b, n, d)
     }
     check_free(b, n, d)
+    check_order(b, n, d)
     if d.n.name == "sort_by" and standard(d.src) {
         d = pass_order(b, n, d)
     } else {

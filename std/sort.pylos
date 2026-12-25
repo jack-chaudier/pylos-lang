@@ -26,11 +26,22 @@ fn _less[T](a T, b T) -> bool => a < b
 // not with <=. If its answers contradict each other, as for NaN, the order is unspecified,
 // but every item is still there once. While it runs, it takes memory for as many items
 // again.
-fn sort_by[T, F](xs []T, before F) {
+fn sort_by[T, F](xs []T, before F) => _sort(xs, before)
+
+// Sort a slice in place by a method of a record, keeping equal items in their order.
+// The record carries what the comparison needs, such as a Map with a total for each name.
+// For struct ByTotal { totals Map[str, int] }, declare the method
+// fn ByTotal.before(order ByTotal, a str, b str) -> bool, which says whether a comes before b,
+// and write sort_with(names, ByTotal { totals }). It must be false for equal items, as in
+// sort_by. Pass a List or array as xs[..].
+fn sort_with[T, O](xs []T, order O) => _sort(xs, order)
+
+// Sort by order.before(a, b). For the name of a function, that calls the function.
+fn _sort[T, O](xs []T, order O) {
     let count = len(xs)
     var sorted = true
     for i in 1..count {
-        if F(xs[i], xs[i - 1]) {
+        if order.before(xs[i], xs[i - 1]) {
             sorted = false
             break
         }
@@ -48,7 +59,7 @@ fn sort_by[T, F](xs []T, before F) {
         limit += 2
         size /= 2
     }
-    _quick(data(xs) as *_Slot[T], data(spare) as *_Slot[T], count, limit, false, before)
+    _quick(data(xs) as *_Slot[T], data(spare) as *_Slot[T], count, limit, false, order)
 }
 
 // Reverse a slice in place, which turns ascending order into descending.
@@ -63,7 +74,7 @@ fn reverse[T](xs []T) {
 }
 
 // The functions below sort the count items at xs, with room for as many at spare. Their
-// indexes stay under count whatever F answers.
+// indexes stay under count whatever order.before answers.
 
 // An item in memory. An index on a pointer to a List would mean the items of that list.
 struct _Slot[T] {
@@ -73,62 +84,62 @@ struct _Slot[T] {
 // Partition around a pivot until a span is short. Repeated bad pivots use up
 // the limit and hand the span to a merge sort, which has no bad case. The spans of a
 // lopsided split keep the pattern that caused it, so vary goes to them too.
-fn _quick[T, F](start *_Slot[T], spare *_Slot[T], total int, depth int, varied bool, before F) {
+fn _quick[T, O](start *_Slot[T], spare *_Slot[T], total int, depth int, varied bool, order O) {
     var xs = start
     var count = total
     var limit = depth
     var vary = varied
     while count > 20 {
         if limit == 0 {
-            _merge(xs, spare, count, before)
+            _merge(xs, spare, count, order)
             return
         }
         limit -= 1
-        let pivot = _pivot(xs, count, vary, before)
-        var left = _partition(xs, spare, count, pivot, before)
+        let pivot = _pivot(xs, count, vary, order)
+        var left = _partition(xs, spare, count, pivot, order)
         let equal = left == 0
         if equal {
-            left = _partition_equal(xs, spare, count, pivot, before)
+            left = _partition_equal(xs, spare, count, pivot, order)
         }
         vary = vary or left < count / 8 or left > count - count / 8
         if not equal {
-            _quick(xs, spare, left, limit, vary, before)
+            _quick(xs, spare, left, limit, vary, order)
         }
         xs = &xs[left]
         count -= left
     }
-    _insert(xs, count, before)
+    _insert(xs, count, order)
 }
 
 // The middle one of three items.
-fn _middle[T, F](a T, b T, c T, before F) -> T {
-    if F(a, b) {
-        if F(b, c) {
+fn _middle[T, O](a T, b T, c T, order O) -> T {
+    if order.before(a, b) {
+        if order.before(b, c) {
             return b
         }
-        if F(a, c) {
+        if order.before(a, c) {
             return c
         }
         return a
     }
-    if F(a, c) {
+    if order.before(a, c) {
         return a
     }
-    if F(b, c) {
+    if order.before(b, c) {
         return c
     }
     return b
 }
 
 // An item near the middle of the span.
-fn _pivot[T, F](xs *_Slot[T], count int, vary bool, before F) -> T {
+fn _pivot[T, O](xs *_Slot[T], count int, vary bool, order O) -> T {
     if count < 200 {
-        return _middle(_sample(xs, count, 1, vary), _sample(xs, count, 4, vary), _sample(xs, count, 7, vary), before)
+        return _middle(_sample(xs, count, 1, vary), _sample(xs, count, 4, vary), _sample(xs, count, 7, vary), order)
     }
-    let low = _middle(_sample(xs, count, 0, vary), _sample(xs, count, 1, vary), _sample(xs, count, 2, vary), before)
-    let middle = _middle(_sample(xs, count, 3, vary), _sample(xs, count, 4, vary), _sample(xs, count, 5, vary), before)
-    let high = _middle(_sample(xs, count, 6, vary), _sample(xs, count, 7, vary), xs[count - 1].item, before)
-    return _middle(low, middle, high, before)
+    let low = _middle(_sample(xs, count, 0, vary), _sample(xs, count, 1, vary), _sample(xs, count, 2, vary), order)
+    let middle = _middle(_sample(xs, count, 3, vary), _sample(xs, count, 4, vary), _sample(xs, count, 5, vary), order)
+    let high = _middle(_sample(xs, count, 6, vary), _sample(xs, count, 7, vary), xs[count - 1].item, order)
+    return _middle(low, middle, high, order)
 }
 
 // The first item of an eighth of the span, or with vary some other item of that eighth.
@@ -144,13 +155,13 @@ fn _sample[T](xs *_Slot[T], count int, eighth int, vary bool) -> T {
 
 // Move the items before the pivot to the front, in order, and return their
 // count. Writing every item to both places avoids a branch per item.
-fn _partition[T, F](xs *_Slot[T], spare *_Slot[T], count int, pivot T, before F) -> int {
+fn _partition[T, O](xs *_Slot[T], spare *_Slot[T], count int, pivot T, order O) -> int {
     var left = 0
     for i in 0..count {
         let item = xs[i].item
         xs[left].item = item
         spare[i - left].item = item
-        left += F(item, pivot) as int
+        left += order.before(item, pivot) as int
     }
     for i in 0..count - left {
         xs[left + i].item = spare[i].item
@@ -159,13 +170,13 @@ fn _partition[T, F](xs *_Slot[T], spare *_Slot[T], count int, pivot T, before F)
 }
 
 // When no item comes before the pivot, move the equal ones to the front.
-fn _partition_equal[T, F](xs *_Slot[T], spare *_Slot[T], count int, pivot T, before F) -> int {
+fn _partition_equal[T, O](xs *_Slot[T], spare *_Slot[T], count int, pivot T, order O) -> int {
     var left = 0
     for i in 0..count {
         let item = xs[i].item
         xs[left].item = item
         spare[i - left].item = item
-        left += (not F(pivot, item)) as int
+        left += (not order.before(pivot, item)) as int
     }
     for i in 0..count - left {
         xs[left + i].item = spare[i].item
@@ -174,11 +185,11 @@ fn _partition_equal[T, F](xs *_Slot[T], spare *_Slot[T], count int, pivot T, bef
 }
 
 // Insertion sort for a short span.
-fn _insert[T, F](xs *_Slot[T], count int, before F) {
+fn _insert[T, O](xs *_Slot[T], count int, order O) {
     for i in 1..count {
         let item = xs[i].item
         var j = i
-        while j > 0 and F(item, xs[j - 1].item) {
+        while j > 0 and order.before(item, xs[j - 1].item) {
             xs[j].item = xs[j - 1].item
             j -= 1
         }
@@ -187,7 +198,7 @@ fn _insert[T, F](xs *_Slot[T], count int, before F) {
 }
 
 // Merge sort, which has no bad case.
-fn _merge[T, F](xs *_Slot[T], spare *_Slot[T], count int, before F) {
+fn _merge[T, O](xs *_Slot[T], spare *_Slot[T], count int, order O) {
     var width = 1
     while width < count {
         for start in 0..count by 2 * width {
@@ -196,7 +207,7 @@ fn _merge[T, F](xs *_Slot[T], spare *_Slot[T], count int, before F) {
             var a = start
             var b = middle
             for out in start..end {
-                if a == middle or (b < end and F(xs[b].item, xs[a].item)) {
+                if a == middle or (b < end and order.before(xs[b].item, xs[a].item)) {
                     spare[out].item = xs[b].item
                     b += 1
                 } else {

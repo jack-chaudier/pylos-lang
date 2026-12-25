@@ -548,6 +548,65 @@ fn spiteful(a Rival, b Rival) -> bool {
     return a.ranks[a.id] < a.ranks[b.id]
 }
 
+struct ByTotal { totals Map[str, int] }
+
+fn ByTotal.before(order ByTotal, a str, b str) -> bool => (order.totals.get(a) else 0) > (order.totals.get(b) else 0)
+
+struct ByKey { keys []int, asked int }
+
+fn ByKey.before(order *ByKey, a int, b int) -> bool {
+    order.asked += 1
+    return order.keys[a] < order.keys[b]
+}
+
+enum Way { Up, Down }
+
+fn Way.before[T](way Way, a T, b T) -> bool => match way {
+    Way.Up => a < b,
+    Way.Down => b < a
+}
+
+test "sort_with asks a record with what the comparison needs" {
+    own totals Map[str, int] = Map.new()
+    totals.set("ada", 3)
+    totals.set("bjørn", 9)
+    totals.set("cy", 3)
+    var names = ["ada", "bjørn", "cy", "dee"]
+    sort_with(names[..], ByTotal { totals })
+    assert(names[0] == "bjørn" and names[1] == "ada" and names[2] == "cy" and names[3] == "dee")
+    own list = List.from(["cy", "bjørn"])
+    arena {
+        sort_with(list[..], ByTotal { totals })
+    }
+    assert(list[0] == "bjørn" and list[1] == "cy")
+    var nothing []int = []
+    sort_with(nothing, Way.Up)
+    var one = [1]
+    sort_with(one[..], Way.Down)
+    assert(one[0] == 1)
+}
+
+test "sort_with is stable at every length and takes a pointer" {
+    for n in [2, 19, 21, 300, 5000] {
+        own keys = alloc(int, n)
+        own xs = alloc(int, n)
+        for i in 0..n {
+            keys[i] = (hash_of(i) % 40) as int
+            xs[i] = i
+        }
+        var order = ByKey { keys, asked: 0 }
+        sort_with(xs, &order)
+        for i in 1..n {
+            assert(keys[xs[i - 1]] < keys[xs[i]] or (keys[xs[i - 1]] == keys[xs[i]] and xs[i - 1] < xs[i]))
+        }
+        assert(order.asked >= n - 1)
+        sort_with(xs, Way.Down)
+        assert(xs[0] == n - 1 and xs[n - 1] == 0)
+        sort_with(xs, Way.Up)
+        assert(xs[0] == 0 and xs[n - 1] == n - 1)
+    }
+}
+
 test "sorting survives bad pivots" {
     let ranks = alloc(int, 3000)
     defer free(ranks)

@@ -563,9 +563,9 @@ The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [
 - `List.push` and `List.pop` take the same time in a list of any size, on average. `List.insert` and `List.remove` move all later items, so many of them at the front of a long list are slow. `List.reserve` at least doubles a list that has storage, so it can come before every batch.
 - `List.insert`, `List.remove` and `List.truncate` fail outside the list, `gcd` for a negative number, `clamp` for bounds in the wrong order, `b.add_date` for a negative year, and `split` and `replace` for an empty text to look for. An optimized program names the line in the module, any other the line that called it.
 - `sort`, `min`, `max` and `clamp` need `<`, which numbers and strings have. NaN has no order. `sort` puts every NaN at the end.
-- `sort` and `sort_by` need time in proportion to at most n log n for n items, whatever their order. While they run, they take memory for as many items again.
+- `sort`, `sort_by` and `sort_with` need time in proportion to at most n log n for n items, whatever their order. While they run, they take memory for as many items again.
 - `sort_by(rows, busier)` sorts by a function `fn busier(a Row, b Row) -> bool` that says whether `a` comes before `b`. Only the name of a function can stand there, also of a method or a generic one, as in `Row.busier`. The function must be false for equal items, so compare with `<` or `>`. A function that contradicts itself, as `<` does for NaN or `<=` for equal items, leaves an unspecified order, but every item is still there once and nothing is read outside the slice. The compiler makes a copy of the sort for each function, so a small one costs no call in an optimized program.
-
+- `sort_with(xs, order)` sorts by a method of a record, for a comparison that needs more than the two items. After `struct ByTotal { totals Map[str, int] }` and `fn ByTotal.before(order ByTotal, a str, b str) -> bool => (order.totals.get(a) else 0) > (order.totals.get(b) else 0)`, write `sort_with(names[..], ByTotal { totals })`. The rules for the function of `sort_by` hold for `before`. The order can also be an enum or a pointer to a record.
 ```pylos
 import "std/list"
 import "std/map"

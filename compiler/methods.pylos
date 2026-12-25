@@ -76,8 +76,20 @@ fn find_method(b *Body, n *Node) -> *Node {
     if pointed {
         ty = ty.inner
     }
+    if ty.kind == T.Function and n.name == "before" {
+        // The function that sort_by was given is its own order.
+        call.name = ty.decl.n.name
+        call.target = ty.decl as *byte
+        call.a = receiver.next
+        return call
+    }
     call.name = cat3(b.src.mem, owner_name(ty), ".", n.name)
-    let d = use(b.p, n.src, call.name, type_decl(ty), n.at, false)
+    var src = n.src
+    if n.name == "before" and standard(src) {
+        // The program that calls the library says how to order what it passes.
+        src = b.viewer
+    }
+    let d = use(b.p, src, call.name, type_decl(ty), n.at, false)
     if d == null {
         return null
     }

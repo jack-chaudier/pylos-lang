@@ -138,7 +138,7 @@ struct Decl {
     // The declaration whose body or members first needed this instance.
     within *Decl
     // For an instance of a library function, the file of the program that calls it, also
-    // through other library functions. See frees_alike.
+    // through other library functions. See seen_alike.
     viewer *Source
     site *Source
     site_at int
@@ -639,7 +639,9 @@ fn runaway(d *Decl, within *Decl, args *TypeArg) -> bool {
 
 // What a file sees as the free method of a type, or of the one that it holds or points
 // to, or null.
-fn free_in(p *Program, src *Source, ty *Type) -> *Decl {
+fn free_in(p *Program, src *Source, ty *Type) -> *Decl => method_in(p, src, ty, "free")
+
+fn method_in(p *Program, src *Source, ty *Type, name str) -> *Decl {
     var owner = ty
     if owner.kind == T.Option {
         owner = owner.inner
@@ -647,15 +649,15 @@ fn free_in(p *Program, src *Source, ty *Type) -> *Decl {
     if owner.kind == T.Ptr {
         owner = owner.inner
     }
-    return find(p, src, cat(p.mem, owner_name(owner), ".free"), type_decl(owner), -1)
+    return find(p, src, cat3(p.mem, owner_name(owner), ".", name), type_decl(owner), -1)
 }
 
-// Whether own means the same in an instance of a library function for two files that call
-// it. A type can have its free method in a file that only one of them imports.
-fn frees_alike(p *Program, args *TypeArg, a *Source, b *Source) -> bool {
+// Whether own and an order mean the same in an instance of a library function for two files
+// that call it. A type can have the method in a file that only one of them imports.
+fn seen_alike(p *Program, args *TypeArg, a *Source, b *Source) -> bool {
     var item = args
     while a != b and item != null {
-        if free_in(p, a, item.ty) != free_in(p, b, item.ty) {
+        if free_in(p, a, item.ty) != free_in(p, b, item.ty) or method_in(p, a, item.ty, "before") != method_in(p, b, item.ty, "before") {
             return false
         }
         item = item.next
@@ -686,7 +688,7 @@ fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl
             a = a.next
             c = c.next
         }
-        if item.n == d.n and a == null and frees_alike(p, args, viewer, item.viewer) {
+        if item.n == d.n and a == null and seen_alike(p, args, viewer, item.viewer) {
             if item.pending and item.creator != p.current {
                 // An earlier body already reported why this one failed.
                 resume(p)
