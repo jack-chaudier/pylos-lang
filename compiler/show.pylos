@@ -186,7 +186,7 @@ fn finish_helper(p *Program, name str, header str, h *Body) {
 
 // Where a value starts, for the functions that show its parts.
 fn showing(b *Body, brief str, from str, at int) -> str {
-    return cat5(b.mem, "&(py_seen){.all = &(py_showing){PY_FOLLOWED, ", brief, ", ", from, cat3(b.mem, ", ", loc(b, at), "}}"))
+    return cat5(b.mem, "&(py_around){.all = &(py_showing){PY_FOLLOWED, ", brief, ", ", from, cat3(b.mem, ", ", loc(b, at), "}}"))
 }
 
 fn say(b *Body, out str, words str) {
@@ -289,7 +289,7 @@ fn shower(b *Body, ty *Type, object bool) -> str {
             // This stands for a type of C, whose fields the program does not know.
             say(h, "out", cat(m, record_head(h, ty.inner), ".. }"))
         } else {
-            line(h, cat3(m, "py_seen now = {up, v, 0, ", found.number, ", up->all};"))
+            line(h, cat3(m, "py_around now = {up, v, 0, ", found.number, ", up->all};"))
             show(h, "out", plain(ty.inner, "(*v)"), "&now", false)
         }
     } else if has_elements(h, ty) {
@@ -299,7 +299,7 @@ fn shower(b *Body, ty *Type, object bool) -> str {
     } else {
         show_fields(h, "out", v, record_head(h, ty), " }", "up", false)
     }
-    finish_helper(p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, const py_seen *up)"), h)
+    finish_helper(p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, const py_around *up)"), h)
     drop_arena(&mem)
     return found.name
 }
@@ -336,7 +336,7 @@ fn show_items(h *Body, v Value, id str, braces bool) {
     follow(h, v.ty, "this value is nested too deeply to print")
     line(h, cat3(m, "py_showing *all = up->all;\nint64_t i = 0, end = ", size, ", count = 0;"))
     line(h, cat5(m, "if (end > 0 && py_shown_around(up, ", cells, ", end, ", id, ")) {\npy_show_more(out);\nreturn;\n}"))
-    line(h, cat5(m, "py_seen now = {up, ", cells, ", end, ", id, ", all};"))
+    line(h, cat5(m, "py_around now = {up, ", cells, ", end, ", id, ", all};"))
     if braces {
         line(h, "py_out_byte(out, '{');")
     } else {
@@ -356,7 +356,7 @@ fn show_items(h *Body, v Value, id str, braces bool) {
     line(h, cat5(m, "if (all->brief && PY_FREED(&", cell, ", sizeof(", cell, "))) {"))
     line(h, "py_out_str(out, py_text_of(\"freed memory\"));\nbreak;\n}\n#endif")
     if h.p.checked {
-        line(h, cat5(m, "if (!all->brief) py_live(&", cell, ", ", h.where, ");"))
+        line(h, cat5(m, "if (!all->brief) (py_live)(&", cell, ", ", h.where, ");"))
     }
     if braces {
         let key = item.fields
@@ -463,5 +463,6 @@ fn print_whole(b *Body, out str, v Value, at int) {
         print_value(b, out, text)
         return
     }
+    note_place(b, at)
     show(b, cat(m, "&", out), v, showing(b, "false", "0", at), false)
 }

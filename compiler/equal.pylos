@@ -142,7 +142,10 @@ fn compare_whole(b *Body, at int, op str, left Value, right Value) -> Value {
     if incomparable(b, left.ty) != "" {
         expr_unsupported(b, at, op, left.ty)
     }
-    let same = equality(b, at, freeze(b, left), freeze(b, right))
+    let x = freeze(b, left)
+    let y = freeze(b, right)
+    note_place(b, at)
+    let same = equality(b, at, x, y)
     return match op {
         "==" => temp(b, b.p.bool_ty, same),
         _ => temp(b, b.p.bool_ty, cat(b.mem, "!", same))

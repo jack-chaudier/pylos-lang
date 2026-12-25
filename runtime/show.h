@@ -10,27 +10,27 @@ typedef struct {
 /* The slices and pointers around the value being written, to notice one that leads
  * back to itself. A slice that starts where one around it does can be another part of
  * the same storage, so the length counts too. It is 0 for a pointer. */
-typedef struct py_seen {
-    const struct py_seen *up;
+typedef struct py_around {
+    const struct py_around *up;
     const void *at;
     int64_t len;
     int type;
     py_showing *all;
-} py_seen;
+} py_around;
 enum { PY_FOLLOWED = 100, PY_SHOWN_ITEMS = 20 };
-static bool py_shown_around(const py_seen *up, const void *at, int64_t len, int type) {
+static bool py_shown_around(const py_around *up, const void *at, int64_t len, int type) {
     for (; up; up = up->up)
         if (up->at == at && up->len == len && up->type == type) return true;
     return false;
 }
 static void py_show_more(py_out *out) { py_out_str(out, py_text_of("...")); }
-static void py_show_text(py_out *out, py_str s, const py_seen *up) {
+static void py_show_text(py_out *out, py_str s, const py_around *up) {
     if (up->all->brief) {
         py_show_str(out, s);
         return;
     }
 #ifdef PY_CHECKED
-    py_live_text(s, up->all->file, up->all->line);
+    (py_live_text)(s, up->all->file, up->all->line);
 #endif
     py_show_part(out, s, 0, s.len);
 }

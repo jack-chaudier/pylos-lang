@@ -8042,6 +8042,72 @@ enum Shown { None, One(h Heap[int]) }
         self.source.write_text("struct R { h *Heap[int], n int }\nvar h Heap[int] = Heap.new()\nlet a = R { h: &h, n: 1 }\nlet b = R { h: &h, n: 2 }\nassert(a == b)\n")
         self.assertRegex(self.invoke("main.pylos", status=1).stderr, rb"R \{ h: 0x\w+, n: 1 \}")
 
+    def test_an_optimized_checked_program_follows_whole_values(self):
+        # The checks in its own code need constant places, and those functions have none.
+        self.source.write_text("""struct P { x int, tags []str }
+enum E { None, Some(p P, more []E) }
+struct N { v int, next *N, kids List[N] }
+struct R { p *P }
+
+fn sum(xs []int) -> int {
+    var n = 0
+    for r in 0..10 { for i in 0..len(xs) { n += xs[i] } }
+    return n
+}
+var xs = [1, 2, 3]
+let ys = xs[..]
+own m Map[str, P] = Map.new()
+let tags = alloc(str, 2)
+tags[0] = concat("a")
+tags[1] = "b"
+m.set("k", P { x: 1, tags })
+own copy Map[str, P] = Map.new()
+copy.set("k", P { x: 1, tags })
+let e = E.Some(P { x: 2, tags }, [])
+var n = N { v: 1, next: null, kids: List.new() }
+n.next = &n
+println(xs, sum(ys), m, m == copy, [e], e == e, n)
+assert(m == copy and ys == [1, 2, 3])
+var c = m
+match arg(0, "") {
+    "print" => {
+        free(tags[0])
+        println(m)
+    },
+    "equal" => {
+        free(tags)
+        println(m == copy)
+    },
+    "assert" => assert(ys == [1, 2, 4]),
+    "map" => {
+        c.set("l", P { x: 2, tags })
+        println(m)
+    },
+    "deep" => println(cyclic() == cyclic()),
+    "wild" => println(R { p: 4096 as *P }),
+    _ => {}
+}
+free(tags[0])
+free(tags)
+
+fn cyclic() -> List[N] {
+    var a List[N] = List.new()
+    a.push(N { v: 1, .. })
+    a[0].kids = a
+    return a
+}
+""")
+        shown = b'[1, 2, 3]60{"k": P { x: 1, tags: ["a", "b"] }}true[E.Some(P { x: 2, tags: ["a", "b"] }, [])]trueN { v: 1, next: N { v: 1, next: ..., kids: [] }, kids: [] }\n'
+        self.assertEqual(self.invoke("run", "--checked", "--leaks", "main.pylos").stdout, shown)
+        for use, line, message in (("print", 29, "use of freed memory"), ("equal", 33, "use of freed memory"), ("assert", 35, "assertion failed"),
+                                   ("map", 38, "a copy of this Map changed the entries that they share\n  The copy changed at main.pylos:37 by Map.set"),
+                                   ("deep", 40, "these values are nested too deeply to compare"), ("wild", 41, "invalid memory access at 0x1000")):
+            for mode in ("--checked", "--debug"):
+                with self.subTest(use=use, mode=mode):
+                    result = self.invoke("run", mode, "main.pylos", use, status=-signal.SIGSEGV if use == "wild" else 1)
+                    self.assertEqual(result.stdout, shown)
+                    self.assertRegex(result.stderr.decode(), f"^main.pylos:{line}: (runtime error: )?{message}")
+
     def test_followed_hints_work(self):
         # Each program gets the hint. The second one follows it to the letter.
         own_char = 'fn char(n int) -> str => "x"\n'
@@ -8201,7 +8267,7 @@ match argc() {
 
     def test_only_a_program_that_prints_whole_values_has_code_for_them(self):
         self.source.write_text('struct P { x int }\nenum E { A(x int), B }\nlet p = P { x: 1 }\nlet e = E.B\nprintln(p.x, e == E.B)\nassert(p == p)\n')
-        self.assertNotIn(b"py_seen", self.invoke("emit-c", "main.pylos").stdout)
+        self.assertNotIn(b"py_around", self.invoke("emit-c", "main.pylos").stdout)
 
     def test_a_record_pattern_written_twice_is_rejected(self):
         text = "enum C { R, G }\nstruct In { s str, f float }\nstruct P { a int, b bool, c C, i In, p *int }\nvar n = 1\nlet p = P { a: 1, .. }\n"

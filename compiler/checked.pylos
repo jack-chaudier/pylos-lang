@@ -37,8 +37,23 @@ fn heap_codes(mem *Arena) -> [2]str {
 fn check_live(b *Body, code str, at int) {
     if b.p.checked and b.emit {
         b.check_start = b.out.size
-        line(b, cat5(b.mem, "py_live(", code, ", ", loc(b, at), ");"))
+        line(b, cat5(b.mem, check_named(b, "py_live"), code, ", ", loc(b, at), ");"))
         b.check_end = b.out.size
+    }
+}
+
+// The start of a call of a check. An optimized program has the check in its own code, as a
+// macro that needs a constant place. A function that belongs to a type is given its place,
+// so it calls the function of the heap, which the parentheses stand for.
+fn check_named(b *Body, name str) -> str => match b.where {
+    "" => cat(b.mem, name, "("),
+    _ => cat3(b.mem, "(", name, ")(")
+}
+
+// Say where the program is before a function that belongs to a type follows its pointers.
+fn note_place(b *Body, at int) {
+    if sited(b.p) and b.emit and b.where == "" {
+        line(b, cat3(b.mem, "py_note_site(", loc(b, at), ");"))
     }
 }
 
@@ -149,7 +164,7 @@ fn keep(b *Body, place *Node) {
 // Check text before the runtime reads it. A literal needs no check.
 fn check_text(b *Body, v Value, at int) {
     if b.p.checked and v.ty.kind == T.Str and not (len(v.code) > 10 and v.code[..10] == "((py_str){") {
-        line(b, cat5(b.mem, "py_live_text(", v.code, ", ", loc(b, at), ");"))
+        line(b, cat5(b.mem, check_named(b, "py_live_text"), v.code, ", ", loc(b, at), ");"))
     }
 }
 
@@ -201,7 +216,7 @@ fn shared_count(b *Body, n *Node) {
 fn check_map(b *Body, map str) {
     if b.p.checked {
         let m = b.mem
-        line(b, cat5(m, "py_check_count(", map, ".f__entries.data, 2 * ", map, cat5(m, ".f__end - ", map, ".f__count, ", loc(b, 0), ");")))
+        line(b, cat5(m, check_named(b, "py_check_count"), map, ".f__entries.data, 2 * ", map, cat5(m, ".f__end - ", map, ".f__count, ", loc(b, 0), ");")))
     }
 }
 
