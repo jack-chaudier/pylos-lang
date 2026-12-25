@@ -227,8 +227,10 @@ fn unknown_method(b *Body, n *Node) {
     }
     let msg = cat4(m, label, " has no method '", n.name, "'")
     let home = type_decl(ty)
+    // A type of the program can have the name of one of the library.
+    let library = home == null or standard(home.src)
     let other = method_habit(owner, n.name)
-    if other != "" {
+    if library and other != "" {
         reject(b.src, n.at, cat3(m, msg, ". ", other))
     }
     if n.name == "last" and (ty.kind == T.Slice or ty.kind == T.Array) {
@@ -236,7 +238,7 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat5(m, msg, ". Write ", one, "[len(", cat(m, one, ") - 1], which stops the program when it is empty")))
     }
     let instead = advice(n.name)
-    if owner == "Builder" and instead != "" {
+    if library and owner == "Builder" and instead != "" {
         reject(b.src, n.at, cat3(m, msg, ". ", instead))
     }
     if (n.name == "append" or n.name == "push") and ty.kind == T.Array {
@@ -265,7 +267,7 @@ fn unknown_method(b *Body, n *Node) {
         }
     }
     let of_library = free_fn == null or standard(free_fn.src)
-    if n.name == "free_all" and owner == "Map" and of_library {
+    if n.name == "free_all" and owner == "Map" and library and of_library {
         reject(b.src, n.at, cat4(m, msg, ". For the values, write ", written(b, n.a), ".free_values()"))
     }
     // These built-ins take nothing that could be the receiver.
@@ -287,7 +289,7 @@ fn unknown_method(b *Body, n *Node) {
             given = operand(b, n.a)
         }
         let plain_receiver = known != null and known.kind != T.Ptr
-        if owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
+        if library and owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
             given = cat(m, given, "[..]")
         } else if plain_receiver and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.Ptr {
             given = cat(m, "&", given)
@@ -303,7 +305,7 @@ fn unknown_method(b *Body, n *Node) {
         }
         d = d.next
     }
-    if home == null or standard(home.src) {
+    if library {
         library_consider(b.p, &g, owner)
     }
     reject(b.src, n.at, cat(m, msg, did_you_mean(m, &g)))

@@ -678,6 +678,12 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
         self.source.write_text(pre + "own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0])")
         self.assertIn("stale view\n  the collection changed at main.pylos:8 by List.push", self.invoke("main.pylos", status=1).stderr.decode())
 
+    def test_hints_for_the_library_are_not_for_a_type_of_that_name(self):
+        for name, method in (("Map", "free_all"), ("Map", "contains"), ("List", "append"), ("Builder", "chr"), ("Heap", "add")):
+            with self.subTest(name=name, method=method):
+                found = self.check(f"struct {name} {{ a int }}\nvar m = {name} {{ a: 1 }}\nm.{method}(1)", "has no method")
+                self.assertEqual(found["message"], f"{name} has no method '{method}'")
+
     def test_hints_for_freeing_a_map_name_free_values(self):
         pre = 'import "std/list"\nimport "std/map"\nown m Map[str, str] = Map.new()\n'
         for code in ("m.free_all()", "free_all(m)", "free_all(m.entries())", "own e = m.entries()\nfree_all(e)"):
