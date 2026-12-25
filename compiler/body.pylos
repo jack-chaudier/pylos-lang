@@ -111,6 +111,8 @@ struct Binding {
     // deferred calls that name it or a view of it, latest first.
     cleanups int
     users *User
+    // The calls being lowered that got it by value. See check_passed.
+    passed *Passed
     // The local variable that every value so far refers to, the one that a thread in it
     // was given, and its declaration.
     framed *Binding
@@ -160,6 +162,19 @@ struct Witness {
     // Whether the call surely read the text that it is.
     read bool
     next *Witness
+}
+
+// A collection that a call got by value, as it was when that argument was evaluated. item is
+// null once a later argument was found that changes it.
+struct Passed {
+    item *Node
+    root *Binding
+    path str
+    // The first argument of the call, and the entry before this one.
+    call *Node
+    prev *Passed
+    // The entry that the root had before.
+    outer *Passed
 }
 
 struct Cleanup {

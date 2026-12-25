@@ -877,6 +877,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var arg_node = n.a
     var declared = d.n.a
     var taken *Taken = null
+    var passed *Passed = null
     // Only this call's own arguments count, not those of calls inside them.
     var witness = b.witness
     b.witness = null
@@ -892,6 +893,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         }
         // The library does not keep the address of a receiver.
         let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and standard(d.src)
+        check_passed(b, passed, arg_node, declared)
         if moved(b, n, arg_node) {
             let steady = settle(b, arg_node)
             b.brief = receiver
@@ -907,8 +909,8 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
                 take_shared(b, v, &taken)
             }
         }
-        if arg_node.kind == K.Name and param.ty.kind == T.Record and arg_node.next != null {
-            check_passed(b, arg_node, arg_node, declared)
+        if arg_node.next != null and param.ty.kind == T.Record {
+            passed = note_passed(b, passed, n, arg_node, param.ty)
         }
         b.brief = false
         if arg_node.kind == K.Unary and arg_node.name == "&" {
@@ -939,6 +941,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         arg_node = arg_node.next
         declared = declared.next
     }
+    drop_passed(passed)
     check_store(b, n, d)
     check_kept(b, n, d)
     link_call(b, n, d)
@@ -1112,8 +1115,10 @@ fn pieces(b *Body, first *Node) -> []Piece {
     }
     var x = first
     var taken *Taken = null
+    var passed *Passed = null
     for i in 0..count {
         let item = &items[i]
+        check_passed(b, passed, x, null)
         var n = x
         if formats(b, x, "pad") {
             n = x.a
@@ -1138,8 +1143,8 @@ fn pieces(b *Body, first *Node) -> []Piece {
             item.v = freeze(b, value(b, n, null))
         }
         let ty = item.v.ty
-        if n.kind == K.Name and ty.kind == T.Record and x.next != null {
-            check_passed(b, n, x, null)
+        if ty.kind == T.Record and x.next != null {
+            passed = note_passed(b, passed, first, n, ty)
         }
         if whole(b, ty) {
             let reason = unshown(b, ty)
@@ -1166,6 +1171,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
         }
         x = x.next
     }
+    drop_passed(passed)
     // Check before the print call locks its stream, which a report needs.
     for item in items {
         check_text(b, item.v, first.at)

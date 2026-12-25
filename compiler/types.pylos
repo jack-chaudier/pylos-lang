@@ -151,6 +151,18 @@ struct Edge {
     next *Edge
 }
 
+// What a function does to a collection that it reaches through a parameter: the parameter, the
+// fields from there on, as in .a.ids, and whether it changes the collection, frees it, or puts
+// another one there.
+struct Alter {
+    index int
+    path str
+    deed Deeds
+    next *Alter
+}
+
+enum Deeds { Changes, Frees, Replaces }
+
 struct Decl {
     src *Source
     n *Node
@@ -187,10 +199,10 @@ struct Decl {
     loose bool
     // What warn.pylos found out about its effects.
     effects int
-    // A bit for each parameter, set in asked once alters says whether the function changes a
-    // collection through it. See changes_parameter.
+    // The collections that the function changes through its parameters, and a bit for each
+    // parameter that was looked at. See alters_of.
     asked uint
-    alters uint
+    alters *Alter
     // Whether a call may end the program. See may_end.
     ending Ending
     // Set until an instance is complete, along with the body creating it.

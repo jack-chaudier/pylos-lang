@@ -4306,6 +4306,55 @@ h.push(1)
                 self.source.write_text(pre + code + "\n")
                 self.assertEqual(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"], [])
 
+    def test_check_warns_of_a_collection_in_any_place_that_a_later_argument_may_change(self):
+        """Through a pointer, in a field, wrapped, and by a method of the library."""
+        pre = """import "std/heap"
+struct Table { ids Map[str, int], xs List[int], other Map[str, int], text Builder }
+fn Table.intern(t *Table, name str) -> str { return intern(&t.ids, name) }
+fn Table.twice(t *Table, name str) -> str { return t.intern(name) }
+fn Table.note(t *Table, name str) -> str { t.other.set(name, 1); t.xs.push(1); return name }
+fn Table.start(t *Table, all *List[Map[str, int]]) -> str { all.push(t.ids); t.ids = Map.new(); t.ids.set("s", 1); return "s" }
+fn intern(ids *Map[str, int], name str) -> str { if not ids.has(name) { ids.set(name, len(*ids)) }; return name }
+fn known(ids *Map[str, int], name str) -> str { if ids.has(name) { return name }; return "" }
+fn count(ids *Map[str, int], name str) -> str { *ids.at(name) += 1; return name }
+fn room(xs *List[int]) -> int { xs.reserve(9); return 1 }
+fn same(ids Map[str, int]) -> Map[str, int] => ids
+fn copy(ids Map[str, int]) -> Map[str, int] { var m Map[str, int] = Map.new(); for k, v in ids { m.set(k, v) }; return m }
+fn look(ids Map[str, int], name str) -> int => ids.get(name) else -1
+fn size(xs List[int], n int) -> int => len(xs) + n
+fn show(b Builder, s str) { println(len(b), s) }
+fn f(t *Table, ids *Map[str, int], all *List[Map[str, int]]) {
+var u = Table { .. }
+let p = &u.ids
+var m Map[str, int] = Map.new()
+let q = &m
+"""
+        for value, later, name in (
+            ('ids.get(@) else 0', 'intern(ids, "a")', "key"), ('look(*ids, @)', 'count(ids, "a")', "name"), ('t.ids.get(@) else 0', 'intern(&t.ids, "a")', "key"), ('t.ids.get(@) else 0', 't.intern("a")', "key"),
+            ('u.ids.get(@) else 0', 'u.twice("a")', "key"), ('u.ids.has(@)', 'intern(&u.ids, "a")', "key"), ('look(m, @)', 'intern(q, "a")', "name"), ('look(*q, @)', 'intern(&m, "a")', "name"),
+            ('look(same(t.ids), @)', 't.intern("a")', "name"), ('look(if len(m) > 0 { m } else { u.ids }, @)', 'u.intern("a")', "name"), ('look(match len(m) { 0 => *ids, _ => m }, @)', 'intern(ids, "a")', "name"),
+            ('size(t.xs, @)', 't.xs.pop() else 0', "n"), ('size(u.xs, @)', 'room(&u.xs)', "n"), ('concat(u.xs, @)', 'u.xs.pop() else 0', "value"), ('concat(m, @)', '*m.at("a")', "value"),
+            ('concat(t.ids, @)', 't.ids.remove("a") else 0', "value"),
+        ):
+            with self.subTest(value=value, later=later):
+                self.source.write_text(pre + "println(" + value.replace("@", later) + ")\n}\n")
+                found = json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"]
+                self.assertEqual([(w["code"], w["line"]) for w in found], [("stale-argument", 21)])
+                call = re.sub(r" else 0$|^\*", "", later)
+                self.assertRegex(found[0]["message"], rf"^a later part of the same expression may change this (Map|List) after it was taken, in {re.escape(call)}\. "
+                                 rf"Write let {name} = {re.escape(later)} on the line before, and use {name} there$")
+                self.source.write_text(pre + f"let {name} = {later}\nprintln(" + value.replace("@", name) + ")\n}\n")
+                self.assertEqual(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"], [])
+        self.source.write_text(pre + "show(t.text, t.text.take())\n}\n")
+        self.assertIn(b"may change this Builder after it was taken, in t.text.take(). Write let s = t.text.take() on the line before", self.invoke("check", "main.pylos").stderr)
+        quiet = ['look(t.ids, known(&t.ids, "a"))', 'look(t.ids, t.note("a"))', 'look(u.ids, t.intern("a"))', 'look(*ids, intern(&t.ids, "a"))', 'look(copy(m), intern(&m, "a"))', 'look(t.ids, t.start(all))',
+                 't.ids.get(count(&t.other, "a")) else 0', 'size(t.xs, len(t.xs))', 'size(u.xs, t.xs.pop() else 0)', 'look(m, concat(ids.remove("a") else 0))', 'size(u.xs, u.xs.last() else 0)']
+        self.source.write_text(pre + "".join(f"println({line})\n" for line in quiet) + "}\n")
+        self.assertEqual(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"], [])
+        # How far apart the two arguments are does not matter.
+        self.source.write_text(pre + "println(m, " + "1, " * 200 + 'intern(&m, "a"))\n}\n')
+        self.assertIn(b"may change this Map", self.invoke("check", "main.pylos").stderr)
+
     def test_a_collection_that_a_call_took_stays_as_it_was(self):
         """A later argument may give the variable another one, or fill an empty one that has no storage."""
         for code, output, warned in (
@@ -10558,6 +10607,12 @@ fn cyclic() -> List[N] {
             bad, count = hints.loop_failures(str(PYLOS), folder, short=True)
         self.assertEqual(bad, [])
         self.assertGreater(count, 70)
+
+    def test_hints_about_memory_can_be_followed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen, _ = hints.memory_failures(str(PYLOS), folder)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["followed"], 80)
 
     def test_the_advice_of_pylos_doc_for_a_heap_works(self):
         shown = self.invoke("doc", "before").stdout.decode()

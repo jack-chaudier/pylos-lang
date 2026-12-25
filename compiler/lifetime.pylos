@@ -2976,48 +2976,158 @@ fn never_allocated(b *Body, item *Binding) -> bool {
     return d != null and d.n.kind == K.Fn and constructed(d.n) == null and returns_borrowed(b.p, d)
 }
 
-const most_later = 64
-
-// A call gets a collection that is passed by value as it was when the argument was
-// evaluated. Look for a later argument that changes it. item is the name, x the argument
-// with it, and param the parameter for that or null. A checked run stops at the use of such
-// a Map or Heap in the same words, see note_taken.
-fn check_passed(b *Body, item *Node, x *Node, param *Node) {
-    let root = find_binding(b, item.name)
-    if standard(b.src) or root == null or root.v.ty == null or root.v.ty.kind != T.Record or not standard(type_decl(root.v.ty).src) {
+// Find the arguments of a call that change a collection which an earlier one passes by value.
+// This is asked before x is lowered. param is the parameter for it or null, and passed what the
+// arguments before it gave. A checked run stops at the use of such a Map or Heap in the same
+// words, see note_taken.
+fn check_passed(b *Body, passed *Passed, x *Node, param *Node) {
+    if passed == null {
         return
     }
+    var name = "value"
+    if param != null {
+        name = param.name
+    }
     let m = b.mem
-    let owner = owner_name(root.v.ty)
-    var given = param
-    var later = x.next
-    // Each argument may be such a name, so do not look at all others for all of them.
-    for i in 0..most_later {
-        if later == null {
-            return
+    let found = change_of(b, x, passed.call)
+    if found != null {
+        let entry = passed_place(b, found.a, passed.call, "")
+        let item = entry.item
+        entry.item = null
+        let outer = b.apart
+        b.apart = outer or not surely_evaluates(b.statement, item)
+        blame(b, entry.root.at, item, cat5(m, "a later part of the same expression changes this ", owner_name(entry.root.v.ty), " after it was taken, in ", found.name, ""), "", earlier_line(b, x, name))
+        b.apart = outer
+    }
+    if warns(b) {
+        find_lends(b, x, passed.call, x, name)
+    }
+}
+
+// Add the collections that an argument passes by value to those of the arguments before it.
+fn note_passed(b *Body, passed *Passed, call *Node, x *Node, ty *Type) -> *Passed {
+    if standard(b.src) or ty.kind != T.Record or not standard(type_decl(ty).src) {
+        return passed
+    }
+    if x.kind == K.Match {
+        var all = passed
+        var arm = x.b
+        while arm != null {
+            all = note_passed(b, all, call, arm.b, ty)
+            arm = arm.next
         }
-        var name = "value"
-        if given != null and given.next != null {
-            given = given.next
-            name = given.name
-        }
-        let found = change_of(b, later, root)
-        if found != null {
-            let outer = b.apart
-            b.apart = outer or not surely_evaluates(b.statement, item)
-            blame(b, root.at, item, cat5(m, "a later part of the same expression changes this ", owner, " after it was taken, in ", found.name, ""), "", earlier_line(b, later, name))
-            b.apart = outer
-            return
-        }
-        if warns(b) {
-            let call = lends(b, later, item.name)
-            if call != null {
-                warn_passed(b, item, cat5(m, "a later part of the same expression may change this ", owner, " after it was taken, in ", source_of(b, call), cat(m, ". ", earlier_line(b, later, name))))
-                return
+        return all
+    }
+    if x.kind == K.Default {
+        return note_passed(b, passed, call, x.b, ty)
+    }
+    if x.kind == K.Call or x.kind == K.Method {
+        // The call can give back what it was given.
+        var all = passed
+        let given = declared_call(b, x)
+        if given != null and not standard(global(b.p, given).src) {
+            var part = given.a
+            var index = 0
+            while part != null {
+                if returns_parameter(b.p, global(b.p, given), index) {
+                    all = note_passed(b, all, call, part, ty)
+                }
+                part = part.next
+                index += 1
             }
         }
-        later = later.next
+        return all
     }
+    var path = ""
+    let root = place_root(b, x, &path)
+    if root == null or pointee(probe(b, x).ty) != ty or passed_entry(root, call, path) != null {
+        return passed
+    }
+    let entry = take(b.mem, sizeof(Passed)) as *Passed
+    *entry = Passed { item: x, root: root, path: path, call: call, prev: passed, outer: root.passed }
+    root.passed = entry
+    return entry
+}
+
+// The call has its arguments.
+fn drop_passed(first *Passed) {
+    var passed = first
+    while passed != null {
+        passed.root.passed = passed.outer
+        passed = passed.prev
+    }
+}
+
+fn passed_entry(root *Binding, call *Node, path str) -> *Passed {
+    var entry = root.passed
+    while entry != null and (entry.call != call or entry.path != path) {
+        entry = entry.outer
+    }
+    return entry
+}
+
+// The place that an argument is or refers to, with more at its end, if the call got that by
+// value and no change of it was found yet.
+fn passed_place(b *Body, n *Node, call *Node, more str) -> *Passed {
+    var path = ""
+    let root = place_root(b, n, &path)
+    if root == null or root.passed == null {
+        return null
+    }
+    let entry = passed_entry(root, call, cat(b.mem, path, more))
+    if entry == null or entry.item == null {
+        return null
+    }
+    return entry
+}
+
+// The variable that a place starts with, and the fields from there on, as in .a.ids. A pointer
+// stands for what it refers to. Null for a place that an index or a call leads to.
+fn place_root(b *Body, n *Node, path *str) -> *Binding {
+    let name = place_name(b.mem, n, path)
+    if name == null {
+        return null
+    }
+    let item = find_binding(b, name.name)
+    if item != null and item.v.ty != null and item.v.ty.kind == T.Ptr {
+        // A pointer to a local variable, as in let p = &ids.
+        let of = frame_of(b, name)
+        if of != null and of.v.ty == item.v.ty.inner {
+            return of
+        }
+    }
+    return item
+}
+
+fn place_name(m *Arena, n *Node, path *str) -> *Node {
+    if n == null or n.kind == K.Name {
+        return n
+    }
+    if n.kind == K.Unary and (n.name == "&" or n.name == "*") {
+        return place_name(m, n.a, path)
+    }
+    if n.kind != K.Field {
+        return null
+    }
+    let root = place_name(m, n.a, path)
+    *path = cat3(m, *path, ".", n.name)
+    return root
+}
+
+// The call of a declared function that an expression is, or null.
+fn declared_call(b *Body, n *Node) -> *Node {
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call or built_in(b, call) {
+        return null
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return null
+    }
+    return call
 }
 
 // How to evaluate a part of an expression before the rest.
@@ -3041,40 +3151,34 @@ fn earlier_line(b *Body, part *Node, name str) -> str {
     return cat5(m, "Write let ", result, " = ", text, cat3(m, " on the line before, and use ", result, " there"))
 }
 
-// The call in an expression that surely moves items of a collection, or null.
-fn change_of(b *Body, n *Node, root *Binding) -> *Node {
+// The call in an expression that surely runs and surely changes a list which the call got by
+// value, or null.
+fn change_of(b *Body, n *Node, outer *Node) -> *Node {
     if n == null {
         return null
     }
-    var call = n
-    if n.kind == K.Method {
-        call = method_call(b, n)
-    }
-    if call != null and call.kind == K.Call and call.a != null and not built_in(b, call) {
-        let d = global(b.p, call)
+    let call = declared_call(b, n)
+    // Map.remove and Heap.pop may find nothing to take out. See find_lends.
+    if call != null and call.a != null and call.name == "List.remove" and standard(global(b.p, call).src) {
         var to = call.a
         if to.kind == K.Unary and to.name == "&" {
             to = to.a
         }
-        if d != null and standard(d.src) and to.kind == K.Name and find_binding(b, to.name) == root {
-            let name = d.n.name
-            // Map.remove and Heap.pop may find nothing to take out. See lends.
-            if name == "List.remove" and ends_views(b, name, call, root) {
+        if to.kind == K.Name {
+            let entry = passed_place(b, to, outer, "")
+            if entry != null and entry.item.kind == K.Name and entry.root.v.ty.kind == T.Record and entry.root == find_binding(b, to.name) and ends_views(b, call.name, call, entry.root) {
                 return call
             }
         }
     }
     let k = n.kind
-    if k == K.Default or k == K.Match or (k == K.Binary and (n.name == "&&" or n.name == "||")) {
-        return change_of(b, n.a, root)
-    }
-    if k == K.Cast {
-        return change_of(b, n.a, root)
+    if k == K.Default or k == K.Match or k == K.Cast or (k == K.Binary and (n.name == "&&" or n.name == "||")) {
+        return change_of(b, n.a, outer)
     }
     for part in [n.a, n.b, n.c, n.d] {
         var item = part
         while item != null {
-            let found = change_of(b, item, root)
+            let found = change_of(b, item, outer)
             if found != null or (k == K.Call and n.name == "assert") {
                 return found
             }
@@ -3084,93 +3188,87 @@ fn change_of(b *Body, n *Node, root *Binding) -> *Node {
     return null
 }
 
-// Whether an argument is a variable or its address.
-fn named(n *Node, name str) -> bool {
-    if n != null and n.kind == K.Unary and n.name == "&" {
-        return named(n.a, name)
-    }
-    return n != null and n.kind == K.Name and n.name == name
-}
-
-// The call in an expression that may change a collection in a variable, or null. It takes
-// out an entry, or gives the address to a function of the program that changes something
-// through it.
-fn lends(b *Body, n *Node, name str) -> *Node {
+// Warn of each call in an expression that may change a collection which the call got by value.
+// It takes something out or adds a key, or gives the place to a function of the program that
+// changes it there. x is the argument with the expression and name the parameter for it.
+fn find_lends(b *Body, n *Node, outer *Node, x *Node, name str) {
     if n == null {
-        return null
+        return
     }
-    var call = n
-    if n.kind == K.Method {
-        call = method_call(b, n)
-    }
-    if call != null and call.kind == K.Call and not built_in(b, call) {
+    let call = declared_call(b, n)
+    if call != null {
         let d = global(b.p, call)
-        if d != null and d.n.kind == K.Fn and not standard(d.src) {
+        if standard(d.src) {
+            match d.n.name {
+                "List.pop", "List.remove", "Map.at", "Map.remove", "Heap.pop", "Builder.take", "JsonWriter.take" => warn_lent(b, n, passed_place(b, call.a, outer, ""), x, name)
+                _ => {}
+            }
+        } else {
             var given = call.a
             var index = 0
             while given != null {
-                if given.kind == K.Unary and given.name == "&" and given.a.kind == K.Name and given.a.name == name and changes_parameter(b.p, d, index, 0) {
-                    return n
+                var path = ""
+                let root = place_root(b, given, &path)
+                if root != null and root.passed != null {
+                    let first = alters_of(b.p, d, index, 0)
+                    var alter = first
+                    while alter != null {
+                        if alter.index == index and alter.deed != Deeds.Replaces and stays_changed(first, alter) {
+                            warn_lent(b, n, passed_place(b, given, outer, alter.path), x, name)
+                        }
+                        alter = alter.next
+                    }
                 }
                 given = given.next
                 index += 1
             }
-        } else if d != null and (d.n.name == "Map.remove" or d.n.name == "Heap.pop") and named(call.a, name) {
-            // There may be nothing to take out.
-            return n
         }
     }
     for part in [n.a, n.b, n.c, n.d] {
         var item = part
         while item != null {
-            let found = lends(b, item, name)
-            if found != null {
-                return found
-            }
+            find_lends(b, item, outer, x, name)
             item = item.next
         }
     }
-    return null
 }
 
-// Whether statements or expressions change a collection through a pointer of this name, or
-// hand the pointer to a function that does.
-fn changes_through(p *Program, first *Node, name str, depth int) -> bool {
-    var n = first
-    while n != null {
-        if n.kind == K.Method and n.a.kind == K.Name and n.a.name == name {
-            match n.name {
-                "push", "pop", "set", "insert", "remove", "clear", "free", "truncate", "add", "add_byte", "take" => return true
-                _ => {}
-            }
-        }
-        if n.kind == K.Call {
-            let d = find(p, n.src, n.name, null, -1)
-            if d != null and d.n.kind == K.Fn and not standard(d.src) {
-                var given = n.a
-                var index = 0
-                while given != null {
-                    if given.kind == K.Name and given.name == name and changes_parameter(p, d, index, depth + 1) {
-                        return true
-                    }
-                    given = given.next
-                    index += 1
-                }
-            }
-        }
-        if changes_through(p, n.a, name, depth) or changes_through(p, n.b, name, depth) or changes_through(p, n.c, name, depth) or changes_through(p, n.d, name, depth) {
-            return true
-        }
-        n = n.next
+fn warn_lent(b *Body, n *Node, entry *Passed, x *Node, name str) {
+    if entry == null {
+        return
     }
-    return false
+    let m = b.mem
+    let ty = pointee(probe(b, entry.item).ty)
+    warn_passed(b, entry.item, cat5(m, "a later part of the same expression may change this ", owner_name(ty), " after it was taken, in ", source_of(b, n), cat(m, ". ", earlier_line(b, x, name))))
+    entry.item = null
 }
 
-// The same for a parameter of a function, whose body is read once for each. A function that
-// is asked about while its own body is read, or behind many others, counts as harmless.
-fn changes_parameter(p *Program, d *Decl, index int, depth int) -> bool {
+// Whether a change can be to what the caller had there. A function that puts another value in
+// the place may have handed the old one on before, and changed only the new one.
+fn stays_changed(first *Alter, alter *Alter) -> bool {
+    if alter.deed == Deeds.Frees {
+        return true
+    }
+    var other = first
+    while other != null {
+        if other.index == alter.index and other.deed == Deeds.Replaces and starts(alter.path, other.path) and (len(alter.path) == len(other.path) or alter.path[len(other.path)] == '.') {
+            return false
+        }
+        other = other.next
+    }
+    return true
+}
+
+// Most changes that are kept for one function, and the longest way to one.
+const most_alters = 40
+const longest_way = 200
+
+// The changes of collections that a function makes through its parameters, latest first, with
+// those of the parameter at index. The body is read once for each. One that is asked about
+// while its own body is read, or behind many others, counts as harmless.
+fn alters_of(p *Program, d *Decl, index int, depth int) -> *Alter {
     if d.n.flag or index > 60 or depth > 30 {
-        return false
+        return d.alters
     }
     let bit = 1 as uint << index as uint
     if (d.asked & bit) == 0 {
@@ -3181,11 +3279,105 @@ fn changes_parameter(p *Program, d *Decl, index int, depth int) -> bool {
                 param = param.next
             }
         }
-        if param != null and changes_through(p, d.n.c, param.name, depth) {
-            d.alters |= bit
+        if param != null {
+            find_alters(p, d, index, d.n.c, param.name, depth)
         }
     }
-    return (d.alters & bit) != 0
+    return d.alters
+}
+
+fn add_alter(d *Decl, m *Arena, index int, path str, deed Deeds) {
+    var count = 0
+    var item = d.alters
+    while item != null {
+        if item.index == index and item.deed == deed and item.path == path {
+            return
+        }
+        count += 1
+        item = item.next
+    }
+    if count < most_alters and len(path) <= longest_way {
+        item = take(m, sizeof(Alter)) as *Alter
+        *item = Alter { index: index, path: path, deed: deed, next: d.alters }
+        d.alters = item
+    }
+}
+
+// Find what statements or expressions change through the parameter of this name, or hand to a
+// function that does.
+fn find_alters(p *Program, d *Decl, index int, first *Node, name str, depth int) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        var path = ""
+        if k == K.Method or (k == K.Assign and n.name == "=") {
+            let root = place_name(p.mem, n.a, &path)
+            if root != null and root.name == name {
+                if k == K.Method {
+                    match n.name {
+                        "push", "pop", "set", "insert", "remove", "clear", "truncate", "add", "add_byte", "add_date", "take", "at", "reserve" => add_alter(d, p.mem, index, path, Deeds.Changes)
+                        "free" => add_alter(d, p.mem, index, path, Deeds.Frees)
+                        _ => {}
+                    }
+                } else if n.a.kind != K.Name {
+                    add_alter(d, p.mem, index, path, Deeds.Replaces)
+                }
+            }
+        }
+        var callee *Decl = null
+        if k == K.Call {
+            callee = find(p, n.src, n.name, null, -1)
+        } else if k == K.Method and n.a.kind == K.Name {
+            callee = method_of(p, d, n)
+        }
+        if callee != null and callee.n.kind == K.Fn and not standard(callee.src) {
+            var given = n.a
+            var at = 0
+            while given != null {
+                path = ""
+                let root = place_name(p.mem, given, &path)
+                if root != null and root.name == name {
+                    var alter = alters_of(p, callee, at, depth + 1)
+                    while alter != null {
+                        if alter.index == at {
+                            add_alter(d, p.mem, index, cat(p.mem, path, alter.path), alter.deed)
+                        }
+                        alter = alter.next
+                    }
+                }
+                given = given.next
+                at += 1
+            }
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            find_alters(p, d, index, part, name, depth)
+        }
+        n = n.next
+    }
+}
+
+// The method of the program that a call on a parameter is, going by the type that it is
+// declared with, or null.
+fn method_of(p *Program, d *Decl, n *Node) -> *Decl {
+    var param = d.n.a
+    while param != null and param.name != n.a.name {
+        param = param.next
+    }
+    if param == null or param.a == null {
+        return null
+    }
+    var ty = param.a
+    if ty.kind == K.Ptr {
+        ty = ty.a
+    }
+    if ty.kind != K.Named {
+        return null
+    }
+    let owner = find(p, d.src, ty.name, null, -1)
+    if owner == null {
+        return null
+    }
+    return find(p, n.src, cat3(p.mem, ty.name, ".", n.name), owner, -1)
 }
 
 // Whether every run of a statement evaluates an expression in it.
