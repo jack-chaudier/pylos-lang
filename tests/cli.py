@@ -3092,6 +3092,28 @@ if op == "past" {
                     self.assertIn(b"use-after-poison", error)
                     self.assertIn(b"main.pylos:%d" % line, error)
 
+    def test_memory_that_a_resize_gives_back_to_an_arena_is_zeroed_again(self):
+        self.source.write_text("""import "std/list"
+extern fn realloc(p *byte, n uint) -> *byte
+fn filled(n int) -> []byte { let a = alloc(byte, n); fill(a, 7 as byte); return a }
+fn used(bytes []byte) -> int { var n = 0; for x in bytes { n += (x != 0) as int }; return n }
+arena {
+    let p = realloc(data(filled(1000)), 16)
+    let b = alloc(byte, 1000)
+    println(used(b), " ", p[0] as int)
+}
+arena { realloc(data(filled(1000)), 16) }
+arena { println(used(alloc(byte, 40000))) }
+arena {
+    let p = realloc(data(filled(1000)), 16)
+    arena { println(used(alloc(byte, 1000))) }
+    println(used(alloc(byte, 2000)), " ", p[15] as int)
+}
+""")
+        for mode in ([], ["run", "--release"], ["run", "--sanitize"]):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"0 7\n0\n0\n0 7\n")
+
     def test_a_collection_does_not_outgrow_its_arena(self):
         self.source.write_text("""import "std/list"
 import "std/map"

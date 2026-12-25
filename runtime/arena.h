@@ -226,6 +226,11 @@ static inline void py_block_hide(uint8_t *p) {
 #define py_block_hide(p) ((void)0)
 #endif
 #define PY_ROOM(bytes) (((bytes) + !(bytes) + PY_FRONT + 15) & ~(size_t)15)
+/* Tell the chunk in use how far it was used. */
+static inline void py_arena_note(py_arena *a) {
+    uint8_t *used = a->fresh > a->next ? a->fresh : a->next;
+    if (a->chunk && a->chunk->fresh < used) a->chunk->fresh = used;
+}
 /* The current chunk has no room for this block. One that would take much of a new chunk
  * gets a chunk of its own, and the current one stays. */
 __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room, bool *used, const char *file, int line) {
@@ -245,7 +250,7 @@ __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room
         __atomic_store_n(&py_range.apart[((uint8_t *)c - py_range.base) / PY_GRAIN], 1, __ATOMIC_RELAXED);
         return p;
     }
-    if (a->chunk && a->chunk->fresh < a->next) a->chunk->fresh = a->next;
+    py_arena_note(a);
     a->chunk = c;
     a->next = p + room;
     a->end = (uint8_t *)c + c->size;
@@ -284,7 +289,10 @@ static void *py_arena_take(size_t bytes, bool clear, const char *file, int line)
 /* Give the latest block of an arena another size where it is. */
 static inline bool py_arena_extend(py_arena *a, const void *p, size_t bytes) {
     if (PY_FRONT || p != a->last || bytes > (size_t)(a->end - a->last)) return false;
-    a->next = a->last + PY_ROOM(bytes);
+    uint8_t *next = a->last + PY_ROOM(bytes);
+    // What a smaller block gives back was written to.
+    if (next < a->next && a->fresh < a->next) a->fresh = a->next;
+    a->next = next;
     return true;
 }
 
@@ -310,7 +318,7 @@ static void py_chunk_leave(py_chunk *c) {
 }
 static inline void py_arena_end(py_arena *a) {
     py_inner = py_now = a->outer;
-    if (a->chunk && a->chunk->fresh < a->next) a->chunk->fresh = a->next;
+    py_arena_note(a);
     for (py_chunk *c = a->chunks, *next; c; c = next) {
         next = c->next;
         py_chunk_leave(c);
