@@ -1105,7 +1105,7 @@ fn item_spent(b *Body, n *Node) -> *Mark {
 }
 
 // Reject reading the memory of an item after all items were freed.
-fn check_item(b *Body, n *Node) {
+fn check_spent(b *Body, n *Node) {
     let found = item_spent(b, n)
     if found != null {
         reject_item(b, n, found)
@@ -1192,7 +1192,7 @@ fn check_read(b *Body, n *Node) {
         check_read(b, n.a)
         return
     }
-    check_item(b, n)
+    check_spent(b, n)
     if k == K.Unary and n.name == "&" {
         check_place(b, n.a)
         return
@@ -1561,7 +1561,7 @@ fn check_uses(b *Body, n *Node) {
 }
 
 // Note what a statement of this block did for certain.
-fn follow(b *Body, n *Node) {
+fn note_done(b *Body, n *Node) {
     check_stored(b, n)
     note_change(b, n)
     if n.kind == K.Assign and n.a.kind == K.Name {

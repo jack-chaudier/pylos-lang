@@ -1531,7 +1531,7 @@ fn statements(b *Body, first *Node) -> bool {
             insert(&b.out, start, content(&b.storage))
         }
         b.storage = outer
-        follow(b, n)
+        note_done(b, n)
         n = n.next
     }
     if b.threads != since {
