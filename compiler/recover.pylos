@@ -361,7 +361,11 @@ fn lose_lines(src *Source, from int, to int) {
     }
 }
 
+// The rest of a line. An error can stand after the text that belongs to its statement.
 fn line_at(s str, from int) -> str {
+    if from >= len(s) {
+        return ""
+    }
     var to = from
     while to < len(s) and not line_break(s[to]) {
         to += 1

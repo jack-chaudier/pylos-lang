@@ -338,6 +338,63 @@ fn compile(task *Task) -> int {
     return native_stage(mem, files, code, cmd == "emit-c", task.release, task.sanitize, task.publish, task.output, args, false)
 }
 
+// What a process of its own wrote on standard output, and how it ended.
+struct Child {
+    status i32
+    written str
+}
+
+// Compile in another process, or give none where that cannot start. What the compiler
+// itself does wrong ends only that one.
+fn driver_child(task *Task) -> ?Child {
+    let mem = task.mem
+    var ends [2]i32 = [0; 2]
+    if pipe(&ends[0]) != 0 {
+        return none
+    }
+    let child = fork()
+    if child == 0 {
+        close(ends[0])
+        dup2(ends[1], 1)
+        close(ends[1])
+        exit(compile(task) as i32)
+    }
+    close(ends[1])
+    defer close(ends[0])
+    if child < 0 {
+        return none
+    }
+    var out = buffer(mem)
+    while true {
+        reserve(&out, 4096)
+        let space = out.bytes[out.size..]
+        let n = read(ends[0], data(space), len(space) as uint)
+        if n <= 0 {
+            break
+        }
+        out.size += n
+    }
+    var ended i32 = 0
+    if waitpid(child, &ended, 0) < 0 {
+        return none
+    }
+    return Child { status: ended, written: content(&out) }
+}
+
+// check --json writes one object whatever happens, so it looks at what the process wrote.
+fn driver_json(task *Task) -> int {
+    let child = driver_child(task) else {
+        return compile(task)
+    }
+    let s = child.written
+    if len(s) > 2 and s[len(s) - 2..] == "}\n" {
+        stdout(s)
+        return (child.status >> 8) as int & 0xff
+    }
+    fatal(true, "the compiler could not finish this check. Standard error says why")
+    return 1
+}
+
 // Check a file, make the repairs that its errors name, and repeat until none is left to
 // make. An error ends the process, so each round is one of its own.
 fn driver_fix(task *Task) -> int {
@@ -561,6 +618,9 @@ fn driver(mem *Arena) -> int {
     }
     if fix {
         return driver_fix(&task)
+    }
+    if cmd == "check" and json {
+        return driver_json(&task)
     }
     return compile(&task)
 }

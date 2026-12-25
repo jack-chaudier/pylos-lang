@@ -82,6 +82,7 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 - `code` is the family of the error, from the table below. A message can change in any release, and a code keeps its meaning. A later version can add codes.
 - `fix` is there only when nothing else can be meant and the text to write means just that. [The repairs](#repairs) are listed below. Its `edits` give the text to put between two positions, as in `{"edits":[{"line":1,"column":9,"end_line":1,"end_column":13,"text":"true"}]}`. Positions count in the file as it was checked, so apply one fix and check again.
 - `suggest` has the same shape and stands in place of `fix` where the message names a repair that can be the wrong one. A guess can pass `check` and mean the opposite: `lock` resembles `unlock`. Read the program before you apply it. `--fix` never does.
+- When the compiler itself cannot finish, as without memory, there is still one report, with the code `tool`, and standard error says why.
 - A failure without a source position, such as a missing entry file, has null values for `file`, `line`, `column`, `end_line` and `end_column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
 

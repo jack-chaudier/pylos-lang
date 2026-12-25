@@ -28,6 +28,8 @@ extern fn ftell(file *byte) -> int
 extern fn chmod(path *byte, mode u32) -> i32
 extern fn utimes(path *byte, times *byte) -> i32
 extern fn waitpid(child i32, status *i32, options i32) -> i32
+extern fn pipe(ends *i32) -> i32
+extern fn dup2(from i32, to i32) -> i32
 extern fn _exit(code i32)
 extern fn kill(pid i32, number i32) -> i32
 extern fn signal(number i32, action *byte) -> *byte

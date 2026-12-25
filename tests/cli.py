@@ -7866,6 +7866,25 @@ fn long(n int) {
             with self.subTest(code=code):
                 self.assertNotIn("fix", self.check(code, error))
 
+    def test_a_check_that_cannot_finish_still_reports_in_json(self):
+        # The text after a broken test once ended before the statement whose names were read.
+        self.source.write_text('fn f() {\n}\ntest "t {" {\n    assert(true)\n}\n+ g0(0)\n')
+        for flags in ((), ("--json",)):
+            result = self.invoke("check", *flags, "main.pylos", status=1)
+            self.assertNotIn(b"runtime error", result.stderr)
+            self.assertIn(b"expected a call or assignment", result.stdout + result.stderr)
+        if sys.platform != "linux":
+            return
+        import resource
+        self.source.write_text("".join(f"fn f{i}(x int) -> int => x + {i}\n" for i in range(30000)))
+        small = lambda: resource.setrlimit(resource.RLIMIT_AS, (40_000_000, 40_000_000))
+        result = subprocess.run([PYLOS, "check", "--json", self.source], capture_output=True, timeout=30, preexec_fn=small)
+        report = json.loads(result.stdout)
+        self.assertEqual((result.returncode, report["ok"], report["warnings"]), (1, False, []))
+        self.assertEqual((report["diagnostics"][0]["code"], report["diagnostics"][0]["message"]),
+                         ("tool", "the compiler could not finish this check. Standard error says why"))
+        self.assertIn(b"out of memory", result.stderr)
+
     def test_a_guessed_name_is_only_suggested(self):
         account = "struct Account { balance int, is_locked bool }\nfn Account.deposit(a *Account, n int) { a.balance += n }\n"
         for before, wrong, right in (
