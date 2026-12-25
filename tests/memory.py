@@ -11,7 +11,7 @@ because they say nothing about --checked. The examples and benchmarks must also 
 --checked, so that C code which does not compile in that mode cannot hide.
 
 --write keeps the results in tests/memory/table.tsv. This takes a few minutes, so `make
-check` does not run it. Run it after a change of the checks, the heap or compiler/once.pylos.
+check` does not run it. Run it after a change of the checks or the heap.
 """
 import argparse
 import concurrent.futures

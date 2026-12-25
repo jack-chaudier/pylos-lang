@@ -5474,33 +5474,32 @@ for i in 0..9 { tm.set(i, Trader { id: i, cash: 0 }) }
                     else:
                         self.assertEqual(result.stderr, b"")
 
-    def test_a_loop_looks_at_what_it_goes_over_once(self):
-        self.source.write_text("""struct Trader { id int, cash int }
-fn pay(xs []Trader, k int) {
-    for i in 0..len(xs) { xs[i].cash += k }
+    def test_optimized_checks_leave_the_calls_of_a_loop(self):
+        self.source.write_text("""fn count_of(l List[int]) -> int => len(l)
+own l = List.from([1, 2, 3])
+var sum = 0
+for i in 0..3 {
+    sum += l[i] + count_of(l) + (l.last() else 0)
 }
-fn raise(ts *List[Trader], k int) {
-    for i in 0..len(ts) { ts[i].cash += k }
-}
-let xs = alloc(Trader, 9)
-pay(xs, 3)
-var ts List[Trader] = List.new()
-ts.push(Trader { id: 1, cash: 2 })
-raise(&ts, 3)
-println(xs[8].cash, " ", ts[0].cash)
+println(sum)
 """)
-        cc = self.root / "cc"
-        cc.write_text("#!/bin/sh\nfor a in \"$@\"; do case $a in */program.c) cp \"$a\" \"$KEEP\";; esac; done\nexec cc \"$@\"\n")
-        cc.chmod(0o755)
-        self.assertEqual(self.invoke("run", "--checked", "main.pylos", CC=str(cc), KEEP=str(self.root / "kept.c"), timeout=200).stdout, b"3 5\n")
-        code = (self.root / "kept.c").read_text()
-        for name in ("pay", "raise"):
-            with self.subTest(name=name):
-                body = re.search(r"^static void pyf_" + name + r"\([^\n]*\) \{\n.*?^\}\n\n", code, re.M | re.S)[0]
-                fast = re.search(r"^if \((?:sure|fixed)\d+ \) \{\n(.*?)^\} else \{$", body, re.M | re.S)[1]
-                self.assertNotIn("py_live", fast)
-                self.assertIn("py_overflow", fast)
-                self.assertIn("py_live", body)
+        for flags in ([], ["--checked"], ["--release"]):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke("run", *flags, "main.pylos").stdout, b"24\n")
+
+    def test_optimized_checks_leave_the_text_in_a_loop(self):
+        # A text can hold what the C code of the loop holds, such as the name of a variable.
+        texts = [f"(v{n}) v{n} a{n} (*a{n}) list{n} sure{n} same{n} pyf_{n} " for n in range(12)]
+        self.source.write_text("own l = List.from([1, 2, 3])\n" + "".join(f"""let word{n} = arg({n})
+var sum{n} = 0
+for i in 0..len(l) {{
+    if word{n} == "{text}" {{ sum{n} += l[i] }}
+}}
+print(sum{n}, " ")
+""" for n, text in enumerate(texts)))
+        for flags in ([], ["--checked"], ["--release"]):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke("run", *flags, "main.pylos", *texts).stdout, b"6 " * 12)
 
     def test_optimized_checks_see_what_another_thread_frees(self):
         # The loop calls nothing, so only the other thread can free what it reads.

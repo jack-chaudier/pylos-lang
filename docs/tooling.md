@@ -281,26 +281,28 @@ pylos run --checked --leaks server.pylos
 Such a program finds what an ordinary run finds, also signed overflow, and reports it with the same text, file and line. It does not say `called from`, because an optimizer puts functions into their callers. A stack overflow and a test that ran too long have no line. `--checked` cannot be combined with `--release`, `--debug` or `--sanitize`.
 
 - **Found:** use of freed memory, also of memory from an arena that ended, a free or resize of arena memory by another thread, growth of a collection whose arena ended or runs on another thread, a second or partial `free`, a view of a `List`, `Map` or `Builder` that changed since, a pointer to an entry that a `Map` removed, an access through a pointer outside allocated memory, and a write of up to 15 bytes past a block, at the latest when it is freed, when a test ends or with `--leaks`.
-- **Not found:** a read, or a write of zeros, of up to 7 bytes past a block whose size is not a multiple of 8, a write past a block of 16, 32 or another multiple of 16 bytes when no block of that size lies right after it, a pointer that lands in another block, a local used after its function returned, when the compiler did not reject the program (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, anything two threads do to the same memory at once, also a free by another thread between two checks or while a loop runs that `--checked` looked at once before it started, and what C does.
+- **Not found:** a read, or a write of zeros, of up to 7 bytes past a block whose size is not a multiple of 8, a write past a block of 16, 32 or another multiple of 16 bytes when no block of that size lies right after it, a pointer that lands in another block, a local used after its function returned, when the compiler did not reject the program (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, anything two threads do to the same memory at once, also a free by another thread between a check and the access, and what C does.
 - In an arena, storage that a `List`, `Map` or `Builder` outgrew is reported as elsewhere. An optimized program stops when a `List`, `Map` or `Builder` needs more storage, or C's `realloc` resizes a block, and the arena that holds it ended or runs on another thread. It does not stop at any other mistake, so a `push` into storage of an arena that ended goes unnoticed when it still fits. There, `free` in an arena does nothing, and only storage that a collection outgrew is used again before the block ends. Put a long loop outside the arena. No run points out an arena that keeps too much.
 - After 64 MB of later frees, an old pointer can reach new data without a report.
 - The memory of an arena block is never a leak. A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns, with any status, and no thread runs.
-- Four programs of the [scorecard](../bench/scorecard) and four loops took these multiples of the instructions and of the time of `build`. The time compares the shortest of 15 runs on a busy machine, and a range covers repeated measurements:
+- Four programs of the [scorecard](../bench/scorecard) and six small ones took these multiples of the instructions and of the time of `build`. The time compares the shortest of 15 runs on a busy machine:
 
   | Program | `pylos FILE`, instructions | `build --checked`, instructions | `build --checked`, time |
   | --- | --- | --- | --- |
-  | logs | 9.1 | 2.0 | 1.4 to 1.7 |
-  | graph | 5.0 | 1.9 | 2.7 to 3.1 |
-  | json | 10.5 | 1.9 | 1.4 to 1.5 |
-  | parallel | 7.4 | 1.3 | 1.1 to 1.2 |
-  | `for i in 0..len(xs) { xs[i].cash += k }` over a slice of a million records | 24.6 | 1.9 | 1.2 to 1.8 |
-  | the same over a `List` of them | 19.8 | 1.8 | 1.4 to 1.7 |
-  | `n += m.get(i) else 0` and `m.has(i)` on a `Map` of 500 | 11.2 | 2.7 | 1.5 to 1.7 |
-  | `for e in m { m.at(e.key).cash += k }` over a `Map` of a thousand | 15.7 | 4.1 | 2.6 to 3.5 |
+  | logs | 9.1 | 2.9 | 1.5 |
+  | graph | 5.0 | 2.2 | 2.9 |
+  | json | 10.5 | 2.6 | 1.7 |
+  | parallel | 7.4 | 1.8 | 1.2 |
+  | `for i in 0..len(xs) { xs[i].cash += k }` over a million records, with a slice `xs` that is a parameter | 24.6 | 3.2 | 1.7 |
+  | the same with a `var xs` or `own xs` | 26.2 | 6.8 | 2.0 |
+  | the same with a `List` | 19.8 | 5.1 | 2.0 |
+  | `n += m.get(i) else 0` and `m.has(i)` on a `Map` of 500 | 11.2 | 3.3 | 2.1 |
+  | `for e in m { m.at(e.key).cash += k }` over a `Map` of a thousand | 15.7 | 5.0 | 4 |
+  | `l.push(i)` and `l.pop()` on a `List` | 45.0 | 9.1 | 8 |
 
-  Code that mostly looks up keys costs the most instructions: 2.7 times with `get` and `has`, and 4.1 times with `at`. Each step of a search checks the slot and the key that it reads, because a single entry can be removed. For `get` and `has`, those checks are 44 of the 67 instructions that a lookup takes more than the 39 of `build`. `at` can add a key and move the entries, so nothing about the `Map` can be checked once before the loop. Code that mostly allocates costs the most time. The half of graph that builds and frees trees took about 5 times as long, and the other half 1.1 times. Freed memory waits before it is used again, so new memory is rarely in the cache of the processor.
+  The worst of these is a loop that does little more than change the length of a `List`. Each `push` and `pop` makes several checks, and `build` needs few instructions for them. After it come loops over a `List` or over a slice in a variable that can change, where each access has a check of its own. Of whole programs, those that mostly allocate cost the most time. The half of graph that builds and frees trees took 5 times as long, and the other half 1.4 times. Freed memory waits before it is used again, so new memory is rarely in the cache of the processor.
 
-  Compared with a program that is not optimized either, an ordinary run takes about 1.5 times the instructions. A program with `--checked` takes 2.3 to 2.7 times as long to compile as with `build`.
+  Compared with a program that is not optimized either, an ordinary run takes about 1.5 times the instructions. A program with `--checked` takes 2.6 to 2.9 times as long to compile as with `build`.
 - A checked program keeps 64 MB of freed memory. C cannot free or resize memory from `alloc`, as `getline` does, and stops the run.
 
 ## Debuggers and sanitizer reports
