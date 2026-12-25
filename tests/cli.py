@@ -8465,6 +8465,26 @@ class Warnings(Commands):
         self.source.write_text(code + "own ys List[int] = List.new()\nys.push(4)\n")
         self.assertEqual(len(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"]), 1)
 
+    def test_a_run_shows_twenty_warnings(self):
+        for count, last in ((20, []), (21, ["1 more warning is not shown"]), (25, ["5 more warnings are not shown"])):
+            with self.subTest(count=count):
+                self.source.write_text("for i in 5..0 {}\n" * count)
+                shown = self.invoke("check", "main.pylos").stderr.decode()
+                self.assertEqual((shown.count(": warning: "), re.findall("^.*more warning.*$", shown, re.M)), (20, last))
+                report = json.loads(self.invoke("check", "--strict", "--json", "main.pylos", status=1).stdout)
+                self.assertEqual((len(report["warnings"]), report.get("warnings_left_out", 0)), (20, count - 20))
+
+    def test_what_holds_warnings_back(self):
+        loop = "    for i in 5..0 {}\n"
+        for code, count in (("fn f() {\n" + loop + "}\nfn g() {\n    nope()\n}\n", 1), ("fn f() {\n" + loop + "}\nfn g(x Nope) {}\n", 0),
+                            ("fn f() {\n" + loop + "}\nfn f() {}\n", 0), ('import "gone"\nfn f() {\n' + loop + "}\n", 0), ("fn f() {\n" + loop + "}\nfn g() { ( }\n", 0)):
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)
+                self.assertEqual(len(report["warnings"]), count)
+        self.source.write_text("fn f[T](x T) {\n" + loop + "}\n")
+        self.assertEqual(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"], [])
+
     def test_every_code_is_explained(self):
         codes = re.findall(r'^    "([a-z-]+)" => "// A warning', (ROOT / "compiler/warn.pylos").read_text(), re.M)
         used = re.findall(r'"([a-z]+(?:-[a-z]+)+)", (?:cat|msg)', (ROOT / "compiler/warn.pylos").read_text())

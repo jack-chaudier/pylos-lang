@@ -307,7 +307,7 @@ fn compile(task *Task) -> int {
     if cmd == "check" {
         let failed = task.strict and task.log.warnings != ""
         if json {
-            stdout(json_report(mem, not failed, "", task.log.warnings, task.log.fixed))
+            stdout(json_report(mem, not failed, "", task.log.warnings, task.log.unshown, task.log.fixed))
         }
         return failed as int
     }

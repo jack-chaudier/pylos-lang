@@ -126,9 +126,9 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 
 ### Warnings
 
-A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` in a program with an error in syntax.
+A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` while a declaration has an error, such as a mistake in syntax, a bad import, an unknown type or a function that is there twice. Repair that first. An error in the body of a function can hold back some warnings of that body and none of the others. A function with type parameters is looked at when something calls it.
 
-`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range`, `const-index` and `byte-widen` have `suggest` where one text is the repair, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
+`warnings` is always in the JSON. A run shows up to 20 and says how many more there are, on a last line or as `warnings_left_out`, which is there only then. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range`, `const-index` and `byte-widen` have `suggest` where one text is the repair, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
 
 ```sh
 printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -

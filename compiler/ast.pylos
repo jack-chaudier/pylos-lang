@@ -379,12 +379,16 @@ fn describe(src *Source, offset int, end_at int, kind str, code str, msg str) ->
 }
 
 // The report of check, and that of test when there is no program to run.
-fn json_report(mem *Arena, ok bool, errors str, warnings str, fixed int) -> str {
+fn json_report(mem *Arena, ok bool, errors str, warnings str, unshown int, fixed int) -> str {
+    var more = ""
+    if unshown > 0 {
+        more = cat(mem, ",\"warnings_left_out\":", number(mem, unshown))
+    }
     var head = "{\"ok\":false,\"diagnostics\":["
     if ok {
         head = "{\"ok\":true,\"diagnostics\":["
     }
-    return cat5(mem, head, errors, "],\"warnings\":[", warnings, cat3(mem, "]", fixed_field(mem, fixed), "}\n"))
+    return cat5(mem, head, errors, "],\"warnings\":[", warnings, cat4(mem, "]", more, fixed_field(mem, fixed), "}\n"))
 }
 
 fn fail(src *Source, at int, msg str) {
@@ -403,7 +407,7 @@ fn fail(src *Source, at int, msg str) {
     }
     let report = diagnostic(src, at, msg)
     if src.json {
-        stdout(json_report(src.mem, false, report, "", -1))
+        stdout(json_report(src.mem, false, report, "", 0, -1))
     } else {
         stderr(report)
         stderr("\n")

@@ -14,6 +14,9 @@ import "stmt"
 import "threads"
 import "types"
 
+// How many a run shows, as with errors.
+const most_warnings = 20
+
 struct Warning {
     src *Source
     at int
@@ -83,7 +86,13 @@ fn keep_warnings(p *Program) {
     }
     var all = buffer(p.mem)
     var item = p.warnings
+    var count = 0
     while item != null {
+        count += 1
+        if count > most_warnings {
+            item = item.next
+            continue
+        }
         if p.files.json and all.size > 0 {
             push_byte(&all, ',')
         }
@@ -94,6 +103,16 @@ fn keep_warnings(p *Program) {
             push_byte(&all, '\n')
         }
         item = item.next
+    }
+    if count > most_warnings {
+        p.log.unshown = count - most_warnings
+        if not p.files.json {
+            let more = match p.log.unshown {
+                1 => " more warning is not shown\n",
+                _ => " more warnings are not shown\n"
+            }
+            put(&all, cat(p.mem, number(p.mem, p.log.unshown), more))
+        }
     }
     p.log.warnings = content(&all)
 }

@@ -357,7 +357,7 @@ fn native_error(mem *Arena, json bool, why str) -> int {
         put(&entry, "{\"file\":null,\"line\":null,\"column\":null,\"message\":")
         json_string(&entry, why)
         put(&entry, ",\"code\":\"tool\",\"end_line\":null,\"end_column\":null}")
-        stdout(json_report(mem, false, content(&entry), "", -1))
+        stdout(json_report(mem, false, content(&entry), "", 0, -1))
     } else if why != native_said {
         stderr(cat(mem, why, "\n"))
     }
