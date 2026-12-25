@@ -1488,7 +1488,11 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     if b.src.id == "<std/map>" and expr_compare(op) and op != "==" {
         reject(b.src, at, cat4(b.mem, public_name(b.p), " needs values that have an order, and ", ty.name, " has none. Take a copy with m.entries(), and sort it with sort_by and a function of your own"))
     }
-    let msg = cat4(b.mem, "operator '", op, "' is not defined for ", ty.name)
+    var name = ty.name
+    if ty.kind == T.Record and shown_name(ty) == "" {
+        name = "a type that only the library uses"
+    }
+    let msg = cat4(b.mem, "operator '", op, "' is not defined for ", name)
     if (op == "+" or op == "%") and ty.kind == T.Str {
         reject(b.src, at, cat(b.mem, msg, ". Write own s = concat(a, b), or pass several values to print"))
     }

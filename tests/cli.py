@@ -6812,6 +6812,7 @@ println(stale(&xs))
         self.check_places((
             ('let x = "a" + 5', 1, 9, "operator '+' " + text('"a", 5', "x")),
             ('let x = 5 + "a"', 1, 9, "operator '+' " + text('5, "a"', "x")),
+            ('let s = "a b"\nprintln(s.words() == s.words())', 2, 9, "operator '==' is not defined for a type that only the library uses"),
             ('let n = 5\nprintln("n=%d" % n)', 2, 9, "operator '%' " + text("a, b")),
             ("enum C { Red, Green }\nlet c = C.Gren", 2, 9, "unknown case 'C.Gren', did you mean 'Green'?"),
             ("struct P { name int }\nlet p = P { nam: 1 }", 2, 13, "P has no field 'nam', did you mean 'name'?"),
