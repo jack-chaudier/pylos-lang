@@ -1,4 +1,4 @@
-// Growable arrays, and two functions for any slice: fill and clone.
+// Growable arrays, and functions for any slice: fill, clone and count.
 
 extern fn memmove(dst *byte, src *byte, n uint) -> *byte
 extern fn py_grow(old int, count int, size int) -> *byte
@@ -145,6 +145,15 @@ fn clone[T](xs []T) -> []T {
         memmove(data(copy) as *byte, data(xs) as *byte, (len(xs) * sizeof(T)) as uint)
     }
     return copy
+}
+
+// How many items of a slice are equal to x.
+// The items need ==, as numbers, str and records of these have. Pass a List or array as
+// xs[..].
+fn count[T](xs []T, x T) -> int {
+    var found = 0
+    for item in xs { found += (item == x) as int }
+    return found
 }
 
 // Internal. A checked run moves storage that the program has a view of here, so that a

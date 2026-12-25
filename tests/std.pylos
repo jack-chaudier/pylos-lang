@@ -944,6 +944,21 @@ test "pieces, words and lines collect into a list" {
     assert(rest[2] == "d")
 }
 
+struct Cell { row int, col int }
+
+test "count finds equal items" {
+    var bytes = ['a', 'b', 'a']
+    assert(count(bytes[..], 'a') == 2 and count(bytes[..], 'c') == 0 and count(bytes[..0], 'a') == 0)
+    assert(count([7], 7) == 1 and count(["x", "", "x"], "x") == 2 and count([true, false], false) == 1)
+    assert(count([0.0 / 0.0, -0.0], 0.0) == 1)
+    let cell = Cell { row: 1, col: 2 }
+    own cells List[Cell] = List.new()
+    assert(count(cells[..], cell) == 0)
+    cells.push(cell)
+    cells.push(Cell { row: 2, col: 1 })
+    assert(count(cells[..], cell) == 1)
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))

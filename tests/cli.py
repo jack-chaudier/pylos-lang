@@ -342,6 +342,16 @@ fn str.to_list(s str) -> int => 5
 fn to_list(n int) -> int => n
 var xs List[int] = List.new()
 println(xs.to_list(), "a".to_list(), to_list(6))""", b'mine56\n'),
+                ("""fn count(s str) -> int => 8
+fn List.count(xs List[int], x int) -> str => "own"
+struct Bag { count int }
+var xs List[int] = List.new()
+println(count("a"), xs.count(1), Bag { count: 3 }.count)
+if true {
+    var count = 0
+    for i in 0..3 { count += i }
+    println(count)
+}""", b'8own3\n3\n'),
                 # The library's own code still means its own names.
                 ("""fn sort_by(x int) -> int => x
 fn memcpy(x int) -> int => x
@@ -374,6 +384,12 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
         pre = 'import "std/text"\nlet s = "a,b"\n'
         self.check(pre + 'let x = s.split(",").collect()', "_Split has no method 'collect'. Use to_list")
         self.check(pre + "let x = s.lines()[0]", "Use a for loop, or call to_list() first and free the list")
+
+    def test_count_needs_a_slice_of_items_with_equality(self):
+        pre = 'import "std/list"\nenum F { A(x int), B }\nvar xs List[int] = List.new()\n'
+        self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], ...)")
+        self.check(pre + "let n = count(xs, 1)", "found List[int]. Slice it with [..]")
+        self.check(pre + "let n = count([F.B], F.B)", "operator '==' is not defined for F")
 
     def test_sum_takes_numbers(self):
         pre = """import "std/math"
