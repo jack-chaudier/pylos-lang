@@ -512,16 +512,17 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first. A name that is declared as `null`, `[]` or `""` and never changed has no memory, so it may be freed and used again.
 - A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block or in one around it. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
 - One of these changes to `xs` in the body of `for x in xs`, also in a block of its own or an arena block there, unless a statement after it may leave the loop. A change in an `if`, a `match` or an inner loop is accepted, since it may not run. A `Map` may remove keys.
+- Reading `xs[i]` after `free_all(xs[..])` in the same block, or calling `free_all` or `m.free_values()` twice, when nothing between the two could give the collection other items. The same goes for a value that was taken before the call, as in `let x = xs[i]` or `let v = *m.at(k)`. The items have to be ones that `own` frees with `free(x)`.
 - The misuse of an [owned binding](#owned-bindings).
 
 It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into the values of conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program. A view taken through a pointer to a collection counts only until a call of a function of the program, of `join(thread)` or `sleep`, or of a library function that calls a method `before` of the program or is given items which hold or point to collections, such as `reverse(rows[..])` for a list of lists. Such a call may put another collection where the pointer leads.
 
 A use reads or writes the memory. These are uses:
 
-- `x[i]`, `*x`, a field through a pointer, and a `for` over `x` or its `split`, `words` or `lines`
+- `x[i]`, `*x`, a field through a pointer, and a `for` over `x` or its `split`, `words` or `lines`, or their `to_list`
 - text that is printed, compared, matched with a text pattern, hashed, or given to `concat`, `panic`, `die` or `Builder.add`
 - an argument of a C function
-- the first argument, or the receiver, of `trim`, `to_int`, `to_float`, `to_date`, `starts_with`, `ends_with`, `find`, `contains`, `replace`, `sum`, `fill`, `clone`, `sort`, `sort_by`, `sort_with`, `reverse`, `json_parse` and the `io_` functions
+- the first argument, or the receiver, of `trim`, `to_lower`, `to_int`, `to_float`, `to_date`, `starts_with`, `ends_with`, `find`, `contains`, `replace`, `to_upper`, `join` of texts, `List.from`, `free_all`, `count`, `sum`, `fill`, `clone`, `sort`, `sort_by`, `sort_with`, `reverse`, `json_parse` and the `io_` functions
 - a pointer to a `List`, `Map`, `Builder` or `JsonWriter` whose items or methods are used, a text key for `at` and `set` of a `Map`, and text for `key` and `add` of a `JsonWriter`
 
 Copying the value is not a use, and neither is `len(x)`, a slice of `x`, comparing or printing a pointer, storing it or passing it to a function of the program. A copy still refers to the freed memory, so reading through the copy is a use.
@@ -546,7 +547,7 @@ assert(ok, "bad ", s)           // accepted: s is read only when ok is false
 let n = count() else die(s)     // accepted: s is read only when count() has no value
 ```
 
-Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of an `x` that happens to be `null`, `free(s.trim())` when there is nothing to trim, storing an empty slice of a local array, and storing the address of a local variable in scratch storage of the caller, such as `slots[0] = &x`, that only the function itself reads. They break the same rules and are errors too. For the last one, clear the place before the return, or keep the scratch storage in a local variable.
+Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of an `x` that happens to be `null`, `free_all` twice on a list without items, reading an item after it that is `""`, `free(s.trim())` when there is nothing to trim, storing an empty slice of a local array, and storing the address of a local variable in scratch storage of the caller, such as `slots[0] = &x`, that only the function itself reads. They break the same rules and are errors too. For the last one, clear the place before the return, or keep the scratch storage in a local variable.
 
 ### Owned bindings
 

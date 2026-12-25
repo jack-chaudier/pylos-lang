@@ -2,6 +2,7 @@
 // program runs. A report has to be true each time its line is reached. Where a
 // condition, a loop, an assignment or a call leaves a doubt, say nothing. A checked run
 // still looks.
+import "arena"
 import "ast"
 import "body"
 import "calls"
@@ -52,9 +53,10 @@ struct Mark {
     at int
     loop *Scope
     epoch int
+    stirs int
     order int
-    // The library function that ended views of a collection, or empty for free(x), and
-    // the only key that it removed, or null.
+    // The library function that ended views of a collection or freed its items, or empty
+    // for free(x), and the only key that it removed, or null.
     change str
     key *Node
     // The one before it on the same variable, and in the same block.
@@ -774,6 +776,10 @@ fn check_returned(b *Body, n *Node) {
     if frame != null {
         reject(b.src, n.at, cat3(b.mem, "this refers to '", frame.name, "', local storage that ends with the function. Return a copy, or allocate its memory with alloc"))
     }
+    let spent = item_spent(b, n)
+    if spent != null {
+        reject(b.src, n.at, cat5(b.mem, "'", source_of(b, n), "' was freed by ", call_name(spent), cat3(b.mem, " on line ", line_of(b, spent.at), " before the caller gets it. Copy what it refers to before that call, and return the copy")))
+    }
     var link = link_of(b, n)
     if link.tie == Tie.None {
         return
@@ -809,6 +815,8 @@ fn drop_marks(b *Body) {
     while item != null {
         if item.change == "" {
             item.on.marks = item.next
+        } else if frees_items(item.change) {
+            item.on.spent = item.next
         } else {
             item.on.altered = item.next
         }
@@ -850,10 +858,13 @@ fn keep_marks(b *Body) {
 fn add_mark(b *Body, on *Binding, by str, at int, change str) -> *Mark {
     let item = take(b.mem, sizeof(Mark)) as *Mark
     b.bound += 1
-    *item = Mark { on: on, by: by, at: at, loop: innermost_loop(b), epoch: b.epoch, order: b.bound, change: change, key: null, next: null, older: b.scope.marks }
+    *item = Mark { on: on, by: by, at: at, loop: innermost_loop(b), epoch: b.epoch, stirs: b.stirs, order: b.bound, change: change, key: null, next: null, older: b.scope.marks }
     if change == "" {
         item.next = on.marks
         on.marks = item
+    } else if frees_items(change) {
+        item.next = on.spent
+        on.spent = item
     } else {
         item.next = on.altered
         on.altered = item
@@ -872,6 +883,16 @@ fn ended(b *Body, item *Binding) -> *Mark {
             return found
         }
         found = found.next
+    }
+    if item.picked != null and keeps_first(b, item) {
+        let from = item.picked
+        found = from.on.spent
+        while found != null and found.order > from.order {
+            if found.loop == from.loop and found.epoch == from.epoch and found.stirs == from.stirs and not does(b, Deed.Set, from.on.name, from.at, found.at) {
+                return found
+            }
+            found = found.next
+        }
     }
     let root = item.link.root
     if item.link.tie == Tie.None or (root.marks == null and root.altered == null) or not keeps_first(b, item) {
@@ -906,8 +927,195 @@ fn line_of(b *Body, at int) -> str => number(b.mem, location(b.src, at))
 // Whether a library function that ends views is the free of a collection.
 fn is_free(change str) -> bool => change != "" and change[method_dot(change) + 1..] == "free"
 
+// Whether a library function frees every item of a collection.
+fn frees_items(change str) -> bool => change == "free_all" or change == "Map.free_values"
+
+// Whether a library function leaves the items of every collection as they are.
+fn calm(name str) -> bool {
+    let dot = method_dot(name)
+    if dot > 0 and (name[..dot] == "str" or name[..dot] == "Builder" or name[..dot] == "JsonWriter") {
+        return true
+    }
+    return frees_items(name) or match name {
+        "clone", "count", "sum", "join", "io_write", "io_append", "List.from", "List.last", "List.view", "Map.at", "Map.get", "Map.has", "Map.len" => true,
+        _ => false
+    }
+}
+
+// The variable that is a slice, an array or a List that this names or takes all of, or null.
+fn all_items(b *Body, n *Node) -> *Binding {
+    var name = n
+    if n.kind == K.Slice and n.b == null and n.c == null {
+        name = n.a
+    }
+    if name.kind != K.Name {
+        return null
+    }
+    let item = find_binding(b, name.name)
+    if item == null or item.v.ty == null or shared(b, item) {
+        return null
+    }
+    let ty = item.v.ty
+    if ty.kind == T.Slice or ty.kind == T.Array or (ty.kind == T.Record and standard(type_decl(ty).src) and owner_name(ty) == "List") {
+        return item
+    }
+    return null
+}
+
+// The variable that has an item as xs[i] or *m.at(k) reads it, or null.
+fn holder(b *Body, n *Node) -> *Binding {
+    if n.kind == K.Index {
+        if n.a.kind != K.Name {
+            return null
+        }
+        return all_items(b, n.a)
+    }
+    if n.kind != K.Unary or n.name != "*" or n.a.kind != K.Method {
+        return null
+    }
+    let call = method_call(b, n.a)
+    if call == null or call.kind != K.Call or built_in(b, call) {
+        return null
+    }
+    let d = global(b.p, call)
+    if d == null or not standard(d.src) or d.n.name != "Map.at" {
+        return null
+    }
+    return whole_map(b, call.a)
+}
+
+fn whole_map(b *Body, n *Node) -> *Binding {
+    let item = library_collection(b, n)
+    if item == null or item.v.ty.kind == T.Ptr or shared(b, item) {
+        return null
+    }
+    return item
+}
+
+// Note which item a value is, or return null.
+fn pick(b *Body, n *Node) -> *Mark {
+    let on = holder(b, n)
+    if on == null {
+        return null
+    }
+    let item = take(b.mem, sizeof(Mark)) as *Mark
+    b.bound += 1
+    *item = Mark { on: on, by: "", at: n.at, loop: innermost_loop(b), epoch: b.epoch, stirs: b.stirs, order: b.bound, change: "", key: null, next: null, older: null }
+    return item
+}
+
+// Whether own would free a value with free(x) and nothing else.
+fn plainly_freed(b *Body, ty *Type) -> bool => allocation(ty) and free_in(b.p, b.viewer, ty) == null
+
+// The variable whose items a call frees with free_all or Map.free_values, or null.
+fn frees_all_of(b *Body, call *Node, d *Decl) -> *Binding {
+    if not standard(d.src) or not frees_items(d.n.name) or call.a == null {
+        return null
+    }
+    if d.n.name == "Map.free_values" {
+        let item = whole_map(b, call.a)
+        if item == null or not plainly_freed(b, item.v.ty.args.next.ty) {
+            return null
+        }
+        return item
+    }
+    let ty = probe(b, call.a).ty
+    if ty == null or ty.kind != T.Slice or not plainly_freed(b, ty.inner) {
+        return null
+    }
+    return all_items(b, call.a)
+}
+
+// The call that freed all items of a variable, if nothing since can have changed one, or
+// null. Leave out a statement that calls something else as well, which may do that first.
+fn spent_by(b *Body, item *Binding) -> *Mark {
+    if item == null or item.spent == null {
+        return null
+    }
+    let found = item.spent
+    if found.order < item.renewed or found.loop != innermost_loop(b) or found.epoch != b.epoch or found.stirs != b.stirs {
+        return null
+    }
+    let n = b.scope.now
+    if (n.kind == K.If and n.c != null) or stirring(b, n.a) or (n.kind != K.If and n.kind != K.While and n.kind != K.Each and stirring(b, n.b)) {
+        return null
+    }
+    return found
+}
+
+// Whether an expression calls something that could change the items of a collection.
+fn stirring(b *Body, first *Node) -> bool {
+    var n = first
+    while n != null {
+        var call = n
+        if n.kind == K.Method {
+            call = method_call(b, n)
+        }
+        if call == null or call.kind == K.Spawn {
+            return true
+        }
+        if call.kind == K.Call and not built_in(b, call) {
+            let d = global(b.p, call)
+            if d == null or not standard(d.src) or not calm(d.n.name) {
+                return true
+            }
+        }
+        if stirring(b, n.a) or stirring(b, n.b) or stirring(b, n.c) or stirring(b, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// The call that freed a value because it was an item of a variable, or null.
+fn item_spent(b *Body, n *Node) -> *Mark {
+    if b.marked == 0 {
+        return null
+    }
+    if n.kind == K.Index {
+        return spent_by(b, holder(b, n))
+    }
+    // m.at(k) after the call can be a new value, which it adds for a new key.
+    if n.kind != K.Name {
+        return null
+    }
+    let item = find_binding(b, n.name)
+    if item == null or item.picked == null {
+        return null
+    }
+    let found = ended(b, item)
+    if found == null or not frees_items(found.change) {
+        return null
+    }
+    return found
+}
+
+// Reject reading the memory of an item after all items were freed.
+fn check_item(b *Body, n *Node) {
+    let found = item_spent(b, n)
+    if found != null {
+        reject_item(b, n, found)
+    }
+}
+
+fn reject_item(b *Body, n *Node, found *Mark) {
+    let m = b.mem
+    var advice = ". Move that call after the last use"
+    if b.scope.now.kind == K.Return {
+        advice = ". Read it before that call"
+    }
+    reject(b.src, n.at, cat5(m, "'", source_of(b, n), "' was freed by ", call_name(found), cat3(m, " on line ", line_of(b, found.at), advice)))
+}
+
+// What the program calls it.
+fn call_name(found *Mark) -> str => found.change[method_dot(found.change) + 1..]
+
 fn reject_use(b *Body, n *Node, item *Binding, found *Mark) {
     let m = b.mem
+    if frees_items(found.change) {
+        reject_item(b, n, found)
+    }
     if is_free(found.change) {
         let how = cat3(m, "', which was freed on line ", line_of(b, found.at), ". Move the free after the last use")
         reject(b.src, n.at, cat5(m, "'", n.name, "' refers to '", item.link.root.name, how))
@@ -946,7 +1154,9 @@ fn reject_lost(b *Body, n *Node, link *Bond, found *Mark) {
 
 fn reject_second(b *Body, n *Node, found *Mark) {
     var what = cat3(b.mem, "'", n.name, "' was already freed")
-    if found.by != n.name {
+    if frees_items(found.change) {
+        what = cat4(b.mem, "'", source_of(b, n), "' was already freed by ", call_name(found))
+    } else if found.by != n.name {
         what = cat4(b.mem, what, " as '", found.by, "'")
     }
     reject(b.src, n.at, cat4(b.mem, what, " on line ", line_of(b, found.at), ". Memory is freed once, so remove one of the two"))
@@ -969,6 +1179,7 @@ fn check_read(b *Body, n *Node) {
         check_read(b, n.a)
         return
     }
+    check_item(b, n)
     if k == K.Unary and n.name == "&" {
         check_place(b, n.a)
         return
@@ -1089,8 +1300,8 @@ fn check_text_use(b *Body, first *Node) {
 // Whether a library function reads or writes all that its first argument refers to.
 // Leave out what only keeps it, such as List.push, or may not look, such as Map.has.
 fn reads_first(name str) -> bool => match name {
-    "str.trim", "str.to_int", "str.to_float", "str.to_date", "str.starts_with", "str.ends_with", "str.find", "str.contains", "str.replace" => true,
-    "sum", "fill", "clone", "sort", "sort_by", "sort_with", "reverse", "join", "List.from", "json_parse" => true,
+    "str.trim", "str.to_int", "str.to_float", "str.to_date", "str.starts_with", "str.ends_with", "str.find", "str.contains", "str.replace", "str.to_lower", "str.to_upper" => true,
+    "free_all", "count", "sum", "fill", "clone", "sort", "sort_by", "sort_with", "reverse", "join", "List.from", "json_parse" => true,
     "io_read", "io_write", "io_append", "io_rename", "io_remove", "io_exists", "io_make_dir", "io_list", "io_env" => true,
     _ => false
 }
@@ -1123,6 +1334,16 @@ fn check_call(b *Body, n *Node) {
     if d == null or d.n.kind != K.Fn or x == null {
         return
     }
+    if b.marked > 0 and frees_items(d.n.name) {
+        let on = frees_all_of(b, n, d)
+        let found = spent_by(b, on)
+        if found != null {
+            reject(b.src, n.at, cat5(b.mem, "the items of '", on.name, "' were already freed by ", call_name(found), cat3(b.mem, " on line ", line_of(b, found.at), ". Memory is freed once, so remove one of the two")))
+        }
+    }
+    if d.n.name == "_Split.to_list" or d.n.name == "_Words.to_list" or d.n.name == "_Lines.to_list" {
+        check_pieces(b, taken(x))
+    }
     if d.n.flag {
         var item = x
         while item != null {
@@ -1153,6 +1374,10 @@ fn check_freed(b *Body, x *Node) {
     }
     if n.kind != K.Name {
         check_use(b, x)
+        let spent = item_spent(b, n)
+        if spent != null {
+            reject_second(b, n, spent)
+        }
         return
     }
     let item = find_binding(b, n.name)
@@ -1163,7 +1388,7 @@ fn check_freed(b *Body, x *Node) {
     if found == null {
         return
     }
-    if found.change != "" {
+    if found.change != "" and not frees_items(found.change) {
         reject_use(b, n, item, found)
     }
     reject_second(b, n, found)
@@ -1251,6 +1476,11 @@ fn check_source(b *Body, n *Node) {
     if ty != null and allocation(ty) {
         check_read(b, n)
     }
+    check_pieces(b, n)
+}
+
+// Taking the pieces, words or lines of a text reads it.
+fn check_pieces(b *Body, n *Node) {
     if n.kind == K.Method {
         let call = method_call(b, n)
         if call != null and call.a != null and (call.name == "str.split" or call.name == "str.words" or call.name == "str.lines") {
@@ -1953,6 +2183,11 @@ fn note_change(b *Body, n *Node) {
     }
     let d = global(b.p, call)
     if d == null or not standard(d.src) {
+        return
+    }
+    let spent = frees_all_of(b, call, d)
+    if spent != null {
+        add_mark(b, spent, spent.name, n.at, d.n.name)
         return
     }
     let root = library_collection(b, call.a)

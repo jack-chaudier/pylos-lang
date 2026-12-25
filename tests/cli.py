@@ -735,7 +735,7 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
                            ("own xs List[str] = List.new()\nxs.push(concat(\"a\"))", "println(xs[0])"),
                            ("own xs List[List[int]] = List.new()\nxs.push(List.new())\nxs[0].push(1)", "println(xs[0][0])")):
             with self.subTest(items=items):
-                self.source.write_text(f"{pre}{items}\nfree_all(xs[..])\n{use}")
+                self.source.write_text(f"{pre}{items}\nif len(xs) > 0 {{ free_all(xs[..]) }}\n{use}")
                 error = self.invoke("main.pylos", status=1).stderr.decode()
                 line = (pre + items).count("\n") + 2
                 self.assertIn(f"main.pylos:{line + 1}: runtime error: use of freed memory", error)
@@ -794,7 +794,7 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
                 self.assertEqual((error["message"], error["line"], error["column"]), (message, code.count("\n") + 1, 1))
         self.script(pre + other + "var ys = [S { x: 1 }]\nfor i, _ in ys { ys[i].free(2) }\nm.set(1, ys[0])\nfor key, _ in m { m.at(key).free(3) }", b"12\n13\n")
         self.check(pre + "xs.free_all()", "Call the function as free_all(xs[..])")
-        for code, reason in (("free_all(xs[..])\nfree_all(xs[..])", "second free of the same memory, in free_all"),
+        for code, reason in (("if len(xs) > 0 { free_all(xs[..]) }\nfree_all(xs[..])", "second free of the same memory, in free_all"),
                              ('xs.push("b")\nfree_all(xs[..])', "free of memory that was not allocated, such as a string literal, in free_all")):
             with self.subTest(code=code):
                 self.source.write_text(f'{pre}xs.push(concat("a"))\n{code}')
@@ -3781,6 +3781,145 @@ let c = argc() > 9
                 self.source.write_text(pre + code + "\nprintln(len(xs))\n")
                 self.check(self.source.read_text())
                 self.invoke("run", "--leaks", "main.pylos")
+
+    def test_the_item_of_a_changing_loop_is_the_element(self):
+        """Such a loop changes the list, and the list can change its item, so check says nothing."""
+        one = "own xs = List.from([concat(\"a\", 1)])\n"
+        for code, expected in [
+            (one + "free_all(xs[..])\nfor t in xs { t = \"z\" }\nprintln(xs[0])", b"z\n"),
+            (one + "free_all(xs[..])\nfor t in xs { t = concat(\"z\", 1) }\nfree_all(xs[..])", b""),
+            ("own m Map[str, str] = Map.new()\nm.set(\"k\", concat(\"a\", 1))\nm.free_values()\n"
+             "for k, v in m { v = concat(k, 1) }\nm.free_values()", b""),
+            (one + "for i, t in xs { free(t); xs[i] = concat(\"z\", i); println(t); free(t); t = \"\" }", b"z0\n"),
+            ("var xs = [concat(\"a\", 1)]\nfor i, t in xs { free(t); xs[i] = concat(\"z\", i); println(t); free(t); t = \"\" }", b"z0\n"),
+            (one + "for t in xs { free(t); fill(xs[..], \"q\"); println(t); t = \"\" }", b"q\n"),
+            ("own rows List[List[int]] = List.new()\nrows.push(List.from([1, 2]))\n"
+             "for i, r in rows { let v = r[..]; var old = r; rows[i] = List.from([3]); r.free(); println(v[0]); old.free() }", b"1\n"),
+        ]:
+            with self.subTest(code=code):
+                self.script(code, expected)
+                self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, expected)
+        # The item of any other loop is a copy.
+        self.rejects(one, [("for t in xs { free(t); println(t) }", "'t' was freed on line 2", 1),
+                           ("for t in xs { free(t); free(t) }", "'t' was already freed on line 2", 1)])
+
+    def test_memory_rules_know_which_library_functions_run_the_program(self):
+        """An order can ask a method of the program, which may stop it."""
+        pre = """struct Row { n int }
+struct By { n int }
+fn By.before(o By, a int, b int) -> bool => a < b
+own rows = List.from([Row { n: 9 }, Row { n: 1 }])
+own h Heap[Row] = Heap.new()
+own xs List[int] = List.new()
+xs.push(1)
+"""
+        calm = "fn Row.before(a Row, b Row) -> bool => a.n < b.n\n"
+        stops = 'fn Row.before(a Row, b Row) -> bool { if a.n > 5 { panic("stop") }; return a.n < b.n }\n'
+        for call in ["sort(rows[..])", "println(min(Row { n: 9 }, Row { n: 9 }).n)", "h.push(Row { n: 9 })", "let r = h.pop()", "sort_with([1, 2], By { n: 1 })"]:
+            with self.subTest(call=call):
+                loop = "for x in xs {\nxs.push(x)\n" + call + " }"
+                self.check(calm + pre + loop, "List.push changes 'xs' while this loop reads it")
+                self.check(stops + pre + loop)
+        self.rejects("", [
+            ("let s = concat(\"a\", 1)\nfree(s)\nown t = s.to_upper()", "'s' was freed on line 2", 3),
+            ("let p = alloc(str, 2)\nfree(p)\nown t = join(p, \",\")", "'p' was freed on line 2", 3),
+            ("let p = alloc(int, 2)\nfree(p)\nown t = List.from(p)", "'p' was freed on line 2", 3),
+            ("own xs = List.from([concat(\"a\", 1)])\nfree_all(xs[..])\nown s = join([\"q\"], \",\")\nprintln(s, xs[0])", "'xs[0]' was freed by free_all on line 2", 4),
+            # A join of texts waits for no thread, so the view is still known.
+            ("fn f(xs *List[int], p []str) {\nlet v = xs[..]\nxs.free()\nown s = join(p, \",\")\nprintln(s, v[0]) }", "'v' refers to 'xs', which was freed on line 3", 5),
+        ])
+
+    def test_a_use_of_an_item_after_free_all_is_rejected(self):
+        pre = """import "std/list"
+import "std/map"
+import "std/text"
+struct R { s str }
+fn R.free(r *R) => free(r.s)
+struct Q { s str }
+fn Q.free(r *Q) => free(r.s)
+fn show(s str) => println("[", s, "]")
+fn touch(xs *List[str]) { xs.push("new") }
+let c = argc() > 9
+var xs List[str] = List.new()
+xs.push(concat("ab"))
+xs.push(concat("cd"))
+var m Map[str, str] = Map.new()
+m.set("k", concat("v"))
+"""
+        self.rejects(pre, [
+            ("free_all(xs[..])\nprintln(xs[0])", "'xs[0]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ('free_all(xs[..])\nprintln("a", xs[1])', "'xs[1]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ("free_all(xs[..])\nprintln(xs[0][0] as int)", "'xs[0]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ("free_all(xs[..])\nprintln(xs[0].trim())", "'xs[0]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ("free_all(xs[..])\nfree(xs[0])", "'xs[0]' was already freed by free_all on line 16. Memory is freed once, so remove one of the two", 2),
+            ("free_all(xs[..])\nfree_all(xs[..])", "the items of 'xs' were already freed by free_all on line 16. Memory is freed once, so remove one of the two", 2),
+            ("let x = xs[0]\nfree_all(xs[..])\nprintln(x)", "'x' was freed by free_all on line 17. Move that call after the last use", 3),
+            ("let x = xs[0]\nfree_all(xs[..])\nxs.free()\nprintln(x)", "'x' was freed by free_all on line 17. Move that call after the last use", 4),
+            ("let x = xs[0]\nfree_all(xs[..])\nif c { println(x) }", "'x' was freed by free_all on line 17. Move that call after the last use", 3),
+            ("let x = xs[0]\nfree_all(xs[..])\nfree(x)", "'x' was already freed by free_all on line 17. Memory is freed once, so remove one of the two", 3),
+            ("let x = xs[0]\nfree_all(xs[..])\ndefer free(x)", "'x' was already freed by free_all on line 17. Memory is freed once, so remove one of the two", 3),
+            ("let x = xs[0]\n{ free_all(xs[..])\n}\nprintln(x)", "'x' was freed by free_all on line 17. Move that call after the last use", 4),
+            ("let x = xs[0]\narena { free_all(xs[..])\n}\nprintln(x)", "'x' was freed by free_all on line 17. Move that call after the last use", 4),
+            ('let x = xs[0]\nprintln(x)\nlet n = count(xs[..], "q")\nfree_all(xs[..])\nprintln(x)', "'x' was freed by free_all on line 19. Move that call after the last use", 5),
+            ("fn f(xs []str) -> str {\nlet x = xs[0]\nfree_all(xs)\nreturn x }\nprintln(f(xs[..]))", "'x' was freed by free_all on line 18 before the caller gets it. Copy what it refers to before that call, and return the copy", 4),
+            ("fn f(xs []str) -> str {\nfree_all(xs)\nreturn xs[0] }\nprintln(f(xs[..]))", "'xs[0]' was freed by free_all on line 17 before the caller gets it. Copy what it refers to before that call, and return the copy", 3),
+            ("fn f(xs []str) {\nfree_all(xs)\nprintln(xs[0]) }\nf(xs[..])", "'xs[0]' was freed by free_all on line 17. Move that call after the last use", 3),
+            ('var ys = [concat("a")]\nfree_all(ys[..])\nprintln(ys[0])', "'ys[0]' was freed by free_all on line 17. Move that call after the last use", 3),
+            ("m.free_values()\nm.free_values()", "the items of 'm' were already freed by free_values on line 16. Memory is freed once, so remove one of the two", 2),
+            ('let v = *m.at("k")\nm.free_values()\nprintln(v)', "'v' was freed by free_values on line 17. Move that call after the last use", 3),
+            ('let v = *m.at("k")\nm.free_values()\nm.free()\nprintln(v)', "'v' was freed by free_values on line 17. Move that call after the last use", 4),
+            ('free_all(xs[..])\nwhile xs[0] == "a" { println(1); break }', "'xs[0]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ('free_all(xs[..])\nif xs[0] == "a" { println(1) }', "'xs[0]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ('free_all(xs[..])\nmatch xs[0] { "a" => println(1), _ => println(2) }', "'xs[0]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ("free_all(xs[..])\nfor ch in xs[0] { println(ch as int) }", "'xs[0]' was freed by free_all on line 16. Move that call after the last use", 2),
+            ("var ps = [data(alloc(int, 1))]\nfree_all(ps[..])\nprintln(*ps[0])", "'ps[0]' was freed by free_all on line 17. Move that call after the last use", 3),
+        ])
+        for code in [
+            'free_all(xs[..])\nxs[0] = concat("n")\nprintln(xs[0])\nfree(xs[0])',
+            'xs.push("q")\nlet x = "lit"\nxs[2] = concat("r")\nfree_all(xs[..])\nprintln(x)',
+            'let x = xs.pop() else ""\nfree_all(xs[..])\nprintln(x)\nfree(x)',
+            'let x = xs[1]\nlet y = xs.pop() else ""\nfree_all(xs[..])\nprintln(x, y)\nfree(x)',
+            'let x = xs[0]\nxs[0] = concat("n")\nfree_all(xs[..])\nprintln(x)\nfree(x)',
+            "let x = xs[0]\nlet y = xs.remove(0)\nfree_all(xs[..])\nprintln(x)\nfree(y)",
+            'free_all(xs[..])\nif c { xs[0] = "" }\nprintln(len(xs))',
+            "if c { free_all(xs[..])\n}\nprintln(xs[0])\nfree_all(xs[..])",
+            "let x = xs[0]\nif c { free_all(xs[..])\n}\nprintln(x)\nfree_all(xs[..])",
+            'free_all(xs[..])\nxs.clear()\nxs.push(concat("n"))\nprintln(xs[0])\nfree(xs[0])',
+            'free_all(xs[..])\nfill(xs[..], "z")\nprintln(xs[0])',
+            "free_all(xs[..])\ntouch(&xs)\nprintln(xs[2])",
+            "let x = clone(xs[..])\nfree_all(xs[..])\nprintln(len(x))\nfree(x)",
+            "own ys = clone(xs[..])\nfree_all(xs[..])\nprintln(len(ys))",
+            "defer free_all(xs[..])\nprintln(xs[0])",
+            "let x = xs[0]\nxs.clear()\nfree_all(xs[..])\nprintln(x)\nfree(x)\nm.free_values()\nm.clear()\nlet z = 0",
+            "let x = xs[0]\nxs.free()\nfree_all(xs[..])\nprintln(x)\nfree(x)",
+            'var x = xs[0]\nfree_all(xs[..])\nx = "n"\nprintln(x)',
+            "var ys = xs[..]\nfree_all(xs[..])\nys = alloc(str, 1)\nprintln(ys[0])\nfree(ys)",
+            'm.free_values()\nm.set("k", "n")\nprintln(*m.at("k"))',
+            'm.free_values()\nprintln(*m.at("new"))',
+            'let v = *m.at("k")\nm.set("k", concat("n"))\nm.free_values()\nprintln(v)\nfree(v)',
+            "m.free_values()\nm.clear()\nm.free_values()",
+            'var rs = [R { s: concat("a") }]\nfree_all(rs[..])\nprintln(len(rs))',
+            "for x in xs { println(x) }\nfree_all(xs[..])\nxs.free()",
+            'for i in 0..2 {\nif i == 1 { xs[0] = concat("n"); xs[1] = concat("n") }\nlet x = xs[0]\nprintln(x)\nfree_all(xs[..])\n}',
+            'for i in 0..2 {\nprintln(xs[0])\nfree_all(xs[..])\nxs[0] = concat("n")\nxs[1] = concat("n") }\nfree_all(xs[..])',
+            'let v = xs[..]\nfree_all(xs[..])\nv[0] = "n"\nprintln(xs[0])',
+            'var ys = alloc(str, 1)\nys[0] = concat("a")\nlet x = ys[0]\nlet old = ys\nys = xs[..]\nfree_all(ys)\nprintln(x)\nfree(x)\nfree(old)',
+        ]:
+            with self.subTest(code=code):
+                self.source.write_text(pre + code + "\n")
+                self.check(self.source.read_text())
+                self.invoke("main.pylos")
+
+    def test_the_newer_functions_of_the_library_read_what_they_are_given(self):
+        pre = 'import "std/list"\nimport "std/text"\nlet s = concat("A b")\nlet xs = alloc(int, 2)\nfree(s)\nfree(xs)\n'
+        self.rejects(pre, [
+            ("println(s.to_lower())", "'s' was freed on line 5", 1),
+            ("println(count(xs, 1))", "'xs' was freed on line 6", 1),
+            ('println(len(s.split(" ").to_list()))', "'s' was freed on line 5", 1),
+            ("println(len(s.words().to_list()))", "'s' was freed on line 5", 1),
+            ("println(len(s.lines().to_list()))", "'s' was freed on line 5", 1),
+            ("let ys = alloc(str, 1)\nfree(ys)\nfree_all(ys)", "'ys' was freed on line 8", 3),
+        ])
 
     def test_a_certain_second_free_is_rejected(self):
         pre = """extern fn exit(code i32)
