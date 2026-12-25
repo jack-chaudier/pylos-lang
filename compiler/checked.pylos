@@ -92,6 +92,34 @@ fn expire(b *Body, n *Node) {
     }
 }
 
+// _here() in the library gives the arena that runs, and _enter(&xs._home) and _leave(was)
+// send new memory to the one that a collection belongs to. _outgrown(items) before the
+// _leave lets that arena use old storage again.
+fn home(b *Body, n *Node) -> Value {
+    let p = b.p
+    let m = b.mem
+    if n.name == "_leave" {
+        if p.arenas {
+            line(b, cat3(m, "py_home_leave(", value(b, n.a, p.int_ty).code, ");"))
+        }
+        return plain(p.void_ty, "")
+    }
+    if n.name == "_outgrown" {
+        if p.arenas and not p.checked {
+            let items = freeze(b, value(b, n.a, null)).code
+            line(b, cat5(m, "py_arena_outgrown((uint8_t *)(", items, ").data, sizeof(*(", items, cat3(m, ").data) * (size_t)(", items, ").len);")))
+        }
+        return plain(p.void_ty, "")
+    }
+    if not p.arenas {
+        return plain(p.int_ty, "INT64_C(0)")
+    }
+    if n.name == "_here" {
+        return temp(b, p.int_ty, "py_home()")
+    }
+    return temp(b, p.int_ty, cat5(m, "py_home_enter(", value(b, n.a, null).code, ", ", loc(b, n.at), ")"))
+}
+
 // Reports from the library name the program's own call.
 fn enter_library(b *Body, n *Node, d *Decl) {
     var by = c_quote(b.mem, d.n.name)

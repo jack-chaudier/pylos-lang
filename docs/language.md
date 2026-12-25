@@ -437,6 +437,8 @@ assert(sum(5) == 10)
 - What the block or anything it calls allocates on the same thread belongs to it. All of it is released together when the block ends, also through `return`, `break` or `continue`. A return value is computed first and a `defer` in the block runs before the release.
 - `free` still works inside the block and is not needed. An optimized program then keeps the memory until the block ends.
 - Memory belongs to the innermost block that runs, also when that block is in a calling function.
+- A `List`, `Map` or `Builder` keeps its storage where its `new()` ran, so one made outside the block can collect results in it and outlive it. One made inside has storage in the arena. A zeroed one, such as a field, a new value from `m.at(k)` or an item of `alloc(List[int], n)`, starts where it first grows and stays there. One made with `new()` outside every arena keeps ordinary memory, and still needs its `free`. What `b.take()` gives lies where the builder does. A type of your own that grows with `alloc` gets memory of the arena that runs.
+- A collection that grows after its arena ended, or on a thread other than the one that runs its arena, stops the program, also an optimized one.
 - A thread started inside the block does not share it, and what the thread allocates is ordinary memory. The thread may use memory of the arena if it is joined before the block ends. It cannot free or resize it.
 - Using the memory after the block ended is a mistake like any use of freed memory. A script or `pylos test` reports it. Memory that a C function allocates, also with `realloc` of null, is not part of the arena.
 - `arena` is a name everywhere else. It starts a block only as the first word of a statement with `{` on the same line.

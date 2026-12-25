@@ -508,6 +508,7 @@ struct py_arena;
 static _Thread_local struct py_arena *py_now;
 static inline bool py_in_arena(const void *p);
 static void *py_arena_take(size_t bytes, bool clear, const char *file, int line);
+static inline bool py_arena_extend(struct py_arena *a, const void *p, size_t bytes);
 static inline void py_free(void *p, const char *file, int line);
 static inline void *py_resize(void *old, size_t size, const char *file, int line);
 #else
@@ -574,7 +575,11 @@ static inline void *py_alloc_packet(size_t size, const char *file, int line) {
 void *py_grow(int64_t old, int64_t count, int64_t size) {
 #ifndef PY_CHECKED
 #ifdef PY_ARENAS
-    if (py_in_arena((void *)old) || (!old && py_now)) return NULL;
+    if (py_now) {
+        if (!size || count > INT64_MAX / size) return NULL;
+        if (!old) return py_arena_take((size_t)(count * size), false, "<std/list>", 0);
+        return py_arena_extend(py_now, (void *)old, (size_t)(count * size)) ? (void *)old : NULL;
+    }
 #endif
     if (size && count <= INT64_MAX / size) return realloc((void *)old, (size_t)(count * size));
 #endif

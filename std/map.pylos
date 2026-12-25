@@ -24,6 +24,8 @@ struct Map[K, V] {
     // The entries that are not removed, and where the next one goes.
     _count int
     _end int
+    // Where the storage belongs, or 0 for a zeroed map. See _enter.
+    _home int
 }
 
 // An empty map, which allocates nothing until a key is added.
@@ -31,7 +33,7 @@ struct Map[K, V] {
 fn Map.new[K, V]() -> Map[K, V] {
     let entries *MapEntry[K, V] = null
     let slots *int = null
-    return Map { _entries: view(entries, 0), _slots: view(slots, 0), _count: 0, _end: 0 }
+    return Map { _entries: view(entries, 0), _slots: view(slots, 0), _count: 0, _end: 0, _home: _here() }
 }
 
 // The slot holding this key, or the empty slot where it belongs. A slot
@@ -58,7 +60,9 @@ fn Map._grow[K, V](m *Map[K, V]) {
     } else if m._count > room / 4 * 3 {
         room *= 2
     }
+    let was = _enter(&m._home)
     let entries = alloc(MapEntry[K, V], room)
+    let slots = alloc(int, 3 * room)
     if m._count == m._end {
         for i in 0..m._end {
             entries[i] = old[i]
@@ -70,10 +74,13 @@ fn Map._grow[K, V](m *Map[K, V]) {
             count += 1
         }
     }
+    _outgrown(old)
+    _outgrown(m._slots)
+    _leave(was)
     free(old)
     free(m._slots)
     m._entries = entries
-    m._slots = alloc(int, 3 * room)
+    m._slots = slots
     m._end = m._count
     for i in 0..m._end {
         m._slots[m._slot(entries[i].key)] = i + 1
@@ -270,7 +277,15 @@ fn Map.free_values[K, V](m Map[K, V]) {
 fn Map.free[K, V](m *Map[K, V]) {
     free(m._entries)
     free(m._slots)
-    *m = Map.new()
+    let entries *MapEntry[K, V] = null
+    let slots *int = null
+    m._entries = view(entries, 0)
+    m._slots = view(slots, 0)
+    m._count = 0
+    m._end = 0
+    if m._home < 0 {
+        m._home = 0
+    }
 }
 
 // Internal. A checked run moves storage that the program has a view of here, so that a
@@ -282,3 +297,16 @@ fn _expire[T](items []T) {}
 
 // Internal. A checked run lets the library use this storage again, all of it.
 fn _revive[T](items []T) {}
+
+// Internal. Where a collection that is made now keeps its storage: the number of the arena
+// that runs, or 1 outside of any.
+fn _here() -> int => 0
+
+// Internal. Memory that is allocated between these two goes to the home of a collection,
+// or, for a home of 0, to where the program is now. The home then becomes that place, with
+// a minus sign, so that free can forget it. A program without arenas leaves the calls out.
+fn _enter(home *int) -> int => 0
+fn _leave(was int) {}
+
+// Internal. Before _leave, let the arena of a collection use its old storage again.
+fn _outgrown[T](items []T) {}

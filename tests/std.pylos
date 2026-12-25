@@ -1640,3 +1640,245 @@ test "a zeroed collection is an empty one" {
     p.out.free()
     free(pages)
 }
+
+struct Gathered {
+    names List[str],
+    counts Map[int, List[int]],
+    out Builder,
+    json JsonWriter
+}
+
+fn gather(g *Gathered, from int) {
+    for i in from..from + 200 {
+        g.names.push("name")
+        g.counts.at(i % 50).push(i)
+        g.out.add(i, " ")
+    }
+    g.json.add(from)
+}
+
+fn check_gathered(g *Gathered, until int) {
+    assert(len(g.names) == until and g.names[until - 1] == "name")
+    assert(len(g.counts) == 50)
+    var sum = 0
+    for entry in g.counts {
+        for i in entry.value {
+            sum += i
+        }
+    }
+    assert(sum == until * (until - 1) / 2)
+    arena {
+        assert(g.out.view().starts_with("0 1 2 ") and g.out.view().ends_with(concat(until - 1, " ")))
+    }
+}
+
+test "a collection made outside an arena grows outside" {
+    var g = Gathered { names: List.new(), counts: Map.new(), out: Builder.new(), json: JsonWriter.new() }
+    defer free_gathered(&g)
+    // These lists have a home of their own, so that they do not start in an arena.
+    for i in 0..50 {
+        g.counts.set(i, List.new())
+    }
+    g.json.array()
+    for pass in 0..5 {
+        arena {
+            gather(&g, 200 * pass)
+            arena {
+                g.names.reserve(1000 * pass)
+                check_gathered(&g, 200 * pass + 200)
+            }
+        }
+    }
+    g.json.end()
+    check_gathered(&g, 1000)
+    assert(g.json.view() == "[0,200,400,600,800]")
+}
+
+fn free_gathered(g *Gathered) {
+    for entry in g.counts {
+        var items = entry.value
+        items.free()
+    }
+    g.names.free()
+    g.counts.free()
+    g.out.free()
+    g.json.free()
+}
+
+fn new_list() -> List[int] => List.new()
+
+test "a collection made in an arena needs no free" {
+    var outer List[int] = List.new()
+    defer outer.free()
+    for pass in 0..3 {
+        arena {
+            var g = Gathered { names: List.new(), counts: Map.new(), out: Builder.new(), json: JsonWriter.new() }
+            g.json.array()
+            gather(&g, 0)
+            var kept = new_list()
+            arena {
+                // The home of these is the block around this one.
+                gather(&g, 200)
+                for i in 0..100 {
+                    kept.push(i)
+                    outer.push(i)
+                }
+            }
+            check_gathered(&g, 400)
+            assert(len(kept) == 100 and kept[99] == 99)
+            kept.free()
+            arena {
+                kept.push(1)
+            }
+            assert(kept[0] == 1)
+        }
+    }
+    assert(len(outer) == 300 and outer[299] == 99)
+}
+
+test "a zeroed collection stays where it first grows" {
+    let lists = alloc(List[int], 3)
+    defer free(lists)
+    let builders = alloc(Builder, 1)
+    defer free(builders)
+    let maps = alloc(Map[int, int], 1)
+    defer free(maps)
+    lists[0].push(1)
+    builders[0].add("one")
+    *maps[0].at(1) = 1
+    arena {
+        for i in 0..100 {
+            lists[0].push(i)
+            lists[1].push(i)
+            builders[0].add(i)
+            *maps[0].at(i) = i
+        }
+        assert(len(lists[1]) == 100)
+        // Without storage it is as good as a zeroed one again.
+        lists[1].free()
+        let inner = alloc(List[int], 1)
+        arena {
+            inner[0].push(5)
+            assert(inner[0][0] == 5)
+            inner[0].free()
+        }
+        inner[0].push(6)
+        assert(inner[0][0] == 6)
+    }
+    assert(len(lists[0]) == 101 and lists[0][100] == 99 and len(maps[0]) == 100 and builders[0].view().ends_with("9899"))
+    lists[1].push(7)
+    assert(lists[1][0] == 7)
+    lists[0].free()
+    lists[1].free()
+    builders[0].free()
+    maps[0].free()
+}
+
+test "what a builder gives away belongs where the builder does" {
+    var b = Builder.new()
+    defer b.free()
+    var s = ""
+    arena {
+        for i in 0..100 {
+            b.add(i)
+        }
+        s = b.take()
+        b.add("more")
+    }
+    assert(s.ends_with("9899") and b.view() == "more")
+    free(s)
+}
+
+test "the rest of the library works in an arena" {
+    arena {
+        let xs = alloc(int, 1000)
+        for i in 0..1000 {
+            xs[i] = 7919 * i % 1000
+        }
+        sort(xs)
+        assert(xs[0] == 0 and xs[999] == 999)
+        let doc = json_parse("{\"a\": [1, 2, {\"b\": \"text\"}]}")
+        assert((doc.root.get("a").at(2).get("b").to_str() else "") == "text")
+        doc.free()
+        let again = json_parse("[true]")
+        assert(again.root.at(0) == Json.Bool)
+        assert("a,b".replace(",", "--") == "a--b")
+        var counts Map[str, int] = Map.new()
+        for word in "b a b c a b".words() {
+            *counts.at(word) += 1
+        }
+        let entries = counts.entries()
+        assert(len(entries) == 3 and entries[0].value == 3)
+        assert(io_read("/nonexistent/file") == none)
+    }
+}
+
+fn thread_push(xs *List[int]) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+
+test "a thread grows a collection from outside every arena" {
+    var xs List[int] = List.new()
+    defer xs.free()
+    arena {
+        join(spawn thread_push(&xs))
+    }
+    assert(len(xs) == 1000 and xs[999] == 999)
+}
+
+fn grow_all(xs []List[int], bs []Builder, size int) {
+    for i in 0..len(xs) {
+        for j in 0..size {
+            xs[i].push(i * j)
+        }
+        bs[i].add("ab")
+        while len(bs[i]) < size {
+            // The text to add lies in the storage that the builder is about to leave.
+            bs[i].add(bs[i].view())
+        }
+    }
+}
+
+test "storage that a collection outgrew in an arena is used again safely" {
+    for size in [10, 100, 1000, 70000] {
+        arena {
+            let xs = alloc(List[int], 12)
+            let bs = alloc(Builder, 12)
+            grow_all(xs, bs, size)
+            var m Map[int, int] = Map.new()
+            for i in 0..size {
+                *m.at(i % 5000) += i
+                if i % 100 == 0 {
+                    // What alloc gives is zero, also where a collection was before.
+                    let fresh = alloc(int, i % 900)
+                    for x in fresh {
+                        assert(x == 0)
+                    }
+                    fill(fresh, -1)
+                    arena {
+                        xs[i % 12].push(xs[i % 12][0])
+                        let inner = alloc(List[int], 2)
+                        grow_all(inner, alloc(Builder, 2), 50)
+                        assert(inner[1][49] == 49)
+                    }
+                }
+            }
+            var sum = 0
+            for e in m {
+                sum += e.value
+            }
+            assert(sum == size * (size - 1) / 2)
+            for i in 0..12 {
+                for j in 0..size {
+                    assert(xs[i][j] == i * j)
+                }
+                assert(len(bs[i]) >= size)
+                for j, c in bs[i].view() {
+                    assert(c == 'a' + (j % 2) as byte)
+                }
+            }
+        }
+    }
+}

@@ -540,7 +540,7 @@ void *py_alloc_packet(size_t size, const char *file, int line) {
 }
 
 void py_arena_open(py_arena *arena, const py_place *at) {
-    static int64_t ids = 2;
+    static int64_t ids = 2; // 1 stands for no arena
     py_region *r = calloc(1, sizeof(*r));
     if (!r) py_misused(at->file, at->line, "out of memory");
     r->outer = py_inner;
@@ -565,6 +565,22 @@ void py_arena_end(py_arena *arena) {
     free(r->others);
     free(r);
 }
+
+static const char py_strayed[] = "growth of a collection whose arena ended or runs on another thread\n  Make it outside of that arena, so that it can outlive it";
+/* A collection remembers where it was made, as the id of an arena or 1 for none. This
+ * sends new memory there until py_home_leave. A zeroed one has 0 and stays where it first
+ * grows, which the minus sign tells from the others. */
+int64_t py_home(void) { return py_inner ? py_inner->id : 1; }
+int64_t py_home_enter(int64_t *home, const char *file, int line) {
+    int64_t was = (int64_t)py_now, id = *home < 0 ? -*home : *home;
+    py_region *r = py_inner;
+    if (!id) *home = -py_home();
+    else while (r && r->id > id) r = r->outer;
+    if (id > 1 && (!r || r->id != id)) py_misused(file, line, py_strayed);
+    py_now = r;
+    return was;
+}
+void py_home_leave(int64_t was) { py_now = (py_region *)was; }
 
 void *py_resize(void *old, size_t size, const char *file, int line) {
     if (old && !PY_INSIDE(old)) {

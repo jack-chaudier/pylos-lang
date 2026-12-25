@@ -38,7 +38,11 @@ fn sort_by[T, F](xs []T, before F) {
     if sorted {
         return
     }
+    // This is ordinary memory, which an arena would keep until it ends.
+    var home = 1
+    let was = _enter(&home)
     own spare = alloc(T, count)
+    _leave(was)
     var limit = 0
     var size = count
     while size > 0 {
@@ -216,3 +220,8 @@ fn _least(a int, b int) -> int {
     }
     return b
 }
+
+// Internal. Memory that is allocated between these two goes to where home says, and 1 is
+// outside of any arena. A program without arenas leaves the calls out.
+fn _enter(home *int) -> int => 0
+fn _leave(was int) {}

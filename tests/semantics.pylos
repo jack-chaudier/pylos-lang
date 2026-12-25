@@ -923,7 +923,7 @@ fn made(c Code) -> Code => c
 
 test "fields share storage, and one that every case has needs no test" {
     // The tag and op share a word, then line and the widest case follow.
-    assert(sizeof(Code) == 32 and sizeof(Slot) == 40 and sizeof(Leaf) == 32)
+    assert(sizeof(Code) == 32 and sizeof(Slot) == 40 and sizeof(Leaf) == 40)
     var a = Code.Name(1, "n")
     var c = Code.Add(Op.Stop, 5, &a, &a)
     assert(line_of(&a) == 1 and line_of(&c) == 5 and c.op == Op.Stop and c.right.name == "n")

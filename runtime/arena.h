@@ -41,12 +41,14 @@ void __lsan_unregister_root_region(const void *, size_t);
  * that systems use. For each run of grains, sizes has its length twice over, plus one
  * while it is in use, at its first and last grain. The grains from top on were never
  * used or are free again, those from ready on cannot be accessed yet, and no run below
- * low is free. A free run reads as zero. Before the first arena the range is empty. */
+ * low is free. A free run reads as zero. Before the first arena the range is empty.
+ * apart is set for the first grain of a run that holds a single block, and for no other. */
 #define PY_GRAIN ((size_t)1 << 16)
 static struct {
     uint8_t *base;
     size_t size;
     uint32_t *sizes;
+    uint8_t *apart;
     size_t top, ready, low;
     char lock;
 } py_range = {.base = (uint8_t *)((uintptr_t)1 << 63)};
@@ -60,8 +62,14 @@ typedef struct py_chunk {
     struct py_chunk *next;
     size_t size;
     uint8_t *fresh;
-    size_t unused;
+    struct py_chunk *before; // set for a block apart
 } py_chunk;
+/* A block that a collection outgrew. */
+typedef struct py_outgrown {
+    struct py_outgrown *next;
+    size_t room;
+} py_outgrown;
+#define PY_CLASSES 32
 /* The chunk in use is where next and end point. Others are full or hold one block. */
 typedef struct py_arena {
     struct py_arena *outer;
@@ -69,6 +77,7 @@ typedef struct py_arena {
     uint8_t *next, *end, *fresh, *last;
     py_chunk *chunk, *chunks;
     size_t step;
+    py_outgrown **spare; // by the power of two in their size, or null
 } py_arena;
 /* The innermost arena that runs, and the one that new memory comes from. They differ
  * only while a collection that belongs somewhere else grows. */
@@ -92,12 +101,13 @@ PY_COLD bool py_range_reserve(void) {
     if (!getrlimit(RLIMIT_AS, &limit)) while (size > limit.rlim_cur / 2) size /= 2;
 #endif
     for (; size >= PY_GRAIN * 16; size /= 2) {
-        size_t sizes = size / PY_GRAIN * sizeof(uint32_t);
+        size_t sizes = size / PY_GRAIN * (sizeof(uint32_t) + 1);
         uint8_t *base = mmap(NULL, size + sizes + PY_GRAIN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (base == MAP_FAILED) continue;
         base += -(uintptr_t)base & (PY_GRAIN - 1);
         if (mprotect(base + size, sizes, PROT_READ | PROT_WRITE)) return false;
         py_range.sizes = (uint32_t *)(base + size);
+        py_range.apart = base + size + size / PY_GRAIN * sizeof(uint32_t);
         __atomic_store_n(&py_range.base, base, __ATOMIC_RELEASE);
         __atomic_store_n(&py_range.size, size, __ATOMIC_RELEASE);
         return true;
@@ -221,15 +231,18 @@ static inline void py_block_hide(uint8_t *p) {
 __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room, bool *used, const char *file, int line) {
     size_t step = a->step ? a->step : PY_GRAIN;
     if (room > SIZE_MAX / 2) py_fail(file, line, "out of memory");
-    bool apart = room > step / 4;
+    bool apart = room > step / 4 || room > PY_GRAIN * 4;
     py_chunk *c = py_chunk_take(room, apart ? 0 : step, file, line);
     uint8_t *p = (uint8_t *)(c + 1);
-    if (step < (size_t)1 << 26) a->step = 2 * step;
+    if (!apart && step < (size_t)1 << 26) a->step = 2 * step;
     c->next = a->chunks;
+    c->before = NULL;
+    if (c->next) c->next->before = c;
     a->chunks = c;
     *used = p < c->fresh;
     if (apart) {
         if (c->fresh < p + room) c->fresh = p + room;
+        __atomic_store_n(&py_range.apart[((uint8_t *)c - py_range.base) / PY_GRAIN], 1, __ATOMIC_RELAXED);
         return p;
     }
     if (a->chunk && a->chunk->fresh < a->next) a->chunk->fresh = a->next;
@@ -239,12 +252,26 @@ __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room
     a->fresh = c->fresh;
     return a->last = p;
 }
+/* Outgrown storage with room for this block, or null. */
+__attribute__((noinline)) static uint8_t *py_arena_again(py_arena *a, size_t room) {
+    int k = 63 - __builtin_clzll(room);
+    for (int last = k + 1; k <= last && k < PY_CLASSES; ++k) {
+        py_outgrown *found = a->spare[k];
+        if (!found || found->room < room) continue;
+        a->spare[k] = found->next;
+        return (uint8_t *)found;
+    }
+    return NULL;
+}
 static void *py_arena_take(size_t bytes, bool clear, const char *file, int line) {
     py_arena *a = py_now;
     size_t room = bytes > SIZE_MAX / 2 ? bytes : PY_ROOM(bytes);
-    uint8_t *p = a->next;
+    uint8_t *p = a->next, *again;
     bool used;
-    if (room <= (size_t)(a->end - p)) {
+    if (__builtin_expect(a->spare != NULL, 0) && (again = py_arena_again(a, room))) {
+        p = again;
+        used = true;
+    } else if (room <= (size_t)(a->end - p)) {
         a->next = p + room;
         a->last = p;
         used = p < a->fresh;
@@ -269,19 +296,24 @@ static inline void py_arena_begin(py_arena *a, const char *file, int line) {
     *a = (py_arena){.outer = py_inner, .id = id++};
     py_inner = py_now = a;
 }
+/* Keep an ended or outgrown chunk for later if that is little, or return its memory. */
+static void py_chunk_leave(py_chunk *c) {
+    py_range.apart[((uint8_t *)c - py_range.base) / PY_GRAIN] = 0;
+    PY_HIDE(c + 1, c->size - sizeof(*c));
+    if (py_idle_size + c->size <= PY_IDLE) {
+        py_idle_size += c->size;
+        c->next = py_idle;
+        py_idle = c;
+    } else {
+        py_chunk_give(c);
+    }
+}
 static inline void py_arena_end(py_arena *a) {
     py_inner = py_now = a->outer;
     if (a->chunk && a->chunk->fresh < a->next) a->chunk->fresh = a->next;
     for (py_chunk *c = a->chunks, *next; c; c = next) {
         next = c->next;
-        PY_HIDE(c + 1, c->size - sizeof(*c));
-        if (py_idle_size + c->size <= PY_IDLE) {
-            py_idle_size += c->size;
-            c->next = py_idle;
-            py_idle = c;
-        } else {
-            py_chunk_give(c);
-        }
+        py_chunk_leave(c);
     }
 }
 /* A thread ends. */
@@ -299,6 +331,52 @@ static inline void py_free(void *p, const char *file, int line) {
     if (!py_in_arena(p)) free(p);
     else py_block_hide(p);
 }
+/* A collection remembers where it was made, as the id of an arena or 1 for none. This
+ * sends new memory there until py_home_leave. A zeroed one has 0 and stays where it first
+ * grows, which the minus sign tells from the others. No two arenas have the same id, and
+ * an inner one has the higher, so an arena that ended is never taken for another. */
+static inline int64_t py_home(void) { return py_inner ? py_inner->id : 1; }
+PY_COLD _Noreturn void py_strayed(const char *file, int line) {
+    py_fail(file, line, "growth of a collection whose arena ended or runs on another thread\n  Make it outside of that arena, so that it can outlive it");
+}
+static inline int64_t py_home_enter(int64_t *home, const char *file, int line) {
+    int64_t was = (int64_t)py_now, id = *home < 0 ? -*home : *home;
+    py_arena *a = py_inner;
+    if (!id) *home = -py_home();
+    else while (a && a->id > id) a = a->outer;
+    if (id > 1 && (!a || a->id != id)) py_strayed(file, line);
+    py_now = a;
+    return was;
+}
+static inline void py_home_leave(int64_t was) { py_now = (py_arena *)was; }
+
+/* A collection of the library has moved out of this block, which lies in the arena that new
+ * memory comes from. A block apart goes back at once. Others wait for the next
+ * block of their size. A sanitized program keeps them, to notice every later use. */
+__attribute__((noinline)) static void py_arena_outgrown(uint8_t *p, size_t bytes) {
+    py_arena *a = py_now;
+    size_t room = PY_ROOM(bytes), at = (size_t)(p - py_range.base);
+    if (PY_FRONT || !a || !py_in_arena(p) || room < 32) return;
+    if (at % PY_GRAIN == sizeof(py_chunk) && __atomic_load_n(&py_range.apart[at / PY_GRAIN], __ATOMIC_RELAXED)) {
+        py_chunk *c = (py_chunk *)p - 1;
+        if (c->next) c->next->before = c->before;
+        if (c->before) c->before->next = c->next;
+        else a->chunks = c->next;
+        py_chunk_leave(c);
+        return;
+    }
+    if (p == a->last) a->last = NULL;
+    if (!a->spare) {
+        // The first one that is large enough holds the lists of the others.
+        if (room >= PY_CLASSES * sizeof(*a->spare)) a->spare = memset(p, 0, PY_CLASSES * sizeof(*a->spare));
+        return;
+    }
+    int k = 63 - __builtin_clzll(room);
+    if (k >= PY_CLASSES) return;
+    *(py_outgrown *)p = (py_outgrown){a->spare[k], room};
+    a->spare[k] = (py_outgrown *)p;
+}
+
 /* The size of the old block is unknown, so copy what can belong to it. */
 PY_COLD void *py_arena_resize(void *old, size_t size, const char *file, int line) {
     size_t most = 0;

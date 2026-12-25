@@ -3092,6 +3092,43 @@ if op == "past" {
                     self.assertIn(b"use-after-poison", error)
                     self.assertIn(b"main.pylos:%d" % line, error)
 
+    def test_a_collection_does_not_outgrow_its_arena(self):
+        self.source.write_text("""import "std/list"
+import "std/map"
+import "std/text"
+fn push(xs *List[int]) { xs.push(1) }
+fn made(n int) -> List[int] {
+    arena {
+        var xs List[int] = List.new()
+        for i in 0..n { push(&xs) }
+        return xs
+    }
+}
+fn reset(b *Builder) { *b = Builder.new() }
+let op = arg(0)
+var xs List[int] = List.new()
+if op == "empty" { xs = made(0); xs.push(1) }
+if op == "full" { xs = made(8); xs.push(1) }
+if op == "room" { xs = made(7); xs.push(1) }
+if op == "map" {
+    var m Map[int, List[int]] = Map.new()
+    arena { m.at(1).push(1) }
+    println(m.at(1)[0])
+}
+if op == "builder" { var b = Builder.new(); arena { reset(&b) }; b.add("b") }
+if op == "thread" { arena { var ys = made(0); join(spawn push(&ys)) } }
+if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[..]; join(spawn push(&ys)) } }
+""")
+        grown = "growth of a collection whose arena ended or runs on another thread"
+        for op, line, message in (("empty", 15, grown), ("full", 16, grown), ("builder", 23, grown), ("thread", 4, grown),
+                                  ("room", 17, "use of memory from an arena that ended"), ("map", 21, "use of memory from an arena that ended"),
+                                  ("lent", 4, "resize of memory from an arena of another thread")):
+            with self.subTest(op=op):
+                self.assertIn(f"main.pylos:{line}: runtime error: {message}", self.invoke("main.pylos", op, status=1).stderr.decode())
+                if message == grown:
+                    error = self.invoke("run", "--release", "main.pylos", op, status=1).stderr.decode()
+                    self.assertIn(f"runtime error: {message}\n  Make it outside of that arena", error)
+
     def test_arena_memory_is_never_a_leak(self):
         self.source.write_text("""extern fn realloc(p *byte, n uint) -> *byte
 struct C {}
