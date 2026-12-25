@@ -70,10 +70,7 @@ fn warning_doc(code str) -> str => match code {
     "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
     "empty-range" => "// A warning of pylos check: a loop from a higher number to a lower one, which runs no times.\nfor i in 5..0 {}          // never runs\nfor i in 5..0 by -1 {}    // 5 4 3 2 1\n",
     "const-index" => "// A warning of pylos check: a constant index that a fixed array does not have, so the program stops there.\nlet xs = [1, 2, 3]\nxs[3]                     // stops the program\nxs[len(xs) - 1]           // the last item\n",
-    "brace-in-string" => "// A warning of pylos check: the name of a variable or its field in braces, in a string that is printed or joined. Strings have no interpolation.\nprintln(\"hello {name}\")   // prints the braces\nprintln(\"hello \", name)\n",
-    "divide-first" => "// A warning of pylos check: a division of integers whose result is multiplied by a constant. It loses the remainder first.\ndone / total * 100        // 0 until all of it is done\ndone * 100 / total\n(done / total) * 100      // the same as the first, and meant\n",
     "byte-widen" => "// A warning of pylos check: a calculation in bytes, which wraps at 256, whose result becomes a wider integer after that.\n(d * 100) as int          // at most 255\n(d as int) * 100\n",
-    "shadow" => "// A warning of pylos check: a variable in an inner block with the name of an outer var that never changes and is read after the block.\nvar total = 0\nfor n in xs {\n    let total = total + n // a second total\n    total = total + n     // changes the first\n}\nprintln(total)\n",
     _ => ""
 }
 
@@ -434,19 +431,6 @@ fn warn_ending(b *Body) {
         }
         item = item.also
     }
-    var other = b.hidden
-    while other != null {
-        if other.read and not other.outer.changed {
-            let at = other.made.at
-            let name = other.outer.name
-            var change = cat3(b.mem, name, " = ", source_of(b, other.made.b))
-            if other.made.flag {
-                change = cat(b.mem, name, " = ...")
-            }
-            warn_at(b.p, b.src, at, at + 3, "shadow", cat5(b.mem, "this is a second variable ", name, ", and the first, which is read after this block, never changes. To change the first, write ", change, ". Otherwise use another name"), null)
-        }
-        other = other.also
-    }
 }
 
 fn warn_range(b *Body, n *Node, lo Value, hi Value) {
@@ -481,121 +465,6 @@ fn warn_index(b *Body, n *Node, ty *Type, index Value) {
     warn(b, n.b, "const-index", cat3(b.mem, source_of(b, n.a), has, ", so this one stops the program"))
 }
 
-fn name_byte(c byte) -> bool => c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
-
-// Whether text is a variable, or a field of one, as in user.name.
-fn names_value(b *Body, text str) -> bool {
-    var ty *Type = null
-    var start = 0
-    for i in 0..len(text) + 1 {
-        if i < len(text) and name_byte(text[i]) {
-            continue
-        }
-        if i < len(text) and text[i] != '.' {
-            return false
-        }
-        let part = text[start..i]
-        if part == "" or (part[0] >= '0' and part[0] <= '9') {
-            return false
-        }
-        if start == 0 {
-            let item = find_binding(b, part)
-            if item == null {
-                return false
-            }
-            ty = item.v.ty
-        } else {
-            if ty.kind == T.Ptr {
-                ty = ty.inner
-            }
-            let f = member(ty, part)
-            if f == null {
-                return false
-            }
-            ty = f.ty
-        }
-        start = i + 1
-    }
-    return true
-}
-
-// A literal to write that has the name of a variable in braces.
-fn warn_braces(b *Body, n *Node) {
-    let s = b.src.text
-    var open = -1
-    for i in n.at..n.end {
-        if s[i] == '{' {
-            open = i
-        } else if s[i] == '}' and open >= 0 {
-            let name = s[open + 1..i]
-            if names_value(b, name) {
-                if s[open - 1] == '$' {
-                    open -= 1
-                }
-                warn_at(b.p, b.src, open, i + 1, "brace-in-string", cat5(b.mem, "a string has no interpolation, so this writes the braces. Pass the value on its own, as in println(\"", name, " = \", ", name, ")"), null)
-            }
-            open = -1
-        }
-    }
-}
-
-// a / b * c loses the remainder first. n is the product. Some of these are meant, such as
-// a / gcd(a, b) * b and i / 32 * 4. A percentage never is, nor a ratio like * 5 / 9.
-fn warn_divide(b *Body, n *Node, sides Operands) {
-    let left = n.a
-    if n.name != "*" or left.kind != K.Binary or left.name != "/" or not integer(sides.left.ty) or left.at != n.at {
-        return
-    }
-    let factor = sides.right.exact else {
-        return
-    }
-    var divisor ?int = none
-    if left.b.kind == K.Int {
-        divisor = left.b.number as int
-    } else if left.b.kind == K.Name {
-        divisor = lookup(b, left.b).exact
-    }
-    let by = divisor else 0
-    if factor < 1 or by < 0 or (by == 0 and factor < 10) or (by > 0 and (by % factor == 0 or factor % by == 0)) {
-        return
-    }
-    let top = operand(b, left.a)
-    let below = operand(b, left.b)
-    let more = operand(b, n.b)
-    warn(b, n, "divide-first", cat5(b.mem, "this drops the remainder before it multiplies. Write ", cat5(b.mem, top, " * ", more, " / ", below), ", or (", cat5(b.mem, top, " / ", below, ") * ", more), " if that is meant"))
-}
-
-// Remember that a new variable takes the name of an outer var that nothing has changed
-// yet. If that one is read after the block, this was most likely meant to change it.
-fn warn_hidden(b *Body, item *Binding) {
-    var s = b.scope.prev
-    var outer *Binding = null
-    while s != null and outer == null {
-        outer = local(s, item.name)
-        s = s.prev
-    }
-    if outer == null or outer.changed or outer.made == null or outer.made.kind != K.Var or outer.v.ty != item.v.ty {
-        return
-    }
-    let pair = take(b.mem, sizeof(Hidden)) as *Hidden
-    *pair = Hidden { outer: outer, made: item.made, scope: b.scope, read: false, next: outer.hidden, also: b.hidden }
-    outer.hidden = pair
-    b.hidden = pair
-}
-
-// A variable is read whose name was declared again in inner blocks.
-fn read_hidden(b *Body, outer *Binding, at int) {
-    var pair = outer.hidden
-    while pair != null {
-        var s = b.scope
-        while s != null and s != pair.scope {
-            s = s.prev
-        }
-        pair.read = pair.read or (s == null and at > pair.made.at)
-        pair = pair.next
-    }
-}
-
 // An assignment to a place of a type.
 fn warn_assigned(b *Body, n *Node, ty *Type) {
     var place = n.a
@@ -606,7 +475,6 @@ fn warn_assigned(b *Body, n *Node, ty *Type) {
         return
     }
     let root = find_binding(b, place.name)
-    root.changed = true
     // A type that the program wrote down is meant.
     let sum = n.name == "+=" and (n.b.kind != K.Int or quoted(b, n.b))
     if sum and n.a.kind == K.Name and ty == b.p.byte_ty and root.made != null and root.made.a == null and root.made.b.kind != K.Cast {

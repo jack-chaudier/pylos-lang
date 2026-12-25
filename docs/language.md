@@ -814,10 +814,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `spawn-dropped`: a thread that nothing joins, so the end of the program stops it.
 - `empty-range`: `for i in 5..0`, which runs no times.
 - `const-index`: a constant index that a fixed array does not have.
-- `brace-in-string`: `{name}` in a string that is printed or joined, where `name` is a variable.
-- `divide-first`: `done / total * 100` on integers, which loses the remainder first.
 - `byte-widen`: a calculation in bytes, which wraps at 256, whose result is then converted to a wider integer.
-- `shadow`: a second variable in an inner block with the name of a `var` that never changes and is read after the block.
 
 ## Limits
 

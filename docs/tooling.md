@@ -131,11 +131,11 @@ A warning is about code that is legal and probably not what was meant. `check` p
 `warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range` and `byte-widen` have `suggest` where one text is the repair, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
 
 ```sh
-printf 'let name = "Ada"\nprintln("hello {name}")\n' | pylos check --json -
+printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
 ```
 
 ```json
-{"ok":true,"diagnostics":[],"warnings":[{"file":"-","line":2,"column":16,"message":"a string has no interpolation, so this writes the braces. Pass the value on its own, as in println(\"name = \", name)","code":"brace-in-string","end_line":2,"end_column":22}]}
+{"ok":true,"diagnostics":[],"warnings":[{"file":"-","line":2,"column":12,"message":"xs has the indexes 0 to 1, so this one stops the program","code":"const-index","end_line":2,"end_column":13}]}
 ```
 
 | Code | What it is about | What to write |
@@ -145,10 +145,7 @@ printf 'let name = "Ada"\nprintln("hello {name}")\n' | pylos check --json -
 | `spawn-dropped` | A thread that nothing joins, so the end of the program stops it | `join(t)` |
 | `empty-range` | `for i in 5..0`, which runs no times | `5..0 by -1` |
 | `const-index` | A constant index that a fixed array does not have | An index from 0 to `len(xs) - 1` |
-| `brace-in-string` | `{name}` in a string that is printed or joined, where `name` is a variable | `println("hello ", name)` |
-| `divide-first` | `done / total * 100` on integers, which loses the remainder first | `done * 100 / total` |
 | `byte-widen` | A calculation in bytes, which wraps at 256, whose result is then converted to a wider integer | `(d as int) * 100` |
-| `shadow` | A second variable in an inner block with the name of a `var` that never changes and is read after the block | `total = total + n`, or another name |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 

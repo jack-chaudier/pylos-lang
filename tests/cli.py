@@ -5409,7 +5409,6 @@ println(stale(&xs))
         for code in ("println(zebra)", "let a = b\nlet b = 1", "println(" + "x" * 500 + ")"):
             self.assertNotIn("did you mean", self.check(code, "unknown name")["message"])
 
-
     def test_a_suggested_repair_compiles(self):
         text = 'import "std/text"\n'
         parse = text + 'fn f(s str) -> int {\n    REPAIR\n}\nprintln(f("1"))'
@@ -8436,34 +8435,34 @@ class Warnings(Commands):
             self.assertIn(b"unknown option '--strict'", self.invoke(cmd, "--strict", "main.pylos", status=1).stderr)
 
     def test_the_channel(self):
-        code = 'let name = "Zoë"\nprintln("é {name}")\n'
+        code = 'let xs = [1, 2]\nprintln("é", xs[2])\n'
         self.source.write_text(code)
-        text = ("main.pylos:2:12: warning: a string has no interpolation, so this writes the braces. "
-                'Pass the value on its own, as in println("name = ", name)\n  |\n2 | println("é {name}")\n  |            ^\n')
+        text = ("main.pylos:2:17: warning: xs has the indexes 0 to 1, so this one stops the program\n"
+                '  |\n2 | println("é", xs[2])\n  |                 ^\n')
         self.assertEqual(self.invoke("check", "main.pylos").stderr.decode(), text)
         self.assertEqual(self.invoke("check", "--strict", "main.pylos", status=1).stderr.decode(), text)
         result = self.invoke("check", "--json", "main.pylos")
         self.assertEqual(result.stderr, b"")
         entry, = json.loads(result.stdout)["warnings"]
-        self.assertEqual(entry, {"file": "main.pylos", "line": 2, "column": 12, "message": entry["message"],
-                                 "code": "brace-in-string", "end_line": 2, "end_column": 18})
+        self.assertEqual(entry, {"file": "main.pylos", "line": 2, "column": 17, "message": entry["message"],
+                                 "code": "const-index", "end_line": 2, "end_column": 18})
         # Nothing but check looks for them.
-        self.source.write_text(code + 'test "t" {\n    let n = 1\n    println("{n}")\n}\n')
+        self.source.write_text('for i in 5..0 { println(i) }\ntest "t" {\n    for i in 5..0 { println(i) }\n}\n')
         for args in (["run"], ["test"], ["build"], ["emit-c"]):
             self.assertEqual(self.invoke(*args, "main.pylos").stderr, b"", args)
         self.assertEqual(self.invoke("test", "--json", "main.pylos").stdout[:29], b'{"ok":true,"diagnostics":[],"')
         # They come after the errors, in the order of the lines, once for each place.
-        self.source.write_text('import "part"\nfn show[T](x T) {\n    println("{x}")\n}\nfn f() {\n    let n = 1\n'
-                               '    println("{n}", q)\n}\nfn g() -> int => "a"\nshow(1)\nshow("a")\n')
-        (self.root / "part.pylos").write_text('fn part(x int) {\n    println("{x}")\n}\n')
+        self.source.write_text('import "part"\nfn show[T](x T) {\n    for i in 5..0 { println(x) }\n}\nfn f() {\n    let n = [1]\n'
+                               '    println(n[1], q)\n}\nfn g() -> int => "a"\nshow(1)\nshow("a")\n')
+        (self.root / "part.pylos").write_text('fn part(x int) {\n    for i in 5..0 { println(x) }\n}\n')
         result = self.invoke("check", "main.pylos", status=1).stderr.decode()
         self.assertEqual(re.findall(r"^(\S+): (error|warning)", result, re.M), [
-            ("main.pylos:7:20", "error"), ("main.pylos:9:18", "error"),
-            ("main.pylos:3:14", "warning"), ("main.pylos:7:14", "warning"), ("part.pylos:2:14", "warning")])
+            ("main.pylos:7:19", "error"), ("main.pylos:9:18", "error"),
+            ("main.pylos:3:14", "warning"), ("main.pylos:7:15", "warning"), ("part.pylos:2:14", "warning")])
         report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)
         self.assertEqual((report["ok"], len(report["diagnostics"]), len(report["warnings"])), (False, 2, 3))
         # The reload for a name of the library neither loses nor repeats one.
-        self.source.write_text(code + "own xs List[int] = List.new()\nxs.push(4)\n")
+        self.source.write_text(code + "own ys List[int] = List.new()\nys.push(4)\n")
         self.assertEqual(len(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"]), 1)
 
     def test_every_code_is_explained(self):
@@ -8656,27 +8655,6 @@ let _ = spawn work(3)
         self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[3])\nxs[size] = 1\nprintln(xs[-1])\n", 3, 4, 5, message="xs has the indexes 0 to 2")
         self.warned("const size = 3\nvar xs = [1, 2, 3]\nprintln(xs[2], xs[size - 1], xs[len(xs) - 1])\nlet ys = xs[..]\nprintln(ys[0])\n")
 
-    def test_brace_in_string(self):
-        self.code = "brace-in-string"
-        head = "struct U {\n    name str\n}\nfn f(u *U, n int) {\n"
-        for call in ('print("{n}")', 'println("a ${n}")', 'eprintln("{u.name}")', 'die("{n}", 1)', 'panic("no {n}")', 'let s = concat("{n}", "a")\nfree(s)'):
-            with self.subTest(call=call):
-                self.warned(head + call + "\n}\n", 5)
-        self.warned(head + 'println("{", n, "} {} {m} {n: 1} {u.age} { n } {n")\nprintln("n = ", n, u.name)\nlet s = "{n}"\nprintln(s)\n}\n')
-
-    def test_divide_first(self):
-        self.code = "divide-first"
-        entries = self.warned("fn f(a int, b int) {\n    println(a / b * 100)\n    println((a - 32) / 9 * 5)\n}\n", 2, 3)
-        self.assertIn("Write a * 100 / b, or (a / b) * 100 if that is meant", entries[0]["message"])
-        self.assertIn("Write (a - 32) * 5 / 9, or", entries[1]["message"])
-        self.warned("""const page = 4096
-fn f(a int, b int, x float) {
-    println(a / page * page, a / page * 16)
-    println(a * 100 / b, (a / b) * 100, a / b * b, a / gcd(a, b) * b)
-    println(a / 8 * 8, a / 32 * 4, a / 60 * 3600, a / b * 2, x / 3.0 * 100.0)
-}
-""")
-
     def test_byte_widen(self):
         self.code = "byte-widen"
         warning, = self.warned("""let d = "7"[0] - '0'\nprintln((d * 100) as uint)\n""", 2)
@@ -8710,48 +8688,6 @@ fn g(d byte) {
         let d = d / 2
         println((d + 1) as int)
     }
-}
-""")
-
-    def test_shadow(self):
-        self.code = "shadow"
-        entry, = self.warned("fn f(xs []int) {\n    var total = 0\n    for x in xs {\n        let total = total + x\n    }\n    println(total)\n}\n", 4)
-        self.assertIn("write total = total + x. Otherwise use another name", entry["message"])
-        self.warned("fn f(xs []int) {\n    var total = 0\n    for x in xs {\n        var total = x\n        total += 1\n    }\n    println(total)\n}\n", 4)
-        self.warned("""fn half(n int) -> ?int => if n % 2 == 0 { n / 2 } else { none }
-fn f(xs []int, n int) {
-    var total = 0
-    for x in xs { total = total + x }
-    println(total)
-    if let n = half(n) { println(n) }
-    println(n)
-    // The outer one changes, so it is a variable of its own.
-    var i = 0
-    for x in xs {
-        var i = x
-        while i > 0 { i -= 1 }
-    }
-    while i < 3 { i += 1 }
-    // Nothing reads the outer one after the block, or it never could change.
-    var last = 0
-    println(last)
-    if n > 1 {
-        let last = 5
-        println(last)
-    }
-    let line = "a"
-    if n > 1 {
-        let line = "b"
-        println(line)
-    }
-    println(line)
-    // Another type is another thing.
-    var word = 1
-    if n > 1 {
-        let word = "b"
-        println(word)
-    }
-    println(word)
 }
 """)
 

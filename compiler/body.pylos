@@ -65,14 +65,11 @@ struct Binding {
     made *Node
     direct int
     inner int
-    // For warn.pylos: whether its name was used and whether its value can have changed, the
-    // next variable with a thread, what was added to a byte, and other variables of this
-    // name in inner blocks.
+    // For warn.pylos: whether its name was used, the next variable with a thread, and what
+    // was added to a byte.
     used bool
-    changed bool
     also *Binding
     grown *Node
-    hidden *Hidden
     // For a var that starts as a copy of a list, map, heap or builder.
     copy *Copy
     // The last place that names it, if it was copied that way.
@@ -90,18 +87,6 @@ struct Copy {
     // The first call that grows or shrinks the copy.
     resized *Node
     next *Copy
-}
-
-// Two variables of one name, the second in an inner block. See warn_hidden.
-struct Hidden {
-    outer *Binding
-    made *Node
-    scope *Scope
-    // Whether the first is read after that block.
-    read bool
-    // The next one of the same outer variable, and of the function.
-    next *Hidden
-    also *Hidden
 }
 
 struct Hold {
@@ -201,7 +186,6 @@ struct Body {
     // Variables to look at again at the end of the function. See warn_ending.
     begun *Binding
     copies *Copy
-    hidden *Hidden
     // The statements of the outermost arena block around this one.
     arena *Node
     // The statement being lowered, and what threads.pylos notes on the way.
@@ -445,9 +429,6 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
 fn lookup(b *Body, n *Node) -> Value {
     let item = find_binding(b, n.name)
     if item != null {
-        if item.hidden != null {
-            read_hidden(b, item, n.at)
-        }
         if item.copied and n.at > item.last {
             item.last = n.at
         }

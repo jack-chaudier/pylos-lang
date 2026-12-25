@@ -21,7 +21,6 @@ import "stmt"
 import "threads"
 import "trace"
 import "types"
-import "warn"
 
 const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die", "char"]
 
@@ -1053,9 +1052,6 @@ fn pieces(b *Body, first *Node) -> []Piece {
                 use_once(b, n)
             }
             item.v = freeze(b, value(b, n, null))
-            if n.kind == K.Str and warns(b) {
-                warn_braces(b, n)
-            }
         }
         let ty = item.v.ty
         if whole(b, ty) {
