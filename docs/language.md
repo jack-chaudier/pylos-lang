@@ -514,7 +514,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - One of these changes to `xs` directly in the body of `for x in xs`, unless a statement after it may leave the loop. A `Map` may remove keys.
 - The misuse of an [owned binding](#owned-bindings).
 
-It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into the values of conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program.
+It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into the values of conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program. A view taken through a pointer to a collection counts only until a call of a function of the program, of `join(thread)` or `sleep`, or of a library function that calls a method `before` of the program or is given items which hold or point to collections, such as `reverse(rows[..])` for a list of lists. Such a call may put another collection where the pointer leads.
 
 A use reads or writes the memory. These are uses:
 

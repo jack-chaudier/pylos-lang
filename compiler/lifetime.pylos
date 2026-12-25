@@ -235,7 +235,8 @@ fn still(b *Body, link *Bond, at int, loop *Scope, epoch int) -> bool {
     if allocation(root.v.ty) and not of_items(link) {
         return not shared(b, root)
     }
-    // A call can exchange a collection that it reaches through a pointer for another.
+    // A call can exchange a collection that it reaches through a pointer for another. See
+    // exchanges.
     return (root.v.ty.kind != T.Ptr and not shared(b, root)) or (link.loop == loop and link.epoch == epoch)
 }
 
@@ -438,7 +439,82 @@ fn released(b *Body, n *Node) -> Bond {
     return unlinked(b)
 }
 
-// Whether a call, with its arguments, runs a function that the program declares.
+// Whether a value of this type is a collection of the library, or may lead to one.
+fn may_reach(ty *Type, depth int) -> bool {
+    if ty == null or depth > 8 {
+        return true
+    }
+    return match ty.kind {
+        T.Ptr, T.Slice, T.Option, T.Array => may_reach(ty.inner, depth + 1),
+        T.Record, T.Tagged => (type_decl(ty) != null and standard(type_decl(ty).src)) or fields_reach(ty, depth),
+        _ => false
+    }
+}
+
+fn fields_reach(ty *Type, depth int) -> bool {
+    if ty.kind == T.Tagged {
+        // The fields of a case are found through its constructor. Leave the doubt.
+        return true
+    }
+    var field = ty.fields
+    while field != null and not may_reach(field.ty, depth + 1) {
+        field = field.next
+    }
+    return field != null
+}
+
+// Whether a library function runs code of the program to order values.
+fn asks_program(b *Body, call *Node, name str) -> bool {
+    if name == "sort_by" or name == "sort_with" {
+        return true
+    }
+    if name != "sort" and name != "min" and name != "max" and name != "clamp" and name != "Heap.push" and name != "Heap.pop" {
+        return false
+    }
+    var ty = probe(b, call.a).ty
+    if ty != null and method_dot(name) > 0 {
+        ty = pointee(ty)
+        if ty.args == null {
+            return true
+        }
+        ty = ty.args.ty
+    } else if ty != null and name == "sort" {
+        ty = ty.inner
+    }
+    return ty == null or not has_less(ty)
+}
+
+// Whether a call of a library function could put another collection where a pointer
+// leads, because it is given items that hold collections or lead to them.
+fn exchanges(b *Body, call *Node, d *Decl) -> bool {
+    if d.n.name == "Builder.take" or asks_program(b, call, d.n.name) {
+        return true
+    }
+    var n = call.a
+    while n != null {
+        let ty = probe(b, n).ty
+        if ty != null and ty.kind != T.Str {
+            // A collection itself stays where it is. Its items may move.
+            let own = pointee(ty)
+            if own.kind == T.Record and type_decl(own) != null and standard(type_decl(own).src) {
+                var item = own.args
+                while item != null {
+                    if may_reach(item.ty, 0) {
+                        return true
+                    }
+                    item = item.next
+                }
+            } else if may_reach(ty, 0) {
+                return true
+            }
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether a call, with its arguments, runs a function that the program declares, or one
+// that could exchange a collection behind a pointer.
 fn calls_own(b *Body, first *Node) -> bool {
     var n = first
     while n != null {
@@ -446,12 +522,12 @@ fn calls_own(b *Body, first *Node) -> bool {
         if n.kind == K.Method {
             call = method_call(b, n)
         }
-        if call == null or call.kind == K.Spawn {
+        if call == null or call.kind == K.Spawn or (call.kind == K.Call and call.name == "join" and built_in(b, call)) {
             return true
         }
         if call.kind == K.Call and not built_in(b, call) {
             let d = global(b.p, call)
-            if d == null or not standard(d.src) or d.n.name == "sort_by" {
+            if d == null or not standard(d.src) or exchanges(b, call, d) {
                 return true
             }
         }

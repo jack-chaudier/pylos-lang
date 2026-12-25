@@ -3898,6 +3898,45 @@ var m Map[str, int] = Map.new()
             "for e in m { m.remove(e.key) }",
         ]) + "println(len(xs))\n", b"12\n")
 
+    def test_a_library_call_may_exchange_a_collection_behind_a_pointer(self):
+        pre = """import "std/list"
+import "std/map"
+import "std/sort"
+fn two(n int) -> List[int] { var xs List[int] = List.new(); xs.push(n); xs.push(n + 1); return xs }
+struct Row { xs List[int], n int }
+fn before(a Row, b Row) -> bool => a.n < b.n
+fn renew(xs *List[int]) { *xs = two(5) }
+let c = argc() > 9
+"""
+        rows = "var rows List[List[int]] = List.new()\nrows.push(two(1))\nrows.push(two(3))\nlet p = &rows[0]\nlet v = p[..]\n"
+        shelf = 'var m Map[str, List[int]] = Map.new()\nm.set("a", two(1))\nlet p = m.at("a")\nlet v = p[..]\n'
+        # These run, without a report. Each call puts another list where p leads.
+        self.script(pre + "".join("if true {\n" + code + "\nassert(v[0] == 1 and v[1] == 2)\n}\n" for code in [
+            rows + "reverse(rows[..])\np.remove(0)",
+            rows + "rows.insert(0, two(5))\nlet q = &rows[0]\nassert(q[0] == 5)",
+            rows + "fill(rows[..], rows[1])\np.remove(0)",
+            shelf + 'm.set("a", two(3))\np.remove(0)',
+            shelf + 'let _ = m.remove("a")\n*m.at("b") = two(3)',
+            "var rs = [Row { xs: two(1), n: 2 }, Row { xs: two(3), n: 1 }]\nlet p = &rs[0].xs\nlet v = p[..]\nsort_by(rs[..], before)\np.remove(0)",
+            "var rs = [Row { xs: two(1), n: 2 }, Row { xs: two(3), n: 1 }]\nlet p = &rs[0].xs\nlet v = p[..]\nreverse(rs[..])\np.remove(0)",
+            "var ps = [two(1)]\nlet p = &ps[0]\nlet v = p[..]\nlet t = spawn renew(&ps[0])\njoin(t)\np.remove(0)",
+        ]) + """fn give(rows List[List[int]]) -> []int {
+    let p = &rows[0]
+    defer p.free()
+    defer reverse(rows[..])
+    return p[..]
+}
+var rows List[List[int]] = List.new()
+rows.push(two(1))
+rows.push(two(3))
+println(give(rows)[1])
+""", b"2\n")
+        # A call that is given no collection inside another cannot do that.
+        self.rejects(pre, [
+            ("fn f(p *List[int], q *List[int]) {\nlet v = p[..]\nq.push(1)\nsort(q[..])\np.remove(0)\nprintln(v[0]) }", "'v' refers to 'p', which List.remove changed", 6),
+            ("fn f(p *List[int], m *Map[str, int]) {\nlet v = p[..]\nm.set(\"a\", 1)\np.remove(0)\nprintln(v[0]) }", "'v' refers to 'p', which List.remove changed", 5),
+        ])
+
     def test_a_free_of_borrowed_memory_is_rejected(self):
         pre = """import "std/list"
 import "std/map"

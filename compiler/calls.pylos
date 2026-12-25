@@ -900,7 +900,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     put(&out, ")")
     put(&b.out, content(&late))
     enter_library(b, n, d)
-    if not standard(d.src) or d.n.name == "sort_by" or d.n.name == "Builder.take" {
+    if not standard(d.src) or exchanges(b, n, d) {
         b.epoch += 1
     }
     if n.kind == K.Spawn {
@@ -1338,6 +1338,10 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     if name == "char" {
         first = p.byte_ty
+    }
+    if name == "join" or name == "sleep" {
+        // A thread may have changed anything by then.
+        b.epoch += 1
     }
     if name == "view" {
         second = p.int_ty
