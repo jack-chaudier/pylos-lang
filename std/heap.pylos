@@ -1,0 +1,69 @@
+// A priority queue, whose items say which of two comes out first.
+
+import "std/list"
+
+// A priority queue that owns its storage, so release it with free.
+// The item to come out first is found by a method that the program declares, such as
+// fn Task.before(a Task, b Task) -> bool => a.cost < b.cost, which is false for equal items.
+// For Heap[int], declare fn int.before.
+struct Heap[T] {
+    // No item comes before the one at half its index, counted from one.
+    _items List[T]
+}
+
+// An empty heap, which allocates nothing until an item is added.
+// Release it with free.
+fn Heap.new[T]() -> Heap[T] => Heap { _items: List.new() }
+
+// Add an item.
+// The heap copies the item, so a str or slice in it still borrows its bytes. The time grows
+// with the logarithm of the number of items.
+fn Heap.push[T](h *Heap[T], item T) {
+    h._items.push(item)
+    let xs = h._items[..]
+    var at = len(xs) - 1
+    while at > 0 {
+        let above = (at - 1) / 2
+        if not item.before(xs[above]) { break }
+        xs[at] = xs[above]
+        at = above
+    }
+    xs[at] = item
+}
+
+// Take out and return the item that comes before the others, or none when the heap is empty.
+// Of items where neither comes before the other, any can be first, so compare a number that
+// counts up too when their order matters. Nothing is freed, so what the item owns is now
+// yours. The time grows with the logarithm of the number of items.
+fn Heap.pop[T](h *Heap[T]) -> ?T {
+    let last = h._items.pop() else return none
+    let xs = h._items[..]
+    if len(xs) == 0 { return last }
+    let first = xs[0]
+    var at = 0
+    while 2 * at + 1 < len(xs) {
+        var below = 2 * at + 1
+        if below + 1 < len(xs) and xs[below + 1].before(xs[below]) { below += 1 }
+        if not xs[below].before(last) { break }
+        xs[at] = xs[below]
+        at = below
+    }
+    xs[at] = last
+    return first
+}
+
+// A copy of the item that pop would take out, or none when the heap is empty.
+// The item stays in the heap, so a str, slice or pointer in it is still borrowed.
+fn Heap.peek[T](h Heap[T]) -> ?T {
+    if len(h._items) == 0 { return none }
+    return h._items[0]
+}
+
+// The number of items. len(h) calls it.
+fn Heap.len[T](h Heap[T]) -> int => len(h._items)
+
+// Release the storage and leave an empty heap that can be used again.
+// It does not free what the items own. Do that first, as in while let x = h.pop() { free(x) }.
+fn Heap.free[T](h *Heap[T]) {
+    h._items.free()
+}

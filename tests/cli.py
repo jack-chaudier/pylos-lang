@@ -806,6 +806,53 @@ fn arrange(xs []int, n int) { sort_with(xs, R { n }) }""")
         self.source.write_text(pre + "fn R.before(r R, a int, b int) -> bool { panic(\"no order\") }\nsort_with(xs[..], R { n: 1 })")
         self.assertEqual(self.invoke("main.pylos", status=1).stderr, b"main.pylos:4: panic: no order\n  called from main.pylos:5\n")
 
+    def test_a_heap_needs_items_with_a_fitting_method(self):
+        pre = 'import "std/heap"\nstruct S { n int }\n'
+        make = "own h Heap[S] = Heap.new()\n"
+        for call in ("push(S { n: 1 })", "pop()"):
+            name = call[:call.index("(")]
+            found = self.check(pre + make + "h." + call, f"Heap.{name} asks S.before whether a comes before b, and there is none. Declare fn S.before(a S, b S) -> bool")
+            self.assertEqual((found["file"], found["line"]), ("main.pylos", 4))
+        for method in ("(a S) -> bool => true", "(a S, b S) -> int => 1", "(a *S, b *S) -> bool => true", "(a int, b int) -> bool => true"):
+            with self.subTest(method=method):
+                self.check(pre + "fn S.before" + method + "\n" + make + "h.push(S { n: 1 })", "Heap.push needs S.before in the form fn S.before(a S, b S) -> bool")
+        for code, rule in (("own h Heap[int] = Heap.new()\nh.push(1)", "Declare fn int.before(a int, b int) -> bool"),
+                           ("own h Heap[*S] = Heap.new()\nh.push(null)", "Declare fn S.before(a *S, b *S) -> bool"),
+                           ("own h Heap[[]int] = Heap.new()\nh.push([1])", "[]int cannot have a method. Put it in a struct"),
+                           (make + "h.push(1)", "Declare fn S.before"), (make + "h.add(S { n: 1 })", "Use push"), (make + "let n = h.top()", "Use peek"),
+                           ("fn str.before(a str, b str) -> bool => a < b\nown h Heap[str] = Heap.new()\narena { h.push(concat(\"a\")) }", "cannot store memory of the arena in h"),
+                           ("fn str.before(a str, b str) -> bool => a < b\nown h Heap[str] = Heap.new()\nif true {\n    own s = concat(\"a\")\n    h.push(s)\n}", "'s' is freed")):
+            with self.subTest(code=code):
+                self.check(pre + code, rule)
+        self.check("own h PriorityQueue[int] = Heap.new()", "unknown type 'PriorityQueue'. Write Heap")
+        self.script("fn str.before(a str, b str) -> bool => a > b\nown h Heap[str] = Heap.new()\nh.push(\"a\")\nh.push(\"b\")\nprintln(h.pop() else \"\", len(h))", b"b1\n")
+        # Two files that order the same type in their own way each get what they declare.
+        self.files(low="""import "std/heap"
+fn int.before(a int, b int) -> bool => a < b
+fn lowest(xs []int) -> int {
+    own h Heap[int] = Heap.new()
+    for x in xs { h.push(x) }
+    return h.pop() else 0
+}""")
+        self.script("""import "std/heap"
+import "low"
+fn highest(xs []int) -> int {
+    own h Heap[int] = Heap.new()
+    for x in xs { h.push(x) }
+    return h.pop() else 0
+}
+println(lowest([2, 1, 3]), highest([2, 1, 3]))""", b"11\n")
+        self.files(high=self.root.joinpath("low.pylos").read_text().replace("a < b", "a > b").replace("lowest", "highest"))
+        self.script('import "low"\nimport "high"\nprintln(lowest([2, 1, 3]), highest([2, 1, 3]))', b"13\n")
+        # A program's own Heap comes first.
+        self.script("""import "std/heap"
+struct Heap { n int }
+fn Heap.new(n int) -> Heap => Heap { n }
+fn Heap.push(h *Heap, n int) { h.n += n }
+var h = Heap.new(2)
+h.push(3)
+println(h.n)""", b"5\n")
+
     def test_sort_by_takes_only_a_fitting_function(self):
         pre = """import "std/list"
 import "std/map"
@@ -3478,7 +3525,7 @@ if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[
                 if message in grown:
                     error = self.invoke("run", "--release", "main.pylos", op, status=1).stderr.decode()
                     self.assertRegex(error, r"^<std/list>:\d+: runtime error: growth of a List whose arena ended or runs on another thread\n"
-                                            r"  It grew in List.push, insert or reserve. pylos run without --release names the line\n"
+                                            r"  It grew in List.push, insert or reserve, or Heap.push. pylos run without --release names the line\n"
                                             r"  If it ended, make the List outside of that arena, so that it can outlive it\n"
                                             r"  If another thread runs it, only that thread can add to the List\n$")
                     traced = self.invoke("run", "--sanitize", "main.pylos", op, status=1).stderr.decode()
@@ -4356,6 +4403,9 @@ println(stale(&xs))
             ("strlen", "Write len(s)", ["len"]),
             ("substr", "Write s[start..end]", []),
             ("HashMap", "Use Map", ["Map"]),
+            ("PriorityQueue", "The type is Heap", ["Heap"]),
+            ("heapq", "Use Heap", ["Heap"]),
+            ("priority queue", "Use Heap", ["Heap"]),
             ("format", "Write concat(", ["concat"]),
             ("fopen", "Write io_read(path)", ["io_read"]),
             ("sorted", "Write sort(xs)", ["sort", "sort_by"]),

@@ -314,6 +314,7 @@ fn doc_foreign(word str) -> str => match word {
     "puts", "echo", "console.log", "cout", "fmt.println" => "Write println(x)",
     "stderr" => "Write eprintln(x)",
     "dict", "hashmap", "hash", "btreemap", "defaultdict", "counter" => "Use Map",
+    "heapq", "heappush", "heappop", "heapify", "priority queue", "priority_queue", "priorityqueue", "binary_heap", "binaryheap" => "Use Heap",
     "vector", "vec", "arraylist", "array_list" => "Use List",
     "stringbuilder", "string_builder", "stringio" => "Use Builder",
     "sorted", "qsort" => "Write sort(xs), or sort_by(xs, before) with the name of a function",
@@ -443,7 +444,7 @@ fn doc_names(answer str, name str) -> bool {
         let end = i + len(name)
         if answer[i..end] == name and (i == 0 or not doc_letter(answer[i - 1])) and (end == len(answer) or not doc_letter(answer[end])) {
             let called = end < len(answer) and answer[end] == '('
-            if called or doc_find(name, "_", false) >= 0 or (i > 4 and answer[i - 4..i] == "Use ") {
+            if called or doc_find(name, "_", false) >= 0 or (i > 4 and (answer[i - 4..i] == "Use " or answer[i - 4..i] == " is ")) {
                 return true
             }
         }

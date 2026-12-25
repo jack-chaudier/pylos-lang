@@ -514,7 +514,7 @@ static inline int64_t py_home_out(int count) {
 PY_COLD _Noreturn void py_strayed(const char *file, int line) {
     const char *type = "Builder", *growth = "Builder.add or add_byte, or a call on a JsonWriter";
     char text[512], where[160] = "";
-    if (!strcmp(file, "<std/list>")) type = "List", growth = "List.push, insert or reserve";
+    if (!strcmp(file, "<std/list>")) type = "List", growth = "List.push, insert or reserve, or Heap.push";
     if (!strcmp(file, "<std/map>")) type = "Map", growth = "Map.at or set";
 #ifndef PY_TRACED
     snprintf(where, sizeof(where), "\n  It grew in %s. pylos run without --release names the line", growth);

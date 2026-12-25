@@ -745,7 +745,7 @@ fn reject_store(b *Body, n *Node, item *Binding, place *Node, root *Binding) {
 
 // Whether a library function leaves alone what its receiver holds.
 fn only_adds(d *Decl) -> bool => standard(d.src) and match d.n.name {
-    "List.push", "List.insert", "List.reserve", "Map.set" => true,
+    "List.push", "List.insert", "List.reserve", "Heap.push", "Map.set" => true,
     _ => false
 }
 

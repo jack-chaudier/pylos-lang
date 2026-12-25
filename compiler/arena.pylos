@@ -183,7 +183,7 @@ fn new_collection(b *Body, n *Node) -> bool {
     }
     let d = global(b.p, call)
     return d != null and standard(d.src) and match d.n.name {
-        "List.new", "Map.new", "Builder.new", "JsonWriter.new", "JsonWriter.pretty" => true,
+        "List.new", "Heap.new", "Map.new", "Builder.new", "JsonWriter.new", "JsonWriter.pretty" => true,
         _ => false
     }
 }
@@ -248,7 +248,7 @@ fn reject_kept(b *Body, value *Node, place *Node, verb str) {
     } else if ty != null {
         name = owner_name(ty)
     }
-    if name == "List" or name == "Map" or name == "Builder" or name == "JsonWriter" {
+    if name == "Heap" or name == "List" or name == "Map" or name == "Builder" or name == "JsonWriter" {
         reject(b.src, value.at, cat4(m, msg, "Make the ", name, " before the arena and fill it inside"))
     }
     reject(b.src, value.at, cat(m, msg, "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena to where nothing needs this later"))
@@ -299,7 +299,7 @@ fn check_arena(b *Body, n *Node) {
         }
         let d = global(b.p, call)
         let name = d.n.name
-        if not standard(d.src) or (name != "List.push" and name != "List.insert" and name != "Map.set") {
+        if not standard(d.src) or (name != "List.push" and name != "Heap.push" and name != "List.insert" and name != "Map.set") {
             return
         }
         var item = n.a.a.next

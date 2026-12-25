@@ -150,7 +150,7 @@ fn release(b *Body, n *Node, v Value) -> *Cleanup {
 // The functions of the library whose result, or what it holds, belongs to the caller.
 fn gives_owned(name str) -> bool => match name {
     "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "str.to_lower", "str.to_upper", "join" => true,
-    "List.new", "List.from", "List.pop", "List.remove", "Map.new", "Map.remove" => true,
+    "Heap.new", "Heap.pop", "List.new", "List.from", "List.pop", "List.remove", "Map.new", "Map.remove" => true,
     "Map.entries", "Map.entries_by_key", "Map.entries_by_value" => true,
     "_Split.to_list", "_Words.to_list", "_Lines.to_list" => true,
     "Builder.new", "Builder.take", "JsonWriter.new", "JsonWriter.pretty", "JsonWriter.take" => true,

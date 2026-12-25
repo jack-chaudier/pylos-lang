@@ -1,4 +1,5 @@
 // Optionals, generics and the modules built on them.
+import "std/heap"
 import "std/io"
 import "std/json"
 import "std/list"
@@ -1751,6 +1752,77 @@ test "find and replace take linear time in repetitive text" {
     let copy = s.replace(needle, "")
     defer free(copy)
     assert(copy == s and not s.contains(needle))
+}
+
+struct Visit { cost int, node int }
+
+fn Visit.before(a Visit, b Visit) -> bool => a.cost < b.cost or (a.cost == b.cost and a.node < b.node)
+fn int.before(a int, b int) -> bool => a > b
+fn str.before(a str, b str) -> bool => a < b
+
+struct Queue { waiting Heap[Visit], names Heap[str] }
+
+test "a heap gives back its items in order" {
+    own h Heap[Visit] = Heap.new()
+    assert(len(h) == 0 and h.pop() == none and h.peek() == none)
+    h.push(Visit { cost: 3, node: 1 })
+    assert((h.peek() else panic("empty")).node == 1 and len(h) == 1)
+    assert((h.pop() else panic("empty")).cost == 3 and len(h) == 0 and h.pop() == none)
+    for n in [2, 3, 4, 7, 8, 9, 100, 1000] {
+        var model List[Visit] = List.new()
+        defer model.free()
+        for i in 0..n {
+            let v = Visit { cost: (hash_of(i) % 50) as int, node: i }
+            h.push(v)
+            model.push(v)
+        }
+        sort_by(model[..], Visit.before)
+        for v in model {
+            let first = h.peek() else panic("empty")
+            let next = h.pop() else panic("empty")
+            assert(first == v and next == v)
+        }
+        assert(len(h) == 0)
+    }
+}
+
+test "a heap agrees with a sorted list when pushes and pops mix" {
+    own h Heap[int] = Heap.new()
+    own model List[int] = List.new()
+    for i in 0..3000 {
+        if hash_of(i) % 5 < 3 {
+            h.push((hash_of(i) % 90) as int)
+            model.push((hash_of(i) % 90) as int)
+            sort(model[..])
+        } else {
+            let next = model.pop() else -1
+            assert((h.peek() else -1) == next and (h.pop() else -1) == next)
+        }
+        assert(len(h) == len(model))
+    }
+}
+
+test "a heap of text, in a record and in arenas" {
+    var q = Queue { .. }
+    defer q.waiting.free()
+    defer q.names.free()
+    arena {
+        for i in 0..100 { q.waiting.push(Visit { cost: -i, node: i }) }
+    }
+    assert(len(q.waiting) == 100 and (q.waiting.pop() else panic("empty")).node == 99)
+    for word in "é z a → b".words() { q.names.push(concat(word)) }
+    var all = Builder.new()
+    defer all.free()
+    while own word = q.names.pop() { all.add(word) }
+    assert(all.view() == "abzé→")
+    q.names.free()
+    q.names.push("again")
+    assert(q.names.pop() == "again")
+    arena {
+        var inner Heap[int] = Heap.new()
+        for i in 0..100 { inner.push(i) }
+        assert(inner.pop() == 99)
+    }
 }
 
 test "insert and remove move records at both ends" {

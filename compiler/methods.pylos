@@ -144,6 +144,7 @@ fn type_habit(name str) -> str => match name {
     "long", "int64", "usize" => "int",
     "boolean" => "bool",
     "Entry" => "MapEntry",
+    "PriorityQueue", "BinaryHeap" => "Heap",
     _ => ""
 }
 
@@ -172,6 +173,13 @@ fn method_habit(owner str, name str) -> str => match owner {
         "get" => "Write xs[i]",
         "peek", "top", "back" => "Use last",
         "length", "size" => "Write len(xs)",
+        _ => ""
+    },
+    "Heap" => match name {
+        "add", "insert", "append", "enqueue" => "Use push",
+        "dequeue", "remove" => "Use pop",
+        "top", "first", "last" => "Use peek",
+        "length", "size" => "Write len(h)",
         _ => ""
     },
     "Map" => match name {

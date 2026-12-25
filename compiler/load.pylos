@@ -167,7 +167,7 @@ fn load_path(src *Source, item *Node) -> str {
 }
 
 // In the order of the guide, the commonest first. pylos doc answers in it.
-const standard_modules = ["std/text", "std/list", "std/map", "std/sort", "std/io", "std/json", "std/time", "std/math"]
+const standard_modules = ["std/text", "std/list", "std/map", "std/sort", "std/heap", "std/io", "std/json", "std/time", "std/math"]
 
 // The names of the library in 1.0. A program that also declares one gets an
 // error. Names added later give way to it, so no release breaks a program.
@@ -175,6 +175,7 @@ const first_names = " io_read io_read_line io_write io_append io_rename io_remov
 
 fn standard_source(name str) -> str {
     return match name {
+        "std/heap" => std_heap,
         "std/io" => std_io,
         "std/json" => std_json,
         "std/list" => std_list,
@@ -220,7 +221,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
     if builtin {
         code = standard_source(name)
         if code == "" {
-            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/json, std/list, std/map, std/math, std/sort, std/text and std/time"))
+            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/heap, std/io, std/json, std/list, std/map, std/math, std/sort, std/text and std/time"))
         }
         path = cat3(mem, "<", name, ">")
         id = path
