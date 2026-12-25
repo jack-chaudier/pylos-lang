@@ -280,6 +280,19 @@ println(entries[0].key, len(row.names))
         self.assertNotIn(b"#define PY_FOLDERS 1\n", self.invoke("emit-c", "main.pylos").stdout)
         self.script('import "std/list"\nown xs List[int] = List.new()\nxs.push(min(4, 5))\nprintln(xs[0])', b"4\n")
 
+    def test_newer_names_need_no_import(self):
+        for code, out in (('own s = join(["a", "b"], "-")\nprintln(s)', b"a-b\n"), ('own s = "ab".to_upper()\nprintln(s)', b"AB\n"),
+                          ("own xs = List.from([1, 2])\nprintln(len(xs))", b"2\n"), ("fn f(xs *List[int]) -> int => xs.last() else 7\nown xs List[int] = List.new()\nprintln(f(&xs))", b"7\n"),
+                          ("struct Up { by int }\nfn Up.before(o Up, a int, b int) -> bool => a * o.by < b * o.by\nvar xs = [1, 2]\nsort_with(xs[..], Up { by: -1 })\nprintln(xs[0])", b"2\n"),
+                          ("own h Heap[int] = Heap.new()\nh.push(2)\nh.push(1)\nprintln(h.peek() else 0, h.pop() else 0, len(h))", b"111\n"),
+                          ("fn first(h *Heap[str]) -> str => h.pop() else \"none\"\nvar h Heap[str] = Heap.new()\nprintln(first(&h))\nh.free()", b"none\n"),
+                          ('import "std/heap"\nfn f() {}\njoin(spawn f())\nprintln(char(\'a\'), arg(0, "b"))', b"ab\n")):
+            with self.subTest(code=code):
+                self.script(code, out)
+        # The program's own come first, also where the library's module is loaded for another name.
+        self.script('fn join(a int, b int) -> int => a * b\nfn str.to_upper(s str) -> int => 5\nstruct Heap { n int }\nfn sort_with(n int) -> int => n\nlet h = Heap { n: 1 }\n'
+                    'own w = "a b".words().to_list()\nprintln(join(2, 3), "a".to_upper(), h.n, sort_with(4), w[1])', b"6514b\n")
+
     def test_names_of_the_program_come_before_the_library(self):
         # The file that uses text for trim keeps its own names of that module, and of others.
         self.files(shapes="struct Date { x int }\nfn count(n int) -> int => n + 100\nfn trimmed(s str) -> str => s.trim()\n"
