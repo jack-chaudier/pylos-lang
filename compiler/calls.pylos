@@ -23,11 +23,11 @@ import "threads"
 import "trace"
 import "types"
 
-const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die", "char"]
+const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die", "exit", "char"]
 
 // Built-in functions that are newer than 1.0 give way to any declaration of the
 // same name, so that they do not break a program that has one.
-fn gives_way(name str) -> bool => name == "die" or name == "char"
+fn gives_way(name str) -> bool => name == "die" or name == "exit" or name == "char"
 
 // Whether a call means a built-in function. A program may have its own join, and the
 // library's join(parts, separator) takes more than a thread.
@@ -46,10 +46,28 @@ fn built_in(b *Body, call *Node) -> bool {
     return d == null or standard(d.src)
 }
 
-fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and n.name == "die" and built_in(b, n)
+fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and (n.name == "die" or n.name == "exit") and built_in(b, n)
 
-// Whether a call ends the program, so that no value is needed from it.
+// Whether a call of a built-in function ends the program.
 fn never(b *Body, n *Node) -> bool => (n.kind == K.Call and n.name == "panic") or is_die(b, n)
+
+// Whether a call ends the program, so that no value is needed from it. It can also be of a
+// function of the program that never returns. 1.0 did not know those, so a statement may
+// follow one, and what the function does before counts as done.
+fn no_return(b *Body, n *Node) -> bool {
+    if never(b, n) {
+        return true
+    }
+    var call = n
+    if n.kind == K.Method and may_be_final(b.p, n.name) {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call or built_in(b, call) {
+        return false
+    }
+    let d = global(b.p, call)
+    return d != null and d.n.kind == K.Fn and is_final(b.p, d)
+}
 
 fn intrinsic(name str) -> bool {
     for item in intrinsics {
@@ -97,7 +115,7 @@ fn takes_owner(n *Node, owner str) -> bool {
 
 // What to write for a name that programs expect to find, or "".
 fn advice(name str) -> str => match name {
-    "exit" => "Return a status from fn main() -> int, or with return 1 in a script. Elsewhere stop with die(\"reason\") for status 1, or declare extern fn exit(status i32)",
+    "exit" => "Write exit(status), or die(\"reason\") for status 1 with a message",
     "add_int" => "Write b.add(n)",
     "add_float" => "Write b.add(fixed(x, places))",
     "format_int" => "Write own s = concat(n). print takes a number as it is",
@@ -153,14 +171,6 @@ fn float_arguments(b *Body, first *Node) -> str {
 fn unknown_function(b *Body, n *Node) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
-    if n.name == "exit" {
-        // exit() alone means that all went well.
-        var status = "0"
-        if n.a != null {
-            status = source_of(b, n.a)
-        }
-        reject(b.src, n.at, cat3(m, prefix, ". ", leave_with(b, status)))
-    }
     let named = find(b.p, b.src, n.name, null, -1)
     if named != null and (named.n.kind == K.Struct or named.n.kind == K.Enum) {
         called_type(b, n, named)
@@ -1272,6 +1282,23 @@ fn call_print(b *Body, n *Node) -> Value {
     return plain(b.p.void_ty, "")
 }
 
+// exit(status) ends the program as a return from main does, but skips what is deferred.
+fn call_exit(b *Body, n *Node) -> Value {
+    if n.a == null {
+        rewrite(b, n, "exit(0)")
+        reject(b.src, n.at, "'exit' expects a status. Write exit(0) when all went well")
+    }
+    call_arity(b, n, 1)
+    if probe(b, n.a).ty == b.p.str_ty {
+        let whole = rewrite(b, n, cat3(b.mem, "die(", source_of(b, n.a), ")"))
+        reject(b.src, n.a.at, cat4(b.mem, "exit takes a status from 0 to 255. Write ", whole, " for status 1 with a message", ""))
+    }
+    let status = freeze(b, value(b, n.a, b.p.int_ty))
+    check_status(b, n, status)
+    line(b, cat3(b.mem, "exit(py_finish((int)", status.code, "));"))
+    return plain(b.p.void_ty, "")
+}
+
 // Collect text in memory instead of a file.
 fn text_start(b *Body, where str) -> str {
     let out = fresh(b)
@@ -1359,6 +1386,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         let done = call_print(b, n)
         line(b, "exit(1);")
         return done
+    }
+    if name == "exit" {
+        return call_exit(b, n)
     }
     if name == "concat" {
         if n.a == null {

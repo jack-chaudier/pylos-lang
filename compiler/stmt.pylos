@@ -160,7 +160,7 @@ fn gives_owned(name str) -> bool => match name {
     "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "str.to_lower", "str.to_upper", "join" => true,
     "Heap.new", "Heap.pop", "List.new", "List.from", "List.pop", "List.remove", "Map.new", "Map.remove" => true,
     "Map.entries", "Map.entries_by_key", "Map.entries_by_value" => true,
-    "_Split.to_list", "_Words.to_list", "_Lines.to_list" => true,
+    "_Split.to_list", "_Words.to_list", "_Fields.to_list", "_Lines.to_list" => true,
     "Builder.new", "Builder.take", "JsonWriter.new", "JsonWriter.pretty", "JsonWriter.take" => true,
     _ => false
 }
@@ -219,7 +219,7 @@ fn gives_away(b *Body, call *Node) -> bool {
             return borrowed_part(b, call.a) == null
         }
         return match name {
-            "concat", "stdin", "panic", "die", "len", "argc", "time", "hash_of" => true,
+            "concat", "stdin", "panic", "die", "exit", "len", "argc", "time", "hash_of" => true,
             _ => false
         }
     }
@@ -475,11 +475,11 @@ fn run_call(b *Body, n *Node, deferred bool) {
     reject(b.src, n.at, cat5(m, msg, advice, ignore, source_text, " to ignore it"))
 }
 
-// The parser reads else panic(...) and else die(...) as a default. In a binding or
+// The parser reads else panic(...) and the like as a default. In a binding or
 // an assignment they leave as in a block.
 fn leave_by_call(b *Body, n *Node) {
     let given = n.b
-    if given.kind == K.Default and never(b, given.b) {
+    if given.kind == K.Default and no_return(b, given.b) {
         n.flag = true
         n.c = node(b.src, K.Expr, given.b.at)
         n.c.a = given.b
@@ -498,7 +498,7 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
     }
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) {"))
     enter(b, false)
-    let rule = "this else block must return, break, continue, panic or die. For a default, write value else other on one line, without braces"
+    let rule = "this else block must return, break, continue, panic, die or exit. For a default, write value else other on one line, without braces"
     var last = n.c
     while last != null and last.next != null {
         last = last.next
@@ -862,7 +862,7 @@ fn may_hand_over(b *Body, n *Node) -> bool {
 // A statement that returns a value, or calls what never does.
 fn return_of(b *Body, n *Node) -> *Node {
     let item = node(b.src, K.Return, n.at)
-    if n.kind == K.Call and (n.name == "panic" or is_die(b, n)) {
+    if no_return(b, n) {
         item.kind = K.Expr
     }
     item.a = n
@@ -1568,6 +1568,8 @@ fn statements(b *Body, first *Node) -> bool {
     var exits = false
     // Code after an endless loop is allowed, but a result is not required.
     var endless = false
+    // So is code after a call of a function of the program that never returns.
+    var final = false
     while n != null {
         if exits {
             reject(b.src, n.at, "unreachable statement")
@@ -1577,6 +1579,7 @@ fn statements(b *Body, first *Node) -> bool {
         b.statement = n
         b.needs_at = n.at
         let start = b.out.size
+        let finals = b.finals
         let outer = b.storage
         b.storage = buffer(b.mem)
         if (k == K.Let or k == K.Var or k == K.Assign) and not n.flag {
@@ -1594,7 +1597,7 @@ fn statements(b *Body, first *Node) -> bool {
             assign(b, n)
             check_arena(b, n)
         } else if k == K.Expr {
-            if n.a.kind == K.Default and never(b, n.a.b) {
+            if n.a.kind == K.Default and no_return(b, n.a.b) {
                 let call = cat(b.mem, n.a.b.name, "(...)")
                 reject(b.src, n.a.b.at, cat4(b.mem, "else ", call, " needs a use for the value, as in let x = value else ", call))
             }
@@ -1628,7 +1631,8 @@ fn statements(b *Body, first *Node) -> bool {
             if n.a.kind == K.Spawn and warns(b) {
                 warn_spawn(b, n.a)
             }
-            exits = never(b, n.a)
+            exits = no_return(b, n.a)
+            b.finals += (exits and not never(b, n.a)) as int
         } else if k == K.Defer {
             defer_call(b, n)
         } else if k == K.Return {
@@ -1698,6 +1702,10 @@ fn statements(b *Body, first *Node) -> bool {
             insert(&b.out, start, content(&b.storage))
         }
         b.storage = outer
+        if exits and b.finals != finals {
+            exits = false
+            final = true
+        }
         note_done(b, n, turns)
         if b.deferred and leaves_alone(n) {
             b.scope.left = n.at
@@ -1718,5 +1726,5 @@ fn statements(b *Body, first *Node) -> bool {
             change = change.next
         }
     }
-    return exits or endless
+    return exits or endless or final
 }

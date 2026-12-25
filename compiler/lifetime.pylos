@@ -73,6 +73,13 @@ enum Ending {
     Perhaps
 }
 
+// Whether a function never returns. See is_final.
+enum Finality {
+    Unknown,
+    Returns,
+    Final
+}
+
 // How the statements after one go on.
 enum Rest {
     Unsure,
@@ -1598,7 +1605,7 @@ fn check_text_use(b *Body, first *Node) {
 // Whether a library function is there to read or write what its first argument refers to.
 // Leave out what only keeps it, such as List.push, or may not look, such as Map.has.
 fn reads_first(name str) -> bool => match name {
-    "str.trim", "str.to_int", "str.to_float", "str.to_date", "str.starts_with", "str.ends_with", "str.find", "str.contains", "str.replace", "str.to_lower", "str.to_upper" => true,
+    "str.trim", "str.to_int", "str.to_float", "str.to_date", "str.starts_with", "str.ends_with", "str.find", "str.contains", "str.char_count", "str.utf8_error", "str.replace", "str.to_lower", "str.to_upper" => true,
     "free_all", "count", "sum", "fill", "clone", "sort", "sort_by", "sort_with", "reverse", "join", "List.from", "json_parse" => true,
     "io_read", "io_write", "io_append", "io_rename", "io_remove", "io_exists", "io_make_dir", "io_list", "io_env" => true,
     _ => false
@@ -1692,7 +1699,7 @@ fn check_given(b *Body, n *Node) {
             blame(b, found.at, n, cat5(b.mem, "the items of '", on.name, "' were already freed by ", call_name(found), cat(b.mem, " on line ", line_of(b, found.at))), "frees them again", "Memory is freed once, so remove one of the two")
         }
     }
-    if d.n.name == "_Split.to_list" or d.n.name == "_Words.to_list" or d.n.name == "_Lines.to_list" {
+    if d.n.name == "_Split.to_list" or d.n.name == "_Words.to_list" or d.n.name == "_Fields.to_list" or d.n.name == "_Lines.to_list" {
         check_pieces(b, taken(x))
     }
     if d.n.flag {
@@ -1991,6 +1998,105 @@ fn list_method(p *Program, d *Decl, name str) {
     item.first = listed
 }
 
+// Whether a function of the program gives no result and never returns, because each way
+// through it comes to panic, die, exit or another such function. A function that calls
+// itself on the way there does not count.
+fn is_final(p *Program, d *Decl) -> bool {
+    if standard(d.src) or d.n.flag or d.n.b != null or constructed(d.n) != null {
+        return false
+    }
+    if d.finality == Finality.Unknown {
+        d.finality = Finality.Returns
+        // An error can have taken the call out of the body.
+        let broken = p.log.restarts > 0 and has_error(p.log, d.src, d.n.at)
+        if broken or comes_to_end(p, d.n.c) {
+            d.finality = Finality.Final
+        }
+    }
+    return d.finality == Finality.Final
+}
+
+fn comes_to_end(p *Program, first *Node) -> bool {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if (k == K.Expr or (k == K.Return and n.a != null)) and calls_final(p, n.a) {
+            return true
+        }
+        if k == K.If and n.c != null and comes_to_end(p, n.b) and comes_to_end(p, n.c) {
+            return true
+        }
+        if (k == K.Block or k == K.Arena) and comes_to_end(p, n.b) {
+            return true
+        }
+        if k == K.Switch {
+            var arm = n.b
+            while arm != null and comes_to_end(p, arm.b) {
+                arm = arm.next
+            }
+            if arm == null {
+                return true
+            }
+        }
+        if k == K.Return or has_return(n.a) or has_return(n.b) or has_return(n.c) or has_return(n.d) {
+            return false
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn has_return(first *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Return or has_return(n.a) or has_return(n.b) or has_return(n.c) or has_return(n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn calls_final(p *Program, n *Node) -> bool {
+    if n.kind == K.Method {
+        return may_be_final(p, n.name) and all_final(p, n.name)
+    }
+    if n.kind != K.Call {
+        return false
+    }
+    let d = find(p, n.src, n.name, null, -1)
+    if d == null or standard(d.src) {
+        return n.name == "panic" or n.name == "die" or n.name == "exit"
+    }
+    return d.n.kind == K.Fn and is_final(p, d)
+}
+
+// Whether some method of the program with this name never returns.
+fn may_be_final(p *Program, name str) -> bool {
+    let methods = methods_named(p, name)
+    if methods == null {
+        return false
+    }
+    var item = methods.first
+    while item != null and not is_final(p, item.d) {
+        item = item.next
+    }
+    return item != null
+}
+
+// Whether every method with this name never returns, whatever type it is called on.
+fn all_final(p *Program, name str) -> bool {
+    var d = p.first
+    while d != null {
+        let dot = method_dot(d.n.name)
+        if d.n.kind == K.Fn and dot >= 0 and d.n.name[dot + 1..] == name and not is_final(p, d) {
+            return false
+        }
+        d = d.next
+    }
+    return true
+}
+
 // Whether some method of the program with this name may end the program.
 fn method_may_end(p *Program, name str) -> bool {
     if p.log.restarts > 0 {
@@ -2055,7 +2161,7 @@ fn may_stop(p *Program, first *Node) -> bool {
             }
             // The names of another function must not become errors here.
             let d = find(p, n.src, n.name, null, -1)
-            if (d == null and (not intrinsic(n.name) or n.name == "die")) or (d != null and d.n.kind == K.Fn and may_end(p, d)) {
+            if (d == null and (not intrinsic(n.name) or n.name == "die" or n.name == "exit")) or (d != null and d.n.kind == K.Fn and may_end(p, d)) {
                 return true
             }
         }
@@ -2503,7 +2609,7 @@ fn disturbs(b *Body, first *Node) -> bool {
         if k == K.While or k == K.Spawn or k == K.Method or (k == K.Assign and n.a.kind != K.Name) {
             return true
         }
-        if k == K.Call and (not built_in(b, n) or n.name == "panic" or n.name == "die" or n.name == "join" or n.name == "sleep" or n.name == "assert") {
+        if k == K.Call and (not built_in(b, n) or n.name == "panic" or n.name == "die" or n.name == "exit" or n.name == "join" or n.name == "sleep" or n.name == "assert") {
             return true
         }
         if disturbs(b, n.a) or disturbs(b, n.b) or disturbs(b, n.c) or disturbs(b, n.d) {

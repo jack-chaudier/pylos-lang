@@ -368,7 +368,7 @@ fn parse_error(p *Parser, msg str) {
     let name = begins(msg, "expected an identifier")
     if parse_word(p) == "else" {
         let next = parse_word_at(p, p.i + 1)
-        let ends = (next == "panic" or next == "die") and parse_word_at(p, p.i + 2) == "("
+        let ends = (next == "panic" or next == "die" or next == "exit") and parse_word_at(p, p.i + 2) == "("
         if leaving(p, p.i + 1) or (ends and msg != "expected '{'") {
             let word = match ends {
                 true => cat(p.src.mem, next, "(...)"),

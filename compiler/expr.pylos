@@ -638,7 +638,7 @@ fn probe_node(b *Body, n *Node) -> Probe {
         var best = unknown
         var arm = n.b
         while arm != null {
-            if not never(b, arm.b) {
+            if not no_return(b, arm.b) {
                 best = better(best, probe(b, arm.b))
             }
             arm = arm.next
@@ -932,7 +932,7 @@ fn expr_default(b *Body, n *Node, hint *Type) -> Value {
     let v = optional(b, n.a, hint)
     var result = unwrapped(b, v)
     line(b, cat3(m, "if (!(", v.code, ").f_some) {"))
-    if never(b, n.b) {
+    if no_return(b, n.b) {
         expr(b, n.b, null)
         line(b, "}")
         return result
@@ -2811,7 +2811,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
         }
         match_arm(b, subject, arm, cases)
         begin_arm(b, &arms, arm, cases.ty)
-        if never(b, arm.b) {
+        if no_return(b, arm.b) {
             expr(b, arm.b, null)
             line(b, "}")
             arm = arm.next

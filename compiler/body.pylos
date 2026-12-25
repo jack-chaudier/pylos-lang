@@ -292,6 +292,8 @@ struct Body {
     bound int
     // How many times this function has started a print, concat or Builder.add.
     writes int
+    // How many statements called a function of the program that never returns.
+    finals int
     id int
     path str
     // Where the program asks for what is being written: the statement or the operator, also
@@ -714,10 +716,7 @@ fn unknown_name(b *Body, n *Node) {
     if d != null and d.n.kind == K.Fn and not implied(b.src, d) {
         reject(b.src, n.at, cat3(m, prefix, ", functions are not values. Call it, as in ", cat(m, n.name, "(...). To choose one while the program runs, match on an enum")))
     }
-    var module = foreign_module(n.name, member_after(b, n))
-    if module == advice("exit") {
-        module = leave_with(b, "n")
-    }
+    let module = foreign_module(n.name, member_after(b, n))
     if module != "" and d == null {
         reject(b.src, n.at, cat3(m, prefix, ". ", module))
     }

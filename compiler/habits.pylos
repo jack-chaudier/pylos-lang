@@ -1490,6 +1490,10 @@ fn wrong_count(b *Body, n *Node, d *Decl) {
     if want == 0 {
         reject(b.src, n.at, msg)
     }
+    if d.n.name == "str.fields" and standard(d.src) and got == 0 {
+        let words = rewrite(b, n, cat(m, operand(b, argument_place(n.a)), ".words()"))
+        reject(b.src, n.at, glue(m, [msg, ", the bytes to split on. Write ", words, " to split on any whitespace"]))
+    }
     reject(b.src, n.at, glue(m, [msg, ". It takes (", parameters_of(m, d, led), ")"]))
 }
 
@@ -1653,14 +1657,6 @@ fn method_anywhere(b *Body, n *Node, ty *Type) -> str {
     }
 }
 
-// The end of a script or a program with a status, for exit(n).
-fn leave_with(b *Body, status str) -> str {
-    if not b.script {
-        return advice("exit")
-    }
-    return glue(b.mem, ["Write return ", status, " to end the script with that status, or die(\"reason\") for status 1 with a message"])
-}
-
 // assert_eq(a, b). The types that == takes are those whose text it compares elsewhere.
 fn equal(b *Body, n *Node) -> str {
     let whole = rewrite(b, n, glue(b.mem, ["assert(", operand(b, n.a), " == ", operand(b, n.a.next), ")"]))
@@ -1813,7 +1809,14 @@ fn foreign_module(name str, item str) -> str => match name {
         "TrimSpace", "Trim" => "Write s.trim()",
         "ToLower", "ToUpper" => "Write own t = s.to_lower() or own t = s.to_upper()",
         "Replace", "ReplaceAll" => "Write own t = s.replace(from, to)",
+        "FieldsFunc", "FieldsFuncSeq" => "Write s.fields(\" \\t\"), with the bytes to split on",
+        "ContainsAny", "IndexAny" => "Test each byte, as in for c in s { ... }",
         _ => "A str has methods, as in s.contains(part)"
+    },
+    "utf8" => match item {
+        "Valid", "ValidString" => "Write s.utf8_error() == none",
+        "RuneCount", "RuneCountInString" => "Write s.char_count()",
+        _ => "Write s.char_count() for the number of characters, or s.utf8_error() for where s is not valid"
     },
     "strconv" => match item {
         "Itoa", "FormatInt", "Quote" => "Write own s = concat(n). print takes a number as it is",
@@ -2037,7 +2040,7 @@ fn method_known(b *Body, n *Node, ty *Type) -> str {
     }
     if ty.kind == T.Str {
         return match n.name {
-            "chars", "bytes" => glue(m, ["Write for c in ", loop_over(b, n, bound(b, n.a)), ", which gives each byte"]),
+            "chars", "bytes" => glue(m, ["Write for c in ", loop_over(b, n, bound(b, n.a)), ", which gives each byte. ", place, ".char_count() is the number of characters"]),
             "toUpperCase", "upper" => owned_value(b, n, glue(m, [place, ".to_upper()"]), "t"),
             "toLowerCase", "lower" => owned_value(b, n, glue(m, [place, ".to_lower()"]), "t"),
             "charAt", "char_at", "at" => match n.a.next == null {

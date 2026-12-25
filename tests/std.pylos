@@ -1019,6 +1019,48 @@ test "a list from a slice has a copy of its items" {
     assert(xs.last() == 5150)
 }
 
+test "fields split on any of the given bytes" {
+    let s = " a\tb \x0bc\r"
+    own fields = s.fields(" \t\r").to_list()
+    assert(fields[..] == ["a", "b", "\x0bc"])
+    own words = s.words().to_list()
+    assert(words[..] == ["a", "b", "c"])
+    for text in ["", " ", " \t \t"] {
+        for field in text.fields("\t ") { panic(field) }
+    }
+    own whole = " a b ".fields("").to_list()
+    own none_there = "a b".fields(",;").to_list()
+    own zeros = "a\0b\0".fields("\0").to_list()
+    assert(whole[..] == [" a b "] and none_there[..] == ["a b"] and zeros[..] == ["a", "b"])
+    var it = "k = v;w".fields("=; ")
+    assert(it.next() == "k")
+    own rest = it.to_list()
+    assert(rest[..] == ["v", "w"] and it.next() == "v" and it.next() == "w" and it.next() == none and it.next() == none)
+}
+
+test "char_count counts code points and utf8_error finds the first fault" {
+    assert("".char_count() == 0 and "abc".char_count() == 3 and "h\xc3\xa9llo".char_count() == 5)
+    assert("\xf0\x9f\x98\x80\xe2\x82\xac\0".char_count() == 3 and "e\xcc\x81".char_count() == 2)
+    // What pad counts, also in text that is not valid.
+    for s in ["\xff", "\x80", "a\xc3", "\xc3\xa9\xa9", "\xed\xa0\x80"] {
+        own wide = concat(pad(s, 10))
+        assert(len(wide) - len(s) == 10 - s.char_count(), s)
+    }
+    for good in ["", "abc", "\xc2\x80\xdf\xbf", "\xe0\xa0\x80\xed\x9f\xbf\xee\x80\x80\xef\xbf\xbf", "\xf0\x90\x80\x80\xf4\x8f\xbf\xbf", "\0"] {
+        assert(good.utf8_error() == none, good)
+    }
+    let faults = ["\x80", "\xbf", "\xc0\x80", "\xc1\xbf", "\xc3", "\xc3a", "\xe0\x9f\xbf", "\xe2\x82", "\xe2\x82a", "\xed\xa0\x80", "\xed\xbf\xbf", "\xf0\x8f\xbf\xbf", "\xf0\x9f\x98", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xf8\x88\x80\x80\x80", "\xfe", "\xff"]
+    // The text is tested in blocks, so put the fault at every place in one.
+    for fault in faults {
+        for before in 0..70 {
+            own s = concat(pad("", before, 'x'), fault, "\xff yes")
+            assert(s.utf8_error() == before, fault)
+            own t = concat("\xc3\xa9", s)
+            assert(t.utf8_error() == before + 2, fault)
+        }
+    }
+}
+
 test "pieces, words and lines collect into a list" {
     own fields = "a,,b,".split(",").to_list()
     assert(len(fields) == 4 and fields[0] == "a" and fields[1] == "" and fields[2] == "b" and fields[3] == "")
@@ -1465,26 +1507,41 @@ test "malformed JSON says where and why" {
     }
 }
 
-test "JSON nests 256 levels and not one more" {
-    var b = Builder.new()
-    defer b.free()
-    for i in 0..256 {
-        b.add("[")
-    }
-    for i in 0..256 {
+test "JSON nests as deeply as memory allows" {
+    for levels in [1, 257, 100000] {
+        own b = Builder.new()
+        for i in 0..levels {
+            b.add(if i % 3 == 0 { "[true,{\"k\":" } else { "[" })
+        }
+        b.add("[]")
+        for i in levels - 1..=0 by -1 {
+            b.add(if i % 3 == 0 { "},\"a\"]" } else { "]" })
+        }
+        own deep = json_parse(b.view())
+        assert(deep == JsonDoc.Ok)
+        own w = JsonWriter.new()
+        w.add(deep.root)
+        assert(w.view() == b.view())
+        // One closing bracket is missing, and one is too many.
+        let short = json_parse(b.view()[..len(b) - 1])
+        assert(short == JsonDoc.Error and short.column == len(b) and short.message == "the text ends too early")
         b.add("]")
+        let long = json_parse(b.view())
+        assert(long == JsonDoc.Error and long.column == len(b) and long.message == "expected nothing after the value")
     }
-    let deep = json_parse(b.view())
-    defer deep.free()
-    assert(deep == JsonDoc.Ok)
-    var w = JsonWriter.new()
-    defer w.free()
-    w.array()
-    w.add(deep.root)
-    w.end()
-    assert(len(w.view()) == 514)
-    let deeper = json_parse(w.view())
-    assert(deeper == JsonDoc.Error and deeper.column == 257)
+}
+
+test "a JSON writer lays out what pylos doc says" {
+    own doc = json_parse("{\"a\":[],\"b\":{},\"c\":[1,{\"d\":[[2]]}],\"e\":\"\"}")
+    if doc == JsonDoc.Error { panic(doc.message) }
+    own w = JsonWriter.pretty()
+    w.add(doc.root)
+    assert(w.view() == "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    {\n      \"d\": [\n        [\n          2\n        ]\n      ]\n    }\n  ],\n  \"e\": \"\"\n}")
+    own q = JsonWriter.new()
+    q.add("\"\\/\x08\x0c\n\r\t\0\x1f\x7f \xc3\xa9\xc3\xf0\x9f\x98\x80\xed\xa0\x80\xff")
+    let bad = "\xef\xbf\xbd"
+    own want = concat("\"\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\x7f \xc3\xa9", bad, "\xf0\x9f\x98\x80", bad, bad, bad, bad, "\"")
+    assert(q.view() == want)
 }
 
 test "JSON strings full of punctuation leave room for the values around them" {

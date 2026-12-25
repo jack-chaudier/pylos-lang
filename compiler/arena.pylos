@@ -110,7 +110,7 @@ fn type_kind(b *Body, n *Node) -> T {
 // Whether the result of this library function is memory that it allocated.
 fn allocates(d *Decl) -> bool => match d.n.name {
     "io_read", "io_read_line", "io_list", "json_parse", "clone", "List.from", "str.replace", "str.to_lower", "str.to_upper", "join", "Map.entries" => true,
-    "Map.entries_by_key", "Map.entries_by_value", "_Split.to_list", "_Lines.to_list", "_Words.to_list" => true,
+    "Map.entries_by_key", "Map.entries_by_value", "_Split.to_list", "_Lines.to_list", "_Words.to_list", "_Fields.to_list" => true,
     _ => false
 }
 

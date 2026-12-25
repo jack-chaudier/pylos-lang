@@ -9,6 +9,7 @@ import "decl"
 import "enums"
 import "expr"
 import "families"
+import "lifetime"
 import "load"
 import "main"
 import "methods"
@@ -125,6 +126,11 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     let exits = statements(b, b.first)
     if not exits and d.ty != p.void_ty {
         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
+    }
+    if n.kind == K.Fn and b.emit and is_final(p, d) {
+        // So the C compiler expects no result after a call.
+        part(p.prototypes, symbol)
+        put(p.prototypes, cat3(p.mem, "_Noreturn ", d.signature, ";\n"))
     }
     emit_body(bodies, d.signature, b, n.at, symbol, label)
 }

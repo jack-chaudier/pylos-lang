@@ -205,6 +205,8 @@ struct Decl {
     alters *Alter
     // Whether a call may end the program. See may_end.
     ending Ending
+    // Whether a call never returns. See is_final.
+    finality Finality
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl

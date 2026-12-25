@@ -189,6 +189,69 @@ fn str.trim(s str) -> str {
     return s[start..end]
 }
 
+// The number of characters in s, where len(s) counts bytes.
+// A character is a code point, as pad counts them, so "e" with a combining accent is two
+// and a wide one is one. A byte that is not UTF-8 counts too, unless it is a continuation
+// byte, 0x80 to 0xbf. For the character that starts at a byte offset i, count s[..i].
+fn str.char_count(s str) -> int {
+    var n = 0
+    for c in s { n += ((c & 0xc0) != 0x80) as int }
+    return n
+}
+
+// The byte offset where the first invalid UTF-8 starts, or none when all of s is valid.
+// So if let i = s.utf8_error() { ... } rejects bad input, and s.utf8_error() == none says that
+// it is good. Not valid are a byte that cannot start a character, one that is cut short,
+// a longer form than needed, half of a surrogate pair and a value past U+10FFFF.
+fn str.utf8_error(s str) -> ?int {
+    var at = 0
+    while at < len(s) {
+        // Most text is ASCII, which is quicker to test in blocks.
+        while at + 32 <= len(s) and _is_ascii(s[at..at + 32]) {
+            at += 32
+        }
+        let stop = at + 32
+        while at < stop and at < len(s) {
+            let size = _character(s, at)
+            if size == 0 {
+                return at
+            }
+            at += size
+        }
+    }
+    return none
+}
+
+fn _is_ascii(s str) -> bool {
+    var bits byte = 0
+    for c in s { bits |= c }
+    return bits < 0x80
+}
+
+// The size of the UTF-8 character at a position, or 0 when it is not valid.
+fn _character(s str, at int) -> int {
+    let c = s[at]
+    if c < 0x80 {
+        return 1
+    }
+    let size = 2 + (c >= 0xe0) as int + (c >= 0xf0) as int
+    if c < 0xc2 or c >= 0xf8 or size > len(s) - at {
+        return 0
+    }
+    var code = c as int & (0x7f >> size)
+    for next in s[at + 1..at + size] {
+        if (next & 0xc0) != 0x80 {
+            return 0
+        }
+        code = code << 6 | (next as int & 0x3f)
+    }
+    // A longer form than needed, half of a surrogate pair or past the last character.
+    if code >> (5 * size - 4) == 0 or (code >= 0xd800 and code < 0xe000) or code > 0x10ffff {
+        return 0
+    }
+    return size
+}
+
 // The int that all of s spells in decimal, or none.
 // Accepts + or - and leading zeros, as in "+5" and "007". Empty text, any space or line
 // end, "1_000", "0x1f", "1.0", "1e3" or a value out of range gives none, so trim first.
@@ -262,7 +325,8 @@ struct _Split {
 
 // The pieces of s between separators, for a for loop, to_list or next.
 // Empty pieces are kept, so ",a," gives "", "a" and "", and an empty s gives one empty
-// piece. An empty separator stops the program. The pieces borrow s.
+// piece. An empty separator stops the program. The separator is one text, so for any of
+// several bytes write s.fields(",;"). The pieces borrow s.
 fn str.split(s str, separator str) -> _Split {
     if separator == "" {
         panic("split needs a separator that is not empty")
@@ -310,8 +374,9 @@ struct _Words {
 }
 
 // The runs of bytes in s that are not space, for a for loop, to_list or next.
-// Space is what trim removes. There are no empty words, so empty or all-space text has
-// none. The words borrow s.
+// Space is ' ', \t, \n, \v, \f and \r, as for trim. For another set of bytes write
+// s.fields(" \t"). There are no empty words, so empty or all-space text has none. The words
+// borrow s.
 fn str.words(s str) -> _Words => _Words { _rest: s }
 
 // The next word, or none after the last.
@@ -337,12 +402,61 @@ fn _Words.to_list(it _Words) -> List[str] {
     return words
 }
 
+// The fields of a str, made by s.fields.
+struct _Fields {
+    _rest str
+    _separators str
+}
+
+// The pieces of s between any of the bytes in separators, for a for loop, to_list or next.
+// So s.fields(" \t") splits on spaces and tabs only, where words has a set of its own.
+// There are no empty fields, unlike the pieces of split, so text of separators alone has
+// none, and an empty separators gives all of s. Each byte counts by itself, so give ASCII
+// characters. The fields borrow s, and s.fields(...) borrows separators.
+fn str.fields(s str, separators str) -> _Fields => _Fields { _rest: s, _separators: separators }
+
+// The next field, or none after the last.
+// The field borrows the text being split.
+fn _Fields.next(it *_Fields) -> ?str {
+    let s = it._rest
+    var start = 0
+    while start < len(s) and _among(it._separators, s[start]) {
+        start += 1
+    }
+    var end = start
+    while end < len(s) and not _among(it._separators, s[end]) {
+        end += 1
+    }
+    it._rest = s[end..]
+    if start == end {
+        return none
+    }
+    return s[start..end]
+}
+
+fn _among(set str, c byte) -> bool {
+    for x in set {
+        if x == c {
+            return true
+        }
+    }
+    return false
+}
+
+// The fields that are left, in a List to index, count and sort, as in s.fields(" \t").to_list().
+// The list is owned, so free it. Its fields borrow the text being split.
+fn _Fields.to_list(it _Fields) -> List[str] {
+    var fields List[str] = List.new()
+    for field in it { fields.push(field) }
+    return fields
+}
+
 // The lines of a str, made by s.lines.
 struct _Lines {
     _pieces _Split
 }
 
-// The lines of s without their \n or \r\n, for a for loop, to_list or next.
+// The lines of s, which end at \n or \r\n, without that end, for a for loop, to_list or next.
 // A final newline starts no extra line and an empty s has no lines, but "a\n\n" has an
 // empty second line. A \r with no \n after it stays. The lines borrow s.
 fn str.lines(s str) -> _Lines {

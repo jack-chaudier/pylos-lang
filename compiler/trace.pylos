@@ -228,7 +228,7 @@ fn trace_value(t *Trace, at *Statement, n *Node) -> bool {
     if k == K.Call and n.name == "char" and global(t.p, n) == null {
         return t.name == ""
     }
-    if k == K.Call and (n.name == "panic" or (n.name == "die" and global(t.p, n) == null)) {
+    if k == K.Call and (n.name == "panic" or ((n.name == "die" or n.name == "exit") and global(t.p, n) == null)) {
         // It gives no result.
         return true
     }

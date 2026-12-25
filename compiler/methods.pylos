@@ -192,7 +192,7 @@ fn unknown_type(p *Program, src *Source, n *Node, at int) {
 
 // What to write for a method that other languages have on a type, or "".
 fn method_habit(owner str, name str) -> str => match owner {
-    "_Split", "_Words", "_Lines" => match name {
+    "_Split", "_Words", "_Fields", "_Lines" => match name {
         "collect", "to_array", "list" => "Use to_list",
         _ => ""
     },
@@ -232,6 +232,9 @@ fn method_habit(owner str, name str) -> str => match owner {
         "endsWith", "endswith", "hasSuffix" => "Use ends_with",
         "charAt", "char_at", "at" => "Write s[i], which is a byte",
         "substring", "slice" => "Write s[start..end]",
+        "runes", "codepoints", "code_points", "graphemes", "char_len", "rune_count" => "Use char_count",
+        "is_utf8", "valid_utf8", "is_valid_utf8", "isValid", "decode" => "Use utf8_error",
+        "split_any", "split_words", "split_whitespace" => "Write s.fields(\" \\t\") for the pieces between any of those bytes, or s.words()",
         "lower", "toLowerCase" => "Write own t = s.to_lower()",
         "upper", "toUpperCase" => "Write own t = s.to_upper()",
         _ => ""

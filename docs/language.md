@@ -24,7 +24,7 @@ fn main() -> int {
 
 Newlines separate statements. A semicolon also works. A statement continues onto the next line inside `(` or `[` and after an operator, `.` or `=`, so break a long line after the operator, not before it. Arguments, parameters and array elements use commas. Braced lists accept commas or newlines. Comments start with `//` or use nested `/* ... */`, and a first line starting with `#!` is ignored. Identifiers use ASCII letters, digits and underscores and cannot start with a digit.
 
-Functions declare parameter types and use `->` for the result type. Omitting the result means `void`. Use `=>` for a single expression. Functions may refer to later declarations. A direct `panic(message)` or `die(...)` statement ends a control-flow path, so a function that panics on failure needs no dummy return after it.
+Functions declare parameter types and use `->` for the result type. Omitting the result means `void`. Use `=>` for a single expression. Functions may refer to later declarations. A `panic(...)`, `die(...)` or `exit(...)` statement ends a control-flow path, so it needs no dummy return after it. Neither does a call of a function [that never returns](#functions-that-never-return).
 
 ```pylos
 fn twice(n int) -> int => n * 2
@@ -247,10 +247,10 @@ assert(n == 0 and quarter(6) == none)
 
 `?T` holds a `T` or `none`. A `T` converts to `?T` where one is expected. An optional cannot hold another optional. `none` needs a known optional type.
 
-- `let x = value else { ... }` binds the value. Its block must return, break, continue, panic or die. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
+- `let x = value else { ... }` binds the value. Its block must return, break, continue, panic, die or exit. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
 - `else return`, `else return result`, `else break` and `else continue` stand for a block with that one statement. They end a `let`, `var` or assignment and stay on its line, so they cannot be used inside brackets, in a header or after an expression that is a statement or a `return` value. The result can have a default of its own: `let x = a else return b else 0` returns `b else 0`. `fmt` keeps the form that was written.
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
-- `panic(...)` and `die(...)` end the program, so they can stand where a default, an arm of a `match` or a branch of an `if` gives a value of any type, as in `(s.to_int() else die("not a number: ", s)) + 1` and `_ => panic("no such case")`. At least one arm or branch must give a value.
+- `panic(...)`, `die(...)`, `exit(...)` and a call of a function [that never returns](#functions-that-never-return) end the program, so they can stand where a default, an arm of a `match` or a branch of an `if` gives a value of any type, as in `(s.to_int() else die("not a number: ", s)) + 1` and `_ => panic("no such case")`. At least one arm or branch must give a value.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`. With `own` in the place of `let`, the block also [frees](#owned-bindings) x.
 - `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals are equal when both are `none` or hold equal values. Zeroed storage is `none`.
 
@@ -299,6 +299,29 @@ let _ = io_write("/none/log.txt", "done")
 - Make every message with `concat`, even a fixed one, so that whoever handles the failure can free it. Only a script or test on Linux reports the free of a literal, when it runs.
 - `return port` hands on both the value and the message, but only from a function with the same result type. Otherwise write `return Result.Error(port.message)`, and do not free the message.
 - A call that returns an optional, an enum or, from the standard library, a `bool` cannot be a statement or follow `defer`. This makes a failed `io_read` or `io_write` hard to overlook. The rule holds for your own functions too, whatever their enum means. Test the result, or write `let _ = io_write(...)` to ignore it on purpose. After `defer`, call a function of your own that does so. A generic function that returns `T` or `?T` hands back an item, so `xs.pop()` and `m.remove(k)` can stand alone, and so can a method named `next`. Other ignored results are not reported.
+
+### Functions that never return
+
+A function without a result never returns when each way through its body comes to `panic`, `die`, `exit` or a call of another such function, and no `return` comes before that. A call of it then counts as `die` does: no `return` is needed after it, and it can stand for a value after `else`, in an arm or in a branch.
+
+```pylos
+fn fail(line int, message str) {
+    eprintln("line ", line, ": ", message)
+    exit(2)
+}
+
+fn digit(line int, c byte) -> int {
+    if c.is_digit() {
+        return (c - '0') as int
+    }
+    fail(line, concat("not a digit: ", char(c)))
+}
+
+let count = "12".to_int() else fail(1, "not a number")
+println(count + digit(1, '7'))
+```
+
+A call of a method counts when the method of that type never returns. A loop does not count, not even `while true`, and neither does a function that calls itself on the way. Unlike after `die`, other statements may follow the call, and the checks of [memory](#mistakes-that-check-finds) take them as if it returned.
 
 ## Generic declarations
 
@@ -639,6 +662,7 @@ It does not see what your own functions store, as in `keep(&xs, x)`, a store thr
 | `time()`, `sleep(seconds)` | Monotonic seconds and delay in seconds, both using `float`. The start of `time()` is arbitrary. A negative delay fails. The date is in `std/time`. |
 | `assert(condition)`, `assert(condition, ...)`, `panic(...)` | Stop on a failed assertion or an explicit panic. The values of `panic` and those after a condition are what `print` takes. They are evaluated and shown only when it is false. |
 | `die(...)` | Write the arguments to stderr as `eprintln` does, then end the program with status 1, as C's `exit(1)` does. Held output is written. `defer` and any memory still to be freed are skipped. It names no source line, because it is for a failure of the input and not of the program, as in `let log = io_read(path) else die("cannot read ", path)`. A test that calls it fails. A program that declares its own `die` gets that one. |
+| `exit(status)` | End the program with a status from 0 to 255, an `int`, as `return status` from `main` does. Any other status stops the program with an error. Held output is written, and if that fails a status of 0 becomes 1. `defer`, `own` and any memory still to be freed are skipped, as for `die`. A test that calls it fails, also with 0. A program that declares its own `exit`, also as `extern fn exit`, gets that one. |
 
 A failure prints the file, line and a message on stderr and exits with status 1. In a program built without optimization, a second line lists the calls that led there, each place once and at most eight. If the failure is inside the library, the error names your line that called it and then the library's. An optimized program names only the line that failed, and no line for a stack overflow. With `--checked` it also names your line for a failure inside the library, but never the calls that led there. A crash inside a C library can hide your line, and then the error has only the callers. Output to a file or pipe is held until a buffer fills or the program ends. `io_flush()` from `std/io` sends it sooner.
 
@@ -693,10 +717,12 @@ A name stands for what the file itself declares, or else for what a file it impo
 The standard modules are [text](../std/text.pylos), [list](../std/list.pylos), [heap](../std/heap.pylos), [map](../std/map.pylos), [sort](../std/sort.pylos), [io](../std/io.pylos), [json](../std/json.pylos), [time](../std/time.pylos) and [math](../std/math.pylos). The [guide](guide.md#standard-modules) lists their functions, and `pylos doc` says what each one does and who owns its result.
 
 - Free the results of `io_read`, `io_read_line`, `io_list`, `Map.entries`, `Map.entries_by_key`, `Map.entries_by_value`, `clone`, `to_list`, `Builder.take`, `to_lower`, `to_upper`, `join` and `replace`. Call `free` on a `List`, `Heap`, `Map` or `Builder` when done with it.
-- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines` and `words` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys. When an equal key is there, `set` and `at` keep that one and not the new one.
+- Never free the result of `io_env`, which belongs to the process. `check` rejects it. The pieces from `trim`, `split`, `lines`, `words` and `fields` borrow their input, and `view` borrows the collection until its next addition or removal. A pointer from `Map.at` lasts until a key is added or its own key is removed. A map also borrows its string keys. When an equal key is there, `set` and `at` keep that one and not the new one.
 - `List.free` and `Map.free` release the storage and not what the items, keys and values own. Free those first, as below.
 - `sum(xs)` from `std/math` adds the numbers of a slice in a value of their own type, so it overflows like `+` and bytes wrap at 256. `fill(xs, x)` and `clone(xs)` from `std/list` work on a slice of any type, and `count(xs, x)` on one whose items have `==`. Free what `clone` returns. Its items are copied like any value, so a `str` in it borrows the same bytes as before.
-- `s.split(",").to_list()` collects the pieces in a `List[str]`, to index them or to test how many there are. So do `s.lines().to_list()` and `s.words().to_list()`. After some calls of `next`, it has the rest. The list is owned, and the pieces still borrow `s`.
+- `s.split(",").to_list()` collects the pieces in a `List[str]`, to index them or to test how many there are. So do `s.lines().to_list()`, `s.words().to_list()` and `s.fields(" \t").to_list()`. After some calls of `next`, it has the rest. The list is owned, and the pieces still borrow `s`.
+- `split` cuts at one text and keeps empty pieces. `words` cuts at any run of space, tab, `\n`, vertical tab, form feed and `\r`, and `fields(" \t")` at any run of the bytes it is given, so neither gives an empty piece. `lines` ends a line at `\n` or `\r\n`, and at nothing else.
+- `len(s)` counts bytes. `s.char_count()` counts characters, which are code points, as `pad` does. It does not say how wide a terminal shows them. In text that is not valid UTF-8 it counts each byte that does not continue a character. `s.utf8_error()` is the byte offset where the first invalid UTF-8 starts, or `none`. An offset from `find` is in bytes, so `s[..at].char_count()` characters come before it.
 - A `Map` keeps its keys in the order they were added. Setting a key again leaves it in its place, and removing it and adding it again moves it to the end. `for key, value in m` gives copies of both, and `for e in m` copies of the entries, as `e.key` and `e.value`. Its body may remove any key, which the loop then no longer visits, and change a value with `m.set(key, v)` or `*m.at(key) = v`. It must not add a key, which can move the entries, or clear the map. `m.view()` is the same iterator, a `MapView[K, V]`, so `var it = m.view()` and `it.next()` give the oldest entry. To sort, use the copy from `Map.entries`. `m.entries_by_key()` is that copy in ascending order of the keys. `m.entries_by_value()` has the largest value first, and equal values in ascending order of their keys, as for the most frequent words. A float NaN comes after all other values. Both order `false` before `true` and the cases of an enum as they are declared. The values that `entries_by_value` sorts are numbers, `str`, `bool` or an enum without fields. A copy shares the entries, so change a map through one variable or a `*Map[K, V]`. A checked run stops at the next use of a map after a copy that shares its storage added or removed a key or was cleared, and names both lines. A copy of an empty map can have no storage to share. It is then a map of its own, so the first map never gets what is added to the copy, and no run reports that. `check` [warns](#warnings) about both. It also stops where an argument changes the map that the same call takes by value before it, as in `ids.get(intern(&ids, name))`, so write `let key = intern(&ids, name)` first. If the map never had an entry, it has no storage that the run could compare. The call then gets the empty map, and only `check` [warns](#warnings). A `for` loop stops at its next turn after an added key or a `clear`, also one in a function that it calls. It skips the removed keys. `len` and `free` do not look.
 - Removing a key takes the same time in a map of any size. Its entry keeps its memory until the map next grows, which leaves removed entries out.
 - `io_read_line` drops the line end, `\n` or `\r\n`. It does not lock standard input, so only one thread may read. It can be followed by `stdin()`, which reads the rest. A closed input or a read error looks like the end of the input.
@@ -771,14 +797,16 @@ assert(bad == JsonDoc.Error and bad.line == 2 and bad.column == 9)
 println(bad.message)
 ```
 
-`json_parse` accepts what RFC 8259 defines and nothing else. Comments, trailing commas, `NaN`, leading zeros, half of a surrogate pair and invalid UTF-8 are errors. It skips a byte order mark at the start. More than 256 arrays and objects inside each other are an error too. The text holds one value, so parse JSON Lines line by line.
+`json_parse` accepts what RFC 8259 defines and nothing else. Comments, trailing commas, `NaN`, leading zeros, half of a surrogate pair and invalid UTF-8 are errors. It skips a byte order mark at the start. Arrays and objects can be inside each other as deeply as memory allows, and nothing that reads or writes them runs out of stack. Printing a `Json` with `print` stops the program when it is nested too deeply, like any value. The text holds one value, so parse JSON Lines line by line.
 
 - The document has its own copy of the text, so the input can be freed at once. `doc.free()` releases everything read from the document, and nothing else in it needs a `free`. Reading `doc.root` after an error stops the program, so compare with `JsonDoc.Error` first.
 - `get` and `at` give `Json.Null` for a missing key or item and for a value that is not an object or array. The `else` after `to_int` and the others therefore covers a missing value, `null` and the wrong kind. To treat the wrong kind as an error, keep the value of `get` and compare it with `Json.Null` before you use a default. `v.has(key)` tells `null` from a missing key.
 - A number keeps its text. `to_int` is `none` for `1.0`, `1e3` and an integer beyond 64 bits and never rounds. `to_float` gives the nearest float for any number, or `none` when it is too large. `w.add(v)` writes the digits as they were.
 - When a key is repeated, `get` finds the last one, and `to_object` has them all.
 - `get` and `has` look through the keys from the end. For thousands of lookups in one large object, fill a `Map` from `to_object` first, unless an attacker can choose the keys.
-- `JsonWriter` stops the program at a call in the wrong place, such as a value without a key in an object or `view` before the last `end`, so what it returns is always valid. It does not notice a repeated key. NaN and infinity are written as `null`, and bytes that are not UTF-8 as U+FFFD. `add` does not take a `byte`, an enum of your own, an optional or a slice. Write an array with `w.array()` and a loop. It can nest arrays and objects more deeply than the 256 levels that `json_parse` reads.
+- `JsonWriter` stops the program at a call in the wrong place, such as a value without a key in an object or `view` before the last `end`, so what it returns is always valid. It does not notice a repeated key. NaN and infinity are written as `null`. `add` does not take a `byte`, an enum of your own, an optional or a slice. Write an array with `w.array()` and a loop.
+- In a string or key, a `JsonWriter` escapes `"` and `\` with a `\`, writes backspace, form feed, newline, carriage return and tab as `\b`, `\f`, `\n`, `\r` and `\t`, and any other byte below 0x20 in the form `\u001f`, with small hex digits. A byte that is not UTF-8 becomes U+FFFD. Everything else stays as it is, also `/`, 0x7f and characters that are not ASCII.
+- `JsonWriter.new()` writes no spaces and line breaks. `JsonWriter.pretty()` puts each item and key on a line of its own, indented by two spaces for each level, with `": "` after a key and the comma at the end of the line. An empty array is `[]` and an empty object `{}`. Neither writes a line break after the end.
 - After `w.sort_keys()`, a `JsonWriter` puts the keys of every object in byte order, at every depth, whether they come from `w.key` or from a `Json`. The order is that of the bytes a reader gets for each key, so not of its escapes. A byte that is not UTF-8 sorts as the U+FFFD written for it. A repeated key stays there each time, in the order it was added, so `get` still finds the same one. Call it before the first value. It stays on after `take` and `free`. An object whose keys come out of order is rearranged when it ends, which copies its text.
 - The slices of `to_array` and `to_object` are the document's own, so `items[i] = v` replaces a value and `get` then finds the new one. Nothing can be added or removed. For that, write a new document, as above, with the values that stay.
 
@@ -838,7 +866,7 @@ test "halves" {
 
 Every part is evaluated once. Strings are quoted, and long ones are cut around the first difference, as are long slices and lists. Pointers are addresses, because that is what `==` compares. An argument is shown as it is after the call.
 
-`pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. Running the program normally skips the tests. Each test runs in a new process, after the others are done, and sees no arguments and an empty standard input. It passes when its block ends. A test that calls `die` fails, and so does one that calls the C function `exit`, even with status 0. Threads that still run when the block ends are stopped. The [tooling page](tooling.md#the-test-protocol) has the options, limits and JSON format.
+`pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. Running the program normally skips the tests. Each test runs in a new process, after the others are done, and sees no arguments and an empty standard input. It passes when its block ends. A test that calls `die` fails, and so does one that calls `exit`, even with status 0. Threads that still run when the block ends are stopped. The [tooling page](tooling.md#the-test-protocol) has the options, limits and JSON format.
 
 ## Warnings
 

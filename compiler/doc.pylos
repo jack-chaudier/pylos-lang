@@ -28,7 +28,8 @@ const builtin_docs = [
     "// Stop with status 1 and the source line on stderr when cond is false, in every build.\n// A failed comparison such as a == b also shows both values.\nassert(cond)",
     "// Write the source line and what print would write to stderr, and stop with status 1.\n// Deferred calls do not run.\npanic(...)",
     "// The same as eprintln, then stop with status 1, for a failure that is not a mistake in the program.\n// It writes held output but no source line, and deferred calls do not run.\n// let s = io_read(path) else die(\"cannot read \", path) needs no block. A program's own die comes first.\ndie(...)",
-    "// The number of elements of an array, slice or type with a view method, such as List or Map.\n// For str it counts bytes, so len(\"π\") is 2.\nlen(x) -> int",
+    "// End the program with a status from 0 to 255, as return from main does. Any other status is an error.\n// It writes held output. What defer and own would do at the end of a block does not happen, and memory\n// need not be freed. No return is needed after it, and it can stand for a value, as in else exit(2).\n// A program's own exit comes first, also one from extern fn.\nexit(status)",
+    "// The number of elements of an array, slice or type with a view method, such as List or Map.\n// For str it counts bytes, so len(\"π\") is 2. s.char_count() counts characters, as pad does.\nlen(x) -> int",
     "// The number of arguments after the program name.\nargc() -> int",
     "// Argument i, counting from 0 after the program name. Another i gives the default, or stops\n// the program when there is none: let mode = arg(1, \"fast\"). The result is borrowed, so do not free it.\narg(i, default) -> str",
     "// Run f(...) on a new thread. f is a named function or method that returns nothing.\n// Arguments are copied, but what they point to is shared and there are no locks.\n// A thread still running when the program ends is cut off, so join it.\nspawn f(...) -> thread",
@@ -51,7 +52,7 @@ const builtin_docs = [
 fn doc_language(word str) -> str => match word {
     "and", "or", "not", "true", "false" => "// Logic is written `and`, `or` and `not`. `and` and `or` stop at the side that decides, so `i < len(s) and s[i] == '-'` is safe.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n}\n",
     "if" => "// `if` gives a value when both branches are one value: `let sign = if n < 0 { -1 } else { 1 }`.\n// In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`.\n// Short blocks belong on one line: `if not ok { return false }`.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n} else if fixed == 5 {\n    println(\"no\")\n} else {\n    println(\"maybe\")\n}\nif let n = half(\"8\") {\n    println(n)\n}\n",
-    "else" => "// `if` gives a value when both branches are one value: `let sign = if n < 0 { -1 } else { 1 }`.\n// `panic(...)` and `die(...)` stand for any value after `else` and in an arm or branch, as in `_ => die(\"bad \", n)`.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n} else if fixed == 5 {\n    println(\"no\")\n} else {\n    println(\"maybe\")\n}\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nvar port = \"x\".to_int() else 0 // a default value. In a header, put it in ( )\n",
+    "else" => "// `if` gives a value when both branches are one value: `let sign = if n < 0 { -1 } else { 1 }`.\n// `panic(...)`, `die(...)`, `exit(2)` and a function of yours that always ends in one stand for any value after `else` and in an arm or branch, as in `_ => die(\"bad \", n)`.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n} else if fixed == 5 {\n    println(\"no\")\n} else {\n    println(\"maybe\")\n}\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nvar port = \"x\".to_int() else 0 // a default value. In a header, put it in ( )\n",
     "for", "in", "by" => "// The item of a `for` is a copy. To change the elements, write `for i in 0..len(xs) { xs[i] += 1 }`, or `for key, _ in m { *m.at(key) += 1 }` for a `Map`.\nfor i in -2..3 { // -2 to 2. With 3 it is -2..=3, and 6..=0 by -2 goes down. An empty range runs no times\n    if i == 0 { continue } // or break, also in while\n    print(i, \" \")\n}\nfor item in grid { // also a slice, List, Map or iterator, or a str byte by byte\n    print(item, \" \")\n}\nfor i, word in \"go on\".words() { // i counts from 0, with all of those but a Map: for key, value in m\n    print(i, \":\", word, \" \")\n}\n",
     "while" => "while count < 10 { // also while true, and while let x = f() { }, which stops at none\n    count += 4\n}\n",
     "break", "continue" => "for i in -2..3 { // -2 to 2. With 3 it is -2..=3, and 6..=0 by -2 goes down. An empty range runs no times\n    if i == 0 { continue } // or break, also in while\n    print(i, \" \")\n}\n",
@@ -59,9 +60,9 @@ fn doc_language(word str) -> str => match word {
     "let" => "let fixed = 7 // immutable\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nif let n = half(\"8\") {\n    println(n)\n}\n",
     "var" => "var count i32 = 0 // mutable, the type follows the name\nvar grid [4]int = [0; 4] // fixed array, copied on assignment\n",
     "const" => "// Functions cannot see top-level variables, only `const`, also an array.\nconst masks [2]byte = [0x0f, 0xf0] // file level, cannot call a function\n",
-    "fn" => "// `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.\n// A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.\nfn half(s str) -> ?int {\n    let n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\n    return n / 2\n}\n",
+    "fn" => "// `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.\n// A function needs `return`, but not after `panic`, `die`, `exit`, a function that always ends in one, or a `while true` without `break`.\nfn half(s str) -> ?int {\n    let n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\n    return n / 2\n}\n",
     "before" => "// A type is ordered when it has `<`, as numbers and `str` do, or a method `before`. The method says whether a\n// comes before b, and is false for equal items. sort, min, max, clamp and Heap ask it. < itself stays an error.\n// sort_by takes a function of this form by its name. For the largest first, compare the other way.\nfn Task.before(a Task, b Task) -> bool => a.cost < b.cost\n\n// The order of sort_with is a record with the data it needs.\nfn ByTotal.before(order ByTotal, a str, b str) -> bool => (order.totals.get(a) else 0) < (order.totals.get(b) else 0)\n",
-    "return" => "// A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.\n// `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it.\n",
+    "return" => "// A function needs `return`, but not after `panic`, `die`, `exit`, a function that always ends in one, or a `while true` without `break`.\n// `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it.\n",
     "struct" => "// Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero.\nstruct Counter {\n    count int\n}\n",
     "enum" => "// `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`.\n// A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`.\nenum Shape {\n    Empty, // a zeroed Shape is the first case\n    Circle(radius float),\n    Box(width float, height float)\n}\n",
     "import" => "// `import \"helpers\"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it.\n// Names of the library need no import, though a line such as `import \"std/text\"` is allowed. A name of your program comes before one of the library.\n",
@@ -70,7 +71,7 @@ fn doc_language(word str) -> str => match word {
     "as" => "// Convert with `x as float`.\n// `as` also turns a `bool` or an enum without fields into an integer, but nothing into an enum.\n// `as` binds tighter than `*`.\n",
     "none" => "// `?T` is a `T` or `none`. A `T` converts to `?T` by itself.\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nvar port = \"x\".to_int() else 0 // a default value. In a header, put it in ( )\nif let n = half(\"8\") {\n    println(n)\n}\n",
     "null" => "// A missing pointer is `null`, not `none`. `p as *int` casts it.\n",
-    "extern" => "// `extern fn exit(code i32)` declares a C function. It ends the program at once, writes held output and skips `defer`. libc, libm and pthreads are linked. C `int` is `i32` and `char *` is `*byte`.\n",
+    "extern" => "// `extern fn getpid() -> i32` declares a C function. libc, libm and pthreads are linked. C `int` is `i32` and `char *` is `*byte`.\n",
     "arena" => arena_doc,
     _ => match scalar_name(word) {
         true => "// Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal. A `str` holds any bytes, also zeros and invalid UTF-8.\n// Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`.\n// Signed `+ - *` stop on overflow, or wrap in an optimized program without `--checked`. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.\n",
@@ -249,8 +250,10 @@ fn doc_builtin_name(entry str) -> str {
     return entry[start..end]
 }
 
-// Everything called name: a declaration, or a method of any type.
-fn doc_named(out *Buf, first *DocItem, name str) {
+// Everything called name: a declaration, or a method of any type. After methods comes a
+// line with the commands that list all of their types, where from is the file or "".
+fn doc_named(out *Buf, mem *Arena, first *DocItem, name str, from str) {
+    var owners = buffer(mem)
     var item = first
     while item != null {
         if item.name == name or (item.kind == K.Fn and item.name[method_dot(item.name) + 1..] == name) {
@@ -258,9 +261,31 @@ fn doc_named(out *Buf, first *DocItem, name str) {
             if item.kind == K.Struct or item.kind == K.Enum {
                 doc_methods(out, first, item.name, item.origin)
             }
+            let dot = method_dot(item.name)
+            if item.kind == K.Fn and dot > 0 and doc_has_others(first, item, item.name[..dot]) {
+                put(&owners, match owners.size {
+                    0 => "All methods: pylos doc ",
+                    _ => ", pylos doc "
+                })
+                if from != "" {
+                    put(&owners, cat(mem, from, " "))
+                }
+                put(&owners, item.name[..dot])
+            }
         }
         item = item.next
     }
+    if owners.size > 0 {
+        put(out, cat3(mem, "\n", content(&owners), "\n"))
+    }
+}
+
+fn doc_has_others(first *DocItem, given *DocItem, owner str) -> bool {
+    var item = first
+    while item != null and (item == given or not doc_owned_by(item, owner)) {
+        item = item.next
+    }
+    return item != null
 }
 
 // A module's opening comment, which a blank line ends, and a row for each declaration.
@@ -302,6 +327,9 @@ fn doc_overview(mem *Arena) {
 fn doc_foreign(word str) -> str => match word {
     "strlen" => "Write len(s)",
     "substr" => "Write s[start..end]",
+    "chars", "runes", "rune", "codepoints", "code_points", "char_len", "runecount", "runecountinstring", "unicode" => "Write s.char_count() for the number of characters. for c in s gives the bytes",
+    "validstring", "is_utf8", "utf-8", "utf8", "decode" => "Write s.utf8_error(), which is none when all of s is valid",
+    "split_any", "strtok", "fieldsfunc", "split_whitespace" => "Write s.fields(\" \\t\") for the pieces between any of those bytes, or s.words()",
     "strcmp" => "Write a == b or a < b",
     "strcat" => "Write own s = concat(a, b)",
     "join", "implode" => "Write own s = join(parts, \", \")",
@@ -672,7 +700,7 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
                 }
             }
         }
-        doc_named(&out, first, name)
+        doc_named(&out, mem, first, name, file)
         // str, byte and float have methods and no declaration.
         if out.size == 0 {
             if file == "" and scalar_name(name) {

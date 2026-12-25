@@ -6870,9 +6870,20 @@ println(stale(&xs))
     def doc(self, *args, **env):
         return self.invoke("doc", *args, CC="pylos-does-not-need-a-c-compiler-for-doc", **env).stdout.decode()
 
+    def test_doc_of_a_method_names_the_page_of_its_type(self):
+        for asked, end in (("Map.get", "pylos doc Map"), ("trim", "pylos doc str"), ("Map get", "pylos doc Map"),
+                           ("get", "pylos doc Map, pylos doc Json"), ("words", "pylos doc str"), ("JsonWriter.pretty", "pylos doc JsonWriter")):
+            with self.subTest(asked=asked):
+                self.assertTrue(self.doc(*asked.split()).endswith(f"\n\nAll methods: {end}\n"))
+        for asked in ("Map", "str", "io_read", "die", "std/text", "MapEntry", "MapView.next"):
+            self.assertNotIn("All methods", self.doc(asked))
+        self.source.write_text("struct P {}\nfn P.a(p P) {}\nfn P.b(p P) {}\nfn one() {}\n")
+        self.assertEqual(self.doc("main.pylos", "a"), "main.pylos:2\nfn P.a(p P)\n\nAll methods: pylos doc main.pylos P\n")
+        self.assertEqual(self.doc("main.pylos", "one"), "main.pylos:4\nfn one()\n")
+
     def test_doc_looks_up_the_library_and_built_ins(self):
         trim = self.doc("str.trim")
-        self.assertRegex(trim, r'\Aimport "std/text"\n// s without .*\n(//.*\n)*fn str\.trim\(s str\) -> str\n\Z')
+        self.assertRegex(trim, r'\Aimport "std/text"\n// s without .*\n(//.*\n)*fn str\.trim\(s str\) -> str\n\nAll methods: pylos doc str\n\Z')
         self.assertIn("borrows s", trim)
         self.assertEqual(self.doc("trim"), trim)
         self.assertRegex(self.doc("io_read"), r"owned(.|\n)*fn io_read\(path str\) -> \?str\n\Z")
@@ -6983,8 +6994,13 @@ println(stale(&xs))
             ("List.at", "Write xs[i]", []),
             ("str.len", "Write len(x)", []),
             ("short", "The type is i16", []),
-            ("exit", 'Return a status from fn main() -> int, or with return 1 in a script. Elsewhere stop with die("reason") for status 1, or declare extern', ["die"]),
-            ("os.Exit", "Return a status from fn main() -> int", ["die"]),
+            ("os.Exit", 'Write exit(status), or die("reason") for status 1 with a message', ["die", "exit"]),
+            ("sys.exit", "Write exit(status)", ["die", "exit"]),
+            ("runes", "On a str: Use char_count", ["str.char_count"]),
+            ("chars", "Write s.char_count() for the number of characters", ["str.char_count"]),
+            ("utf8.RuneCountInString", "Write s.char_count()", ["str.char_count"]),
+            ("utf8.ValidString", "Write s.utf8_error()", ["str.utf8_error"]),
+            ("strings.FieldsFunc", 'Write s.fields(" ', ["str.words", "str.fields"]),
             ("upper", "On a str: Write own t = s.to_upper()", ["byte.to_upper", "str.to_upper"]),
             ("toUpperCase", "On a str: Write own t = s.to_upper()", ["byte.to_upper", "str.to_upper"]),
             ("strings.Join", 'Write own s = join(parts, ", ")', ["join", "join"]),
@@ -7079,7 +7095,7 @@ println(stale(&xs))
             ("println(\"a\" == 'a')", "double quotes"),
             ("var total = 0\nfn f() { total += 1 }", "top-level variable"),
             ("fn f() {}\nlet g = f", "functions are not values"),
-            ("exit(3)", "Write return 3 to end the script"),
+            ("exit()", "Write exit(0) when all went well"),
             ("fn f() -> int { match 1 { 1 => 2, _ => 3 } }", "Write return before"),
             ("fn f() { for i in 0..3 { match i { 0 => return, _ => {}, 1 => {} } } }", "unreachable arm"),
             ("enum E { A, B }\nfn f(e E) { match e { E.A => {} } }", "non-exhaustive"),
@@ -7107,7 +7123,7 @@ println(stale(&xs))
             ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
             ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. First take m as a *Map[int, int]. Change its value with m.set(e.key, value) or through the pointer m.at(e.key)"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
-            ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue, panic or die"),
+            ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue, panic, die or exit"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
             ("fn f(p *int) { free(view(p, 1)) }", "write free(p)"),
             ("for i in range(3) {}", "Write 0..3, as in for i in 0..3"),
@@ -7685,8 +7701,12 @@ println(stale(&xs))
             ('println(arg(0) else "x")', 'arg gives a str, not an optional. Write arg(0, "x") for a default'),
             ("var xs = [1]\nprintln(xs[1] else 0)", "Test it, as in if 1 < len(xs) { xs[1] } else { 0 }"),
             ("go find(1)", "a thread starts with let t = spawn f(x) and ends with join(t)"),
-            ("os.Exit(1)", "Write return n to end the script with that status, or die(\"reason\")"),
-            ("fn main() { os.Exit(1) }", "Return a status from fn main() -> int, or with return 1 in a script"),
+            ("os.Exit(1)", "unknown name 'os'. Write exit(status), or die(\"reason\") for status 1 with a message"),
+            ("exit()", "'exit' expects a status. Write exit(0)"),
+            ('exit("no")', 'exit takes a status from 0 to 255. Write die("no")'),
+            ("exit(256)", "exit status 256 is outside 0..=255"),
+            ('for w in "a b".fields() {}', """the bytes to split on. Write "a b".words() to split on any whitespace"""),
+            ('println(utf8.RuneCountInString("a"))', "unknown name 'utf8'. Write s.char_count()"),
             ("println(sys.argv[1])", "Write arg(i) for an argument and argc() for their number"),
             ('println(fmt.Sprintf("a"))', "unknown name 'fmt'. Write own s = concat("),
             ('println(strings.Contains("ab", "a"))', "unknown name 'strings'. A str has methods, as in s.contains(part)"),
@@ -7695,7 +7715,7 @@ println(stale(&xs))
             ("assert_eq!(1, 2)", "there are no macros. Write assert(1 == 2)"),
             ("var xs List[int] = List.new()\nxs = append(xs, 1)", "Write xs.push(1) as a statement of its own"),
             ("var xs List[int] = [1, 2]", "expected List[int], found [2]int. A List has a copy of the items. Write own xs List[int] = List.from([1, 2])"),
-            ('for c in "ab".chars() {}', 'Write for c in "ab", which gives each byte'),
+            ('for c in "ab".chars() {}', 'Write for c in "ab", which gives each byte. "ab".char_count() is the number of characters'),
             ("var xs = [1, 2]\nprintln(xs.contains(2))", "Write count(xs[..], 2) > 0"),
             ("let xs = [1, 2]\nprintln(xs.contains(2))", "Only an array in a var can be sliced. Declare one, then write count(xs[..], 2) > 0"),
             ('println(chr(65))', "unknown function 'chr'. Write char(65)"),
@@ -10591,7 +10611,7 @@ fn cyclic() -> List[N] {
             ("let n = 3\n", 'println("n = " + n)', 'print takes several values. Write "n = ", n', 'println("n = ", n)', "n = 3\n"),
             ("let n = 3\n", 'println("n = " + n + ", " + (n + 1) + "!")', 'Write "n = ", n, ", ", n + 1, "!"', 'println("n = ", n, ", ", n + 1, "!")', "n = 3, 4!\n"),
             ('let a = "x"\nlet n = 1\n', "let s = a + a + n\nprintln(s)", "Write own s = concat(a, a, n)", "own s = concat(a, a, n)\nprintln(s)", "xx1\n"),
-            ("", "println(1)\nexit()", "Write return 0 to end", "println(1)\nreturn 0", "1\n"),
+            ("", "println(1)\nexit()", "Write exit(0)", "println(1)\nexit(0)", "1\n"),
             ("let n = 3\n", "let s = str(n)\nprintln(len(s))", "Write own s = concat(n)", "own s = concat(n)\nprintln(len(s))", "1\n"),
             ("let n = 13\n", "println(n.to_string().len())", "Write own s = concat(n) in a line before this one, and s here", "own s = concat(n)\nprintln(len(s))", "2\n"),
             ("let x = 2.5\n", "println(x.toFixed(2))", "Write fixed(x, 2)", "println(fixed(x, 2))", "2.50\n"),
@@ -10599,7 +10619,7 @@ fn cyclic() -> List[N] {
             ("", "dbg([1, 2])", "Write println([1, 2])", "println([1, 2])", "[1, 2]\n"),
             ("own xs = List.from([1])\n", "if xs.equals([1]) { println(1) }", "Write xs == [1]", "if xs == [1] { println(1) }", "1\n"),
             ("own xs = List.from([1])\n", "if !xs.equals([1]) { println(1) }\nprintln(2)", "Write (xs == [1])", "if !(xs == [1]) { println(1) }\nprintln(2)", "2\n"),
-            ("", "println(1)\nexit(0)", "Write return 0 to end the script with that status", "println(1)\nreturn 0", "1\n"),
+            ("", "println(1)\nsys.exit(0)", "Write exit(status), or die(", "println(1)\nexit(0)", "1\n"),
             # at makes a new value of zeros, which is a number or an empty List.
             ("own m Map[str, int] = Map.new()\n", 'm.entry("a", 0) += 1', 'Write *m.at("a") += 1', '*m.at("a") += 1\nprintln(m)', '{"a": 1}\n'),
             ("own m Map[str, List[int]] = Map.new()\n", 'm.setdefault("a", List.new())', 'Write m.at("a").push(x)', 'm.at("a").push(1)\nprintln(m)\nm.at("a").free()', '{"a": [1]}\n'),
@@ -10844,9 +10864,134 @@ println(first, " ", mode("fast"), " ", arg(-1, "no"), " ", len(arg(2, "")))
         self.source.write_text('let s = arg(1, concat("ab"))\nprintln(s)\nfree(s)\n')
         self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, b"ab\n")
 
-    def test_a_program_can_have_its_own_die(self):
+    def test_exit_ends_the_program_with_a_status(self):
+        self.source.write_text("""fn main() -> int {
+    defer println("deferred")
+    own s = concat("held", argc())
+    print(s)
+    let n = arg(0).to_int() else exit(9)
+    if n == 1 { return 1 }
+    println(match n { 2 => "two", _ => exit(n) })
+    exit(0)
+}
+""")
+        outside = "main.pylos:7: runtime error: exit status 256 is outside 0..=255"
+        for mode in ([], ["run", "--release"], ["run", "--checked"], ["run", "--sanitize"], ["run", "--leaks"]):
+            for given, out, error, status in (("x", "held1", "", 9), ("1", "held1deferred\n", "", 1), ("2", "held1two\n", "", 0),
+                                              ("255", "held1", "", 255), ("256", "held1", outside, 1), ("-1", "held1", "exit status -1 is outside", 1)):
+                with self.subTest(mode=mode, given=given):
+                    result = self.invoke(*mode, "main.pylos", given, status=status)
+                    self.assertEqual(result.stdout.decode(), out)
+                    self.assertIn(error, result.stderr.decode())
+                    self.assertEqual(error == "", result.stderr == b"")
+        # What it wrote counts, as at the end of main.
+        if os.path.exists("/dev/full"):
+            self.source.write_text('print("x")\nexit(0)')
+            with open("/dev/full", "wb") as full:
+                result = subprocess.run([PYLOS, "main.pylos"], cwd=self.root, stdout=full, stderr=subprocess.PIPE,
+                                        env={**os.environ, "PYLOS_CACHE": str(self.cache.parent)}, timeout=45)
+            self.assertEqual((result.returncode, result.stderr), (1, b"cannot write standard output\n"))
+        self.check("exit(1)\nprintln(1)", "unreachable statement")
+        self.check("let x = exit(1)", "expected a value, found void")
+        self.check('let x = "1".to_int()\nx else exit(1)', "needs a use for the value, as in let x = value else exit(...)")
+        # C's own function has another parameter, and a program that declares it keeps it.
+        self.source.write_text("""extern fn exit(status i32)
+fn fail(code int) -> int {
+    exit(code as i32)
+    return 0
+}
+let x = if argc() == 0 { fail(300) } else { 1 }
+println(x)
+""")
+        self.assertEqual(self.invoke("main.pylos", status=300 % 256).stdout, b"")
+
+    def test_a_call_of_a_function_that_never_returns_needs_no_return(self):
+        self.source.write_text("""struct P { at int }
+fn fail(code int, line int, msg str) {
+    eprintln(line, ": ", msg)
+    exit(code)
+}
+fn P.lex_error(p *P, msg str) {
+    if p.at > 3 {
+        fail(4, p.at, msg)
+    } else {
+        match msg {
+            "x" => panic("x")
+            _ => { fail(3, p.at, msg) }
+        }
+    }
+}
+fn P.short(p *P) => p.lex_error("short")
+fn stop[T](x T) { die("stop ", x) }
+fn kind(p *P, c int) -> int {
+    if c == 1 { return 10 }
+    p.short()
+}
+fn pick(p *P, c int) -> str => match c { 1 => "one", _ => p.lex_error("pick") }
+fn need(p *P, x ?int) -> int {
+    let a = x else fail(9, 1, "none")
+    let b = x else { p.short() }
+    return a + b
+}
+fn either(x ?int) -> int => x else stop(x)
+// 1.0 needed a return after such a call, so it can stay.
+fn old(p *P, c int) -> int {
+    if c == 1 { return 1 }
+    if p.at == 0 { p.short() } else { fail(1, 1, "old") }
+    return 0
+}
+var p = P { at: 0 }
+print(kind(&p, 1), pick(&p, 1), need(&p, 1), either(1), old(&p, 1))
+match arg(0) {
+    "kind" => println(kind(&p, 2))
+    "pick" => println(pick(&p, 2))
+    "need" => println(need(&p, none))
+    "either" => println(either(none))
+    "old" => println(old(&p, 2))
+    _ => println(if argc() == 1 { "" } else { fail(1, 1, "many") })
+}
+""")
+        for mode in ([], ["run", "--release"], ["run", "--sanitize"], ["run", "--leaks"]):
+            for given, error, status in (("kind", "0: short\n", 3), ("pick", "0: pick\n", 3), ("need", "1: none\n", 9),
+                                         ("either", "stop none\n", 1), ("old", "0: short\n", 3), ("end", "", 0)):
+                with self.subTest(mode=mode, given=given):
+                    result = self.invoke(*mode, "main.pylos", given, status=status)
+                    self.assertEqual((result.stdout.decode(), result.stderr.decode()), ("10one211" + "\n" * (status == 0), error))
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        for level in ("-O0", "-O2"):
+            command = [*os.environ.get("CC", "cc").split(), "-std=gnu11", level, "-Werror=uninitialized", "-Werror=return-type", "-Wall", "-c", "main.c", "-o", "main.o"]
+            result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True)
+            self.assertNotIn("uninitialized", result.stderr)
+        self.check(self.source.read_text())
+        for body in ("println(n)", "if n > 0 { return }\n    exit(1)", "if n > 0 { exit(1) }", "while true { exit(1) }", "f(n - 1)",
+                     "for _ in 0..n { exit(1) }", "match n { 1 => exit(1), _ => println(n) }", "spawn g(n)", "defer exit(1)",
+                     "if n > 0 { exit(1) } else { return }"):
+            with self.subTest(body=body):
+                self.check(f"fn g(n int) {{ exit(n) }}\nfn f(n int) {{\n    {body}\n}}\nfn h() -> int {{\n    f(1)\n}}", "'h' must return int on every path")
+        # A method counts by its type, and one with a result does not count at all.
+        self.check("struct A {}\nstruct B {}\nfn A.fail(a A) { exit(1) }\nfn B.fail(b B) {}\nfn h() -> int {\n    A {}.fail()\n}")
+        self.check("struct A {}\nstruct B {}\nfn A.fail(a A) { exit(1) }\nfn B.fail(b B) {}\nfn h() -> int {\n    B {}.fail()\n}", "'h' must return int")
+        self.check("fn f() -> int { exit(1) }\nfn h() -> int {\n    let _ = f()\n}", "'h' must return int")
+        # An error in the function that never returns does not make its calls wrong.
+        self.check('fn fail(m str) { die(m, oops) }\nfn g() -> int { fail("a") }\nlet x = "1".to_int() else fail("b")\nprintln(x)', "unknown name 'oops'")
+        # What it does before it ends still counts, as in 1.0.
+        self.check("fn fail() { exit(1) }\nfn f(s str, c bool) -> int {\n    if c { fail() } else { fail() }\n    return len(s)\n}\nprintln(f(\"\", true))")
+
+    def test_a_program_can_have_its_own_text_functions(self):
         # Every one of these ran in 1.0.
         self.script("""import "std/text"
+fn str.char_count(s str) -> str => "mine"
+fn str.utf8_error(s str) -> int => 7
+fn str.fields(s str) -> int => 3
+fn fields(s str) -> int => 4
+fn char_count(s str) -> int => 5
+println("a".char_count(), "x".utf8_error(), "a b".fields(), fields("x"), char_count("x"))
+""", b"mine7345\n")
+
+    def test_a_program_can_have_its_own_die(self):
+        # Every one of these ran in 1.0.
+        for name in ("die", "exit"):
+            self.script("""import "std/text"
 struct Game { die int }
 fn Game.die(g Game) -> int => g.die + 1
 fn roll(die int) -> int => die * 2
@@ -10854,7 +10999,13 @@ let die = 3
 let g = Game { die: 4 }
 for die in 0..1 { print(die) }
 println(roll(die), g.die, g.die())
-""", b"0645\n")
+""".replace("die", name), b"0645\n")
+            self.script("""fn die(sides int) -> int => sides + 1
+let n = "x".to_int() else die(5)
+die(1)
+println(n, match 2 { 1 => 0, _ => die(2) })
+""".replace("die", name), b"63\n")
+            self.check(f"fn {name}(n int) {{ println(n) }}\nfn f() -> int {{\n    {name}(1)\n}}", "'f' must return int on every path")
         own = 'import "std/text"\nfn die(sides int) -> int => sides + 1\n'
         self.script(own + 'let n = "x".to_int() else die(5)\nvar m = 0\nm = "x".to_int() else die(n)\n'
                     'die(1)\nprintln(n, m, "x".to_int() else die(1))', b"672\n")
