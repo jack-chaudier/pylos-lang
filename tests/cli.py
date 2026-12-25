@@ -3528,6 +3528,17 @@ fn g(n int) -> int {{
     return got
 }}
 println(f(0), " ", f(2), " ", f(2999), " ", f(3000), " ", g(0), " ", g(299), " ", g(300))""", b"0 6 8997 -1 0 299 -1\n")
+        # An if that gives a value is as flat, also where each path returns what it owns.
+        arms = "".join(f"else if n == {i} {{ {i * 3} }} " for i in range(1, 3000))
+        owners = "".join(f"else if n == {i} {{ concat(s, {i}) }} " for i in range(1, 300))
+        self.script(f"""fn f(n int) -> int => if n == 0 {{ 0 }} {arms}else {{ -1 }}
+fn g(n int) -> str {{
+    own s = concat("s")
+    return if n == 0 {{ s }} {owners}else {{ die("end") }}
+}}
+own a = g(0)
+own b = g(299)
+println(f(0), " ", f(2), " ", f(2999), " ", f(3000), " ", a, " ", b)""", b"0 6 8997 -1 s s299\n")
 
     def test_scripts_and_tests_recurse_deeply(self):
         # Without optimization every arm of a match adds to each call's stack.

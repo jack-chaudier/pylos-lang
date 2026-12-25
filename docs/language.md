@@ -821,7 +821,7 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 
 ## Limits
 
-- Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each default in `a else b else c`. A chain of `else if` can be any length.
+- Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each default in `a else b else c`. A chain of `else if` can be any length, also in an `if` that gives a value.
 - An expression tree is at most 64 high, so a chain of 65 terms joined by `+` or `or` is too long. Split it.
 - Imports nest at most 128 files deep. Types nest at most 128 levels by value. The type arguments of one generic type are at most 100,000 bytes when written out. A generic declaration has at most 10,000 instances. One that keeps needing itself with larger types, as in `fn f[T](x T) { f([x]) }`, is rejected as endless once they are 32 levels deeper.
 - The main thread and every other thread can use 256 MB of stack, enough for a tree walker with a `match` of 20 arms to go more than 30,000 calls deep in a script or test. On Linux, a hard limit from `ulimit -s` still applies to the main thread. Under a limit on address space of less than 8 GB, as from `ulimit -v`, other threads get 8 MB, and on Linux with glibc all threads share one heap, where otherwise each of the first ones gets its own.

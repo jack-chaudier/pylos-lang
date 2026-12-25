@@ -2627,15 +2627,25 @@ fn match_end(b *Body, n *Node, cases *Cases) {
     line(b, cat3(b.mem, "py_fail(", loc(b, n.at), ", \"invalid match value\");"))
 }
 
+// The subject from the else if of a value on. The conditions before it are false.
+fn next_condition(b *Body, arm *Node, cases **Cases) -> Value {
+    let outer = (*cases).outer
+    *cases = take(b.mem, sizeof(Cases)) as *Cases
+    // Two patterns, true and false.
+    (*cases).seen = view(take(b.mem, sizeof(str) * 5) as *str, 5)
+    (*cases).outer = outer
+    return match_subject(b, arm.c, b.p.bool_ty, *cases)
+}
+
 fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
-    let cases = match_cases(b, n)
+    var cases = match_cases(b, n)
     var want *Type = null
     if n.flag {
         // It was written as an if.
         want = b.p.bool_ty
     }
-    let subject = match_subject(b, n.a, want, cases)
+    var subject = match_subject(b, n.a, want, cases)
     let name = fresh(b)
     var ty = hint
     if ty == null {
@@ -2650,6 +2660,9 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     var origin = Origin.View
     var gives = false
     while arm != null {
+        if arm.c != null {
+            subject = next_condition(b, arm, &cases)
+        }
         match_arm(b, subject, arm, cases)
         if never(b, arm.b) {
             expr(b, arm.b, null)

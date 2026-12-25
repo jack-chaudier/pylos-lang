@@ -1007,35 +1007,46 @@ fn parse_branches(p *Parser, first *Node) {
 }
 
 // An if that gives a value. It is the same tree as match cond { true => a, false => b },
-// so nothing after the parser tells them apart but a message.
+// so little after the parser tells them apart. A longer chain is one match too, whose arm
+// for each else if has the condition in c. It holds for that arm and those after it.
 fn parse_choice(p *Parser) -> *Node {
     parse_enter(p)
     let n = node(p.src, K.Match, p.tokens[p.i].start)
     n.flag = true
     expect(p, "if")
+    parse_plain(p)
+    n.a = parse_header(p)
+    n.b = parse_branch(p, true)
+    var last = n.b
+    var at = n.at
+    while true {
+        parse_lines(p)
+        if not eat(p, "else") {
+            if parse_record_body(p) != "" or parse_word(p) == "elif" {
+                parse_error(p, one_value)
+            }
+            fail(p.src, at, "an if that gives a value needs an else, as in if n < 0 { -1 } else { 1 }")
+        }
+        parse_lines(p)
+        at = p.tokens[p.i].start
+        if not eat(p, "if") {
+            last.next = parse_branch(p, false)
+            p.depth -= 1
+            return n
+        }
+        parse_plain(p)
+        let cond = parse_header(p)
+        last.next = parse_branch(p, true)
+        last = last.next
+        last.c = cond
+    }
+    return null
+}
+
+fn parse_plain(p *Parser) {
     if parse_word(p) == "let" or eat_own(p) {
         parse_error(p, "an if that gives a value has a plain condition. For a default write (v else b), or declare a var before the if and assign in the branches")
     }
-    n.a = parse_header(p)
-    n.b = parse_branch(p, true)
-    parse_lines(p)
-    if not eat(p, "else") {
-        if parse_record_body(p) != "" or parse_word(p) == "elif" {
-            parse_error(p, one_value)
-        }
-        fail(p.src, n.at, "an if that gives a value needs an else, as in if n < 0 { -1 } else { 1 }")
-    }
-    parse_lines(p)
-    if parse_word(p) == "if" {
-        let other = node(p.src, K.Arm, p.tokens[p.i].start)
-        other.a = truth(p, false)
-        other.b = parse_choice(p)
-        n.b.next = other
-    } else {
-        n.b.next = parse_branch(p, false)
-    }
-    p.depth -= 1
-    return n
 }
 
 fn truth(p *Parser, value bool) -> *Node {

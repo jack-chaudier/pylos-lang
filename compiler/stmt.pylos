@@ -846,6 +846,7 @@ fn return_each(b *Body, n *Node) {
         let item = node(b.src, K.Case, arm.at)
         item.a = arm.a
         item.b = return_of(b, arm.b)
+        item.c = arm.c
         *last = item
         last = &item.next
         arm = arm.next
@@ -1317,13 +1318,16 @@ fn branches(b *Body, first *Node) -> bool {
 // True means every arm leaves the enclosing block. Each arm ends with a jump, so
 // break and continue still belong to the loop around the match.
 fn match_statement(b *Body, n *Node) -> bool {
-    let cases = match_cases(b, n)
-    let subject = match_subject(b, n.a, null, cases)
+    var cases = match_cases(b, n)
+    var subject = match_subject(b, n.a, null, cases)
     let done = fresh(b)
     var exits = true
     var changes *Change = null
     var arm = n.b
     while arm != null {
+        if arm.c != null {
+            subject = next_condition(b, arm, &cases)
+        }
         match_arm(b, subject, arm, cases)
         enter(b, false)
         let start = b.changes
