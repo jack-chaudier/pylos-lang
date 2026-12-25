@@ -236,10 +236,14 @@ PY_COLD void py_range_reserve(const char *file, int line) {
 #endif
     for (; size >= PY_GRAIN * 16; size /= 2) {
         size_t sizes = size / PY_GRAIN * (sizeof(uint32_t) + 1);
-        uint8_t *base = mmap(NULL, size + sizes + PY_GRAIN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (base == MAP_FAILED) continue;
-        base += -(uintptr_t)base & (PY_GRAIN - 1);
-        if (mprotect(base + size, sizes, PROT_READ | PROT_WRITE)) return;
+        uint8_t *all = mmap(NULL, size + sizes + PY_GRAIN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (all == MAP_FAILED) continue;
+        uint8_t *base = all + (-(uintptr_t)all & (PY_GRAIN - 1));
+        if (mprotect(base + size, sizes, PROT_READ | PROT_WRITE)) {
+            // A smaller table may fit. Without one, C has these addresses again.
+            munmap(all, size + sizes + PY_GRAIN);
+            continue;
+        }
         py_range.sizes = (uint32_t *)(base + size);
         py_range.apart = base + size + size / PY_GRAIN * sizeof(uint32_t);
         __atomic_store_n(&py_range.base, base, __ATOMIC_RELEASE);

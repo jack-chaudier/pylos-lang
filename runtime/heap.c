@@ -90,8 +90,8 @@ static py_region *py_regions; // of all threads
 #define PY_SPAN_OF(p) (&py_heap.spans[PY_OFFSET(p) / PY_SPAN])
 /* Whole pages go back to the system and read as zero afterwards. */
 static void py_release(void *p, size_t size) {
-#ifdef __APPLE__
-    // Unlike madvise, this also lowers the size that other tools report.
+#ifndef __linux__
+    // madvise clears memory only on Linux. This also lowers the size that other tools report.
     mmap(p, size, PROT_READ | PROT_WRITE, PY_RESERVE | MAP_FIXED, -1, 0);
 #else
     madvise(p, size, MADV_DONTNEED);
@@ -278,8 +278,12 @@ static void py_reserve(void) {
         size_t size = (size_t)1 << bits, spans = size / PY_SPAN * sizeof(py_span);
         uint8_t *base = mmap(NULL, size + size / 16 + spans + PY_PAGE, PROT_READ, PY_RESERVE, -1, 0);
         if (base == (uint8_t *)-1) continue;
-        base += -(uintptr_t)base & (PY_PAGE - 1);
-        if (mprotect(base + size + size / 16, spans, PROT_READ | PROT_WRITE)) break;
+        size_t shift = -(uintptr_t)base & (PY_PAGE - 1);
+        base += shift;
+        if (mprotect(base + size + size / 16, spans, PROT_READ | PROT_WRITE)) {
+            munmap(base - shift, size + size / 16 + spans + PY_PAGE);
+            break;
+        }
         py_heap.marks = base + size;
         py_heap.spans = (py_span *)(base + size + size / 16);
         __atomic_store_n(&py_heap.base, base, __ATOMIC_RELEASE);

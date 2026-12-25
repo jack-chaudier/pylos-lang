@@ -1712,14 +1712,28 @@ free(big)""")
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
+static long left;
 static int is(char kind) { const char *s = getenv("CALLS"); return s && *s == kind; }
 void *mmap(void *at, size_t size, int prot, int flags, int fd, off_t from) {
     void *(*real)(void *, size_t, int, int, int, off_t) = dlsym(RTLD_NEXT, "mmap");
     // k: what is mapped again keeps its contents. n: nothing can be reserved.
     if (is('k') && flags & MAP_FIXED) return at;
     if (is('n') && prot == PROT_NONE) return MAP_FAILED;
-    return real(at, size, prot, flags, fd, from);
+    void *got = real(at, size, prot, flags, fd, from);
+    if (prot == PROT_NONE && got != MAP_FAILED) left += (long)size;
+    return got;
 }
+// t: a large table of the sizes cannot be opened. The end tells whether 2 GB stay reserved.
+int mprotect(void *at, size_t size, int prot) {
+    int (*real)(void *, size_t, int) = dlsym(RTLD_NEXT, "mprotect");
+    return is('t') && size > 65536 && prot == (PROT_READ | PROT_WRITE) ? -1 : real(at, size, prot);
+}
+int munmap(void *at, size_t size) {
+    int (*real)(void *, size_t) = dlsym(RTLD_NEXT, "munmap");
+    left -= (long)size;
+    return real(at, size);
+}
+__attribute__((destructor)) static void report(void) { if (is('t')) dprintf(2, "left %d\\n", left >> 31 != 0); }
 int pipe(int ends[2]) { return is('p') ? -1 : pipe2(ends, 0); }
 """)
         self.invoke("-shared", "-fPIC", "calls.c", "-o", "calls.so", exe="cc")
@@ -1734,11 +1748,13 @@ int pipe(int ends[2]) { return is('p') ? -1 : pipe2(ends, 0); }
 }""")
         self.invoke("emit-c", "main.pylos", "-o", "main.c")
         self.invoke("-std=c11", "-O1", "-w", "-DPY_PROBE=2", "main.c", "-o", "main", "-lm", "-lpthread", exe="cc")
-        for kind in "-npk":
+        for kind in "-npkt":
             with self.subTest(kind=kind):
                 env = {"LD_PRELOAD": str(self.root / "calls.so"), "CALLS": kind}
                 result = self.invoke(exe=self.root / "main", status=int(kind == "k"), **env)
                 self.assertEqual(result.stdout, b"" if kind == "k" else b"0\n0\n0\n")
+                if kind == "t":
+                    self.assertEqual(result.stderr, b"left 0\n")
                 self.assertEqual(b"this system does not give an arena its memory" in result.stderr, kind == "k")
 
     @unittest.skipUnless(sys.platform == "linux", "the way in which macOS gives memory back")
