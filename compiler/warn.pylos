@@ -1,0 +1,73 @@
+// What check says about code that is legal and probably not what was meant. A warning
+// is only worth its place if it is nearly always right, and its message names the form
+// that ends it.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "enums"
+import "expr"
+import "methods"
+import "parse"
+import "repair"
+import "stmt"
+import "types"
+
+struct Warning {
+    src *Source
+    at int
+    end int
+    code str
+    msg str
+    // What was probably meant, if that is one text, or null.
+    suggest *Edit
+    next *Warning
+}
+
+// Keep a warning about the source from one offset to another. Lowering can visit an
+// expression more than once, also in each instance of a generic function.
+fn warn_at(p *Program, src *Source, at int, end int, code str, msg str, suggest *Edit) {
+    var place = &p.warnings
+    while *place != null and ((*place).src != src or (*place).at <= at) {
+        let other = *place
+        if other.src == src and other.at == at and other.code == code {
+            return
+        }
+        // Those of one file stay together, in the order of its lines.
+        if other.src == src and (other.next == null or other.next.src != src) {
+            place = &other.next
+            break
+        }
+        place = &other.next
+    }
+    let item = take(p.mem, sizeof(Warning)) as *Warning
+    // The message was made in the memory of a function.
+    *item = Warning { src: src, at: at, end: end, code: code, msg: cat(p.mem, msg, ""), suggest: suggest, next: *place }
+    *place = item
+}
+
+// Whether to look for mistakes here. The library is not the program's to change.
+fn warns(b *Body) -> bool => b.p.warns and not standard(b.src)
+
+// Write down the warnings, if this is the round that looks for them. The report has them
+// after the errors.
+fn keep_warnings(p *Program) {
+    if not p.warns {
+        return
+    }
+    var all = buffer(p.mem)
+    var item = p.warnings
+    while item != null {
+        if p.files.json and all.size > 0 {
+            push_byte(&all, ',')
+        }
+        item.src.fix = item.suggest
+        put(&all, describe(item.src, item.at, item.end, "warning", item.code, item.msg))
+        item.src.fix = null
+        if not p.files.json {
+            push_byte(&all, '\n')
+        }
+        item = item.next
+    }
+    p.log.warnings = content(&all)
+}

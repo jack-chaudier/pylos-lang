@@ -16,7 +16,7 @@ const driver_help = "Pylos — scripts and native programs\n\n  pylos guide     
 
 fn driver_usage(cmd str) -> str => match cmd {
     "run" => "pylos [run] [--debug | --release] [--sanitize] [--leaks] FILE [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --release optimizes and does not check. Everything after FILE goes to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it.",
-    "check" => "pylos check [--json] [--fix] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout.\n--fix changes FILE where an error names the one thing to write, checks again and reports what is left.\nIt does not change imported files.",
+    "check" => "pylos check [--json] [--fix] [--strict] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nA warning is about legal code that is probably a mistake. --strict exits 1 if there is one.\nUse --json for a machine-readable result on stdout.\n--fix changes FILE where an error names the one thing to write, checks again and reports what is left.\nIt does not change imported files.",
     "build" => "pylos build [--debug | --release] [--sanitize] FILE [-o PATH]\nBuild an optimized native executable at build/<file stem> or PATH. Set CC to override the C compiler.",
     "test" => "pylos test [--json] [--filter TEXT] [--timeout SECONDS] [--debug | --release] [--sanitize] FILE\nRun the test blocks in the file and its imports, each in a process of its own. Show only what failed.\nA wrong use of memory or a leak fails a test. --release optimizes and does not check memory.\n--sanitize looks for wrong uses of memory with the C compiler's sanitizers, but not for leaks.\nOn Linux, ASAN_OPTIONS=detect_leaks=1 in the environment adds leaks.\n--filter runs the tests whose name contains TEXT. --timeout limits each test, 10 seconds by default.\nUse --json for a machine-readable result on stdout. The status is 1 when a test fails or there is none.",
     "fmt" => "pylos fmt [--check] FILE...\nFormat files in place. Use - for stdin and stdout. --check exits 1 if changes are needed.",
@@ -285,6 +285,8 @@ struct Task {
     files *Source
     reported *Report
     log *Log
+    // Whether a warning fails the check.
+    strict bool
 }
 
 fn compile(task *Task) -> int {
@@ -301,10 +303,11 @@ fn compile(task *Task) -> int {
     let extras = Extras { lines: symbols, traced: native and not task.release, checked: checked, task: task }
     let code = lower(mem, files, cmd == "test", cmd == "check", extras)
     if cmd == "check" {
+        let failed = task.strict and task.log.warnings != ""
         if json {
-            stdout(cat3(mem, "{\"ok\":true,\"diagnostics\":[]", fixed_field(mem, task.log.fixed), "}\n"))
+            stdout(json_report(mem, not failed, "", task.log.warnings, task.log.fixed))
         }
-        return 0
+        return failed as int
     }
     if cmd == "emit-c" and not task.publish {
         stdout(code)
@@ -430,6 +433,7 @@ fn driver(mem *Arena) -> int {
     var leaks = false
     var json = false
     var fix = false
+    var strict = false
     var has_input = false
     var input = ""
     var publish = false
@@ -443,6 +447,8 @@ fn driver(mem *Arena) -> int {
             json = true
         } else if cmd == "check" and a == "--fix" {
             fix = true
+        } else if cmd == "check" and a == "--strict" {
+            strict = true
         } else if cmd == "test" and (a == "--filter" or a == "--timeout") {
             if i == argc() {
                 return driver_error(cat(mem, "expected a value after ", a), usage)
@@ -516,7 +522,8 @@ fn driver(mem *Arena) -> int {
         loads: 0,
         files: null,
         reported: null,
-        log: new_log(mem, json, -1)
+        log: new_log(mem, json, -1),
+        strict: strict
     }
     if fix {
         return driver_fix(&task)

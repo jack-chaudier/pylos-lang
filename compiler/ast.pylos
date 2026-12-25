@@ -2,6 +2,7 @@ import "core"
 import "families"
 import "recover"
 import "repair"
+import "types"
 
 // The lexer retains comments, newlines and byte offsets for the formatter.
 // Integer tokens include byte literals. String values are already unescaped.
@@ -276,7 +277,11 @@ fn put_place(out *Buf, src *Source, prefix str, at int) {
     put(out, number(src.mem, column(src, at)))
 }
 
-fn diagnostic(src *Source, offset int, msg str) -> str {
+fn diagnostic(src *Source, offset int, msg str) -> str => describe(src, offset, -1, "error", "", msg)
+
+// A message about a place in a file, as text or as an entry of a report in JSON. With -1
+// for the end and "" for the code, the entry gets those of an error.
+fn describe(src *Source, offset int, end_at int, kind str, code str, msg str) -> str {
     let mem = src.mem
     var at = offset
     if at < 0 {
@@ -315,11 +320,25 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
         put(&out, ",\"message\":")
         json_string(&out, msg)
         put(&out, ",\"code\":\"")
-        put(&out, family(mem, msg, src.program == null))
+        if code == "" {
+            put(&out, family(mem, msg, src.program == null))
+        } else {
+            put(&out, code)
+        }
         push_byte(&out, '"')
-        put_place(&out, src, ",\"end_", token_end(s, at))
+        var stop = end_at
+        if stop < 0 {
+            stop = token_end(s, at)
+        }
+        put_place(&out, src, ",\"end_", stop)
         if src.fix != null {
-            put(&out, ",\"fix\":{\"edits\":[{")
+            // The repair of a warning is a guess, so check --fix must not take it for one.
+            if code == "" {
+                put(&out, ",\"fix\"")
+            } else {
+                put(&out, ",\"suggest\"")
+            }
+            put(&out, ":{\"edits\":[{")
             put(&out, "\"line\":")
             put(&out, number(mem, location(src, src.fix.from)))
             put(&out, ",\"column\":")
@@ -337,7 +356,7 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
         put(&out, line)
         put(&out, ":")
         put(&out, column)
-        put(&out, ": error: ")
+        put(&out, cat3(mem, ": ", kind, ": "))
         put(&out, display_text(mem, msg))
         push_byte(&out, '\n')
         for i in 0..len(line) {
@@ -358,8 +377,13 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
     }
 }
 
-fn json_report(mem *Arena, entries str) -> str {
-    return cat3(mem, "{\"ok\":false,\"diagnostics\":[", entries, "]}\n")
+// The report of check, and that of test when there is no program to run.
+fn json_report(mem *Arena, ok bool, errors str, warnings str, fixed int) -> str {
+    var head = "{\"ok\":false,\"diagnostics\":["
+    if ok {
+        head = "{\"ok\":true,\"diagnostics\":["
+    }
+    return cat5(mem, head, errors, "],\"warnings\":[", warnings, cat3(mem, "]", fixed_field(mem, fixed), "}\n"))
 }
 
 fn fail(src *Source, at int, msg str) {
@@ -378,7 +402,7 @@ fn fail(src *Source, at int, msg str) {
     }
     let report = diagnostic(src, at, msg)
     if src.json {
-        stdout(json_report(src.mem, report))
+        stdout(json_report(src.mem, false, report, "", -1))
     } else {
         stderr(report)
         stderr("\n")

@@ -46,6 +46,8 @@ struct Log {
     refused *Refused
     parts *Unit
     rounds int
+    // The warnings of the first round, as they are written.
+    warnings str
     // Set when a broken part ended too early, so statements after it can belong to it.
     unsure bool
 }
@@ -248,9 +250,10 @@ fn finish_log(log *Log) {
         exit((repaired + log.repairs) as i32)
     }
     if log.json {
-        stdout(cat3(log.mem, "{\"ok\":false,\"diagnostics\":[", all_entries(log), cat3(log.mem, "]", fixed_field(log.mem, log.fixed), "}\n")))
+        stdout(json_report(log.mem, false, all_entries(log), log.warnings, log.fixed))
     } else {
         stderr(all_entries(log))
+        stderr(log.warnings)
     }
     exit(1)
 }

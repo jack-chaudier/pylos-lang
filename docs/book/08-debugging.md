@@ -31,7 +31,7 @@ echo 'let x = name' | pylos check --json -
 ```
 
 ```json
-{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}]}
+{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}],"warnings":[]}
 ```
 
 The [tooling guide](../tooling.md) describes the fields.

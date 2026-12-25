@@ -17,6 +17,7 @@ import "recover"
 import "repair"
 import "stmt"
 import "types"
+import "warn"
 import "../target/bootstrap/embedded"
 
 // Leave out each line entry that repeats the one before it. Only the finished
@@ -253,6 +254,7 @@ fn resume(p *Program) {
     if p.current != null and p.errors < 20 and p.attempts < 200 {
         lower_from(p, p.current.next)
     }
+    keep_warnings(p)
     go_on(p.log)
     finish_errors(p)
 }
@@ -279,6 +281,7 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     p.entry = entry
     lower_from(p, p.first)
     if p.errors > 0 {
+        keep_warnings(p)
         go_on(p.log)
         finish_errors(p)
     }
@@ -339,6 +342,8 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     p.log = p.task.log
     p.reported = p.task.reported
     p.errors = p.log.count
+    // Later rounds check what is left of the program without its errors.
+    p.warns = p.task.cmd == "check" and p.log.restarts == 0
     src = files
     while src != null {
         src.program = p as *byte
@@ -353,6 +358,10 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     var made = buffer(mem)
     if checking {
         definitions(p, &made)
+        keep_warnings(p)
+        if not p.files.json {
+            stderr(p.log.warnings)
+        }
         return ""
     }
     var d = p.first

@@ -48,7 +48,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         report = json.loads(result.stdout)
         if error is None:
-            self.assertEqual(report, {"ok": True, "diagnostics": []})
+            self.assertEqual((report["ok"], report["diagnostics"], list(report)), (True, [], ["ok", "diagnostics", "warnings"]))
             return
         self.assertFalse(report["ok"])
         diagnostic, = report["diagnostics"]
@@ -6715,7 +6715,7 @@ fn long(n int) {
         self.source.write_text(good)
         run = self.invoke("check", "main.pylos", "--fix")
         self.assertEqual((run.stdout, run.stderr, self.source.read_text()), (b"", b"", good))
-        self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout), {"ok": True, "diagnostics": [], "fixed": 0})
+        self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout), {"ok": True, "diagnostics": [], "warnings": [], "fixed": 0})
         # An imported file is reported and not changed.
         (self.root / "other.pylos").write_text("fn f() { pritnln(1) }\n")
         self.source.write_text('import "other"\nprintln(1)\n')
@@ -6728,7 +6728,7 @@ fn long(n int) {
         root = Path(__file__).resolve().parents[1]
         written = set(re.findall(r'return "([a-z-]+)"', (root / "compiler/families.pylos").read_text())) | {"tool"}
         text = (root / "docs/tooling.md").read_text()
-        listed = re.findall(r"^\| `([a-z-]+)` \|", text[text.index("| `code` |"):text.index("## The test protocol")], re.M)
+        listed = re.findall(r"^\| `([a-z-]+)` \|", text[text.index("| `code` |"):text.index("### Warnings")], re.M)
         self.assertEqual(sorted(listed), sorted({"code"} | written))
         for code, family, end in (("let x = name", "unknown-name", (1, 13)), ("f(1", "unclosed", (1, 3)), ("let x = 1 +", "syntax", (1, 12)),
                                   ("let s = 1\nlet t str = s", "wrong-type", (2, 14)), ('let é = 1', "character", (1, 6)),
@@ -7732,7 +7732,7 @@ timed out: hangs
         self.assertEqual((test["name"], test["output"], test["message"]), ('a"\n', "\ufffd\x01\\é", "panic: one\ntwo"))
         # A program that does not compile gets the answer of check --json.
         broken = self.run_tests('test "a" { assert(1) }', "--json")
-        self.assertEqual(broken, '{"ok":false,"diagnostics":[{"file":"main.pylos","line":1,"column":19,"message":"expected bool, found int","code":"wrong-type","end_line":1,"end_column":20}]}\n')
+        self.assertEqual(broken, '{"ok":false,"diagnostics":[{"file":"main.pylos","line":1,"column":19,"message":"expected bool, found int","code":"wrong-type","end_line":1,"end_column":20}],"warnings":[]}\n')
 
     def test_no_tests_and_no_match_are_failures(self):
         self.source.write_text("println(1)")
@@ -7740,7 +7740,7 @@ timed out: hangs
         result = self.invoke("test", "main.pylos", status=1, CC="must-not-run")
         self.assertEqual((result.stdout, result.stderr.decode()), (b"", message + "\n"))
         result = self.invoke("test", "--json", "main.pylos", status=1, CC="must-not-run")
-        self.assertEqual(json.loads(result.stdout), {"ok": False, "diagnostics": [{"file": None, "line": None, "column": None, "message": message, "code": "tool", "end_line": None, "end_column": None}]})
+        self.assertEqual(json.loads(result.stdout), {"ok": False, "diagnostics": [{"file": None, "line": None, "column": None, "message": message, "code": "tool", "end_line": None, "end_column": None}], "warnings": []})
         code = 'test "one" {}\ntest "two" {}\ntest "twofold" {}'
         self.assertEqual(self.run_tests(code, "--filter", "two", status=0), "2 passed, 1 left out by --filter\n")
         self.assertEqual(self.report(code, "--filter", "one", status=0)[0]["left_out"], 2)
@@ -7946,7 +7946,7 @@ test "says summary" { println("ERROR: AddressSanitizer\\nx\\nSUMMARY: y"); asser
             result = self.invoke("test", "--json", *more, "main.pylos", status=1, **env)
             report = json.loads(result.stdout)
             diagnostic, = report.pop("diagnostics")
-            self.assertEqual(report, {"ok": False})
+            self.assertEqual(report, {"ok": False, "warnings": []})
             self.assertEqual([diagnostic.pop(key) for key in ("file", "line", "column")], [None] * 3)
             return diagnostic["message"], result.stderr
         for more in ((), ("--sanitize",), ("--release",)):
@@ -8069,6 +8069,34 @@ fn wait() { sleep(9.0) }
                                "fn lose() {\n    let p = alloc(int, 100)\n    keep(p, 300)\n}\n" 'test "leaks" { lose() }\ntest "fine" {}')
         out = self.invoke("test", "--sanitize", "main.pylos", status=1, ASAN_OPTIONS="detect_leaks=1").stdout.decode()
         self.assertIn("Direct leak of 800 byte(s) in 1 object(s) allocated from:", out)
+
+
+class Warnings(Commands):
+    def warned(self, code, *lines, message=""):
+        """The lines that check warns about, with nothing else said and no other effect."""
+        self.source.write_text(code)
+        self.assertEqual(self.invoke("check", "main.pylos").stdout, b"")
+        report = json.loads(self.invoke("check", "--json", "main.pylos").stdout)
+        self.assertEqual((report["ok"], report["diagnostics"]), (True, []))
+        self.assertEqual([(w["code"], w["line"]) for w in report["warnings"]], [(self.code, n) for n in lines], report)
+        for w in report["warnings"]:
+            self.assertIn(message, w["message"])
+        strict = self.invoke("check", "--strict", "--json", "main.pylos", status=int(bool(lines)))
+        self.assertEqual(json.loads(strict.stdout), {**report, "ok": not lines})
+        return report["warnings"]
+
+    def test_a_check_without_warnings(self):
+        for args in ([], ["--strict"]):
+            result = self.invoke("check", *args, "--json", "-", data=b"println(1)")
+            self.assertEqual((result.stdout, result.stderr), (b'{"ok":true,"diagnostics":[],"warnings":[]}\n', b""))
+            result = self.invoke("check", *args, "--json", "-", data=b"let x int = true", status=1)
+            self.assertEqual(result.stdout, b'{"ok":false,"diagnostics":[{"file":"-","line":1,"column":13,"message":"expected int, found bool","code":"wrong-type","end_line":1,"end_column":17}],"warnings":[]}\n')
+            result = self.invoke("check", *args, "--json", "missing.pylos", status=1)
+            self.assertEqual(json.loads(result.stdout)["warnings"], [])
+            self.assertEqual(self.invoke("check", *args, "-", data=b"println(1)").stderr, b"")
+        self.source.write_text("println(1)\n")
+        for cmd in ("run", "test", "build", "emit-c"):
+            self.assertIn(b"unknown option '--strict'", self.invoke(cmd, "--strict", "main.pylos", status=1).stderr)
 
 
 class Parallel(unittest.TestSuite):

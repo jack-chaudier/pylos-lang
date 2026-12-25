@@ -13,6 +13,7 @@ import "parse"
 import "program"
 import "reach"
 import "repair"
+import "warn"
 
 enum T {
     Void,
@@ -188,6 +189,9 @@ struct Program {
     log *Log
     reported *Report
     errors int
+    // Whether to look for legal code that is probably a mistake, and what was found.
+    warns bool
+    warnings *Warning
     attempts int
     making *Decl
     body_id int

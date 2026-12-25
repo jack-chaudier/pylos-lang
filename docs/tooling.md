@@ -56,13 +56,13 @@ Pass one file or `-` for standard input. The command checks declarations, functi
 A successful check exits with status 0. With `--json` it writes one JSON object followed by a newline on stdout.
 
 ```json
-{"ok":true,"diagnostics":[]}
+{"ok":true,"diagnostics":[],"warnings":[]}
 ```
 
 Try `echo 'let x = name' | pylos check --json -`. The process exits with status 1. Read stdout on failures too. If writing stdout fails, the driver exits unsuccessfully and reports the output error on stderr. Discard partial data in that case.
 
 ```json
-{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'","code":"unknown-name","end_line":1,"end_column":13}]}
+{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'","code":"unknown-name","end_line":1,"end_column":13}],"warnings":[]}
 ```
 
 - `diagnostics` holds up to three errors for each broken function or test and for the top-level statements, up to 20 in all. After the first error of a function, `check` goes on with the next statement of its body and reports only unknown names, wrong types and operators, and wrong numbers of arguments. A syntax, import, constant, type declaration or signature error ends its declaration or top-level statement, and the rest is still checked. When the header of a function is intact, its calls are checked too. Errors that use a name from a broken part, or one that a wrong statement declares or changes, are left out, so an entry never repeats an earlier one, and another can appear once that one is fixed. Entries of a file are in the order of its text. A path can refer to an imported file or a built-in module such as `<std/math>`.
@@ -112,6 +112,14 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 | `tool` | A failure outside the source, such as an unreadable file |
 | `other` | Anything else |
 
+### Warnings
+
+A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` in a program with an error in syntax.
+
+`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. It ends where the code that it is about ends.
+
+The message names the form that ends the warning. No comment switches one off. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
+
 ## The test protocol
 
 `pylos test FILE` runs every `test` block of the file, then those of its imports, one after the other, and exits with status 0 only if all of them passed. It prints the failures and one line of totals.
@@ -146,7 +154,7 @@ timed out: waits for the reply
 | Field | Meaning |
 | --- | --- |
 | `ok` | Whether at least one test ran and all of them passed |
-| `diagnostics` | Empty when the tests ran. If the program does not compile or link, no C compiler starts, there are no tests or no name matches, the object has only `ok` and this field, in the format of `check --json`. |
+| `diagnostics` | Empty when the tests ran. If the program does not compile or link, no C compiler starts, there are no tests or no name matches, the object has only `ok`, this field and an empty `warnings`, in the format of `check --json`. |
 | `passed`, `left_out` | How many tests passed, and how many `--filter` left out |
 | `failures` | One entry for each test that did not pass, with the fields below |
 | `test_line` | Where the test starts, in the file that declares it |
