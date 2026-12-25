@@ -4,6 +4,7 @@ import "core"
 import "doc"
 import "expr"
 import "fmt"
+import "lex"
 import "load"
 import "native"
 import "program"
@@ -57,6 +58,7 @@ fn driver_format_change(mem *Arena, file str, input str, formatted str) -> str {
             line += 1
         }
     }
+    let first = i - start
     let old = input[start..line_end(input, start)]
     let new = formatted[start..line_end(formatted, start)]
     // What nobody would see in the two lines.
@@ -67,12 +69,91 @@ fn driver_format_change(mem *Arena, file str, input str, formatted str) -> str {
         unseen = ", which has no line break at its end"
     } else if len(old) > len(new) and old[..len(new)] == new and is_blank(old[len(new)..]) {
         unseen = ", which has spaces, tabs or \\r at its end"
+    } else if hides(old) {
+        unseen = ", with \\t for a tab and \\x for another character that does not show"
     }
     var out = buffer(mem)
     put(&out, cat5(mem, "would reformat ", file, ", first at line ", number(mem, line), unseen))
-    put(&out, cat5(mem, "\n- ", old, "\n+ ", new, "\nRun pylos fmt "))
-    put(&out, cat(mem, file, "\n"))
+    put(&out, "\n- ")
+    put_shown(&out, old, first)
+    put(&out, "\n+ ")
+    put_shown(&out, new, first)
+    push_byte(&out, '\n')
+    if file != "-" {
+        put(&out, "Run pylos fmt ")
+        put_argument(&out, file)
+        push_byte(&out, '\n')
+    }
     return display_text(mem, content(&out))
+}
+
+// Write a file name as a shell reads it, in quotes if it needs them.
+fn put_argument(out *Buf, file str) {
+    var plain = true
+    for c in file {
+        plain = plain and (lex_alpha(c) or lex_decimal(c) or c == '/' or c == '.' or c == '-' or c >= 128)
+    }
+    if plain {
+        put(out, file)
+        return
+    }
+    push_byte(out, '\'')
+    for c in file {
+        if c == '\'' {
+            put(out, "'\\'")
+        }
+        push_byte(out, c)
+    }
+    push_byte(out, '\'')
+}
+
+fn hides(s str) -> bool {
+    for c in s {
+        if c < ' ' or c == 127 {
+            return true
+        }
+    }
+    return false
+}
+
+// Write a line for a terminal, with tabs and control characters as escapes. Of a long one
+// show the part around the first change.
+fn put_shown(out *Buf, line str, change int) {
+    var start = 0
+    var end = len(line)
+    if end > 200 {
+        if change > 80 {
+            start = change - 80
+        }
+        if end > start + 200 {
+            end = start + 200
+        }
+        // Keep the bytes of a character together.
+        while start > 0 and line[start] >> 6 == 2 {
+            start -= 1
+        }
+        while end < len(line) and line[end] >> 6 == 2 {
+            end += 1
+        }
+    }
+    if start > 0 {
+        put(out, "...")
+    }
+    for c in line[start..end] {
+        if c == '\t' {
+            put(out, "\\t")
+        } else if c == '\r' {
+            put(out, "\\r")
+        } else if c < ' ' or c == 127 {
+            put(out, "\\x")
+            put_hex(out, c as uint, 2)
+        } else {
+            push_byte(out, c)
+        }
+    }
+    if end < len(line) {
+        put(out, "...")
+    }
 }
 
 fn is_blank(s str) -> bool {

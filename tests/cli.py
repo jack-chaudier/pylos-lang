@@ -5696,10 +5696,20 @@ fn long(n int) {
             ("let a = 1", "1, which has no line break at its end", "- let a = 1\n+ let a = 1"),
             ("let a = 1\n\n\nlet b = 2\n", "3, an empty line to remove", "- \n+ let b = 2"),
             ("let a = 1\n\n", "2, an empty line to remove", "- \n+ "),
+            # What a terminal would not show, or would obey.
+            ("\tlet x = 1\n", "1, with \\t for a tab and \\x for another character that does not show", "- \\tlet x = 1\n+ let x = 1"),
+            ('let a="\x1b[31m"\n', "1, with \\t for a tab and \\x for another character that does not show",
+             '- let a="\\x1b[31m"\n+ let a = "\\x1b[31m"'),
+            # Of a long line, the part around the change.
+            (f'let a = "{"é" * 1000}"+1\n', "1", f'- ...{"é" * 40}"+1\n+ ...{"é" * 40}" + 1'),
+            (f'let a="{"é" * 1000}"\n', "1", f'- let a="{"é" * 97}...\n+ let a = "{"é" * 96}...'),
         ):
             with self.subTest(code=code):
                 error = self.invoke("fmt", "--check", "-", data=code.encode(), status=1).stderr.decode()
-                self.assertEqual(error, f"would reformat -, first at line {line}\n{change}\nRun pylos fmt -\n")
+                self.assertEqual(error, f"would reformat -, first at line {line}\n{change}\n")
+        (self.root / "it's a.pylos").write_bytes(src)
+        error = self.invoke("fmt", "--check", "it's a.pylos", status=1).stderr.decode()
+        self.assertTrue(error.endswith("\nRun pylos fmt 'it'\\''s a.pylos'\n"), error)
         # A file that cannot be formatted does not keep the others from it.
         for name in ("a", "z"):
             (self.root / f"{name}.pylos").write_bytes(src)
