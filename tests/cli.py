@@ -8098,6 +8098,93 @@ class Warnings(Commands):
         for cmd in ("run", "test", "build", "emit-c"):
             self.assertIn(b"unknown option '--strict'", self.invoke(cmd, "--strict", "main.pylos", status=1).stderr)
 
+    def test_every_code_is_explained(self):
+        codes = re.findall(r'^    "([a-z-]+)" => "// A warning', (ROOT / "compiler/warn.pylos").read_text(), re.M)
+        used = re.findall(r'"([a-z]+(?:-[a-z]+)*)", cat[2-5]?\(', (ROOT / "compiler/warn.pylos").read_text())
+        self.assertEqual(sorted(set(used)), sorted(codes))
+        errors = re.findall(r"^\| `([a-z-]+)` \|", (ROOT / "docs/tooling.md").read_text().split("### Warnings")[0], re.M)
+        self.assertTrue(errors and not set(errors) & set(codes))
+        for code in codes:
+            self.assertTrue(self.invoke("doc", code).stdout.startswith(b"// A warning of pylos check: "))
+            for page in ("tooling", "language"):
+                self.assertIn(f"`{code}`", (ROOT / f"docs/{page}.md").read_text())
+
+    def test_unused_result(self):
+        self.code = "unused-result"
+        self.warned('let s = " a "\ns.trim()\ns.to_lower()\nprintln(s)\n', 2, 3)
+        self.warned('let s = " a "\nlet short = s.trim()\nown low = s.to_lower()\nprintln(s, short, low)\nlet _ = s.trim()\n')
+        own = """struct P { n int }
+fn twice(n int) -> int => n * 2
+fn sum(xs []int) -> int {
+    var t = 0
+    for x in xs { t += twice(x) }
+    return t
+}
+fn squares(n int) -> []int {
+    let xs = alloc(int, n)
+    for i in 0..n { xs[i] = i * i }
+    return xs
+}
+fn shown(n int) -> str {
+    var b = Builder.new()
+    b.add(n)
+    return b.take()
+}
+fn P.next(p P) -> P => P { n: p.n + 1 }
+"""
+        calls = ["twice(3)", "sum(ys[..])", "squares(3)", "shown(3)", "p.next()"]
+        head = own + "var ys = [1, 2]\nlet p = P { n: 1 }\n"
+        n = head.count("\n")
+        self.warned(head + "\n".join(calls) + "\n", *range(n + 1, n + 6), message="and it does nothing else")
+        self.warned(head + "".join(f"let r{i} = {c}\nlet _ = {c}\n" for i, c in enumerate(calls)))
+        # The bool tells whether the file was written.
+        save = 'fn save(s str) -> bool => io_write("f", s)\nfn log(s str) -> bool {\n    if not save(s) { return false }\n    return true\n}\n'
+        self.warned(save + 'save("a")\nlog("a")\n', 6, 7, message="Write if not ")
+        self.warned(save + 'if not save("a") { println("no") }\nlet _ = log("a")\n')
+        # Each of these does something else, so its result may not matter.
+        self.warned("""struct P { n int, xs List[int] }
+extern fn abs(n i32) -> i32
+fn P.add(p *P) -> int {
+    p.n += 1
+    return p.n
+}
+fn P.keep(p *P, n int) -> *P {
+    p.xs.push(n)
+    return p
+}
+fn loud(n int) -> int {
+    println(n)
+    return n
+}
+fn checked(n int) -> int {
+    assert(n > 0)
+    return n
+}
+fn fill(xs []int) -> int {
+    xs[0] = 1
+    return len(xs)
+}
+fn again(n int) -> int => loud(n)
+fn eat(n *int) -> bool {
+    *n += 1
+    return true
+}
+var p = P { n: 1, xs: List.new() }
+p.add()
+p.keep(1).keep(2)
+loud(1)
+checked(1)
+again(1)
+var xs = [1, 2]
+fill(xs[..])
+var n = 0
+eat(&n)
+abs(1)
+p.xs.pop()
+defer loud(2)
+p.xs.free()
+""")
+
 
 class Parallel(unittest.TestSuite):
     """Run tests on every core. Each has its own directory and run cache.

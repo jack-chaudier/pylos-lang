@@ -135,6 +135,8 @@ struct Decl {
     // every result is a view of. See returns_parameter.
     traced uint
     returned uint
+    // What warn.pylos found out about its effects.
+    effects int
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl

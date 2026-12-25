@@ -11,6 +11,7 @@ import "main"
 import "methods"
 import "parse"
 import "types"
+import "warn"
 
 // Its name does not say what it releases, so it has more than a line of the guide.
 const arena_doc = "// Release everything that is allocated while the block runs, by it or by what it calls.\n// Nothing in it needs a free, except what take() gives you from a Builder or JsonWriter\n// made before the block. A List, Map or Builder has its storage where it is itself:\n// in a variable with the arena that runs at the declaration, in an item or a field with\n// the memory that holds it. So collect results in one from before the block. A list that grew\n// in a variable of the block is still in the arena when it is then stored outside. Do not\n// return or keep a str, slice or pointer made inside. A thread that uses memory of the arena\n// must be joined in the block, as let t = spawn f(x) and join(t), or as ts.push(spawn f(x))\n// and for t in ts { join(t) }.\narena { ... }\n"
@@ -687,6 +688,10 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
             // A script need not have an extension.
             if file == "" and doc_is_file(mem, asked) {
                 return doc_show(mem, asked, "")
+            }
+            if file == "" and warning_doc(name) != "" {
+                stdout(warning_doc(name))
+                return 0
             }
             if file == "" and doc_language(name) != "" {
                 stdout(doc_language(name))

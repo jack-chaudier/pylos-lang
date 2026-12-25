@@ -14,6 +14,7 @@ import "threads"
 import "repair"
 import "trace"
 import "types"
+import "warn"
 
 fn leave(b *Body) {
     b.scope = b.scope.prev
@@ -425,6 +426,9 @@ fn run_call(b *Body, n *Node, deferred bool) {
     }
     let ty = expr(b, n, null).ty
     if ty.kind != T.Bool and ty.kind != T.Option and ty.kind != T.Enum and ty.kind != T.Tagged {
+        if not deferred and warns(b) {
+            warn_dropped(b, n, ty)
+        }
         return
     }
     let m = b.mem
@@ -441,6 +445,9 @@ fn run_call(b *Body, n *Node, deferred bool) {
         _ => d.n.b.name == owner_name(ty) and not type_parameter(d.n, d.n.b)
     }
     if not declared {
+        if not deferred and warns(b) {
+            warn_dropped(b, n, ty)
+        }
         return
     }
     let msg = cat5(m, "nothing uses the ", ty.name, " that ", shown, " returns. ")

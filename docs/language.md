@@ -767,6 +767,12 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 
 `pylos test file.pylos` checks the whole graph and runs the test blocks, those of the entry file first and then those of each import. It runs neither top-level statements nor `main`. Running the program normally skips the tests. Each test runs in a new process, after the others are done, and sees no arguments and an empty standard input. It passes when its block ends. A test that calls `die` fails, and so does one that calls the C function `exit`, even with status 0. Threads that still run when the block ends are stopped. The [tooling page](tooling.md#the-test-protocol) has the options, limits and JSON format.
 
+## Warnings
+
+`pylos check` also warns about code that is legal and probably not what was meant. A warning changes nothing about what the program does, and only `pylos check --strict` fails on one. The [tooling page](tooling.md#warnings) has an example of each repair.
+
+- `unused-result`: a call whose result is lost, although it does nothing else or its `bool` tells of a failure.
+
 ## Limits
 
 - Syntax nests at most 64 levels, counting blocks, brackets, type constructors and each default in `a else b else c`. A chain of `else if` can be any length.

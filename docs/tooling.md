@@ -21,6 +21,7 @@ An agent that has never seen Pylos can start with `pylos guide`. It prints [one 
 ```sh
 pylos doc trim                    # every function or method of that name
 pylos doc for                     # the lines of the guide on a word of the language
+pylos doc unused-result           # what a warning of pylos check is about
 pylos doc append                  # not in Pylos, so it says what to write instead
 pylos doc io_read                 # also str.trim, List.push, println, alloc, own or spawn
 pylos doc Map get                 # the same as Map.get, unless a file is named Map
@@ -116,9 +117,13 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 
 A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` in a program with an error in syntax.
 
-`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. It ends where the code that it is about ends.
+`warnings` is always in the JSON. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends.
 
-The message names the form that ends the warning. No comment switches one off. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
+| Code | What it is about | What to write |
+| --- | --- | --- |
+| `unused-result` | A call whose result is lost, although it does nothing else or its `bool` tells of a failure | `let short = s.trim()` |
+
+The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 
 ## The test protocol
 

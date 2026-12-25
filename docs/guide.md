@@ -14,7 +14,7 @@ pylos fmt FILE            # format in place
 pylos build FILE -o PATH  # optimized executable, without memory checks
 ```
 
-`check` reports up to three errors per function and 20 in all. Fix all of them, then check again. Each test runs in a process of its own for up to 10 seconds. `test` also takes `--filter TEXT` to pick tests by name, `--timeout SECONDS` and `--json`.
+`check` reports up to three errors per function and 20 in all. Fix all of them, then check again. `pylos check --strict FILE` also fails on code that is legal and probably wrong, such as a result that is never used. Each test runs in a process of its own for up to 10 seconds. `test` also takes `--filter TEXT` to pick tests by name, `--timeout SECONDS` and `--json`.
 
 ## A complete program
 

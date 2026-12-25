@@ -49,6 +49,16 @@ fn warn_at(p *Program, src *Source, at int, end int, code str, msg str, suggest 
 // Whether to look for mistakes here. The library is not the program's to change.
 fn warns(b *Body) -> bool => b.p.warns and not standard(b.src)
 
+fn warn(b *Body, n *Node, code str, msg str) {
+    warn_at(b.p, b.src, n.at, n.end, code, msg, null)
+}
+
+// What pylos doc says about the code of a warning, or "".
+fn warning_doc(code str) -> str => match code {
+    "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nlet _ = save(path)        // ignores a bool that tells of a failure\n",
+    _ => ""
+}
+
 // Write down the warnings, if this is the round that looks for them. The report has them
 // after the errors.
 fn keep_warnings(p *Program) {
@@ -70,4 +80,200 @@ fn keep_warnings(p *Program) {
         item = item.next
     }
     p.log.warnings = content(&all)
+}
+
+// A function that is looked through for what it does besides returning a value.
+struct Effects {
+    p *Program
+    first *Node
+    // Whether to look for writes to files, which report failure with a bool, and not for
+    // anything that outlasts the call.
+    failing bool
+    fuel int
+}
+
+// Whether calling a function of the program only makes its result, so that a call as a
+// statement does nothing. False when that is not certain.
+fn only_calculates(p *Program, d *Decl) -> bool => effect_known(p, d, false)
+
+// Whether the bool of a function of the program tells that a file could not be written.
+fn tells_failure(p *Program, d *Decl) -> bool => d.n.b != null and d.n.b.name == "bool" and effect_known(p, d, true)
+
+fn effect_known(p *Program, d *Decl, failing bool) -> bool {
+    if d.n.flag or d.n.b == null {
+        return false
+    }
+    var bit = 1
+    if failing {
+        bit = 4
+    }
+    if (d.effects & bit) == 0 {
+        // A recursive call finds no answer here yet, which counts as no.
+        d.effects |= bit
+        let first = body_of(d.n)
+        var e = Effects { p: p, first: first, failing: failing, fuel: 1000 }
+        if writes_files(&e, first) or (not failing and harmless(&e, first)) {
+            d.effects |= bit * 2
+        }
+    }
+    return (d.effects & bit * 2) != 0
+}
+
+// Whether a call among these statements writes to a file and gives a bool.
+fn writes_files(e *Effects, first *Node) -> bool {
+    var n = first
+    while e.failing and n != null and e.fuel > 0 {
+        e.fuel -= 1
+        if n.kind == K.Call and n.name != "io_exists" {
+            let d = find(e.p, n.src, n.name, null, -1)
+            if d != null and d.n.kind == K.Fn and ((d.src.id == "<std/io>" and d.n.b != null and d.n.b.name == "bool") or (not standard(d.src) and tells_failure(e.p, d))) {
+                return true
+            }
+        }
+        if writes_files(e, n.a) or writes_files(e, n.b) or writes_files(e, n.c) or writes_files(e, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn harmless(e *Effects, first *Node) -> bool {
+    var n = first
+    while n != null {
+        e.fuel -= 1
+        if e.fuel < 0 or n.kind == K.Spawn {
+            return false
+        }
+        if n.kind == K.Assign and not own_place(e, n.a) {
+            return false
+        }
+        if (n.kind == K.Call and not harmless_call(e, n)) or (n.kind == K.Method and not harmless_method(e, n)) {
+            return false
+        }
+        if not (harmless(e, n.a) and harmless(e, n.b) and harmless(e, n.c) and harmless(e, n.d)) {
+            return false
+        }
+        n = n.next
+    }
+    return true
+}
+
+// The let or var that declares a name somewhere in these statements, or null.
+fn declaring(first *Node, name str) -> *Node {
+    var n = first
+    while n != null {
+        if (n.kind == K.Let or n.kind == K.Var) and n.name == name {
+            return n
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            let found = declaring(part, name)
+            if found != null {
+                return found
+            }
+        }
+        n = n.next
+    }
+    return null
+}
+
+// Whether an assignment changes only a variable of the function or memory that it made.
+fn own_place(e *Effects, place *Node) -> bool {
+    if place.kind == K.Name {
+        return true
+    }
+    var x = place
+    while x.kind == K.Field or x.kind == K.Index {
+        x = x.a
+    }
+    if x.kind != K.Name {
+        return false
+    }
+    let made = declaring(e.first, x.name)
+    if made == null or made.flag {
+        return false
+    }
+    let k = made.b.kind
+    return k == K.Array or k == K.Repeat or k == K.Record or k == K.Alloc
+}
+
+fn harmless_call(e *Effects, n *Node) -> bool {
+    let d = find(e.p, n.src, n.name, null, -1)
+    if d == null or (standard(d.src) and intrinsic(n.name)) {
+        return match n.name {
+            "len", "argc", "arg", "concat", "data", "view", "text", "hash_of", "char", "time", "fixed", "pad" => true,
+            _ => false
+        }
+    }
+    return harmless_decl(e, d, null)
+}
+
+// The type of the receiver is not known here, so every method of that name has to do.
+fn harmless_method(e *Effects, n *Node) -> bool {
+    var some = false
+    var d = e.p.first
+    while d != null {
+        if d.n.kind == K.Fn and d.args == null {
+            let dot = method_dot(d.n.name)
+            if dot > 0 and d.n.name[dot + 1..] == n.name {
+                some = true
+                if not harmless_decl(e, d, n.a) {
+                    return false
+                }
+            }
+        }
+        d = d.next
+    }
+    return some
+}
+
+fn harmless_decl(e *Effects, d *Decl, receiver *Node) -> bool {
+    if d.n.kind != K.Fn or constructed(d.n) != null {
+        return true
+    }
+    if not standard(d.src) {
+        return only_calculates(e.p, d)
+    }
+    if d.src.id == "<std/io>" or d.src.id == "<std/sort>" {
+        return false
+    }
+    // A method with a pointer changes its receiver, such as a list.
+    let first = d.n.a
+    if first == null or first.a.kind != K.Ptr {
+        return true
+    }
+    if receiver == null or receiver.kind != K.Name {
+        return false
+    }
+    let made = declaring(e.first, receiver.name)
+    return made != null and made.kind == K.Var
+}
+
+// A call as a statement whose result is lost, where making the result is all that the
+// call does or where the result says that it failed.
+fn warn_dropped(b *Body, n *Node, ty *Type) {
+    if ty.kind == T.Void or ty.kind == T.Thread {
+        return
+    }
+    let m = b.mem
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn or d.n.flag {
+        return
+    }
+    let text = source_of(b, n)
+    // A T of a generic function is an item, as from xs.pop(). Not wanting it is no mistake.
+    let made = gives_owned(d.n.name) and ty.kind != T.Option and not type_parameter(d.n, d.n.b)
+    if (standard(d.src) and (made or (ty.kind == T.Str and d.n.b.name == "str"))) or (not standard(d.src) and only_calculates(b.p, d)) {
+        var keep = "let"
+        if made {
+            keep = "own"
+        }
+        warn(b, n, "unused-result", cat5(m, "nothing uses the ", ty.name, " that this returns, and it does nothing else. Write ", keep, cat3(m, " result = ", text, ", or leave the call out")))
+    } else if not standard(d.src) and tells_failure(b.p, d) {
+        warn(b, n, "unused-result", cat5(m, "nothing uses the bool that tells whether this worked. Write if not ", text, cat3(m, " { ... }, or let _ = ", text, " to ignore it"), "", ""))
+    }
 }
