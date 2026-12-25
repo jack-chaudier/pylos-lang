@@ -573,11 +573,7 @@ fn ended(b *Body, item *Binding) -> *Mark {
     var found = item.marks
     while found != null and found.order > item.renewed {
         // In an inner loop, a later line can have assigned to it before.
-        if found.change != "" {
-            found = found.next
-            continue
-        }
-        if found.loop == innermost_loop(b) or not does(b, Deed.Set, item.name, found.at, ever) {
+        if found.change == "" and (found.loop == innermost_loop(b) or not does(b, Deed.Set, item.name, found.at, ever)) {
             return found
         }
         found = found.next
@@ -710,6 +706,11 @@ fn check_use(b *Body, n *Node) {
             }
             return
         }
+        if n.name == "assert" {
+            // The values after the condition are evaluated only when it is false.
+            check_use(b, n.a)
+            return
+        }
         if n.name == "print" or n.name == "println" or n.name == "eprint" or n.name == "eprintln" or n.name == "die" {
             var x = n.a
             while x != null {
@@ -730,6 +731,10 @@ fn check_use(b *Body, n *Node) {
 // Look at what a statement evaluates itself, before the blocks inside it.
 fn check_uses(b *Body, n *Node) {
     let k = n.kind
+    if k == K.Expr and n.flag {
+        // A panic or die after else. See leave_by_call.
+        return
+    }
     if k == K.Let or k == K.Var {
         check_use(b, n.b)
     } else if k == K.Assign {

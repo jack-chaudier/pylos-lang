@@ -3586,6 +3586,73 @@ let c = arg(0) == "x"
             "var xs List[int] = List.new()\nxs.push(1)\nxs.free()\nxs.push(2)\nxs.free()",
         ])
 
+    def test_a_use_counts_where_the_free_ran_before_it(self):
+        pre = """import "std/list"
+fn some() -> ?int => 1
+fn missing() -> ?int => none
+let no = argc() > 9
+"""
+        make = 'let s = concat("ab")\nvar xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\n'
+        end = "free(s)\nxs.push(2)\n"
+        # The line itself may not evaluate these. None of the runs does.
+        operands = [
+            'assert(not no, "bad ", s)',
+            "assert(not no or s[0] == 'x', s, v[0])",
+            "assert(not (no and v[0] == 'x'))",
+            "let n = some() else s[0] as int\nassert(n == 1)",
+            "var n = 0\nn = some() else v[0]\nassert(n == 1)",
+            "println(some() else s[0] as int)",
+            "println(some() else missing() else v[0])",
+            "let n = some() else die(s, v[0])\nassert(n == 1)",
+            "var n = 0\nn = some() else panic(s)\nassert(n == 1)",
+            "println(match no { true => panic(s), false => 1 })",
+            "if no and s[0] == 'a' { println(1) }",
+            "println(not no or v[0] == 1)",
+            "println(match no { true => s, false => \"b\" })",
+            "println(match no { true => v[0], false => 1 })",
+            "let t = match no { true => s[1..], false => \"b\" }\nprintln(t)",
+            "defer assert(not no, s)",
+        ]
+        for use in operands:
+            with self.subTest(use=use):
+                self.source.write_text(pre + make + end + use + "\nxs.free()\n")
+                self.check(self.source.read_text())
+                self.invoke("run", "--leaks", "main.pylos")
+        # The free ran before each of these, whenever the line runs.
+        s, v = "'s' was freed on line 9", "'v' refers to 'xs', which List.push changed on line 10"
+        self.rejects(pre + make + end, [
+            ("if no {\nprintln(s) }", s, 2),
+            ("if no {\nprintln(v[0]) }", v, 2),
+            ("if no { println(1) } else {\nprintln(s) }", s, 2),
+            ("if not no { println(1) }\nelse if s == \"ab\" { println(2) }", s, 2),
+            ("if let n = missing() {\nprintln(n, v[0]) }", v, 2),
+            ("while no {\nprintln(s) }", s, 2),
+            ("while let n = missing() {\nprintln(n, v[0]) }", v, 2),
+            ("for i in 0..0 {\nprintln(i, s) }", s, 2),
+            ("for x in xs {\nif x > 1 {\nprintln(s) } }", s, 3),
+            ("match no {\ntrue => { println(s) },\nfalse => println(1) }", s, 2),
+            ("match no {\ntrue => println(v[0]),\nfalse => println(1) }", v, 2),
+            ("let n = some() else {\nprintln(s)\nreturn }\nprintln(n)", s, 2),
+            ("let n = some() else {\npanic(v[0]) }\nprintln(n)", v, 2),
+            ("if no {\nfree(s) }", "'s' was already freed on line 9", 2),
+            ("if not no { return }\nprintln(s)", s, 2),
+            ("for i in 0..2 {\nif i == 0 { continue }\nprintln(v[0]) }", v, 3),
+            ("while true {\nif not no { break }\nprintln(s) }", s, 3),
+        ])
+        # Here the free or the change may not have run.
+        maybe = [
+            "if no { free(s) }\nprintln(s)\nif not no { free(s) }",
+            "for i in 0..0 { free(s) }\nprintln(s)\nfree(s)",
+            "while no { xs.push(2) }\nprintln(v[0])\nfree(s)",
+            "match no {\ntrue => xs.push(2),\nfalse => println(1) }\nprintln(v[0])\nfree(s)",
+            "let n = some() else {\nfree(s)\nreturn }\nprintln(s, n)\nfree(s)",
+        ]
+        for code in maybe:
+            with self.subTest(code=code):
+                self.source.write_text(pre + make + code + "\nxs.free()\n")
+                self.check(self.source.read_text())
+                self.invoke("run", "--leaks", "main.pylos")
+
     def test_a_certain_second_free_is_rejected(self):
         pre = """extern fn exit(code i32)
 fn stop() { println("bye"); exit(1) }

@@ -508,13 +508,31 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - A store of such a value through a parameter, as in `*out = a[..]`, `out.p = &x` or `rows.push(a[..])`, when nothing that follows in the function could take it out again. A view of what `own` or a `defer` of the function frees counts too, here and in the next rule.
 - `return` of a thread that was given such a value, as in `return spawn work(&x)`.
 - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
-- A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, but not `len(x)`, a comparison of an address, the right side of `and` and `or`, or an arm of a `match`.
+- A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, but not `len(x)` or a comparison of an address.
 - A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first.
 - A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
 - One of these changes to `xs` directly in the body of `for x in xs`, unless a statement after it may leave the loop. A `Map` may remove keys.
 - The misuse of an [owned binding](#owned-bindings).
 
-It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program.
+It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into the values of conditions, fields, items of a collection or what a called function frees or stores. Nor does it follow the item of a loop that [changes it](#changing-the-items-of-a-loop), which is the element itself. Where one of these leaves a doubt, it accepts the program.
+
+What counts is that the `free` or the change ran before the line, whenever the line runs. The line itself may be in an `if`, a loop, an arm or an `else` block, or after a `return` that may leave the function:
+
+```text
+free(s)
+if verbose { println(s) }       // rejected: s is freed whenever this line runs
+
+if done { free(s) }
+println(s)                      // accepted: s may not be freed
+```
+
+A part of a line that the line may not evaluate never counts. These are the values after the condition of an `assert`, the right side of `and` and `or`, the value after `else`, and an arm of a `match` that gives a value:
+
+```text
+free(s)
+assert(ok, "bad ", s)           // accepted: s is read only when ok is false
+let n = count() else die(s)     // accepted: s is read only when count() has no value
+```
 
 Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of `null`, `free(s.trim())` when there is nothing to trim, and storing an empty slice of a local array. They break the same rules and are errors too.
 

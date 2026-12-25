@@ -483,6 +483,7 @@ fn leave_by_call(b *Body, n *Node) {
         n.flag = true
         n.c = node(b.src, K.Expr, given.b.at)
         n.c.a = given.b
+        n.c.flag = true
         n.b = given.a
     }
 }
