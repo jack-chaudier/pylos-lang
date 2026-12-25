@@ -56,11 +56,12 @@ fn parse_layout(src *Source, ts []Token) -> []Token {
                 continue
             }
         } else if kind == TK.Symbol {
-            let x = t.value
-            if x == "(" or x == "[" or x == "{" {
-                opens[depth] = x[0]
+            // Every program passes here, and a bracket is one byte that starts no longer sign.
+            let c = t.value[0]
+            if c == '(' or c == '[' or c == '{' {
+                opens[depth] = c
                 depth += 1
-            } else if depth > 0 and (x == ")" or x == "]" or x == "}") {
+            } else if depth > 0 and (c == ')' or c == ']' or c == '}') {
                 depth -= 1
             }
         }
