@@ -130,8 +130,9 @@ fn _shift[T](xs *List[T], from int, to int, count int) {
     }
 }
 
-// Drop the items after the first count and keep the storage for the next ones.
-// A count outside 0..=len stops the program. It does not free what the items own.
+// Drop the items after the first count, which stops the program if it is more than len(xs).
+// Where the list can be shorter, write xs.truncate(min(count, len(xs))). The storage stays for
+// the next items. It does not free what the items own.
 fn List.truncate[T](xs *List[T], count int) {
     assert(count >= 0 and count <= len(xs))
     xs._count = count

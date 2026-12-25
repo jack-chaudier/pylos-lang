@@ -1375,6 +1375,44 @@ test "failed file access is a value" {
     assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
 }
 
+fn _delete(path str) {
+    let _ = io_remove(path)
+}
+
+test "a file is read line by line" {
+    own path = concat("/tmp/pylos-lines-", (time() * 1e6) as int)
+    defer _delete(path)
+    own long = Builder.new()
+    for i in 0..200_000 { long.add_byte('a' + (i % 26) as byte) }
+    own around = concat("ab\n", long.view(), "\r\n\n", long.view(), "z")
+    for s in ["", "\n", "a", "a\n", "a\n\n", "\r\n", "\r", "a\rb\r\r\nc\r", "a\0b\n\xff", around] {
+        assert(io_write(path, s))
+        own lines = io_lines(path) else panic("no file")
+        var kept = s.lines()
+        var count = 0
+        for line in lines {
+            assert(line == (kept.next() else "none"))
+            count += 1
+        }
+        assert(kept.next() == none and lines.next() == none and not lines.failed(), count)
+    }
+    // It can stop early, go on after a break and be free twice.
+    assert(io_write(path, "a\nb\nc\n"))
+    var lines = io_lines(path) else panic("no file")
+    for line in lines {
+        assert(line == "a")
+        break
+    }
+    assert((lines.next() else "") == "b")
+    lines.free()
+    lines.free()
+    assert(lines.next() == none and not lines.failed())
+}
+
+test "a file of lines that cannot be opened is none" {
+    for path in ["", "/", "a\0b", "/no/such/file"] { assert(io_lines(path) == none) }
+}
+
 test "file calls that cannot work give false" {
     for path in ["", "a\0b", "/no/such/file"] {
         assert(not io_append(path, "x") and not io_remove(path) and not io_exists(path))

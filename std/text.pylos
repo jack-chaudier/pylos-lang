@@ -14,7 +14,7 @@ fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'
 // Whether c is an ASCII letter, a to z or A to Z.
 fn byte.is_letter(c byte) -> bool => (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
 
-// Whether c is a space, \t, \n, \v, \f or \r.
+// Whether c is ' ', \t, \n, \r, \x0b (vertical tab) or \x0c (form feed).
 fn byte.is_space(c byte) -> bool => c == ' ' or (c >= '\t' and c <= '\r')
 
 // c in lower case when it is A to Z, and c itself otherwise.
@@ -194,7 +194,7 @@ fn str.count(s str, needle str) -> int {
     return n
 }
 
-// s without the spaces, tabs, \n, \v, \f and \r at both ends.
+// s without the ' ', \t, \n, \r, \x0b and \x0c at both ends.
 // Empty or all-space text gives "". Zero bytes and Unicode spaces stay. The result
 // borrows s.
 fn str.trim(s str) -> str {
@@ -393,10 +393,10 @@ struct _Words {
     _rest str
 }
 
-// The runs of bytes in s that are not space, for a for loop, to_list or next.
-// Space is ' ', \t, \n, \v, \f and \r, as for trim. For another set of bytes write
-// s.fields(" \t"). There are no empty words, so empty or all-space text has none. The words
-// borrow s.
+// The pieces of s between any ' ', \t, \n, \r, \x0b and \x0c, for a for loop, to_list or next.
+// The last two are vertical tab and form feed, and trim takes the same six. Where a format
+// has other blanks, write s.fields(" \t"), which splits only on the bytes in its text. There
+// are no empty words, so empty or all-space text has none. The words borrow s.
 fn str.words(s str) -> _Words => _Words { _rest: s }
 
 // The next word, or none after the last.

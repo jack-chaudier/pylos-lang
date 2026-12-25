@@ -101,6 +101,6 @@ printf 'one two\nthree\n' | pylos examples/words.pylos
 
 It prints `3`. To see what counts as a space, read `is_space` in [std/text](../../std/text.pylos).
 
-To answer each line as it arrives, write `while own line = io_read_line() { ... }`. The function is in `std/io` and returns `none` at the end of the input. Each line is a string of its own, and `own` frees it after each pass. [Chapter 5](05-memory.md) says more about that.
+To answer each line as it arrives, write `while own line = io_read_line() { ... }`. The function is in `std/io` and returns `none` at the end of the input. Each line is a string of its own, and `own` frees it after each pass. For a file that is too large for `io_read`, write `own lines = io_lines(path) else { ... }` and then `for line in lines { ... }`. Those lines are borrowed, each until the next. [Chapter 5](05-memory.md) says more about that.
 
 [← Loops and types](02-useful-tools.md) · [Book](README.md) · [Next · Organize a program →](04-organization.md)

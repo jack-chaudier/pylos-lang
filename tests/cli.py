@@ -11272,6 +11272,66 @@ match arg(0) {
         # What it does before it ends still counts, as in 1.0.
         self.check("fn fail() { exit(1) }\nfn f(s str, c bool) -> int {\n    if c { fail() } else { fail() }\n    return len(s)\n}\nprintln(f(\"\", true))")
 
+    def test_lines_of_a_file_are_read_one_at_a_time(self):
+        self.source.write_text("""own lines = io_lines(arg(0)) else die("cannot read ", arg(0))
+var bytes = 0
+var count = 0
+for line in lines {
+    bytes += len(line)
+    count += 1
+    if count < 3 { println(line) }
+    let _ = io_flush()
+}
+println(count, " ", bytes, " ", lines.failed())
+""")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", ".", status=1).stderr, b"cannot read .\n")
+        self.invoke("build", "main.pylos", "-o", "build/main")
+        # A pipe gives each line when it is there, and not when a buffer is full.
+        with subprocess.Popen([self.root / "build/main", "/dev/stdin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as run:
+            for line in (b"one\n", b"two\n"):
+                run.stdin.write(line)
+                run.stdin.flush()
+                self.assertEqual(run.stdout.readline(), line)
+            run.stdin.close()
+            self.assertEqual(run.stdout.read(), b"2 6 false\n")
+        # The program takes less memory than its file. macOS has no such limit.
+        if sys.platform == "linux":
+            big = self.root / "big.txt"
+            big.write_bytes(b"a line of text\n" * 5_000_000)
+            limit = lambda: resource.setrlimit(resource.RLIMIT_AS, (40 << 20, 40 << 20))
+            run = subprocess.run([self.root / "build/main", big], stdout=subprocess.PIPE, preexec_fn=limit)
+            self.assertTrue(run.stdout.endswith(b"5000000 70000000 false\n"), run)
+            big.unlink()
+            # Reading this file fails after it opened.
+            self.assertEqual(self.invoke("main.pylos", "/proc/self/mem").stdout, b"0 0 true\n")
+        # A run stops at a line that was kept too long, also inside another value.
+        (self.root / "two.txt").write_text("one\ntwo\n")
+        for keep, use in (("var kept = \"\"", "kept = line"), ("own kept List[str] = List.new()", "kept.push(line)")):
+            self.source.write_text(f"own lines = io_lines(arg(0)) else return\n{keep}\nfor line in lines {{ if len(kept) == 0 {{ {use} }} }}\nprintln(kept)")
+            self.assertIn(b"runtime error: ", self.invoke("main.pylos", "two.txt", status=1).stderr)
+        # The storage is not in an arena that ends before the reader.
+        (self.root / "long.txt").write_text("a\n" * 9 + "b" * 200_000 + "\nc\n")
+        self.source.write_text("""own lines = io_lines(arg(0)) else return
+var bytes = 0
+while true {
+    arena {
+        let line = lines.next() else break
+        own shown = concat("<", line, ">")
+        bytes += len(shown)
+    }
+}
+arena {
+    own inner = io_lines(arg(0)) else return
+    for line in inner { bytes += len(line) }
+}
+println(bytes)
+""")
+        for flags in ((), ("--leaks",), ("--checked",), ("--release",), ("--sanitize",)):
+            self.assertEqual(self.invoke("run", *flags, "main.pylos", "long.txt").stdout, b"400042\n")
+        # A program that has these names keeps them.
+        self.source.write_text("struct FileLines { n int }\nfn io_lines(n int) -> FileLines => FileLines { n: n }\nprintln(io_lines(3))")
+        self.assertEqual(self.invoke("main.pylos").stdout, b"FileLines { n: 3 }\n")
+
     def test_a_program_can_have_its_own_text_functions(self):
         # Every one of these ran in 1.0.
         self.script("""import "std/text"

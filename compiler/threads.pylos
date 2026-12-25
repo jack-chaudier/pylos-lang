@@ -208,7 +208,7 @@ fn called(b *Body, n *Node, inside bool, list **Link) {
     }
     let known = standard(d.src)
     let makes = known and match d.n.name {
-        "io_read", "io_read_line", "io_list", "json_parse", "join", "str.replace", "str.to_lower", "str.to_upper" => true,
+        "io_read", "io_lines", "io_read_line", "io_list", "json_parse", "join", "str.replace", "str.to_lower", "str.to_upper" => true,
         "List.new", "Heap.new", "Map.new", "Builder.new", "JsonWriter.new", "JsonWriter.pretty" => true,
         _ => false
     }
