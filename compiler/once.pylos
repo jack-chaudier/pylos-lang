@@ -1606,7 +1606,7 @@ fn loop_block(p *Pass, at int, start *Fact) -> *Fact {
     var item = around.sure
     var before = ""
     while item != null {
-        before = cat5(m, before, "const bool ", item.name, " = py_sure(", cat5(m, "(", item.slice, ").data, (", item.slice, cat3(m, ").len * (int64_t)sizeof(*(", item.slice, ").data));\n")))
+        before = cat5(m, before, "const bool ", item.name, " = py_sure(", cat5(m, "(", item.slice, ").data, (", item.slice, cat3(m, ").len, sizeof(*(", item.slice, ").data));\n")))
         item = item.next
     }
     item = around.fits
@@ -1732,7 +1732,7 @@ fn write_twice(p *Pass, top int, around *Loop) {
         if same != null {
             let place = list_place(same.slice)
             let name = known_as(p, &fixed, s[len("const bool ")..past_word(s, len("const bool "))], "fixed")
-            put(&before, cat5(m, "const bool ", name, " = py_sure((", same.slice, cat3(m, ").data, (", same.slice, cat3(m, ").len * (int64_t)sizeof(*(", same.slice, ").data));\n"))))
+            put(&before, cat5(m, "const bool ", name, " = py_sure((", same.slice, cat3(m, ").data, (", same.slice, cat3(m, ").len, sizeof(*(", same.slice, ").data));\n"))))
             known_as(p, &lists, place, "list")
             continue
         }
@@ -2046,7 +2046,7 @@ fn checking_row(p *Pass, s str, facts **Fact) -> bool {
         let kept = known_as(p, &outer.kept, var_at(p, slice, 0, one).made, "kept")
         p.serial += 1
         name = cat(m, "same", number(m, p.serial))
-        emit_row(p, cat5(m, cat5(m, "const bool ", name, " = py_same(&", kept, ", ("), slice, ").data, (", slice, cat3(m, ").len * (int64_t)sizeof(*(", slice, ").data));")))
+        emit_row(p, cat5(m, cat5(m, "const bool ", name, " = py_same(&", kept, ", ("), slice, ").data, (", slice, cat3(m, ").len, sizeof(*(", slice, ").data));")))
         *facts = fact(p, *facts, view_key, name)
     }
     emit_row(p, cat4(m, "if (!", name, ") ", s))

@@ -5140,6 +5140,11 @@ fn pay_values(m *Map[int, Trader], k int) {
 fn drop_items(ts []Trader, really bool) {
     if really { free(ts) }
 }
+fn first(xs []int, below int) -> int {
+    var n = 0
+    for x in xs { n += 1; if x == below or n == 200 { break } }
+    return n
+}
 let op = arg(0)
 let yes = argc() > 0
 let xs = alloc(int, 100)
@@ -5175,6 +5180,9 @@ for i in 0..9 { tm.set(i, Trader { id: i, cash: 0 }) }
             ("drop(ys, yes); var both = [xs, ys]; for zs in both { println(zs[1]) }", freed, 0),
             ("var both = [xs, xs]; println(both[1][1]); drop(ys, yes); both[1] = ys; println(both[1][1])", freed, 0),
             ("drop(xs, yes); sort(xs)", freed, 0),
+            # The number of bytes of the view is 32 when it wraps, and only that would fit.
+            ("let wide = view(data(xs), 2305843009213693956); println(first(wide, 9))", "access outside allocated memory|use of freed memory", 55),
+            ("let wide = view(data(xs), 2305843009213693956); var n = 0; for i in 0..200 { n += wide[if i < 100 { i % 4 } else { 4096 + i }] }; println(n)", "access outside allocated memory|use of freed memory", 0),
             ("var few List[int] = List.new(); few.push(1); let old = few.view(); println(old[0]); for i in 0..99 { few.push(i) }; println(old[0])", "stale view", 0),
             ("var copy = m; for i in 0..9 { println(m.get(i) else 0, m.has(i)) }; copy.set(-1, 1); println(m.get(1) else 0)", "a copy of this Map", 0),
             ("change(m); println(lookups(m, 0)); println(lookups(m, 9))", "a copy of this Map", 23),
@@ -5200,7 +5208,7 @@ for i in 0..9 { tm.set(i, Trader { id: i, cash: 0 }) }
                 self.assertEqual(results[1].stdout, results[0].stdout)
                 for result in results:
                     if message:
-                        self.assertRegex(result.stderr.decode(), f"^main.pylos:{line or first + i}: runtime error: {message}")
+                        self.assertRegex(result.stderr.decode(), f"^main.pylos:{line or first + i}: runtime error: ({message})")
                     else:
                         self.assertEqual(result.stderr, b"")
 

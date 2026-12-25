@@ -138,6 +138,11 @@ static inline __attribute__((always_inline)) void py_fast_text(py_str s, const p
     const uint8_t *last = s.data + s.len - 1;
     PY_FAST_LIVE(last, site, py_dead(last, site->file, site->line, true))
 }
+/* Whether a slice has items and int can hold the number of its bytes. A program can ask for a
+ * view of any length, and then each item needs a check of its own. */
+static inline __attribute__((always_inline)) bool py_fitting(int64_t len, int64_t size) {
+    return size > 0 && (uint64_t)len - 1 < (uint64_t)(INT64_MAX / size);
+}
 /* What a loop knows of a slice that it uses again and again: when all of it was in use, and
  * how many checks of an item come before the next look at all of it, which takes longer. */
 typedef struct { uint64_t epoch; int left; } py_seen;
@@ -146,31 +151,32 @@ typedef struct { uint64_t epoch; int left; } py_seen;
 #else
 #define PY_EPOCH py_epoch
 #endif
-static inline __attribute__((always_inline)) void py_fast_item(const void *p, const void *data, int64_t bytes, py_seen *seen, const py_place *site) {
+static inline __attribute__((always_inline)) void py_fast_item(const void *p, const void *data, int64_t len, int64_t size, py_seen *seen, const py_place *site) {
     if (seen->epoch == PY_EPOCH) return;
     py_fast_live(p, site);
     if (--seen->left) return;
     uint64_t now = PY_EPOCH;
-    if (py_all_live(data, bytes)) seen->epoch = now;
+    if (py_fitting(len, size) && py_all_live(data, len * size)) seen->epoch = now;
     seen->left = 32;
 }
 /* Whether all of a slice is in one block that is in use, if that is easy to tell: it starts
  * where the block does, or it is short. Loops ask it before they start. See once.pylos. */
-static inline __attribute__((always_inline)) bool py_sure(const void *p, int64_t bytes) {
-    if (bytes <= 0 || !PY_INSIDE(p)) return false;
+static inline __attribute__((always_inline)) bool py_sure(const void *p, int64_t len, int64_t size) {
+    if (!py_fitting(len, size) || !PY_INSIDE(p)) return false;
+    int64_t bytes = len * size;
     if (PY_NOTED(p)) return ((const py_block *)p)[-1].size >= (uint64_t)bytes && !(PY_NOTE_OF(p) & PY_EXPIRED);
     return bytes <= 17 && PY_MARK(p) & PY_MARK((const uint8_t *)p + bytes - 1) & PY_USED;
 }
 /* The latest slice that was sure, for a loop that reads its slice again and again. */
-typedef struct { const void *data; int64_t bytes; } py_kept;
-static inline __attribute__((always_inline)) bool py_same(py_kept *kept, const void *data, int64_t bytes) {
-    if (kept->data == data && kept->bytes == bytes) return true;
-    if (!py_sure(data, bytes)) return false;
-    kept->data = data, kept->bytes = bytes;
+typedef struct { const void *data; int64_t len; } py_kept;
+static inline __attribute__((always_inline)) bool py_same(py_kept *kept, const void *data, int64_t len, int64_t size) {
+    if (kept->data == data && kept->len == len) return true;
+    if (!py_sure(data, len, size)) return false;
+    kept->data = data, kept->len = len;
     return true;
 }
 static inline void py_fast_all(const void *p, int64_t len, int64_t size, const py_place *site) {
-    if (!py_sure(p, len * size))
+    if (!py_sure(p, len, size))
         for (int64_t i = 0; i < len; ++i) py_fast_live((const uint8_t *)p + i * size, site);
 }
 static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int64_t bytes, const py_place *site) {
@@ -196,7 +202,7 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
     do { static const py_place site = {NULL, file, line}; call; } while (0)
 #define py_live(p, file, line) PY_AT(py_fast_live(p, &site), file, line)
 #define py_live_item(p, slice, seen, file, line) \
-    PY_AT(py_fast_item(p, (slice).data, (slice).len * (int64_t)sizeof(*(slice).data), &seen, &site), file, line)
+    PY_AT(py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, &site), file, line)
 #define py_live_all(p, len, size, file, line) PY_AT(py_fast_all(p, len, size, &site), file, line)
 #define py_live_text(s, file, line) PY_AT(py_fast_text(s, &site), file, line)
 #define py_live_for_c(p, file, line) PY_AT(py_fast_for_c(p, &site), file, line)
