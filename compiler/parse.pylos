@@ -1,6 +1,7 @@
 // Recursive descent for declarations, statements and types. Expressions use
 // Pratt parsing with independent bounds on recursion and constructed height.
 import "ast"
+import "body"
 import "core"
 import "families"
 import "habits"
@@ -146,6 +147,9 @@ fn parse_habit(p *Parser) {
     }
     if first.value == "go" and next.value != "func" and not place_alone(p, true) {
         return
+    }
+    if word and scalar_name(first.value) and parse_word_at(p, p.i + 2) == "(" {
+        parse_error(p, cat3(p.src.mem, "a function starts with fn, and types follow the names, as in fn ", next.value, "(x int) -> int"))
     }
     if word or next.kind == TK.Str or next.value == "{" {
         let repair = foreign(first.value)
@@ -390,7 +394,7 @@ fn parse_error(p *Parser, msg str) {
         if parse_word_at(p, p.i - 1) == "}" and opens_body(p) {
             certain(p.src)
         }
-    } else if parse_word(p) == "in" and not name {
+    } else if parse_word(p) == "in" and not name and parse_word_at(p, p.i - 1) != "for" {
         text = "in belongs to for. To search, use m.has(key) on a Map, s.contains(part) on a str or a loop"
     } else if parse_word(p) == "else" and msg == "expected '{'" {
         text = header_default(p)
@@ -633,6 +637,11 @@ fn parse_type(p *Parser) -> *Node {
         }
         n.name = parse_name(p)
         if parse_word(p) == "." {
+            let word = parse_word_at(p, p.i - 3)
+            if (word == "let" or word == "var") and parse_word_at(p, p.i + 2) != "=" {
+                let name = parse_word_at(p, p.i - 2)
+                parse_error(p, cat5(p.src.mem, "a value needs = before it, as in ", word, " ", name, cat5(p.src.mem, " = ", n.name, ".", parse_word_at(p, p.i + 1), "")))
+            }
             parse_error(p, "write a type alone, without the name of its file")
         }
         // p as *byte[0] still indexes the result of the cast.
@@ -727,6 +736,11 @@ fn parse_item(p *Parser, kind K) -> *Node {
             parse_error(p, "expected a name and then a type, as in count int")
         }
         if kind == K.Init and p.tokens[p.i + 1].value != ":" {
+            if p.tokens[p.i].kind == TK.Ident and p.tokens[p.i + 1].value == "=" {
+                p.i += 1
+                swap(p, p.i, p.i + 1, ":")
+                parse_error(p, cat3(p.src.mem, "a field takes ':', as in ", parse_word_at(p, p.i - 1), ": 1"))
+            }
             if not parse_alone(p) {
                 parse_error(p, "name every field, as in Point { x: 1, y: 2 }. Point { x, y } takes the variables x and y")
             }
@@ -1277,6 +1291,9 @@ fn parse_statement(p *Parser) -> *Node {
         expect(p, "{")
         n.b = parse_list(p, "}", K.Case)
     } else if eat(p, "for") {
+        if parse_word(p) == "in" {
+            parse_error(p, "a loop names what it goes over, as in for i in 0..10")
+        }
         // Other languages put more than one name here.
         let next = p.tokens[p.i + (p.tokens[p.i].kind != TK.Eof) as int].value
         if next != "in" and next != "," {
@@ -1593,7 +1610,19 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
             n.kind = K.Call
             n.a = parse_list(p, ")", K.Expr)
         } else if p.tokens[p.i].kind == TK.Str {
-            parse_error(p, "strings have no prefixes or interpolation. Pass several values to print")
+            if touches(p, p.i) {
+                parse_error(p, "strings have no prefixes or interpolation. Pass several values to print")
+            }
+            // A header that is spelled wrong looks like this too.
+            var g = guess(n.name)
+            for word in ["import", "test"] {
+                consider(&g, word)
+            }
+            let best = did_you_mean(p.src.mem, &g)
+            if best != "" {
+                fail(p.src, t.start, cat4(p.src.mem, "unknown word '", n.name, "'", best))
+            }
+            parse_error(p, cat5(p.src.mem, "a call needs parentheses, as in ", n.name, "(", p.src.text[p.tokens[p.i].start..p.tokens[p.i].end], "), and two values a comma between them"))
         } else if records and eat(p, "{") {
             n.kind = K.Record
             n.a = parse_list(p, "}", K.Init)

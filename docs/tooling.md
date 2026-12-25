@@ -173,7 +173,7 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | `def f(`, `func f(`, `function f(` | `fn f(` | the line has no `{` or `=>` |
 | `fn f() int {`, `fn f(): int {` | `fn f() -> int {` | the word is not a type name |
 | `pub fn f`, `pub struct S` | without `pub` | the name starts with `_` |
-| `fn f(xs int[])`, `x int?` | `xs []int`, `x ?int` | an array or a choice can follow |
+| `int[]` and `int?` as the type of a parameter, field or result, or in brackets | `[]int`, `?int` | an array or a choice can follow |
 | `string`, `String`, `double`, `float64`, `int64`, `boolean` as a type | `str`, `float`, `int`, `bool` | |
 | `let mut x`, `&mut x` | `var x`, `&x` | |
 | `const x = 1` in a function | `let x = 1` | it has a type |
@@ -191,7 +191,7 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | `Color.Red()` | `Color.Red` | |
 | `.5`, `1.` | `0.5`, `1.0` | after `..` |
 | `'text'`, and `'a'` or `"a"` where the other type belongs | `"text"`, `"a"`, `'a'` | one character of several bytes |
-| `# note` | `// note` | no space follows, or a value can stand there |
+| `# note` | `// note` | no space follows, or a value can stand there, as after `return` |
 | `True`, `False` | `true`, `false` | |
 | `println!("text")`, `panic!("text")`, `assert!(x)` | without `!` | the text has a `{` or there are more values |
 | `assert_eq(a, b)` | `assert(a == b)` | the two are not numbers, bools or strs of one type |

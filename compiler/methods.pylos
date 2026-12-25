@@ -10,6 +10,7 @@ import "families"
 import "habits"
 import "library"
 import "load"
+import "parse"
 import "program"
 import "repair"
 import "threads"
@@ -181,6 +182,16 @@ fn unknown_type(p *Program, src *Source, n *Node, at int) {
             certain(src)
         }
         reject(src, at, cat3(p.mem, msg, ". Write ", known))
+    }
+    let before = left_of(src.text, at)
+    if scalar_name(before) and before != "text" {
+        var from = at - 1
+        while src.text[from] == ' ' {
+            from -= 1
+        }
+        let whole = cat3(p.mem, n.name, " ", before)
+        offer(src, from + 1 - len(before), at + len(n.name), whole)
+        reject(src, at, cat3(p.mem, msg, ". The type follows the name. Write ", whole))
     }
     reject(src, at, msg)
 }

@@ -383,15 +383,22 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     }
     push_byte(&msg, '\'')
     if c == '#' {
-        // In Lua, #xs is a length.
+        // In Lua, #xs is a length. A line starts with what C tells its preprocessor.
         let next = lex_peek(l, 0)
-        if wordy(next) {
-            put(&msg, cat3(l.src.mem, ". For a length write len(", right_of(l.src.text, l.i), "). A comment starts with //"))
+        let word = right_of(l.src.text, l.i)
+        if row_start(l.src.text, start) == start and (word == "include" or word == "define" or word == "pragma" or word == "if" or word == "ifdef" or word == "ifndef" or word == "else" or word == "endif" or word == "undef") {
+            put(&msg, match word {
+                "include" => ". Names of the library need no import, and another file is named as in import \"shapes\"",
+                "define" => ". There is no preprocessor. Write const size = 10, or a function",
+                _ => ". There is no preprocessor. A comment starts with //"
+            })
+        } else if wordy(next) {
+            put(&msg, cat3(l.src.mem, ". For a length write len(", word, "). A comment starts with //"))
         } else {
             put(&msg, ". A comment starts with //")
             offer(l.src, start, start + 1, "//")
             let before = left_of(l.src.text, start)
-            let ends = before == "" or line_break(before[0]) or (l.src.text[start - 1] == ' ' and (wordy(before[0]) or has_part(")]}", before)))
+            let ends = before == "" or line_break(before[0]) or (l.src.text[start - 1] == ' ' and before != "return" and (wordy(before[0]) or has_part(")]}", before)))
             if next == ' ' and ends {
                 certain(l.src)
             }

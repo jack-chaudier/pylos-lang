@@ -8609,6 +8609,32 @@ fn long(n int) {
                     self.assertEqual(hints.repaired(pre + "    " + wrong + post, found["fix"]["edits"]), pre + "    " + right + post)
                     self.check(pre + "    " + right + post)
 
+    def test_a_type_with_its_brackets_behind_is_repaired(self):
+        for before, after in (("struct S { a int[], b int }", "struct S { a []int, b int }"), ("struct S {\n    a int[]\n    b str[][]\n}", None),
+                              ("fn f(x []int) -> int[] => x", "fn f(x []int) -> []int => x"), ("enum E { A(x int[]), B }", "enum E { A(x []int), B }"),
+                              ("let m Map[str, int[]] = Map.new()", "let m Map[str, []int] = Map.new()"), ("fn f(x int[][]) {}", "fn f(x [][]int) {}"),
+                              ("struct S { a int? }", "struct S { a ?int }")):
+            with self.subTest(code=before):
+                found = self.check(before, " first")
+                if after:
+                    self.assertEqual(hints.repaired(before, found["fix"]["edits"]), after)
+        self.assertIn("suggest", self.check("struct S { a int[2] }", "write [2]int, with the brackets first"))
+        self.check("enum E { A(int[]), B }", "expected a name and then a type, as in items []int")
+
+    def test_a_habit_message_names_the_habit_that_stands_there(self):
+        for code, message in (("#include <stdio.h>", "another file is named as in import"), ("#define N 3", "There is no preprocessor. Write const size = 10"),
+                              ("fn f(xs []int) -> int => #xs", "For a length write len(xs)"), ("for  in 2..5 {}", "a loop names what it goes over"),
+                              ("fn f(a R) { let dx  a.x - 1 }", "a value needs = before it, as in let dx = a.x"), ("struct P { x int }\nlet p = P { x = 1 }", "a field takes ':', as in x: 1"),
+                              ("struct P { s str }\nfn mk(s str) -> P => { s: s }", "Write P { s: s }"), ('fn f() { print "x" }', 'a call needs parentheses, as in print("x")'),
+                              ('importz "std/map"', "unknown word 'importz', did you mean 'import'?"), ('import import "std/text"', "expected a quoted import path"),
+                              ("int add(int a, int b) { return a + b; }", "a function starts with fn"), ("fn f(int a) {}", "The type follows the name. Write a int"),
+                              ('println(f"x")', "strings have no prefixes"),
+                              ("var xs = [1]\nfor x in xs.iter_mut() { println(x) }", "write for i in 0..len(xs) and change xs[i]")):
+            with self.subTest(code=code):
+                self.check(code, message)
+        found = self.check("fn f(n int) { if n > 1 ? true : false { println(1) } }", "there is no ?:")
+        self.assertEqual(found["suggest"]["edits"][0]["text"], "(if n > 1 { true } else { false })")
+
     def test_an_unknown_name_is_one_report(self):
         def places(code):
             self.source.write_text(code)
@@ -10137,6 +10163,12 @@ fn cyclic() -> List[N] {
     def test_hints_hold_wherever_an_expression_stands(self):
         with tempfile.TemporaryDirectory() as folder:
             bad, seen = hints.failures(str(PYLOS), folder, short=True)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["followed"], 400)
+
+    def test_repairs_hold_wherever_an_expression_stands(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen = hints.edited(str(PYLOS), folder, short=True)
         self.assertEqual(bad, [])
         self.assertGreater(seen["followed"], 400)
 

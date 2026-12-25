@@ -838,7 +838,9 @@ fn bare_braces(p *Parser) -> str {
     let from = line_start(p, p.i)
     let declared = p.i - from == 4 and parse_word_at(p, p.i - 1) == "=" and kind_at(p, p.i - 2) == TK.Ident
     if key.kind == TK.Ident {
-        let ty = match declared {
+        // A function with one value names the type before its =>.
+        let result = parse_word_at(p, p.i - 1) == "=>" and kind_at(p, p.i - 2) == TK.Ident and parse_word_at(p, p.i - 3) == "->"
+        let ty = match declared or result {
             true => parse_word_at(p, p.i - 2),
             false => "Point"
         }
@@ -974,7 +976,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     if word == "?" and after != "." {
         return question(p, msg)
     }
-    if msg == "expected a quoted import path" and kind_at(p, p.i) == TK.Ident {
+    if msg == "expected a quoted import path" and kind_at(p, p.i) == TK.Ident and not parse_keyword(word) {
         return match word {
             "io", "json", "list", "map", "math", "sort", "text", "time" => unneeded_import(p),
             _ => glue(mem, ["the path of an import stands in quotes, as in import \"", word, "\""])
@@ -984,9 +986,9 @@ fn foreign_syntax(p *Parser, msg str) -> str {
         let value = between(p, value_start(p, p.i), p.i, "value")
         return glue(mem, ["there is no ?. for an optional. Unwrap it first, as in if let x = ", value, " { ... x", between(p, p.i + 1, p.i + 3, ".name"), " ... }"])
     }
-    if word == "[" and after == "]" and (msg == "expected '='" or listed) and scalar_name(before) {
+    let ends_type = listed or msg == "expected ',' or '}'" or msg == "expected '{'" or msg == "expected ']'" or msg == "expected ','"
+    if word == "[" and after == "]" and (msg == "expected '='" or ends_type) and scalar_name(before) {
         let next = parse_word_at(p, p.i + 2)
-        let named = parse_word_at(p, p.i - 3)
         if next == "=" and parse_word_at(p, p.i + 3) == "[" {
             // A literal is an array, which is no slice.
             let empty = parse_word_at(p, p.i + 4) == "]"
@@ -997,11 +999,29 @@ fn foreign_syntax(p *Parser, msg str) -> str {
             let end = value_end(p, p.i + 3, "")
             return cat(mem, "a literal has its type already. Write ", swap(p, start, end, glue(mem, [between(p, start, p.i - 1, "var xs"), " = ", between(p, p.i + 3, end, "[1, 2]")])))
         }
-        swap(p, p.i - 1, p.i + 2, cat(mem, "[]", before))
-        if parse_word_at(p, line_start(p, p.i)) == "fn" and kind_at(p, p.i - 2) == TK.Ident and (named == "(" or named == ",") and (next == ")" or next == ",") {
+        // Each pair of brackets behind the type goes in front of it.
+        var last = p.i + 2
+        var pairs = "[]"
+        while parse_word_at(p, last) == "[" and parse_word_at(p, last + 1) == "]" {
+            pairs = cat(mem, pairs, "[]")
+            last += 2
+        }
+        let whole = swap(p, p.i - 1, last, cat(mem, pairs, before))
+        // After as and before = the brackets can belong to something else.
+        if ends_type and parse_word_at(p, p.i - 2) != "as" and parse_word_at(p, last) != "[" {
             certain(p.src)
         }
-        return glue(mem, ["write []", before, ", with the brackets first"])
+        return glue(mem, ["write ", whole, ", with the brackets first"])
+    }
+    if word == "[" and kind_at(p, p.i + 1) == TK.Int and parse_word_at(p, p.i + 2) == "]" and scalar_name(before) and (msg == "expected '='" or ends_type) {
+        return glue(mem, ["write ", swap(p, p.i - 1, p.i + 3, glue(mem, ["[", between(p, p.i + 1, p.i + 2, "n"), "]", before])), ", with the brackets first"])
+    }
+    let unnamed_type = parse_word_at(p, p.i - 3)
+    if msg == "expected a type" and before == "[" and kind_at(p, p.i) == TK.Int and scalar_name(parse_word_at(p, p.i - 2)) {
+        return glue(mem, ["expected a name and then a type, as in items [", between(p, p.i, p.i + 1, "n"), "]", parse_word_at(p, p.i - 2)])
+    }
+    if msg == "expected a type" and before == "]" and parse_word_at(p, p.i - 2) == "[" and (scalar_name(unnamed_type) or capital(unnamed_type)) {
+        return glue(mem, ["expected a name and then a type, as in items []", unnamed_type])
     }
     if word == "]" and msg == "expected a type" and before == "[" {
         return glue(mem, ["write ", swap(p, p.i - 2, p.i + 1, cat(mem, "[]", parse_word_at(p, p.i - 2))), ", with the brackets first"])
@@ -1063,12 +1083,29 @@ fn question(p *Parser, msg str) -> str {
         let next = parse_word_at(p, p.i + 1)
         swap(p, p.i - 1, p.i + 1, cat(mem, "?", before))
         // After as this could be the start of a choice, as in n as int ? a : b.
-        if parse_word_at(p, p.i - 2) != "as" and (next == ")" or next == "," or next == "=" or next == "{" or next == "=>") {
+        if parse_word_at(p, p.i - 2) != "as" and (next == ")" or next == "]" or next == "}" or next == "," or next == "=" or next == "{" or next == "=>" or kind_at(p, p.i + 1) == TK.Newline) {
             certain(p.src)
         }
         return glue(mem, ["write ?", before, ", with the ? first"])
     }
-    let from = value_start(p, p.i)
+    // The condition starts after the name of a field and after what a statement starts with.
+    var from = value_start(p, p.i)
+    var headed = false
+    var i = p.i - 1
+    var depth = 0
+    while i >= from {
+        let s = parse_word_at(p, i)
+        if s == ")" or s == "]" or s == "}" {
+            depth += 1
+        } else if s == "(" or s == "[" or s == "{" {
+            depth -= 1
+        } else if depth == 0 and p.tokens[i].kind != TK.Str and (s == ":" or s == "else" or s == "in" or s == "if" or s == "while" or s == "match") {
+            headed = s != ":" and s != "else"
+            from = i + 1
+            break
+        }
+        i -= 1
+    }
     let value = between(p, from, p.i, "value")
     if parse_word_at(p, p.i + 1) == "?" {
         let last = value_end(p, p.i + 2, "")
@@ -1077,9 +1114,16 @@ fn question(p *Parser, msg str) -> str {
     }
     let colon = value_end(p, p.i + 1, ":")
     if colon > p.i + 1 and parse_word_at(p, colon) == ":" {
-        let last = value_end(p, colon + 1, "")
+        let last = value_end(p, colon + 1, match headed {
+            true => "{",
+            false => ""
+        })
         let other = between(p, colon + 1, last, "b")
-        return cat(mem, "there is no ?:. Write ", swap(p, from, last, glue(mem, ["if ", value, " { ", between(p, p.i + 1, colon, "a"), " } else { ", other, " }"])))
+        let choice = glue(mem, ["if ", value, " { ", between(p, p.i + 1, colon, "a"), " } else { ", other, " }"])
+        return cat(mem, "there is no ?:. Write ", swap(p, from, last, match headed {
+            true => glue(mem, ["(", choice, ")"]),
+            false => choice
+        }))
     }
     let ended = kind_at(p, p.i + 1) == TK.Newline or parse_word_at(p, p.i + 1) == "}"
     if from == p.i or not ended {
