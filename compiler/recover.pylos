@@ -268,14 +268,14 @@ fn lose_names(src *Source, from int, to int) {
             // an operator use methods that they do not name.
             log.methods = true
             src.blind = lose_words(log, s, at + len(first) + 1, to, "(") == 0 or src.blind
-        } else if word != "test" {
+        } else if word != "test" and first != "" {
             lose(log, first)
         }
-        if not wordy(first[0]) or parse_keyword(first) {
+        if first == "" or not wordy(first[0]) or parse_keyword(first) {
             lose_line(log, s, at)
         }
         // Without the ( after it, the name can be cut or joined to the next word.
-        let cut = next != "(" and next != "." and (next != "[" or not wordy(s[at + len(first) + 1]))
+        let cut = next != "(" and next != "." and (next != "[" or at + len(first) + 1 >= len(s) or not wordy(s[at + len(first) + 1]))
         let bare = (word == "struct" or word == "enum") and next != "[" and next != "{"
         src.blind = src.blind or bare or (cut and (word == "fn" or word == "extern"))
         return

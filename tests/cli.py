@@ -8577,6 +8577,18 @@ fn long(n int) {
         self.check("del m.sizes[f(1)]", "write m.sizes.remove(f(1))")
         self.check("let ys = [x * 2 for x in [1, 2]]", "there are no comprehensions")
 
+    def test_a_header_can_end_anywhere(self):
+        # Each file ends after some byte of a declaration, with and without a line break.
+        for code in ("fn main[T](x []T) -> [2]int", "struct B[T] { a [3]T, b ?int }", "enum E[T] { A(x []T), B }", "extern fn puts(s *byte) -> i32",
+                     'test "a[0]" { assert(1 < 2) }', "const n [2]int = [1, 2]", "own m Map[str, []int] = Map.new()", "pub fn f() {}"):
+            for end in range(1, len(code) + 1):
+                for tail in ("", "\n"):
+                    run = self.invoke("check", "--json", "-", data=(code[:end] + tail).encode(), status={0: "", 1: ""})
+                    with self.subTest(code=code[:end] + tail):
+                        self.assertNotIn(b"runtime error", run.stderr)
+                        self.assertNotIn(b'"code":"tool"', run.stdout)
+        self.check("fn main[", "this '[' is never closed")
+
     def test_an_unknown_name_is_one_report(self):
         def places(code):
             self.source.write_text(code)

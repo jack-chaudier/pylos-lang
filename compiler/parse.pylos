@@ -160,7 +160,7 @@ fn parse_habit(p *Parser) {
             } else if first.value == "pub" and declares {
                 // A name with _ in front is private here.
                 drop(p, p.i)
-                if parse_word_at(p, p.i + 2)[0] != '_' {
+                if not begins(parse_word_at(p, p.i + 2), "_") {
                     certain(p.src)
                 }
             } else if first.value == "loop" and next.value == "{" {
