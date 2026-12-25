@@ -544,7 +544,7 @@ assert(ok, "bad ", s)           // accepted: s is read only when ok is false
 let n = count() else die(s)     // accepted: s is read only when count() has no value
 ```
 
-Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of an `x` that happens to be `null`, `free(s.trim())` when there is nothing to trim, and storing an empty slice of a local array. They break the same rules and are errors too.
+Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a `push` to a list of one item in its own loop, a second `free` of an `x` that happens to be `null`, `free(s.trim())` when there is nothing to trim, storing an empty slice of a local array, and storing the address of a local variable in scratch storage of the caller, such as `slots[0] = &x`, that only the function itself reads. They break the same rules and are errors too. For the last one, clear the place before the return, or keep the scratch storage in a local variable.
 
 ### Owned bindings
 

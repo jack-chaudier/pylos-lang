@@ -1747,7 +1747,7 @@ fn outlasts(b *Body, first *Node) -> bool {
 }
 
 fn reject_stored(b *Body, n *Node, frame *Binding) {
-    reject(b.src, n.at, cat3(b.mem, "this stores a reference to '", frame.name, "', local storage that ends with the function. Store a copy, or allocate its memory with alloc"))
+    reject(b.src, n.at, cat3(b.mem, "this stores a reference to '", frame.name, "', local storage that ends with the function. Store a copy, or allocate its memory with alloc. If only this function reads it there, clear the place before the return, or keep it in a local variable"))
 }
 
 // Whether a return in these statements names a variable, and may hand its value over.

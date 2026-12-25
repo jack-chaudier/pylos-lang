@@ -3793,7 +3793,7 @@ fn fill(v *[]int) { *v = alloc(int, 1) }
         array = "var a = [1, 2]\n"
         number = "var x = 1\n"
         ends = "this refers to 'a', local storage that ends with the function. Return a copy, or allocate its memory with alloc"
-        stored = "this stores a reference to 'a', local storage that ends with the function. Store a copy, or allocate its memory with alloc"
+        stored = "this stores a reference to 'a', local storage that ends with the function. Store a copy, or allocate its memory with alloc. If only this function reads it there, clear the place before the return, or keep it in a local variable"
         thread = "the thread refers to 'x', local storage that ends with the function. Allocate what the thread gets with alloc, and free it after the join or at the end of the thread"
         self.rejects(pre, [
             ("fn f() -> []int {\n" + array + "var v = a[..]\nif v[0] > 1 { v = a[..1] }\nreturn v }", ends, 5),
@@ -3811,6 +3811,8 @@ fn fill(v *[]int) { *v = alloc(int, 1) }
             ("fn f(rows *List[[]int]) {\n" + array + "rows.insert(0, a[..]) }", stored, 3),
             ("fn f(t *Table) {\n" + array + "t.rows.push(a[..]) }", stored, 3),
             ("fn f(m *Map[int, []int]) {\n" + array + "m.set(1, a[..]) }", stored, 3),
+            # A place that the caller lends as scratch storage still refers to x afterwards.
+            ("fn f(slots []*int) -> int {\n" + number + "slots[0] = &x\nreturn *slots[0] }", "clear the place before the return, or keep it in a local variable", 3),
             ("fn f() -> thread {\n" + number + "return spawn work(&x) }", thread, 3),
             ("fn f() -> thread {\n" + number + "let t = spawn work(&x)\nprintln(1)\nreturn t }", thread, 5),
         ])
@@ -3826,6 +3828,8 @@ fn fill(v *[]int) { *v = alloc(int, 1) }
             "fn f() -> Found { return Found.Items(alloc(int, 2)) }",
             "fn f() -> [2]int { " + array + "let v = a[..]\nv[0] = 2\nreturn a }",
             # The store may be undone before the function returns.
+            "fn f(slots []*int) -> int { " + number + "slots[0] = &x\nlet n = *slots[0]\nslots[0] = null\nreturn n }",
+            "fn f() -> int { " + number + "var slots [2]*int = [null; 2]\nslots[0] = &x\nreturn *slots[0] }",
             "fn f(out *[]int) { " + array + "let old = *out\n*out = a[..]\nprintln(len(*out))\n*out = old }",
             "fn f(rows *List[[]int]) { " + array + "defer rows.clear()\nrows.push(a[..]) }",
             "fn f(rows *List[[]int]) { " + array + "rows.push(a[..])\nprintln(rows[0][0])\nrows.pop() }",
@@ -4045,6 +4049,10 @@ fn finish(p *int) { *p += 1; free(p) }
              'fn f(out *str) {\nlet s = concat("abc")\n*out = s }\nvar r = ""\nf(&r)\nprintln(r)\nfree(r)'),
             ("fn f(out *Row) {\n" + local + "out.p = &x }\nvar r = Row { p: null, n: 1 }\nf(&r)", "or allocate its memory with alloc",
              "fn f(out *Row) {\n" + cell + "out.p = x }\nvar r = Row { p: null, n: 1 }\nf(&r)\nfree(r.p)"),
+            ("fn f(slots []*int) -> int {\n" + local + "slots[0] = &x\nreturn *slots[0] }\nvar room [1]*int = [null]\nprintln(f(room[..]))", "clear the place before the return",
+             "fn f(slots []*int) -> int {\n" + local + "slots[0] = &x\nlet n = *slots[0]\nslots[0] = null\nreturn n }\nvar room [1]*int = [null]\nprintln(f(room[..]))"),
+            ("fn f(slots []*int) -> int {\n" + local + "slots[0] = &x\nreturn *slots[0] }\nvar room [1]*int = [null]\nprintln(f(room[..]))", "or keep it in a local variable",
+             "fn f() -> int {\n" + local + "var slots [1]*int = [null]\nslots[0] = &x\nreturn *slots[0] }\nprintln(f())"),
             (one + "let v = xs[..]\nxs.push(2)\nprintln(v[0])\nxs.free()", "so take it again after that",
              one + "var v = xs[..]\nxs.push(2)\nv = xs[..]\nprintln(v[0])\nxs.free()"),
             (one + "let v = xs[..]\nxs.free()\nprintln(v[0])", "which was freed on line 12. Move the free after the last use",
