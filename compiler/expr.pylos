@@ -7,11 +7,13 @@ import "checked"
 import "core"
 import "enums"
 import "equal"
+import "families"
 import "habits"
 import "lex"
 import "methods"
 import "parse"
 import "program"
+import "recover"
 import "repair"
 import "show"
 import "stmt"
@@ -75,6 +77,7 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
                 _ => given[1..len(given) - 1]
             }
             let text = rewrite(b, n, cat3(b.mem, "\"", inner, "\""))
+            certain(b.src)
             reject(b.src, n.at, cat(b.mem, "expected str, found a byte literal. Use double quotes, as in ", text))
         }
         if hint == b.p.byte_ty and n.kind == K.Str {
@@ -82,6 +85,7 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
             var text = "','"
             if len(given) == 3 and given[1] != '\'' {
                 text = rewrite(b, n, cat3(b.mem, "'", given[1..2], "'"))
+                certain(b.src)
             }
             reject(b.src, n.at, cat(b.mem, "expected byte, found str. A byte has single quotes, as in ", text))
         }
@@ -91,6 +95,10 @@ fn value(b *Body, n *Node, hint *Type) -> Value {
         let whole = elements(b, v.ty)
         if whole.method != null and whole.result == hint {
             rewrite(b, n, cat(b.mem, operand(b, n), "[..]"))
+            // Outside a call, what is declared can be the mistake.
+            if (n.kind == K.Name or n.kind == K.Field) and whole_argument(b.src, n.at, n.end) {
+                certain(b.src)
+            }
             reject(b.src, n.at, cat5(b.mem, "expected ", hint.name, ", found ", v.ty.name, ". Slice it with [..]"))
         }
         wrong_type(b, n, hint, v)
@@ -129,16 +137,16 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         }
         let how = as_items(b, n, got)
         let made = cat3(m, "List.from(", how.given, ")")
+        let copied = ". A List has a copy of the items. "
         if how.before == "" {
-            rewrite(b, n, made)
-            unsure(b.src)
+            reject(b.src, n.at, cat4(m, msg, copied, owned_value(b, n, made, "xs"), ""))
         }
-        reject(b.src, n.at, cat4(m, msg, ". For a list with a copy of the items, write ", how.before, made))
+        reject(b.src, n.at, cat5(m, msg, copied, "Write ", how.before, cat(m, "own xs = ", made)))
     }
     if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
         let other = nothing(got)
         if other != "" {
-            let whole = compare(b, n, cat3(m, operand(b, n), " != ", other))
+            let whole = fitted(b, n, cat3(m, operand(b, n), " != ", other))
             reject(b.src, n.at, cat4(m, "expected bool, found ", got.name, ". Write ", whole))
         }
     }
@@ -416,7 +424,12 @@ fn check_numbers(b *Body, n *Node, want *Type) {
     if wraps(side) {
         reject(b.src, n.at, cat(m, msg, convert_inside(m, side, from.name, to)))
     }
-    reject(b.src, n.at, cat3(m, msg, ". Write ", rewrite(b, side, converted(b, side, to))))
+    let whole = rewrite(b, side, converted(b, side, to))
+    // C, Java, Go's readers and Python agree on what these make of two numbers.
+    if (n.name == "+" or n.name == "-" or n.name == "*" or n.name == "/") and (to.kind == T.Float or to.bits == 64) {
+        certain(b.src)
+    }
+    reject(b.src, n.at, cat3(m, msg, ". Write ", whole))
 }
 
 fn expr_compare(op str) -> bool =>
@@ -1207,7 +1220,7 @@ fn expr_cast(b *Body, n *Node) -> Value {
             reject(b.src, n.at, cat5(m, msg, ". Write ", written(b, n.a), ".to_", cat5(m, kind, "(), which gives a ?", kind, "", "")))
         }
         if t.kind == T.Str and (numeric(s) or s.kind == T.Enum) and s != b.p.byte_ty {
-            reject(b.src, n.at, cat4(m, msg, ". Write concat(", written(b, n.a), "), which returns an owned str"))
+            reject(b.src, n.at, cat3(m, msg, ". ", owned_value(b, n, cat3(m, "concat(", source_of(b, n.a), ")"), "s")))
         }
         reject(b.src, n.at, msg)
     }
@@ -1454,7 +1467,7 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     }
     let msg = cat4(b.mem, "operator '", op, "' is not defined for ", ty.name)
     if (op == "+" or op == "%") and ty.kind == T.Str {
-        reject(b.src, at, cat(b.mem, msg, ". Use concat(a, b), or pass several values to print"))
+        reject(b.src, at, cat(b.mem, msg, ". Write own s = concat(a, b), or pass several values to print"))
     }
     if ty.kind == T.Str and not expr_compare(op) {
         reject(b.src, at, cat(b.mem, msg, ". For the number in a str, write (s.to_int() else 0)"))
@@ -1865,7 +1878,12 @@ fn instead_of(b *Body, n *Node, ty *Type, name str) -> str {
                 drop = cat3(m, ", or ", base, ".truncate(n) to keep the first n")
             }
             if drop == "" {
-                rewrite(b, n, cat3(m, "len(", base, ")"))
+                rewrite(b, n, cat3(m, "len(", operand(b, n.a), ")"))
+                let known = ty.kind == T.Slice or ty.kind == T.Array or owner_name(ty) == "List" or owner_name(ty) == "Map" or (ty.kind == T.Str and name == "len")
+                let next = right_of(b.src.text, n.end)
+                if known and name != "count" and (next != "=" or has_part(b.src.text[n.end..min_end(n.end + 4, len(b.src.text))], "==")) {
+                    certain(b.src)
+                }
             }
             return cat4(m, ". Use len(", base, ")", drop)
         }

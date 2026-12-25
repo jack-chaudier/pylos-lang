@@ -578,9 +578,9 @@ println(s, n)
         self.assertEqual(self.invoke("emit-c", "main.pylos").stdout, found)
         self.check("own s = join(1, 2, 3)", "'join' expects 2 arguments, got 3")
         pre = 'own w = "a b".words().to_list()\n'
-        for code, rule in ((pre + 'own s = w.join(", ")', 'Write join(w[..], ", "), which returns an owned str'), (pre + 'own s = ",".join(w)', 'Write join(w[..], ","), which returns an owned str'),
+        for code, rule in ((pre + 'own s = w.join(", ")', 'Write own s = join(w[..], ", ")'), (pre + 'own s = ",".join(w)', 'Write own s = join(w[..], ",")'),
                            (pre + 'own s = "a".words().join("")', 'Write own parts = "a".words().to_list() and own line = join(parts[..], "")'),
-                           ('let s = ", ".join(["a"])', 'Write own line = join(["a"], ", ")'),
+                           ('let s = ", ".join(["a"])', 'Write own s = join(["a"], ", ")'),
                            (pre + 'own s = join(w, ",")', "Slice it with [..]"), (pre + 'own s = join([1], ",")', "expected str, found int"),
                            (pre + "join(w[..])", "expected thread, found []str"), (pre + 'fn f() -> str { arena { return join(["a"], "") } }', "cannot return memory of the arena"),
                            ('println("-".repeat(3))', """Write pad("", 3, '-')"""), ('println(repeat("-", 3))', """write pad("", n, '-')""")):
@@ -589,8 +589,8 @@ println(s, n)
 
     def test_a_list_is_made_from_a_slice(self):
         pre = 'import "std/list"\nvar a = [1, 2]\n'
-        for code, rule in (("var xs List[int] = [1, 2, 3]", "expected List[int], found [3]int. For a list with a copy of the items, write List.from([1, 2, 3])"),
-                           ("var xs List[int] = a", "write List.from(a[..])"), ("fn f(b []int) -> List[int] => b[1..]", "write List.from(b[1..])"),
+        for code, rule in (("var xs List[int] = [1, 2, 3]", "expected List[int], found [3]int. A List has a copy of the items. Write own xs List[int] = List.from([1, 2, 3])"),
+                           ("var xs List[int] = a", "Write own xs List[int] = List.from(a[..])"), ("fn f(b []int) -> List[int] => b[1..]", "Write List.from(b[1..]), which the caller has to free"),
                            ("own xs = List.from(a)", "Slice it with a[..]"), ("println(a.last() else 0)", "Write a[len(a) - 1], which stops"),
                            ("fn f(b []int) -> int => b.last() else 0", "Write b[len(b) - 1], which stops"),
                            ("own xs = List.from([1])\nlet n = xs.peek()", "Use last"),
@@ -2290,7 +2290,7 @@ fn change(k *Kind) -> int {
             ("let v = Value.Text", "'Value.Text' has fields. To make one, write Value.Text(...)"),
             ("let v = Value.Null()", "'Value.Null' has no fields. Write it without parentheses"),
             ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 argument, got 2. It takes (text str)"),
-            ("let v = Value.Text(1)", "expected str, found int. Write concat(1), which returns an owned str"),
+            ("let v = Value.Text(1)", "expected str, found int. Write own s = concat(1) in a line before this one, and s here"),
             ('let v = Value.Text(text: "a")', "arguments have no names. Pass them in order"),
             ('let v = Text("a")', "unknown function 'Text'. It is a case of Value, written Value.Text(...)"),
             ("let v = Null", "unknown name 'Null'. It is a case of Value, written Value.Null"),
@@ -6279,9 +6279,9 @@ println(stale(&xs))
             ("short", "The type is i16", []),
             ("exit", 'Return a status from fn main() -> int, stop with die("reason") for status 1, or declare extern', ["die"]),
             ("os.Exit", "Return a status from fn main() -> int", ["die"]),
-            ("upper", "On a str: Use to_upper", ["byte.to_upper", "str.to_upper"]),
-            ("toUpperCase", "On a str: Use to_upper", ["byte.to_upper", "str.to_upper"]),
-            ("strings.Join", 'Write join(parts, ", "), which returns an owned str', ["join", "join"]),
+            ("upper", "On a str: Write own t = s.to_upper()", ["byte.to_upper", "str.to_upper"]),
+            ("toUpperCase", "On a str: Write own t = s.to_upper()", ["byte.to_upper", "str.to_upper"]),
+            ("strings.Join", 'Write own s = join(parts, ", ")', ["join", "join"]),
             ("repeat", 'For a character n times, write pad("", n, ', ["pad"]),
             ("strlen", "Write len(s)", ["len"]),
             ("substr", "Write s[start..end]", []),
@@ -6289,8 +6289,8 @@ println(stale(&xs))
             ("PriorityQueue", "The type is Heap", ["Heap"]),
             ("heapq", "Use Heap", ["Heap"]),
             ("priority queue", "Use Heap", ["Heap"]),
-            ("format", "Write concat(", ["concat"]),
-            ("fopen", "Write io_read(path)", ["io_read"]),
+            ("format", "Write own s = concat(", ["concat"]),
+            ("fopen", "Write own s = io_read(path) else", ["io_read"]),
             ("sorted", "Write sort(xs)", ["sort", "sort_by"]),
         ):
             with self.subTest(name=name):
@@ -6461,7 +6461,7 @@ println(stale(&xs))
             ("type P struct { x int }", "write struct Name"),
             ("# note", "A comment starts with //"),
             ("println('hello')", "Use double quotes"),
-            ("let x = str(3)", "write concat(3)"),
+            ("let x = str(3)", "Write own x = concat(3)"),
             ('mkdir("a")', "std/io has io_make_dir and io_list"),
             ('printf("%d", 3)', "no placeholders"),
             ("fn f(s string) {}", "Write str"),
@@ -6471,8 +6471,8 @@ println(stale(&xs))
             ('import "std/text"\nlet s = "a".split(",")[0]', "one item after the other"),
             ('import "std/text"\nfor s in "a".split(\',\') {}', 'Use double quotes, as in ","'),
             ('let c = "a"[0]\nif c == "a" {}', "A byte has single quotes"),
-            ('import "std/text"\nlet s = "a".upper()', "Use to_upper, which returns an owned str"),
-            ('import "std/text"\nlet s = "a".toLowerCase()', "Use to_lower, which returns an owned str"),
+            ('import "std/text"\nlet s = "a".upper()', 'Write own s = "a".to_upper()'),
+            ('import "std/text"\nlet s = "a".toLowerCase()', 'Write own s = "a".to_lower()'),
             ('import "std/text"\nvar b = Builder.new()\nb.append("a")', "Use add"),
             ("var xs = [1]\nxs.push(2)", "An array keeps its size"),
             ('import "std/list"\nimport "std/sort"\nvar xs List[int] = List.new()\nxs.sort()', "Write sort(xs[..])"),
@@ -6583,19 +6583,19 @@ println(stale(&xs))
             (total + "var xs = [1]\nprintln(total(xs))", "Slice it with xs[..]", total + "var xs = [1]\nprintln(total(xs[..]))"),
             ("const A [1]int = [1]\nA[0] = 2", "'A' is a const. Copy it into a var",
              "const A [1]int = [1]\nvar a = A\na[0] = 2"),
-            (text + 'let s = ",".join(["a"])', 'Write own line = join(["a"], ",")', text + 'let s = join(["a"], ",")\nassert(s == "a")'),
+            (text + 'let s = ",".join(["a"])', 'Write own s = join(["a"], ",")', text + 'own s = join(["a"], ",")\nassert(s == "a")'),
             ('let s = "a"\ns.push("b", 1)', "str has no method 'push'", 'let s = "a"'),
             ("fn f(x int) -> ?int {\n    return Some(x)\n}", "write x instead of Some(x)",
              "fn f(x int) -> ?int {\n    return x\n}"),
             ("fn f() -> ?int => nil", "write none", "fn f() -> ?int => none"),
             ("fn f() -> ?int => None", "write none", "fn f() -> ?int => none"),
             ("fn f() -> ?int => null", "For a missing optional, write none", "fn f() -> ?int => none"),
-            ('let f = open("x")', "Use io_read(path)", 'import "std/io"\nlet f = io_read("x")'),
+            ('let f = open("x")', "Write own s = io_read(path) else { ... }", 'own s = io_read("x") else { die("no") }'),
             ("let p = malloc(8)\nfree(p)", "Use alloc(T, count)", "let p = alloc(byte, 8)\nfree(p)"),
             ('fn f() {\n    raise "bad"\n}', "panic(message)", 'fn f() {\n    panic("bad")\n}'),
             ('raise("bad")', "panic(message)", 'panic("bad")'),
-            ('from "std/text" import trim', 'and the quoted path alone', 'import "std/text"'),
-            ("use std::text", "with the path in quotes", 'import "std/text"'),
+            ('from "std/text" import trim', 'and the quoted path of a file alone', 'import "std/text"'),
+            ("use std::text", "names of the library need no import", 'import "std/text"'),
             ("def f(x int) -> int {\n    return x\n}", "fn name(x int) -> int", "fn f(x int) -> int {\n    return x\n}"),
             ("func f(x int) int {\n    return x\n}", "fn name(x int) -> int", "fn f(x int) -> int {\n    return x\n}"),
             ("function f() {}", "fn name(x int) -> int", "fn f() {}"),
@@ -6622,7 +6622,7 @@ println(stale(&xs))
              "match 1 {\n    1, 2 => {},\n    _ => {}\n}"),
             ("enum E { A, B }\nlet n = match E.A {\n    E.A or E.B => 1\n}", "Separate them with a comma",
              "enum E { A, B }\nlet n = match E.A {\n    E.A, E.B => 1\n}"),
-            ('concat("a", "b")', "Write let s = concat(...) and free(s)", 'let s = concat("a", "b")\nfree(s)'),
+            ('concat("a", "b")', "Write own s = concat(...)", 'own s = concat("a", "b")'),
             ("println(7 // 2)", "is never closed", "println(7 / 2)"),
             ("let n = 010", "Leave it out, or write 0o for octal", "assert(10 != 0o10)"),
             ("let n = 0_08", "an extra 0", "let n = 8"),
@@ -6676,18 +6676,17 @@ println(stale(&xs))
         head = 'import "std/io"\nimport "std/text"\nvar b = Builder.new()\n'
         unknown = "unknown function '{}'. Write {}".format
         method = "Builder has no method '{}'. Write {}".format
-        owned = ", which returns an owned str"
         cases = [
             # What does not exist, the message, the advice followed and what that prints.
             ('write_file("f", "hi")', unknown("write_file", 'if not io_write(path, s) { ... }'),
              'if not io_write("f", "hi") { panic("no") }', ""),
-            ('print(read_file("f"))', unknown("read_file", 'let s = io_read(path) else { ... }'),
-             'let s = io_read("f") else { panic("no") }\nprint(s)', "hi"),
+            ('print(read_file("f"))', unknown("read_file", 'own s = io_read(path) else { ... }'),
+             'own s = io_read("f") else { panic("no") }\nprint(s)', "hi"),
             ('print(parse_int("+07"))', unknown("parse_int", 'let n = s.to_int() else { ... }'),
              'let n = "+07".to_int() else { panic("no") }\nprint(n)', "7"),
-            ("print(format_int(-5))", unknown("format_int", "concat(n)" + owned), "print(concat(-5))", "-5"),
-            ("print(format_float(0.5, 2))", unknown("format_float", "concat(fixed(x, places))" + owned),
-             "print(concat(fixed(0.5, 2)))", "0.50"),
+            ("print(format_int(-5))", unknown("format_int", "own s = concat(n). print takes a number as it is"), "own s = concat(-5)\nprint(s)", "-5"),
+            ("print(format_float(0.5, 2))", unknown("format_float", "own s = concat(fixed(x, places)). print takes fixed(x, places) as it is"),
+             "print(fixed(0.5, 2))", "0.50"),
             ("b.add_int(-7)", method("add_int", "b.add(n)"), "b.add(-7)", "-7"),
             ("b.add_float(2.5, 0)", method("add_float", "b.add(fixed(x, places))"), "b.add(fixed(2.5, 0))", "2"),
         ]
@@ -6759,7 +6758,7 @@ println(stale(&xs))
                                   ("var b Builder", "b Builder", "Builder")):
             with self.subTest(code=wrong):
                 imports = f'import "std/{dict(List="list", Map="map", Builder="text")[head]}"\n'
-                repair = f"var {name} = {head}.new()"
+                repair = f"own {name} = {head}.new()"
                 self.check(imports + wrong, f"Write {repair}")
                 self.check(imports + repair)
         for wrong in ("var n int", "var n ?int", "var n", "const N int"):
@@ -6772,7 +6771,7 @@ println(stale(&xs))
                 self.assertEqual((error["line"], error["column"]), (line, column))
 
     def test_type_errors_say_what_to_write(self):
-        text = "is not defined for str. Use concat({}), or pass several values to print".format
+        text = "is not defined for str. Write own s = concat({}), or pass several values to print".format
         self.check_places((
             ('let x = "a" + 5', 1, 9, "operator '+' " + text('"a", 5')),
             ('let x = 5 + "a"', 1, 9, "operator '+' " + text('5, "a"')),
@@ -6787,7 +6786,7 @@ println(stale(&xs))
             ("for i in 2.5 {}", 1, 10, "cannot iterate over float"),
             ('let s = "5"\nlet n = s as int', 2, 9, 'cannot cast str to int. Write s.to_int(), which gives a ?int'),
             ('let s = "5"\nlet n = s as f32', 2, 9, 'cannot cast str to f32. Write s.to_float(), which gives a ?float'),
-            ("let n = 5\nlet s = n as str", 2, 9, "cannot cast int to str. Write concat(n), which returns an owned str"),
+            ("let n = 5\nlet s = n as str", 2, 9, "cannot cast int to str. Write own s = concat(n)"),
             ("struct P { x int }\nlet p = P { x: 1 }\nlet b = p < p", 3, 9, "operator '<' is not defined for P. Compare its fields"),
             ("struct P { x int, y thread }\nstruct Q { p P }\nlet q = Q { .. }\nlet b = q == q", 4, 9,
              "operator '==' is not defined for Q. Its field 'p.y' has type thread, which has none. Compare the fields that matter"),
@@ -6862,11 +6861,11 @@ println(stale(&xs))
             ("let b = 1 !== 1", 1, 13, "write != to compare"),
             ("let x ?int = 1\nif x is none {}", 2, 6, "write == to compare"),
             ("var xs []int = []int{1, 2}", 1, 18, "write only the items of an array, as in [1, 2]"),
-            ("let s = input()", 1, 9, "unknown function 'input'. Write let line = io_read_line() else { ... }"),
+            ("let s = input()", 1, 9, "unknown function 'input'. Write own line = io_read_line() else { ... }"),
             ('let n = parseInt("1")', 1, 9, "unknown function 'parseInt'. Write let n = s.to_int() else { ... }"),
             ('let n = parseFloat("1")', 1, 9, "unknown function 'parseFloat'. Write let x = s.to_float() else { ... }"),
             ("let x = float64(1)", 1, 9, "unknown function 'float64'. Write x as int or x as float"),
-            ("let s = String(1)", 1, 9, "unknown function 'String'. print takes numbers as they are. For an owned str, write concat(1)"),
+            ("let s = String(1)", 1, 9, "unknown function 'String'. Write own s = concat(1)"),
             ('let s = "a".strip()', 1, 9, text + "'strip'. Use trim"),
             ('let b = "a".startsWith("a")', 1, 9, text + "'startsWith'. Use starts_with"),
             ('let b = "a".endswith("a")', 1, 9, text + "'endswith'. Use ends_with"),
@@ -6874,7 +6873,7 @@ println(stale(&xs))
             ('let i = "a".indexOf("a")', 1, 9, text + "'indexOf'. Use find"),
             ('let c = "a".charAt(0)', 1, 9, text + "'charAt'. Write \"a\"[0], which is a byte"),
             ('let n = "a".length()', 1, 9, text + "'length'. Write len(\"a\")"),
-            ('let s = "a".toUpperCase()', 1, 9, text + "'toUpperCase'. Use to_upper, which returns an owned str"),
+            ('let s = "a".toUpperCase()', 1, 9, text + "'toUpperCase'. Write own s = \"a\".to_upper()"),
             ('import "std/list"\nlet xs List[int] = List.new()\nprintln(xs.size())', 3, 9, "has no method 'size'. Write len(xs)"),
             ('import "std/map"\nlet m Map[int, int] = Map.new()\nprintln(m.containsKey(1))', 3, 9, "has no method 'containsKey'. Use has"),
             ('import "std/map"\nvar m Map[int, int] = Map.new()\nm.put(1, 2)', 3, 1, "has no method 'put'. Use set"),
@@ -6889,17 +6888,17 @@ println(stale(&xs))
         cases = (
             # Messages that pointed the wrong way.
             ("let m Map[str, int] = Map.new()\nprintln(m.get(\"a\", 0))", 'get takes only the key. Write (m.get("a") else 0)'),
-            ('let s = format!("{} {}", 1, 2)', 'there are no macros. Write concat("n = ", n)'),
+            ('let s = format!("{} {}", 1, 2)', 'there are no macros. Write own s = concat("n = ", n)'),
             ('if let Some(v) = find("1") { println(v) }', 'An optional holds a plain value. Write if let v = find("1")'),
             ('while let Ok(v) = find("1") { println(v) }', 'there is no Ok. An optional holds a plain value. Write while let v = find("1")'),
             ("fn f() {\n    const x = 1\n}", "const belongs at the top level of a file. In a function write let x = 1"),
             ("let p = P(1, 2)", "it is a struct. Write P { x: 1, y: 2 }"),
             ("let p = P(1)", "Write P { x: ..., y: ... }"),
             ("let s = Shape(1)", "it is a type. Name a case, as in Shape.Circle"),
-            ("let xs List[int] = List()", "it is a type. Write List.new()"),
+            ("let xs List[int] = List()", "it is a type. Write own xs List[int] = List.new()"),
             ("println(7 // 2)", "this '(' is never closed, because // starts a comment. Integer division is /, as in total / 2"),
-            ('let c = "a"[0]\nprintln(string(c))', "For the character write char(c), for its number concat(c as int)"),
-            ("println(string(3))", "For an owned str, write concat(3)"),
+            ('let c = "a"[0]\nprintln(string(c))', "For the character write char(c), for its number c as int"),
+            ("println(string(3))", "print, concat and add take it as it is. Write 3"),
             ('for line in "a\\nb" { println(line) }', "line is a byte, because a for over a str gives bytes. Write for line in s.lines()"),
             ('for line in "a\\nb" { println(line.trim()) }', "Write for line in s.lines()"),
             ('for word in "a b" { println(word) }', "Write for word in s.words()"),
@@ -6909,7 +6908,7 @@ println(stale(&xs))
             ('import "std/math"\nlet n = max([1, 2])', "'max' expects 2 arguments, got 1. For a whole slice, start with var best = xs[0] and write best = max(best, x) in a loop"),
             # Messages that named no repair.
             ('println("-" * 3)', '''str has no *. Write pad("", 3, '-')'''),
-            ('println("n" + 3)', 'Use concat("n", 3), or pass several values to print'),
+            ('println("n" + 3)', 'Write own s = concat("n", 3), or pass several values to print'),
             ("fn f() { return 1 }", "expected void, found int. For a result, write -> int after the parameters of f"),
             ("let x = match 1 { 1 => { 2 }, _ => 3 }", "use match as a statement and assign to a var declared before it"),
             ("let a = 1 if true else 2", "write if true { 1 } else { 2 }"),
@@ -6941,7 +6940,7 @@ println(stale(&xs))
             ("var x = 1\nlet x = 2", "duplicate local 'x'. Assign with x = 2 and declare the first with var, or choose another name"),
             ('let x = "1"\nlet x = 2', "duplicate local 'x'. The first is str and keeps its type, so choose another name"),
             ("let xs List[int] = List.new()\nprintln(xs.is_empty())", "Write len(xs) == 0"),
-            ("let n = 1\nprintln(n.to_string())", "Write concat(n), which returns an owned str"),
+            ("let n = 1\nprintln(n.to_string())", "print, concat and add take it as it is. Write n"),
             ("let m Map[str, int] = Map.new()\nlet k = m.keys()", "Write for key, value in m"),
             ('var m Map[str, int] = Map.new()\ndelete(m, "a")', 'Write m.remove("a")'),
             ('var m Map[str, int] = Map.new()\ndel m["a"]', 'write m.remove("a")'),
@@ -6967,19 +6966,19 @@ println(stale(&xs))
             ("go find(1)", "a thread starts with let t = spawn f(x) and ends with join(t)"),
             ("os.Exit(1)", "Return a status from fn main() -> int, or stop with die(\"why\")"),
             ("println(sys.argv[1])", "Write arg(i) for an argument and argc() for their number"),
-            ('println(fmt.Sprintf("a"))', "unknown name 'fmt'. Write concat("),
+            ('println(fmt.Sprintf("a"))', "unknown name 'fmt'. Write own s = concat("),
             ('println(strings.Contains("ab", "a"))', "unknown name 'strings'. A str has methods, as in s.contains(part)"),
             ("let t = time.now()", "unknown name 'time'. Write time() for seconds as a float"),
             ("assert_eq(1, 2)", "Write assert(1 == 2)"),
             ("assert_eq!(1, 2)", "there are no macros. Write assert(1 == 2)"),
             ("var xs List[int] = List.new()\nxs = append(xs, 1)", "Write xs.push(1) as a statement of its own"),
-            ("var xs List[int] = [1, 2]", "expected List[int], found [2]int. For a list with a copy of the items, write List.from([1, 2])"),
+            ("var xs List[int] = [1, 2]", "expected List[int], found [2]int. A List has a copy of the items. Write own xs List[int] = List.from([1, 2])"),
             ('for c in "ab".chars() {}', 'Write for c in "ab", which gives each byte'),
             ("let xs = [1, 2]\nprintln(xs.contains(2))", "Write count(xs[..], 2) > 0"),
             ('println(chr(65))', "unknown function 'chr'. Write char(65)"),
             ('println(ord("a"[0]))', """A character is a number already. Write "a"[0] as int"""),
             ('let s = "ab"\nlet t str = s[0]', "expected str, found byte. Write char(s[0])"),
-            ("let t str = 3", "expected str, found int. Write concat(3), which returns an owned str"),
+            ("let t str = 3", "expected str, found int. Write own t str = concat(3)"),
             ('let n int = "3"', 'expected int, found str. Write ("3".to_int() else 0)'),
             ("match 3 { 1..=5 => {}, _ => {} }", "a pattern is a single value"),
             ("let xs = [x * 2 for x in ys]", "there are no comprehensions. Fill a List in a loop"),
@@ -7126,7 +7125,7 @@ println(stale(&xs))
             ("let x = match 3 { if a => 1, _ => 2 }", 23, guard),
             ("defer if a { f(a, v, s) } else { f(a, v, s) }", 11, "defer expects a call"),
             # A statement that starts with if stays one.
-            ("if a { 1 } else { 2 }", 12, "expected a call or assignment. Write return before a result"),
+            ("if a { 1 } else { 2 }", 12, "expected a call or assignment"),
         ):
             places.append((start + line + "\n    return 0\n}", 4, column, message))
         self.check_places(places)
@@ -7577,80 +7576,34 @@ fn long(n int) {
             self.assertIn(f"-:1:{column}: error".encode(), result.stderr)
 
     def test_a_fix_writes_what_the_message_names(self):
-        L = 'import "std/text"\nimport "std/list"\nimport "std/map"\n'
-        cases = (
-            ("let n = 1\nfor i in (0..n).rev() { print(i) }",
-             "let n = 1\nfor i in n - 1..=0 by -1 { print(i) }"),
-            ("for i in (0..10).rev() { print(i) }",
-             "for i in 9..=0 by -1 { print(i) }"),
-            ("for i in (0..10).step_by(2) { print(i) }",
-             "for i in 0..10 by 2 { print(i) }"),
+        # Each means the same in the language it comes from, whatever stands around it.
+        for before, after in (
             ("for (int i = 0; i < 3; i++) { print(i) }",
              "for i in 0..3 { print(i) }"),
             ("for i := 0; i <= 3; i += 2 { print(i) }",
              "for i in 0..=3 by 2 { print(i) }"),
-            ("let xs = [1]\nfor (const x of xs) { print(x) }",
-             "let xs = [1]\nfor x in xs { print(x) }"),
-            ("let xs = [1]\nfor (i, x) in xs.iter().enumerate() { print(i, x) }",
-             "let xs = [1]\nfor i, x in xs { print(i, x) }"),
-            ("let xs = [1]\nfor i := range xs { print(i) }",
-             "let xs = [1]\nfor i, _ in xs { print(i) }"),
-            ("let xs = [1]\nfor i, x := range xs { print(i, x) }",
-             "let xs = [1]\nfor i, x in xs { print(i, x) }"),
             ("for { break }",
              "while true { break }"),
             ("let n = if true { 1 }; else { 2 }",
              "let n = if true { 1 } else { 2 }"),
-            ("fn f() -> ?[]int => none\nfor x in f() else [] { print(x) }",
-             "fn f() -> ?[]int => none\nfor x in (f() else []) { print(x) }"),
             ("let o ?int = 1\nif let Some(v) = o { print(v) }",
              "let o ?int = 1\nif let v = o { print(v) }"),
             ("let o ?int = 1\nwhile let Some(v) = o { print(v)\nbreak }",
              "let o ?int = 1\nwhile let v = o { print(v)\nbreak }"),
             ("fn f() { const x = 1\nprint(x) }\nf()",
              "fn f() { let x = 1\nprint(x) }\nf()"),
-            ("struct C { n int }\nfn (c *C) add(k int) { c.n += k }\nvar c = C { n: 1 }\nc.add(2)",
-             "struct C { n int }\nfn C.add(c *C, k int) { c.n += k }\nvar c = C { n: 1 }\nc.add(2)"),
-            (L + 'var m Map[str, int] = Map.new()\nm.set("a", 1)\ndel m["a"]',
-             L + 'var m Map[str, int] = Map.new()\nm.set("a", 1)\nm.remove("a")'),
-            ("for i in 0..10 step 2 { print(i) }",
-             "for i in 0..10 by 2 { print(i) }"),
-            ("struct P { x int }\nvar p = P { x: 1 }\nlet q = &p\nprint(q->x)",
-             "struct P { x int }\nvar p = P { x: 1 }\nlet q = &p\nprint(q.x)"),
             ("enum C { Red, Blue }\nprintln(C::Red)",
              "enum C { Red, Blue }\nprintln(C.Red)"),
-            ("import list\nprintln(1)",
-             "\nprintln(1)"),
             ("fn f(xs int[]) { print(len(xs)) }\nf([1])",
              "fn f(xs []int) { print(len(xs)) }\nf([1])"),
             ("fn f(x int?) { print(x else 0) }\nf(1)",
              "fn f(x ?int) { print(x else 0) }\nf(1)"),
-            (L + 'let n = "1".to_int() ?? 0\nprint(n)',
-             L + 'let n = ("1".to_int() else 0)\nprint(n)'),
-            (L + 'fn f(s str) -> ?int {\n    let n = s.to_int()?\n    return n + 1\n}\nprint(f("1") else 0)',
-             L + 'fn f(s str) -> ?int {\n    let n = s.to_int() else return none\n    return n + 1\n}\nprint(f("1") else 0)'),
-            ("struct P { x int, y int }\nlet p = P(x=1, y=2)\nprint(p.x)",
-             "struct P { x int, y int }\nlet p = P { x: 1, y: 2 }\nprint(p.x)"),
-            ("struct P { x int, y int }\nlet p = P(1, 2)\nprint(p.x)",
-             "struct P { x int, y int }\nlet p = P { x: 1, y: 2 }\nprint(p.x)"),
             ('println!("a")',
              'println("a")'),
-            ("assert_eq!(1, 1)",
-             "assert(1 == 1)"),
             ("assert_eq(1, 1)",
              "assert(1 == 1)"),
             ("let x = 1\nif x == 1 { } elif x == 2 { }",
              "let x = 1\nif x == 1 { } else if x == 2 { }"),
-            ("let x = 1\nif x = 1 { }",
-             "let x = 1\nif x == 1 { }"),
-            ("let x = 1\nif x is 1 { }",
-             "let x = 1\nif x == 1 { }"),
-            ("let x = 1\nif x is not 1 { }",
-             "let x = 1\nif x != 1 { }"),
-            ("let x = 1\nif x === 1 { }",
-             "let x = 1\nif x == 1 { }"),
-            ("let x = 1\nif x !== 1 { }",
-             "let x = 1\nif x != 1 { }"),
             ("let x = .5\nprint(x)",
              "let x = 0.5\nprint(x)"),
             ("pub fn f() {}\nf()",
@@ -7671,8 +7624,6 @@ fn long(n int) {
              "var i = 0\ni += 1\nprint(i)"),
             ("var i = 0\n++i\nprint(i)",
              "var i = 0\ni += 1\nprint(i)"),
-            ('let s = "abc"\nprint(s[0:2])',
-             'let s = "abc"\nprint(s[0..2])'),
             ("match 1 { case 1 => {}, _ => {} }",
              "match 1 { 1 => {}, _ => {} }"),
             ("match 1 { 1 -> {}, _ -> {} }",
@@ -7681,44 +7632,123 @@ fn long(n int) {
              "// hi\nprintln(1)"),
             ("println('abc')",
              'println("abc")'),
-            (L + 'var m Map[str, int] = Map.new()\nprint(m.get("a", 0))',
-             L + 'var m Map[str, int] = Map.new()\nprint((m.get("a") else 0))'),
-            (L + "var xs List[int] = List()\nxs.push(1)",
-             L + "var xs List[int] = List.new()\nxs.push(1)"),
             ("let c byte = 65\nprint(ord(c))",
              "let c byte = 65\nprint(c as int)"),
-            ("print(int(2.5))",
-             "print(2.5 as int)"),
             ("let n = 1\nprint(float(n))",
              "let n = 1\nprint(n as float)"),
-            (L + 'var m Map[str, int] = Map.new()\nm.set("a", 1)\ndelete(m, "a")',
-             L + 'var m Map[str, int] = Map.new()\nm.set("a", 1)\nm.remove("a")'),
             ("for i in range(3) { print(i) }",
              "for i in 0..3 { print(i) }"),
             ("for i in range(1, 3) { print(i) }",
              "for i in 1..3 { print(i) }"),
             ("let xs = [1]\nfor i, x in enumerate(xs) { print(i, x) }",
              "let xs = [1]\nfor i, x in xs { print(i, x) }"),
-            ("let o ?int = 1\nprint(o.unwrap_or(2))",
-             "let o ?int = 1\nprint((o else 2))"),
             ("let o ?int = 1\nif o.is_none() { print(1) }",
              "let o ?int = 1\nif o == none { print(1) }"),
-            (L + "var xs List[int] = List.new()\nif xs.is_empty() and true { print(xs.len(), xs.length(), xs.size) }",
-             L + "var xs List[int] = List.new()\nif len(xs) == 0 and true { print(len(xs), len(xs), len(xs)) }"),
-            ("let n = 5\nlet s str = n\nprint(s)",
-             "let n = 5\nlet s str = concat(n)\nprint(s)"),
-            ("let n = 5\nprint(n.to_string())",
-             "let n = 5\nprint(concat(n))"),
-            (L + "var xs List[int] = List.new()\nxs.push(1)\nif xs.contains(1) { print(xs.get(0)) }\nfor x in xs.iter() { print(x) }",
-             L + "var xs List[int] = List.new()\nxs.push(1)\nif count(xs[..], 1) > 0 { print(xs[0]) }\nfor x in xs { print(x) }"),
+            ("var xs List[int] = List.new()\nif xs.is_empty() and true { print(xs.len(), xs.length(), xs.size) }",
+             "var xs List[int] = List.new()\nif len(xs) == 0 and true { print(len(xs), len(xs), len(xs)) }"),
             ("let s str = 'a'",
              'let s str = "a"'),
             ('let c byte = "a"',
              "let c byte = 'a'"),
-            ("let n = 1\nif n { print(n) }",
-             "let n = 1\nif n != 0 { print(n) }"),
             ("let x = 1\nlet y = 2.5\nprint(x * y)",
              "let x = 1\nlet y = 2.5\nprint(x as float * y)"),
+            ('let s string = "a"\nprint(s)',
+             'let s str = "a"\nprint(s)'),
+            ("let b = True\nprint(b)",
+             "let b = true\nprint(b)"),
+            ("enum C { Red }\nprintln(C.Red())",
+             "enum C { Red }\nprintln(C.Red)"),
+            ('fn f(b byte, n int) {\n    print(-int(b), " ", ~ord(b), " ", -float(n), " ", float(n).sqrt())\n}\nf(5, 4)',
+             'fn f(b byte, n int) {\n    print(-(b as int), " ", ~(b as int), " ", -(n as float), " ", (n as float).sqrt())\n}\nf(5, 4)'),
+            ("own xs List[int] = List.new()\nxs.append(1)\nprint(not xs.is_empty(), !xs.is_empty(), xs.is_empty() == false)",
+             "own xs List[int] = List.new()\nxs.push(1)\nprint(not (len(xs) == 0), !(len(xs) == 0), (len(xs) == 0) == false)"),
+            ('own m Map[str, int] = Map.new()\nm.put("a", 1)\nprint(m.contains_key("a"))',
+             'own m Map[str, int] = Map.new()\nm.set("a", 1)\nprint(m.has("a"))'),
+            ('let s = "ab"\nprint(s.startsWith("a"), s.hasSuffix("b"), s.includes("c"))',
+             'let s = "ab"\nprint(s.starts_with("a"), s.ends_with("b"), s.contains("c"))'),
+            ("fn f(xs []int) { print(len(xs)) }\nown xs List[int] = List.new()\nf(xs)",
+             "fn f(xs []int) { print(len(xs)) }\nown xs List[int] = List.new()\nf(xs[..])"),
+            ("let a = 1\nlet b = 2\nassert_eq(a == 1 and b == 1, false)\nassert_eq(a + b, 3)",
+             "let a = 1\nlet b = 2\nassert((a == 1 and b == 1) == false)\nassert((a + b) == 3)"),
+            ("struct P { x int }\nvar p = P { x: 1 }\nlet q = &p\nif q->x == 1 { q->x = 2 }\nprint(p.x)",
+             "struct P { x int }\nvar p = P { x: 1 }\nlet q = &p\nif q.x == 1 { q.x = 2 }\nprint(p.x)"),
+            ("let n = 3\nfor i := 0; i < n; i++ { print(i) }",
+             "let n = 3\nfor i in 0..n { print(i) }"),
+        ):
+            with self.subTest(before=before):
+                self.assertEqual(self.repaired(before, ("fix",)), after)
+                self.source.write_text(before)
+                self.assertTrue(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout)["ok"])
+                self.assertEqual(self.source.read_text(), after)
+
+    def test_a_suggestion_writes_what_the_message_names(self):
+        for before, after in (
+            ("let n = 1\nfor i in (0..n).rev() { print(i) }",
+             "let n = 1\nfor i in n - 1..=0 by -1 { print(i) }"),
+            ("for i in (0..10).rev() { print(i) }",
+             "for i in 9..=0 by -1 { print(i) }"),
+            ("for i in (0..10).step_by(2) { print(i) }",
+             "for i in 0..10 by 2 { print(i) }"),
+            ("let xs = [1]\nfor (const x of xs) { print(x) }",
+             "let xs = [1]\nfor x in xs { print(x) }"),
+            ("let xs = [1]\nfor (i, x) in xs.iter().enumerate() { print(i, x) }",
+             "let xs = [1]\nfor i, x in xs { print(i, x) }"),
+            ("let xs = [1]\nfor i := range xs { print(i) }",
+             "let xs = [1]\nfor i, _ in xs { print(i) }"),
+            ("let xs = [1]\nfor i, x := range xs { print(i, x) }",
+             "let xs = [1]\nfor i, x in xs { print(i, x) }"),
+            ("fn f() -> ?[]int => none\nfor x in f() else [] { print(x) }",
+             "fn f() -> ?[]int => none\nfor x in (f() else []) { print(x) }"),
+            ("struct C { n int }\nfn (c *C) add(k int) { c.n += k }\nvar c = C { n: 1 }\nc.add(2)",
+             "struct C { n int }\nfn C.add(c *C, k int) { c.n += k }\nvar c = C { n: 1 }\nc.add(2)"),
+            ('var m Map[str, int] = Map.new()\nm.set("a", 1)\ndel m["a"]',
+             'var m Map[str, int] = Map.new()\nm.set("a", 1)\nm.remove("a")'),
+            ("for i in 0..10 step 2 { print(i) }",
+             "for i in 0..10 by 2 { print(i) }"),
+            ("struct P { x int }\nvar p = P { x: 1 }\nlet q = &p\nprint(q->x)",
+             "struct P { x int }\nvar p = P { x: 1 }\nlet q = &p\nprint(q.x)"),
+            ("import list\nprintln(1)",
+             "\nprintln(1)"),
+            ('let n = "1".to_int() ?? 0\nprint(n)',
+             'let n = ("1".to_int() else 0)\nprint(n)'),
+            ('fn f(s str) -> ?int {\n    let n = s.to_int()?\n    return n + 1\n}\nprint(f("1") else 0)',
+             'fn f(s str) -> ?int {\n    let n = s.to_int() else return none\n    return n + 1\n}\nprint(f("1") else 0)'),
+            ("struct P { x int, y int }\nlet p = P(x=1, y=2)\nprint(p.x)",
+             "struct P { x int, y int }\nlet p = P { x: 1, y: 2 }\nprint(p.x)"),
+            ("struct P { x int, y int }\nlet p = P(1, 2)\nprint(p.x)",
+             "struct P { x int, y int }\nlet p = P { x: 1, y: 2 }\nprint(p.x)"),
+            ("assert_eq!(1, 1)",
+             "assert(1 == 1)"),
+            ("let x = 1\nif x = 1 { }",
+             "let x = 1\nif x == 1 { }"),
+            ("let x = 1\nif x is 1 { }",
+             "let x = 1\nif x == 1 { }"),
+            ("let x = 1\nif x is not 1 { }",
+             "let x = 1\nif x != 1 { }"),
+            ("let x = 1\nif x === 1 { }",
+             "let x = 1\nif x == 1 { }"),
+            ("let x = 1\nif x !== 1 { }",
+             "let x = 1\nif x != 1 { }"),
+            ('let s = "abc"\nprint(s[0:2])',
+             'let s = "abc"\nprint(s[0..2])'),
+            ('var m Map[str, int] = Map.new()\nprint(m.get("a", 0))',
+             'var m Map[str, int] = Map.new()\nprint((m.get("a") else 0))'),
+            ("var xs List[int] = List()\nxs.push(1)",
+             "own xs List[int] = List.new()\nxs.push(1)"),
+            ("print(int(2.5))",
+             "print(2.5 as int)"),
+            ('var m Map[str, int] = Map.new()\nm.set("a", 1)\ndelete(m, "a")',
+             'var m Map[str, int] = Map.new()\nm.set("a", 1)\nm.remove("a")'),
+            ("let o ?int = 1\nprint(o.unwrap_or(2))",
+             "let o ?int = 1\nprint((o else 2))"),
+            ("let n = 5\nlet s str = n\nprint(s)",
+             "let n = 5\nown s str = concat(n)\nprint(s)"),
+            ("let n = 5\nprint(n.to_string())",
+             "let n = 5\nprint(n)"),
+            ("var xs List[int] = List.new()\nxs.push(1)\nif xs.contains(1) { print(xs.get(0)) }\nfor x in xs.iter() { print(x) }",
+             "var xs List[int] = List.new()\nxs.push(1)\nif count(xs[..], 1) > 0 { print(xs[0]) }\nfor x in xs { print(x) }"),
+            ("let n = 1\nif n { print(n) }",
+             "let n = 1\nif n != 0 { print(n) }"),
             ("let a = 1\nlet b = 2\nlet x float = a / b\nprint(x)",
              "let a = 1\nlet b = 2\nlet x float = a as float / b as float\nprint(x)"),
             ("let a i32 = 1\nlet b int = a\nprint(b)",
@@ -7727,38 +7757,114 @@ fn long(n int) {
              'let s = "a"\nfor i in 0..len(s) { print(i) }'),
             ("fn f() -> int { 5 }\nprint(f())",
              "fn f() -> int { return 5 }\nprint(f())"),
-            ('let s string = "a"\nprint(s)',
-             'let s str = "a"\nprint(s)'),
-            ("let b = True\nprint(b)",
-             "let b = true\nprint(b)"),
             ("fn f() -> ?int => None\nprint(f() else 1)",
              "fn f() -> ?int => none\nprint(f() else 1)"),
             ("enum C { Red, Blue }\nlet c C = Red\nprintln(c)",
              "enum C { Red, Blue }\nlet c C = C.Red\nprintln(c)"),
-            ('import "std/math"\nprint(math.sqrt(4.0))',
-             'import "std/math"\nprint(4.0.sqrt())'),
-            ('import "std/math"\nprint(sqrt(4.0))',
-             'import "std/math"\nprint(4.0.sqrt())'),
-            ("enum C { Red }\nprintln(C.Red())",
-             "enum C { Red }\nprintln(C.Red)"),
+            ("print(sqrt(4.0))",
+             "print(4.0.sqrt())"),
             ("let o ?int = 1\nlet n = o || 2\nprint(n)",
              "let o ?int = 1\nlet n = (o else 2)\nprint(n)"),
-        )
-        for before, after in cases:
+        ):
             with self.subTest(before=before):
-                # A tool that applies the edits reaches the same file as --fix.
-                code = before
-                for _ in range(8):
-                    self.source.write_text(code)
-                    report = json.loads(self.invoke("check", "--json", "main.pylos", status={0: "ok", 1: "error"}).stdout)
-                    if report["ok"]:
-                        break
-                    self.assertIn("fix", report["diagnostics"][0], code)
-                    code = self.edited(code, report["diagnostics"][0]["fix"])
-                self.assertEqual(code, after)
+                self.assertEqual(self.repaired(before, ("fix", "suggest")), after)
                 self.source.write_text(before)
-                self.assertTrue(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout)["ok"])
-                self.assertEqual(self.source.read_text(), after)
+                self.assertFalse(json.loads(self.invoke("check", "--fix", "--json", "main.pylos", status=1).stdout)["ok"])
+
+    def repaired(self, code, kinds):
+        """Apply the edits of --json until the program passes, as a tool would."""
+        for _ in range(12):
+            self.source.write_text(code)
+            report = json.loads(self.invoke("check", "--json", "main.pylos", status={0: "ok", 1: "error"}).stdout)
+            if report["ok"]:
+                return code
+            item = report["diagnostics"][0]
+            kind = next((kind for kind in kinds if kind in item), None)
+            self.assertIsNotNone(kind, (code, item))
+            code = self.edited(code, item[kind])
+        self.fail(code)
+
+    def test_what_can_change_the_program_is_only_suggested(self):
+        account = "struct C { n int }\nfn C.reset(c *C) -> bool {\n"
+        for code, error in (
+            ("let n = 8\nfor i in (0..n >> 1).rev() { print(i) }", "write (n >> 1) - 1..=0 by -1"),
+            ("for i in (0..9).step_by(3).rev() { print(i) }", "a range has no methods"),
+            ("for i in (0..9).rev().step_by(3) { print(i) }", "a range has no methods"),
+            ("let xs = [1]\nfor i, x in enumerate(xs, 1) { print(i, x) }", "where i starts at 0, and i + 1 in the body"),
+            ('let s = "ab"\nfor i, c in enumerate(s) { print(i) }', "Write for i, x in s"),
+            ("own m Map[int, int] = Map.new()\nfor i, k in enumerate(m) { print(i) }", "Write for i, x in m"),
+            ('own m Map[str, int] = Map.new()\nm.add("a", 1)', "To count, write *m.at(key) += 1"),
+            ('own m Map[str, int] = Map.new()\nm.insert("a", 1)', "which replaces the value of a key that is there"),
+            # A range reads its bound once, and its variable cannot be set.
+            ("var n = 3\nfor i := 0; i < n; i++ { if i == 0 { n = 5 } }", "the body changes n, which a range cannot follow. Write var i = 0 before while i < n { ... }, with i += 1 at"),
+            ("own xs List[int] = List.new()\nfor i := 0; i < len(xs); i++ { xs.push(1) }", "the body changes xs"),
+            ("for (int i = 0; i < 6; i += 2) { i += 1 }", "the body changes i, which a range cannot follow. Write var i = 0 before while i < 6 { ... }, with i += 2 at"),
+            ("var n = 3\nlet p = &n\nfor i := 0; i < n; i++ { *p = 5 }", "write for i in 0..n"),
+            ("struct C { n int }\nvar c = C { n: 1 }\nfor i := 0; i < c.n; i++ { print(i) }", "write for i in 0..c.n"),
+            ("for (i = 0; i < 3; i++) { print(i) }", "write for i in 0..3"),
+            ("let k = 2\nfor i := 0; i < 3; i += k { print(i) }", "write for i in 0..3 by k"),
+            # A == can stand for a =, and only the last statement of a function is its result.
+            (account + "    c.n == 0\n}", "== compares. To assign, write c.n = 0, or return c.n == 0"),
+            (account + "    if c.n > 1 { c.n == 0 }\n    return true\n}", "== compares. To assign, write c.n = 0"),
+            ("fn f() -> bool {\n    for i in 0..3 { i < 5 }\n    return true\n}", "expected a call or assignment"),
+            # Lua counts with #, and Rust marks what follows with it.
+            ("let total = [1]\nlet xs = [1, #total\n]", "For a length write len(total)"),
+            ("let total = [1]\nlet xs = [1, # total\n]", "A comment starts with //"),
+            ("#[test]\nfn f() {}", "A comment starts with //"),
+            # What a macro prints has places for its values.
+            ('println!("n is {}", 1)', 'Write println("n = ", n), which takes the values in order and no places for them'),
+            ("let xs = [1]\nxs.map(x->x+1)", "a point reaches through a pointer too"),
+            ("const max = 3\nmax :: int", "names are joined by a point"),
+            ("let c byte = 1\nif c == 'é' {}", "Use double quotes for a string"),
+            ("let o ?int = 1\nif let Some(None) = o {}", "there is no Some"),
+            ("let o ?int = 1\nif let Ok(v) = o {}", "there is no Ok"),
+            ("fn f() throws {}", "write the result type after ->"),
+            ("let n u64 = 1\nprint(int(n))", "Write n as int"),
+            ("let x = 2.5\nprint(int(x))", "Write x as int"),
+            ("var xs int[] = [1]", "with the brackets first"),
+        ):
+            with self.subTest(code=code):
+                self.assertNotIn('"fix"', json.dumps(self.check(code, error)))
+                self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos", status=1).stdout)["fixed"], 0)
+                self.assertEqual(self.source.read_text(), code)
+
+    def test_a_repair_that_owns_memory_says_so(self):
+        # What these write has to be freed, so it is not a fix, and following it does not leak.
+        for before, after in (
+            ("let n = 5\nlet s = n.to_string()\nprint(s)", "let n = 5\nown s = concat(n)\nprint(s)"),
+            ("let n = 5\nlet s str = n\nprint(s)", "let n = 5\nown s str = concat(n)\nprint(s)"),
+            ("let n = 5\nlet s = n as str\nprint(s)", "let n = 5\nown s = concat(n)\nprint(s)"),
+            ("let n = 5\nprint(str(n))", "let n = 5\nprint(n)"),
+            ('let s = "ab".toUpperCase()\nprint(s)', 'own s = "ab".to_upper()\nprint(s)'),
+            ('let s = "ab".clone()\nprint(s)', 'own s = concat("ab")\nprint(s)'),
+            ('let s = "ab".repeat(2)\nprint(s)', None),
+            ('let s = "-" * 9\nprint(s)', 'own s = concat(pad("", 9, \'-\'))\nprint(s)'),
+            ("var xs List[int] = [1, 2]\nprint(len(xs))", "own xs List[int] = List.from([1, 2])\nprint(len(xs))"),
+            ("var xs List[int] = List()\nprint(len(xs))", "own xs List[int] = List.new()\nprint(len(xs))"),
+            ("var xs List[int]\nprint(len(xs))", "own xs List[int] = List.new()\nprint(len(xs))"),
+            ('own xs = List.from(["a", "b"])\nlet s = ", ".join(xs)\nprint(s)', 'own xs = List.from(["a", "b"])\nown s = join(xs[..], ", ")\nprint(s)'),
+        ):
+            with self.subTest(before=before):
+                if after is None:
+                    self.assertNotIn("fix", self.check(before, "Add it to a Builder in a loop"))
+                    continue
+                self.source.write_text(before)
+                item = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"][0]
+                self.assertNotIn("fix", item)
+                self.assertEqual(self.edited(before, item["suggest"]), after)
+                self.source.write_text(after)
+                self.invoke("run", "--leaks", "main.pylos")
+        for code, error in (
+            ("fn f(s str) {}\nf(5)", "Write own s = concat(5) in a line before this one, and s here"),
+            ("fn f(n int) -> str => n", "Write concat(n), which the caller has to free"),
+            ('let s = read_file("a")', "Write own s = io_read(path) else { ... }"),
+            ("let s = input()", "Write own line = io_read_line() else { ... }"),
+            ('let s = "a" + 1', 'Write own s = concat("a", 1), or pass several values to print'),
+            ('let s = format("{}", 1)', 'Write own s = concat("n = ", n)'),
+            ('let s = strings.Join(xs, ",")', "Write own s = join(parts, sep)"),
+        ):
+            with self.subTest(code=code):
+                self.assertNotIn("fix", self.check(code, error))
 
     def test_a_guessed_name_is_only_suggested(self):
         account = "struct Account { balance int, is_locked bool }\nfn Account.deposit(a *Account, n int) { a.balance += n }\n"
@@ -7799,7 +7905,6 @@ fn long(n int) {
 
     def test_no_fix_where_the_program_must_decide(self):
         for code, error in (("let x = 2.5\nlet n int = x", "which drops the fraction"),
-                            ("let o ?int = 1\nif not o.is_some() {}", "Write o != none"),
                             ("fn f() -> ?int => nil", "write none, or null for a pointer"),
                             ("let x = 1 /* why */ ? 2 : 3", "there is no ?:"),
                             ("let x = (1 +\n2) ? 2 : 3", "there is no ?:"),
@@ -9157,29 +9262,29 @@ fn cyclic() -> List[N] {
              'own letter = concat(pad("", 1, c))\nlet x str = letter\nprintln(x)', "a\n"),
             (own_char + 'let letter = "abc"[0]\n', "let x str = letter\nprintln(x)", 'Write own character = concat(pad("", 1, letter)), and use character',
              'own character = concat(pad("", 1, letter))\nlet x str = character\nprintln(x)', "a\n"),
-            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "write own parts = make() and List.from(parts[..])",
+            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Write own parts = make() and own xs = List.from(parts[..])",
              "own parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
-            ("fn front(xs []int) -> []int => xs[..1]\nvar a = [1, 2]\n", "own xs List[int] = front(a[..])\nprintln(xs)", "write List.from(front(a[..]))",
+            ("fn front(xs []int) -> []int => xs[..1]\nvar a = [1, 2]\n", "own xs List[int] = front(a[..])\nprintln(xs)", "Write own xs List[int] = List.from(front(a[..]))",
              "own xs List[int] = List.from(front(a[..]))\nprintln(xs)", "[1]\n"),
-            ("let parts = 1\nlet copied = 2\nfn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "write var copied2 = make() and List.from(copied2[..])",
+            ("let parts = 1\nlet copied = 2\nfn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var copied2 = make() and own xs = List.from(copied2[..])",
              "var copied2 = make()\nown xs List[int] = List.from(copied2[..])\nprintln(xs, parts + copied)", "[1, 2]3\n"),
             (order + "let order = 1\nlet ordering = 2\nlet o = O { n: 0 }\n", "sort_with(xs[..], o)", "Write var ordering2 = o and sort_with(xs[..], &ordering2)",
              "var ordering2 = o\nsort_with(xs[..], &ordering2)\nprintln(xs, order + ordering)", "[1, 2, 3]3\n"),
-            (words + "let line = 1\nlet joined = 2\nlet joined2 = 3\n", "println(ws.join())", 'Write own joined3 = join(ws[..], ", "), and use joined3',
+            (words + "let line = 1\nlet joined = 2\nlet joined2 = 3\n", "println(ws.join())", 'Write own joined3 = join(ws[..], ", ") in a line before this one, and joined3 here',
              'own joined3 = join(ws[..], ", ")\nprintln(joined3, line + joined + joined2)', "a, b6\n"),
             ('fn many() -> []str {\n    var a = ["a", "b"]\n    return clone(a[..])\n}\n',
-             'println(many().join("-"))', 'Write own parts = many() and own line = join(parts[..], "-"), and use line',
+             'println(many().join("-"))', 'Write own parts = many() and own line = join(parts[..], "-")',
              'own parts = many()\nown line = join(parts[..], "-")\nprintln(line)', "a-b\n"),
             ('let s = "abc"\n', "println(s[0])", "Write char(s[0]) for the character", "println(char(s[0]))", "a\n"),
-            ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "write var parts = make() and List.from(parts[..])",
+            ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var parts = make() and own xs = List.from(parts[..])",
              "var parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
-            ("let parts = [1, 2]\n", "own xs List[int] = parts\nprintln(xs)", "write var copied = parts and List.from(copied[..])",
+            ("let parts = [1, 2]\n", "own xs List[int] = parts\nprintln(xs)", "Write var copied = parts and own xs = List.from(copied[..])",
              "var copied = parts\nown xs List[int] = List.from(copied[..])\nprintln(xs)", "[1, 2]\n"),
             ("var a = [1, 2]\n", "own xs List[float] = a\nprintln(xs)", "List.from copies items as they are, and these are int, so add each as float in a loop",
              "own xs List[float] = List.new()\nfor x in a { xs.push(x as float) }\nprintln(xs)", "[1, 2]\n"),
-            (words, "println(ws.join())", 'Write own line = join(ws[..], ", "), and use line', 'own line = join(ws[..], ", ")\nprintln(line)', "a, b\n"),
-            (words, "println(ws.join(','))", 'Write own line = join(ws[..], ","), and use line', 'own line = join(ws[..], ",")\nprintln(line)', "a,b\n"),
-            (words, 'println(",".join(make()))', 'Write var parts = make() and own line = join(parts[..], ","), and use line',
+            (words, "println(ws.join())", 'Write own line = join(ws[..], ", ") in a line before this one, and line here', 'own line = join(ws[..], ", ")\nprintln(line)', "a, b\n"),
+            (words, "println(ws.join(','))", 'Write own line = join(ws[..], ",") in a line before this one, and line here', 'own line = join(ws[..], ",")\nprintln(line)', "a,b\n"),
+            (words, 'println(",".join(make()))', 'Write var parts = make() and own line = join(parts[..], ",")',
              'var parts = make()\nown line = join(parts[..], ",")\nprintln(line)', "a,b\n"),
             ("var ns = [1, 2]\n", 'println(ns.join("-"))', joined, 'own b = Builder.new()\nfor i, n in ns {\n    if i > 0 { b.add("-") }\n    b.add(n)\n}\nprintln(b)', "1-2\n"),
             (order + "var o = O { n: 0 }\n", "sort_with(xs[..], o)", "O.before changes its order, so it takes a pointer. Write sort_with(xs[..], &o)", "sort_with(xs[..], &o)\nprintln(xs, o.n > 0)", "[1, 2, 3]true\n"),

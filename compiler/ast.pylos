@@ -334,7 +334,7 @@ fn describe(src *Source, offset int, end_at int, kind str, code str, msg str) ->
         put_place(&out, src, ",\"end_", stop)
         if src.fix != null {
             // The repair of a warning changes what the program does, so it is never a fix.
-            put(&out, match src.fix.sure and code == "" {
+            put(&out, match src.fix.sure {
                 true => ",\"fix\"",
                 false => ",\"suggest\""
             })

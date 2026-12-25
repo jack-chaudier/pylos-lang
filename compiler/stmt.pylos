@@ -10,6 +10,7 @@ import "habits"
 import "items"
 import "lifetime"
 import "methods"
+import "parse"
 import "program"
 import "reach"
 import "threads"
@@ -428,7 +429,7 @@ fn type_parameter(f *Node, ty *Node) -> bool {
 // from xs.pop(), like the ?T of a method next. Not wanting it hides nothing.
 fn run_call(b *Body, n *Node, deferred bool) {
     if n.kind == K.Call and n.name == "concat" {
-        reject(b.src, n.at, "concat returns an owned str, which this drops. Write let s = concat(...) and free(s)")
+        reject(b.src, n.at, "concat returns an owned str, which this drops. Write own s = concat(...)")
     }
     let ty = expr(b, n, null).ty
     if ty.kind != T.Bool and ty.kind != T.Option and ty.kind != T.Enum and ty.kind != T.Tagged {
@@ -1455,10 +1456,21 @@ fn statements(b *Body, first *Node) -> bool {
             if not call_like(n.a) {
                 let inner = n.a.a
                 if n.a.kind == K.Unary and inner.kind == K.Unary and inner.name == n.a.name and inner.at == n.a.at + 1 and (inner.name == "+" or inner.name == "-") {
-                    let step = rewrite(b, n.a, cat4(b.mem, written(b, inner.a), " ", inner.name, "= 1"))
+                    let step = rewrite(b, n.a, cat4(b.mem, source_of(b, inner.a), " ", inner.name, "= 1"))
+                    if inner.a.kind == K.Name or inner.a.kind == K.Field or inner.a.kind == K.Index {
+                        certain(b.src)
+                    }
                     reject(b.src, n.a.at, cat5(b.mem, "there is no ", inner.name, inner.name, ". Write ", step))
                 }
-                if n.next == null and b.ret != b.p.void_ty {
+                let last = b.p.current != null and ends_with(b.p.current.n.c, n) and b.ret != b.p.void_ty
+                if n.a.kind == K.Binary and n.a.name == "==" {
+                    let result = match last and b.ret == b.p.bool_ty {
+                        true => cat(b.mem, ", or return ", source_of(b, n.a)),
+                        false => ""
+                    }
+                    reject(b.src, n.a.at, cat5(b.mem, "== compares. To assign, write ", source_of(b, n.a.a), " = ", source_of(b, n.a.b), result))
+                }
+                if last {
                     offer(b.src, n.a.at, n.a.at, "return ")
                     reject(b.src, n.a.at, "expected a call or assignment. Write return before a result")
                 }

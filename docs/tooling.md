@@ -80,8 +80,8 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 - Positions are one-based. Columns count Unicode scalar values. For UTF-16 editors, convert the prefix of the reported line into UTF-16 code units.
 - `end_line` and `end_column` are where the word, number, literal or sign at the position ends.
 - `code` is the family of the error, from the table below. A message can change in any release, and a code keeps its meaning. A later version can add codes.
-- `fix` is there only when the message names the one thing to write. Its `edits` give the text to put between two positions, as in `{"edits":[{"line":1,"column":9,"end_line":1,"end_column":13,"text":"none"}]}`. Positions count in the file as it was checked, so apply one fix and check again, or apply several from the last to the first where they do not overlap.
-- `suggest` has the same shape and stands in place of `fix` where the message guesses, as in `did you mean 'count'?`. The guess can be wrong and still pass `check`: `lock` resembles `unlock`. Read the program before you apply it. `--fix` never does.
+- `fix` is there only when nothing else can be meant and the text to write means just that. [The repairs](#repairs) are listed below. Its `edits` give the text to put between two positions, as in `{"edits":[{"line":1,"column":9,"end_line":1,"end_column":13,"text":"true"}]}`. Positions count in the file as it was checked, so apply one fix and check again.
+- `suggest` has the same shape and stands in place of `fix` where the message names a repair that can be the wrong one. A guess can pass `check` and mean the opposite: `lock` resembles `unlock`. Read the program before you apply it. `--fix` never does.
 - A failure without a source position, such as a missing entry file, has null values for `file`, `line`, `column`, `end_line` and `end_column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
 
@@ -128,7 +128,7 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 
 A warning is about code that is legal and probably not what was meant. `check` prints it like an error, as `file:line:column: warning: message`, after any errors, and still exits with status 0. With `--strict` a warning makes the status 1 and `ok` false. `run`, `test`, `build` and `emit-c` look for none, and neither does `check` while a declaration has an error, such as a mistake in syntax, a bad import, an unknown type or a function that is there twice. Repair that first. An error in the body of a function can hold back some warnings of that body and none of the others. A function with type parameters is looked at when something calls it.
 
-`warnings` is always in the JSON. A run shows up to 20 and says how many more there are, on a last line or as `warnings_left_out`, which is there only then. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range`, `const-index` and `byte-widen` have `suggest` where one text is the repair, in the form of a `fix`. It changes what the program does, so `check --fix` never applies it.
+`warnings` is always in the JSON. A run shows up to 20 and says how many more there are, on a last line or as `warnings_left_out`, which is there only then. An entry has the fields of a diagnostic, but never a `fix`. Its `code` is from the table below, and it ends where the code that it is about ends. `empty-range`, `const-index` and `byte-widen` have `suggest` where one text is the repair, as an error does.
 
 ```sh
 printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
@@ -150,6 +150,46 @@ printf 'let xs = [1, 2]\nprintln(xs[2])\n' | pylos check --json -
 | `loop-change` | A change of a list in the loop over that list, under a condition or where the list may have room for it, when nothing after it leaves the loop | `for i in 0..len(xs)` for a `push`, or the change after the loop |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
+
+### Repairs
+
+These mistakes have a `fix`. Every other repair that a message names is a suggestion, and one that makes a value to be freed says `own`.
+
+| Written | Repair | Not where |
+| --- | --- | --- |
+| `def f(`, `func f(`, `function f(` | `fn f(` | the line has no `{` or `=>` |
+| `fn f() int {`, `fn f(): int {` | `fn f() -> int {` | the word is not a type name |
+| `pub fn f`, `pub struct S` | without `pub` | the name starts with `_` |
+| `fn f(xs int[])`, `x int?` | `xs []int`, `x ?int` | an array or a choice can follow |
+| `string`, `String`, `double`, `float64`, `int64`, `boolean` as a type | `str`, `float`, `int`, `bool` | |
+| `let mut x`, `&mut x` | `var x`, `&x` | |
+| `const x = 1` in a function | `let x = 1` | it has a type |
+| `} elif c {` | `} else if c {` | |
+| `if c { a }; else { b }` as a value | without the `;` | |
+| `loop {`, `for {` | `while true {` | |
+| `for i := 0; i < n; i++ {`, also as in C | `for i in 0..n {` | the body can change `i` or `n`, or `n` is more than a number or a name |
+| `for i in range(n)`, `range(a, b)` | `0..n`, `a..b` | an argument is not an `int`, or there is a step |
+| `for i, x in enumerate(xs)` | `for i, x in xs` | `xs` is a `Map` or a `str`, or there is a start |
+| `if let Some(v) = x` | `if let v = x` | another pattern is inside |
+| `case 1 =>`, `1 -> x` in a `match` | `1 =>` | `case` stands before a name |
+| `i++` and `++i` as a statement | `i += 1` | it is `*p++` |
+| `if p->x`, `p->x = 1` | `p.x` | elsewhere it can be a function without a name |
+| `Color::Red` | `Color.Red` | the first name is in lower case |
+| `Color.Red()` | `Color.Red` | |
+| `.5`, `1.` | `0.5`, `1.0` | after `..` |
+| `'text'`, and `'a'` or `"a"` where the other type belongs | `"text"`, `"a"`, `'a'` | one character of several bytes |
+| `# note` | `// note` | no space follows, or a value can stand there |
+| `True`, `False` | `true`, `false` | |
+| `println!("text")`, `panic!("text")`, `assert!(x)` | without `!` | the text has a `{` or there are more values |
+| `assert_eq(a, b)` | `assert(a == b)` | the two are not numbers, bools or strs of one type |
+| `xs.len()`, `xs.size()`, `xs.length`, also of a `Map` | `len(xs)` | on a `str` only `s.len()` |
+| `xs.is_empty()` | `len(xs) == 0` | |
+| `x.is_none()`, `x.is_some()` | `x == none`, `x != none` | |
+| `s.startsWith(t)`, `s.endswith(t)`, `s.includes(t)` | `s.starts_with(t)`, `s.ends_with(t)`, `s.contains(t)` | there are more arguments |
+| `xs.append(x)`, `m.put(k, v)`, `m.contains_key(k)` | `xs.push(x)`, `m.set(k, v)`, `m.has(k)` | the result is used |
+| `int(n)`, `float(n)`, `ord(c)` | `n as int`, `n as float`, `c as int` | a value could be lost, or `c` is a `str` |
+| `n * x` with an `int` and a `float`, also `+`, `-` and `/` | `n as float * x` | |
+| `f(xs)` with a `List` for a slice | `f(xs[..])` | it is not a plain argument |
 
 ## The test protocol
 

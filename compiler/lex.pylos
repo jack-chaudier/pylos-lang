@@ -3,6 +3,7 @@
 import "ast"
 import "core"
 import "families"
+import "recover"
 import "repair"
 
 struct Lexer {
@@ -136,6 +137,11 @@ fn lex_next(l *Lexer) -> Token {
                 let inner = l.src.text[start + 1..l.i - 1]
                 if not has_part(inner, "\"") {
                     offer(l.src, start, l.i, cat3(l.src.mem, "\"", inner, "\""))
+                    // One character of several bytes can be meant as one.
+                    let next = lex_peek(l, 0)
+                    if letters(decoded) != 1 and next != '\'' and next != '"' and not wordy(next) and (start == 0 or not wordy(l.src.text[start - 1])) {
+                        certain(l.src)
+                    }
                 }
                 fail(l.src, start, "a byte literal must contain exactly one byte. Use double quotes for a string")
             }
@@ -377,8 +383,19 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     }
     push_byte(&msg, '\'')
     if c == '#' {
-        put(&msg, ". A comment starts with //")
-        offer(l.src, start, start + 1, "//")
+        // In Lua, #xs is a length.
+        let next = lex_peek(l, 0)
+        if wordy(next) {
+            put(&msg, cat3(l.src.mem, ". For a length write len(", right_of(l.src.text, l.i), "). A comment starts with //"))
+        } else {
+            put(&msg, ". A comment starts with //")
+            offer(l.src, start, start + 1, "//")
+            let before = left_of(l.src.text, start)
+            let ends = before == "" or line_break(before[0]) or (l.src.text[start - 1] == ' ' and (wordy(before[0]) or has_part(")]}", before)))
+            if next == ' ' and ends {
+                certain(l.src)
+            }
+        }
     } else if c == '`' {
         put(&msg, ". Text stands in double quotes and holds no values. Write each in its place, as in println(\"n = \", n)")
     }

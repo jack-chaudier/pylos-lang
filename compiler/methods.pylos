@@ -166,6 +166,13 @@ fn unknown_type(p *Program, src *Source, n *Node, at int) {
     let known = type_habit(n.name)
     if known != "" {
         offer_word(src, at, n.name, known)
+        let same = match n.name {
+            "string", "String", "double", "float64", "int64", "boolean" => true,
+            _ => false
+        }
+        if same {
+            certain(src)
+        }
         reject(src, at, cat3(p.mem, msg, ". Write ", known))
     }
     reject(src, at, msg)
@@ -179,7 +186,7 @@ fn method_habit(owner str, name str) -> str => match owner {
     },
     "Builder" => match name {
         "push", "append", "write" => "Use add, or add_byte for a character",
-        "to_str", "to_string", "build" => "Use view, or take for an owned str",
+        "to_str", "to_string", "build" => "Use view, or own s = b.take() to keep the text",
         _ => ""
     },
     "List" => match name {
@@ -200,7 +207,8 @@ fn method_habit(owner str, name str) -> str => match owner {
     "Map" => match name {
         "length", "size" => "Write len(m)",
         "contains", "contains_key", "containsKey", "includes" => "Use has",
-        "insert", "put", "add" => "Use set",
+        "put" => "Use set",
+        "insert", "add" => "Write m.set(key, value), which replaces the value of a key that is there. To count, write *m.at(key) += 1",
         _ => ""
     },
     "str" => match name {
@@ -212,8 +220,8 @@ fn method_habit(owner str, name str) -> str => match owner {
         "endsWith", "endswith", "hasSuffix" => "Use ends_with",
         "charAt", "char_at", "at" => "Write s[i], which is a byte",
         "substring", "slice" => "Write s[start..end]",
-        "lower", "toLowerCase" => "Use to_lower, which returns an owned str",
-        "upper", "toUpperCase" => "Use to_upper, which returns an owned str",
+        "lower", "toLowerCase" => "Write own t = s.to_lower()",
+        "upper", "toUpperCase" => "Write own t = s.to_upper()",
         _ => ""
     },
     _ => ""
@@ -239,6 +247,7 @@ fn unknown_method(b *Body, n *Node) {
     } else if type_decl(ty) != null and type_decl(ty).n.kind == K.Enum and find_variant(type_decl(ty).n.a, n.name) != null {
         if n.a.next == null {
             rewrite(b, n, cat3(m, n.a.name, ".", n.name))
+            certain(b.src)
         }
         reject(b.src, n.at, cat4(m, "'", n.a.name, ".", cat(m, n.name, "' has no fields. Write it without parentheses")))
     }
@@ -260,7 +269,7 @@ fn unknown_method(b *Body, n *Node) {
     }
     let other = method_habit(owner, n.name)
     if library and other != "" {
-        reject(b.src, n.at, cat3(m, msg, ". ", offer_use(b, n, other)))
+        reject(b.src, n.at, cat3(m, msg, ". ", offer_use(b, n, owner, other)))
     }
     if n.name == "last" and (ty.kind == T.Slice or ty.kind == T.Array) {
         let one = operand(b, n.a)
@@ -314,14 +323,11 @@ fn unknown_method(b *Body, n *Node) {
                 }
             }
             let call = cat5(m, "join(", how.given, ", ", between, ")")
-            if how.before == "" and kept(b.src.text, n.at) {
-                rewrite(b, n, call)
-                unsure(b.src)
-                reject(b.src, n.at, cat4(m, msg, ". Write ", call, ", which returns an owned str"))
-            }
-            // Within another expression nothing would free the result.
             let name = free_name(b, "line", "joined")
-            reject(b.src, n.at, cat5(m, cat4(m, msg, ". Write ", how.before, "own "), name, " = ", call, cat(m, ", and use ", name)))
+            if how.before == "" {
+                reject(b.src, n.at, cat3(m, msg, ". ", owned_value(b, n, call, name)))
+            }
+            reject(b.src, n.at, cat5(m, msg, ". Write ", how.before, "own ", cat3(m, name, " = ", call)))
         }
     }
     let of_library = free_fn == null or standard(free_fn.src)

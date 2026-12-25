@@ -12,7 +12,7 @@ struct Edit {
     from int
     to int
     text str
-    // Whether check --fix may make it without a look at the program.
+    // Whether nothing else can be meant. check --fix makes no other.
     sure bool
     next *Edit
 }
@@ -69,7 +69,8 @@ fn exact(src *Source, from int, to int, text str) -> bool =>
 from >= 0 and from <= to and to <= len(src.given) and not has_part(src.given[from..to], "//") and
 not has_part(src.given[from..to], "/*") and not has_part(text, "...")
 
-// Say how to make the repair that the next message names, where that is the only one.
+// Say how to make the repair that the next message names. It is a suggestion, which
+// nothing applies, until certain() says otherwise.
 fn offer(src *Source, from int, to int, text str) {
     if not exact(src, from, to, text) {
         src.fix = null
@@ -79,14 +80,15 @@ fn offer(src *Source, from int, to int, text str) {
     edit.from = from
     edit.to = to
     edit.text = text
-    edit.sure = true
     src.fix = edit
 }
 
-// Leave the repair to who reads the message, because the program can mean something else.
-fn unsure(src *Source) {
+// Let check --fix make the repair. Only a rule that names what the program means in every
+// place where it fires may say this: the wrong text means one thing in each language that
+// has it, and what replaces it means the same. docs/tooling.md lists these rules.
+fn certain(src *Source) {
     if src.fix != null {
-        src.fix.sure = false
+        src.fix.sure = true
     }
 }
 
@@ -128,17 +130,31 @@ fn right_of(s str, at int) -> str {
     return s[from..end]
 }
 
+// How many characters a text has.
+fn letters(s str) -> int {
+    var count = 0
+    for c in s {
+        count += ((c & 0xc0) != 0x80) as int
+    }
+    return count
+}
+
 fn wordy(c byte) -> bool => c == '_' or (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
 
-// Whether a comparison can stand between two offsets without parentheses.
+// Whether an expression of any precedence can stand between two offsets.
 fn alone(src *Source, from int, to int) -> bool {
     let s = src.text
     let left = left_of(s, from)
     let right = right_of(s, to)
+    var before = from
+    while before > 0 and (s[before - 1] == ' ' or s[before - 1] == '\t') {
+        before -= 1
+    }
+    let pair = s[max_end(before - 2, 0)..before]
     let opened = match left {
-        "", "\n", "(", "[", "{", ",", ";", "return", "if", "while", "and", "or", "=>" => true,
-        "=" => from < 3 or not has_part("=!<>", s[from - 3..from - 2]),
-        ">" => len(left_of(s, from - 2)) > 0 and s[..from][len(s[..from]) - 3..len(s[..from]) - 1] == "=>",
+        "", "\n", "(", "[", "{", ",", ";", ":", "return", "if", "while", "and", "or" => true,
+        "=" => pair != "==" and pair != "!=" and pair != "<=" and pair != ">=",
+        ">" => pair == "=>",
         _ => false
     }
     let closed = match right {
@@ -146,6 +162,13 @@ fn alone(src *Source, from int, to int) -> bool {
         _ => false
     }
     return opened and closed
+}
+
+// Whether what stands between two offsets is an argument of a call.
+fn whole_argument(src *Source, from int, to int) -> bool {
+    let left = left_of(src.text, from)
+    let right = right_of(src.text, to)
+    return (left == "(" or left == ",") and (right == "," or right == ")")
 }
 
 // Whether the text between two offsets is a whole statement.
@@ -156,11 +179,10 @@ fn statement(src *Source, from int, to int) -> bool {
 }
 
 // Suggest a name that resembles another. Of two such names one can undo what the other
-// does, as lock and unlock, so this is never more than a suggestion.
+// does, as lock and unlock, so this is never certain.
 fn suggest_name(src *Source, at int, word str, best str) {
     if best != "" {
         offer_word(src, at, word, best)
-        unsure(src)
     }
 }
 

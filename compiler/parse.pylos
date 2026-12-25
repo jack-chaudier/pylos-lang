@@ -111,8 +111,8 @@ fn foreign(word str) -> str => match word {
     "new" => "there is no new. Write Point { x: 1, y: 2 }, or List.new() for a type with that function",
     "loop" => "write while true { }",
     "do" => "write while true { }, with a break at the end",
-    "use" => "write import with the path in quotes, as in import \"std/text\"",
-    "from" => "write import and the quoted path alone, as in import \"std/text\". It adds every name in the module",
+    "use" => "names of the library need no import. For a file, write import with its path in quotes, as in import \"shapes\"",
+    "from" => "write import and the quoted path of a file alone, as in import \"shapes\". It adds every name in the file. Names of the library need no import",
     "go" => "a thread starts with let t = spawn f(x) and ends with join(t)",
     "nil" => "write none, or null for a pointer",
     "None" => "write none",
@@ -122,7 +122,7 @@ fn foreign(word str) -> str => match word {
     "type" => "write struct Name { ... } or enum Name { ... }",
     "interface" => "there are no interfaces. Use an enum with a case for each kind",
     "Some" => "there is no Some. A ?T takes a plain value, so write x instead of Some(x)",
-    "open" => "there is no open. Use io_read(path) or io_write(path, data) from std/io",
+    "open" => "there is no open. Write own s = io_read(path) else { ... }, or if not io_write(path, s) { ... }",
     "malloc" => "there is no malloc. Use alloc(T, count), which returns []T",
     _ => ""
 }
@@ -146,16 +146,37 @@ fn parse_habit(p *Parser) {
         let repair = foreign(first.value)
         if repair != "" {
             let named = next.kind == TK.Ident and parse_word_at(p, p.i + 2) == "("
+            let declares = next.value == "fn" or next.value == "struct" or next.value == "enum" or next.value == "const" or next.value == "extern"
             if named and (first.value == "def" or first.value == "func" or first.value == "function") {
                 swap(p, p.i, p.i + 1, "fn")
-            } else if first.value == "pub" {
+                if opens_body(p) {
+                    certain(p.src)
+                }
+            } else if first.value == "pub" and declares {
+                // A name with _ in front is private here.
                 drop(p, p.i)
+                if parse_word_at(p, p.i + 2)[0] != '_' {
+                    certain(p.src)
+                }
             } else if first.value == "loop" and next.value == "{" {
                 swap(p, p.i, p.i + 1, "while true")
+                certain(p.src)
             }
             parse_error(p, repair)
         }
     }
+}
+
+// Whether a body in braces or after => starts in the rest of the line.
+fn opens_body(p *Parser) -> bool {
+    var i = p.i
+    while p.tokens[i].kind != TK.Newline and p.tokens[i].kind != TK.Eof {
+        if parse_word_at(p, i) == "{" or parse_word_at(p, i) == "=>" {
+            return true
+        }
+        i += 1
+    }
+    return false
 }
 
 // The indentation of the line a token is on, where parentheses do not end a line.
@@ -351,6 +372,9 @@ fn parse_error(p *Parser, msg str) {
     } else if parse_word(p) == "elif" {
         text = foreign("elif")
         swap(p, p.i, p.i + 1, "else if")
+        if parse_word_at(p, p.i - 1) == "}" and opens_body(p) {
+            certain(p.src)
+        }
     } else if parse_word(p) == "in" and not name {
         text = "in belongs to for. To search, use m.has(key) on a Map, s.contains(part) on a str or a loop"
     } else if parse_word(p) == "else" and msg == "expected '{'" {
@@ -375,7 +399,11 @@ fn parse_foreign(p *Parser, msg str) -> str {
         return "types go in [ ], as in fn f[T](x T) and List[int]"
     }
     if word == "." and msg == "expected an expression" and (p.tokens[p.i + 1].kind == TK.Int or p.tokens[p.i + 1].kind == TK.Float) {
-        return cat3(p.src.mem, "a float needs a digit before the point. Write ", swap(p, p.i, p.i + 1, "0."), p.src.text[p.tokens[p.i + 1].start..p.tokens[p.i + 1].end])
+        swap(p, p.i, p.i + 1, "0.")
+        if touches(p, p.i + 1) and before != ".." and before != "..=" and before != "." {
+            certain(p.src)
+        }
+        return cat(p.src.mem, "a float needs a digit before the point. Write 0.", p.src.text[p.tokens[p.i + 1].start..p.tokens[p.i + 1].end])
     }
     if word == "=" and msg == "expected an expression" and (before == "==" or before == "!=") {
         swap(p, p.i, p.i + 1, "")
@@ -411,6 +439,9 @@ fn parse_foreign(p *Parser, msg str) -> str {
     }
     if before == "mut" and parse_word_at(p, p.i - 2) == "&" {
         drop(p, p.i - 1)
+        if touches(p, p.i - 1) and kind_at(p, p.i) == TK.Ident {
+            certain(p.src)
+        }
     }
     return match before {
         "switch", "lambda", "mut", "new", "await" => foreign(before),
@@ -638,6 +669,10 @@ fn parse_item(p *Parser, kind K) -> *Node {
         let after = p.tokens[p.i + 1].kind
         if parse_word(p) == "case" and (after == TK.Int or after == TK.Str or after == TK.Ident) {
             drop(p, p.i)
+            // A name alone can be a variable that takes the value.
+            if parse_word_at(p, value_end(p, p.i + 1, "=>")) == "=>" and (after != TK.Ident or parse_word_at(p, p.i + 2) == ".") {
+                certain(p.src)
+            }
             parse_error(p, foreign("case"))
         }
         if parse_word(p) == "if" {
@@ -775,9 +810,11 @@ fn parse_empty(p *Parser, word str, name str, from int) {
     let head = p.tokens[from].value
     if head == "List" or head == "Map" or head == "Builder" {
         let end = p.tokens[p.i - 1].end
-        offer(p.src, end, end, cat3(p.src.mem, " = ", head, ".new()"))
+        if p.tokens[from - 2].value == word {
+            offer(p.src, p.tokens[from - 2].start, end, cat5(p.src.mem, "own ", name, p.src.text[p.tokens[from - 1].end..end], cat3(p.src.mem, " = ", head, ".new()"), ""))
+        }
         let ty = p.src.text[p.tokens[from].start..p.tokens[p.i - 1].end]
-        parse_error(p, cat5(p.src.mem, "a variable needs a value. Write ", word, cat3(p.src.mem, " ", name, " "), ty, cat3(p.src.mem, " = ", head, ".new()")))
+        parse_error(p, cat5(p.src.mem, "a variable needs a value. Write own ", name, " ", ty, cat3(p.src.mem, " = ", head, ".new()")))
     }
 }
 
@@ -785,6 +822,7 @@ fn parse_binding(p *Parser, n *Node) {
     if parse_word(p) == "mut" and p.tokens[p.i + 1].kind == TK.Ident {
         if parse_word_at(p, p.i - 1) == "let" {
             swap(p, p.i - 1, p.i + 1, "var")
+            certain(p.src)
         }
         parse_error(p, "write var instead of let mut")
     }
@@ -903,6 +941,16 @@ fn parse_function(p *Parser) -> *Node {
         } else {
             offer(p.src, next.start, next.start, "-> ")
         }
+        // The whole header has to be there, and a type in it.
+        let from = p.i + (parse_word(p) == ":") as int
+        var end = from
+        while parse_word_at(p, end) == "[" or parse_word_at(p, end) == "]" or parse_word_at(p, end) == "?" or parse_word_at(p, end) == "*" {
+            end += 1
+        }
+        let last = parse_word_at(p, end + 1)
+        if (scalar_name(parse_word_at(p, end)) or capital(parse_word_at(p, end))) and (last == "{" or last == "=>") {
+            certain(p.src)
+        }
         parse_error(p, "write the result type after ->, as in fn f(x int) -> int")
     }
     parse_lines(p)
@@ -925,6 +973,30 @@ fn parse_function(p *Parser) -> *Node {
         p.src.arenas = p.src.arenas or others
     }
     return n
+}
+
+// Whether a statement is the last thing that a list of them does.
+fn ends_with(first *Node, n *Node) -> bool {
+    var last = first
+    if last == null {
+        return false
+    }
+    while last.next != null {
+        last = last.next
+    }
+    if last == n {
+        return true
+    }
+    if last.kind == K.Switch {
+        var arm = last.b
+        while arm != null {
+            if ends_with(arm.b, n) {
+                return true
+            }
+            arm = arm.next
+        }
+    }
+    return last.kind == K.If and (ends_with(last.b, n) or ends_with(last.c, n))
 }
 
 // The first statement of a function, whose body may not have been read yet.
@@ -1028,6 +1100,7 @@ fn parse_choice(p *Parser) -> *Node {
             let end = p.i
             if parse_separators(p) and parse_word(p) == "else" {
                 offer(p.src, p.tokens[end].start, p.tokens[end].start + 1, "")
+                certain(p.src)
                 fail(p.src, p.tokens[end].start, "this ends the if before its else. Remove the ';'")
             }
             fail(p.src, at, "an if that gives a value needs an else, as in if n < 0 { -1 } else { 1 }")
@@ -1336,6 +1409,9 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
             parse_lines(p)
             if whole_number(p, point - 1) and (p.tokens[p.i].kind != TK.Ident or parse_keyword(parse_word(p))) {
                 offer(p.src, p.tokens[point].end, p.tokens[point].end, "0")
+                if touches(p, point) {
+                    certain(p.src)
+                }
                 fail(p.src, p.tokens[point].start, cat3(p.src.mem, "a float needs a digit after the point. Write ", p.tokens[point - 1].value, ".0"))
             }
             n = node(p.src, K.Field, at)
@@ -1378,6 +1454,10 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                 if after.kind == TK.Newline or after.kind == TK.Eof or after.value == "}" or after.value == ";" or after.value == "," {
                     if value_start(p, p.i - 1) == line_start(p, p.i) {
                         swap(p, p.i - 1, p.i + 1, cat3(p.src.mem, " ", op, "= 1"))
+                        // In C, *p++ moves the pointer.
+                        if kind_at(p, line_start(p, p.i)) == TK.Ident and after.value != "," {
+                            certain(p.src)
+                        }
                     }
                     parse_error(p, cat4(p.src.mem, "there is no ", op, op, cat3(p.src.mem, ". Write ", op, "= 1")))
                 }

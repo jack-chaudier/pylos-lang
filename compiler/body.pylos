@@ -647,6 +647,10 @@ fn unknown_name(b *Body, n *Node) {
         }
         if word != "" {
             offer_word(b.src, n.at, n.name, word)
+            // None can also stand for null.
+            if word != "none" {
+                certain(b.src)
+            }
         }
         reject(b.src, n.at, cat3(m, prefix, ", ", habit))
     }
