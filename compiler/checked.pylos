@@ -7,6 +7,7 @@ import "decl"
 import "enums"
 import "expr"
 import "lex"
+import "lifetime"
 import "methods"
 import "show"
 import "stmt"
@@ -282,13 +283,7 @@ fn note_taken(b *Body, list *Taken, part *Node, name str) {
         return
     }
     let m = b.mem
-    let text = source_of(b, part)
-    var advice = "Make that change in a statement of its own before this one"
-    if len(text) <= 60 {
-        let key = free_name(b, name, "result")
-        advice = cat5(m, "Write let ", key, " = ", text, cat3(m, " on the line before, and use ", key, " there"))
-    }
-    line(b, cat5(m, "{ static const py_place site = {", c_quote(m, advice), ", ", loc(b, part.at), "};"))
+    line(b, cat5(m, "{ static const py_place site = {", c_quote(m, line_before(b, part, name)), ", ", loc(b, part.at), "};"))
     var taken = list
     while taken != null {
         line(b, cat5(m, "py_note_taken(", taken.changes, ", &", taken.same, ", &site);"))
@@ -304,6 +299,68 @@ fn check_every(b *Body, n *Node) {
         let m = b.mem
         let items = freeze(b, value(b, n.a, null)).code
         line(b, cat5(m, "py_live_all((", items, ").data, (", items, cat5(m, ").len, sizeof(*(", items, ").data), ", loc(b, n.at), ");")))
+    }
+}
+
+// A variable with a collection that a call took by value.
+struct Watched {
+    item *Node
+    // The code for the value that the call took and for the variable as it is now.
+    then str
+    now str
+    next *Watched
+}
+
+// A Map, Heap or List without storage has no place for a number that take_shared could
+// compare. So keep the value itself for a variable that a later argument lends to a function.
+// item is the name, and x the argument with it.
+fn watch(b *Body, item *Node, x *Node, v Value, list **Watched) {
+    if not b.p.checked or not b.emit or standard(b.src) or v.ty.kind != T.Record or not collection(v.ty) or owner_name(v.ty) == "Builder" {
+        return
+    }
+    let root = find_binding(b, item.name)
+    var later = x.next
+    while later != null and root != null {
+        if lends(b, later, item.name, true) != null {
+            let watched = take(b.mem, sizeof(Watched)) as *Watched
+            *watched = Watched { item: item, then: cat3(b.mem, "(", v.code, ")"), now: cat3(b.mem, "(", root.v.code, ")"), next: *list }
+            *list = watched
+            return
+        }
+        later = later.next
+    }
+}
+
+// Stop if a later argument that lent the variable to a function changed the collection. With
+// storage, a Map or Heap stops where the call uses it, see note_taken. One without storage
+// changed if there is something in it now. For a List the number of items decides: with the
+// same number, the items that both share are those of the variable.
+fn check_watched(b *Body, list *Watched, part *Node, name str) {
+    let m = b.mem
+    var watched = list
+    while watched != null {
+        let item = watched.item
+        if lends(b, part, item.name, true) != null {
+            let owner = owner_name(find_binding(b, item.name).v.ty)
+            let then = watched.then
+            let now = watched.now
+            var count = ".f__count"
+            var items = ".f__items.data"
+            if owner == "Heap" {
+                count = ".f__items.f__count"
+                items = ".f__items.f__items.data"
+            } else if owner == "Map" {
+                items = ".f__entries.data"
+            }
+            var differs = cat4(m, then, count, " != ", cat(m, now, count))
+            if owner != "List" {
+                differs = cat5(m, "!", then, items, " && ", cat(m, now, count))
+            }
+            line(b, cat3(m, "if (", differs, ") {"))
+            line(b, cat5(m, "static const py_place site = {", c_quote(m, earlier_line(b, part, name)), ", ", loc(b, part.at), "};"))
+            line(b, cat5(m, "py_changed_since(\"", owner, "\", ", cat5(m, then, items, ", ", now, items), cat3(m, ", &site, ", loc(b, item.at), ");\n}")))
+        }
+        watched = watched.next
     }
 }
 

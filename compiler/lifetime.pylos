@@ -2877,7 +2877,7 @@ fn check_passed(b *Body, item *Node, x *Node, param *Node) {
             return
         }
         if warns(b) {
-            let call = lends(b, later, item.name)
+            let call = lends(b, later, item.name, false)
             if call != null {
                 warn_passed(b, item, cat5(m, "a later part of the same expression may change this ", owner, " after it was taken, in ", source_of(b, call), cat(m, ". ", earlier_line(b, later, name))))
                 return
@@ -2889,12 +2889,16 @@ fn check_passed(b *Body, item *Node, x *Node, param *Node) {
 
 // How to evaluate a part of an expression before the rest.
 fn earlier_line(b *Body, part *Node, name str) -> str {
-    let m = b.mem
-    let text = source_of(b, part)
     let now = b.statement
     if now != null and now.kind == K.While and surely_evaluates(now.a, part) {
         return "A line before the loop would run only once, so write while true, make that change in the first line of the loop, and test the condition after it"
     }
+    return line_before(b, part, name)
+}
+
+fn line_before(b *Body, part *Node, name str) -> str {
+    let m = b.mem
+    let text = source_of(b, part)
     if len(text) > 60 {
         return "Make that change in a statement of its own before this one"
     }
@@ -2946,7 +2950,7 @@ fn change_of(b *Body, n *Node, root *Binding) -> *Node {
 
 // The call in an expression that gets the address of a variable for a function of the
 // program that changes a collection through it, or null.
-fn lends(b *Body, n *Node, name str) -> *Node {
+fn lends(b *Body, n *Node, name str, any bool) -> *Node {
     if n == null {
         return null
     }
@@ -2960,7 +2964,7 @@ fn lends(b *Body, n *Node, name str) -> *Node {
             var given = call.a
             var param = d.n.a
             while given != null and param != null {
-                if given.kind == K.Unary and given.name == "&" and given.a.kind == K.Name and given.a.name == name and changes_through(b.p, d.n.c, param.name, 0) {
+                if given.kind == K.Unary and given.name == "&" and given.a.kind == K.Name and given.a.name == name and (any or changes_through(b.p, d.n.c, param.name, 0)) {
                     return n
                 }
                 given = given.next
@@ -2971,7 +2975,7 @@ fn lends(b *Body, n *Node, name str) -> *Node {
     for part in [n.a, n.b, n.c, n.d] {
         var item = part
         while item != null {
-            let found = lends(b, item, name)
+            let found = lends(b, item, name, any)
             if found != null {
                 return found
             }
