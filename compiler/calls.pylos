@@ -121,6 +121,35 @@ fn advice(name str) -> str => match name {
     _ => ""
 }
 
+// How to write a number as a float, where it is one already or an int.
+fn as_float(b *Body, n *Node, receiver bool) -> str {
+    let ty = probe(b, n).ty
+    if ty == null or not integer(ty) {
+        return match receiver {
+            true => operand(b, n),
+            false => source_of(b, n)
+        }
+    }
+    let text = converted(b, n, b.p.float_ty)
+    return match receiver {
+        true => cat3(b.mem, "(", text, ")"),
+        false => text
+    }
+}
+
+fn float_arguments(b *Body, first *Node) -> str {
+    var given = buffer(b.mem)
+    var item = first
+    while item != null {
+        if given.size > 0 {
+            put(&given, ", ")
+        }
+        put(&given, as_float(b, item, false))
+        item = item.next
+    }
+    return content(&given)
+}
+
 fn unknown_function(b *Body, n *Node) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
@@ -152,7 +181,16 @@ fn unknown_function(b *Body, n *Node) {
             var receiver = owner
             if takes_owner(method.n, owner) {
                 receiver = "value"
-                if n.a != null {
+                let ty = match n.a {
+                    null => null,
+                    _ => probe(b, n.a).ty
+                }
+                if ty != null and owner == "float" and numeric(ty) and library_name(b.p, cat(m, "float.", n.name), false) != null {
+                    let whole = rewrite(b, n, cat5(m, as_float(b, n.a, true), ".", n.name, "(", cat(m, float_arguments(b, n.a.next), ")")))
+                    reject(b.src, n.at, cat4(m, prefix, ", it is a method of float. Write ", whole, ""))
+                }
+                // The receiver can be missing, as in push(1).
+                if n.a != null and (ty == null or owner_name(pointee(ty)) == owner) {
                     rewrite(b, n, cat5(m, operand(b, n.a), ".", n.name, "(", cat(m, arguments(b, n.a.next), ")")))
                 }
             }

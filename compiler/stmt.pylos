@@ -1278,10 +1278,10 @@ fn each_loop(b *Body, whole *Node) {
     } else if ty.kind != T.Slice {
         var repair = ""
         if integer(ty) {
-            repair = cat4(m, ". Write for ", n.name, " in ", rewrite(b, n.a, cat(m, "0..", source_of(b, n.a))))
+            repair = cat4(m, ". Write for ", n.name, " in ", loop_over(b, n.a, cat(m, "0..", bound(b, n.a))))
         }
         if ty.kind == T.Ptr and (ty.inner.kind == T.Array or ty.inner.kind == T.Slice) {
-            repair = cat4(m, ". Write for ", n.name, " in ", rewrite(b, n.a, cat(m, "*", source_of(b, n.a))))
+            repair = cat4(m, ". Write for ", n.name, " in ", loop_over(b, n.a, cat(m, "*", operand(b, n.a))))
         }
         reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
     }

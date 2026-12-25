@@ -276,8 +276,20 @@ fn restate(b *Body, n *Node, text str) -> str {
 
 // The same for what a for loop goes over.
 fn loop_over(b *Body, n *Node, text str) -> str {
-    if left_of(b.src.text, n.at) == "in" {
-        return rewrite(b, n, text)
+    let s = b.src.text
+    var from = n.at
+    var to = n.end
+    // Parentheses around it go too, because a range cannot stand in them.
+    while to > from and left_of(s, from) == "(" and right_of(s, after_space(s, to)) == ")" {
+        from -= 1
+        while s[from] != '(' {
+            from -= 1
+        }
+        to = after_space(s, to) + 1
+    }
+    b.src.fix = null
+    if to > from and left_of(s, from) == "in" {
+        offer(b.src, from, to, text)
     }
     return text
 }
@@ -460,11 +472,61 @@ fn header_default(p *Parser) -> str {
     while from > 0 and parse_word_at(p, from - 1) != "in" and kind_at(p, from - 1) != TK.Newline {
         from -= 1
     }
-    let end = value_end(p, p.i + 1, "{")
+    var end = value_end(p, p.i + 1, "{")
+    if from > 0 and parse_word_at(p, from - 1) == "in" and parse_word_at(p, end) == "{" {
+        // Only the bound of a range that the default belongs to.
+        var i = p.i - 1
+        var depth = 0
+        while i > from {
+            let word = parse_word_at(p, i)
+            if word == ")" or word == "]" or word == "}" {
+                depth += 1
+            } else if word == "(" or word == "[" or word == "{" {
+                depth -= 1
+            } else if depth == 0 and (word == ".." or word == "..=" or word == "by") {
+                break
+            }
+            i -= 1
+        }
+        let sign = parse_word_at(p, i)
+        if i > from and (sign == ".." or sign == "..=" or sign == "by") {
+            from = i + 1
+        }
+        for i in p.i..end {
+            if parse_word_at(p, i) == "by" and value_end(p, p.i + 1, "by") == i {
+                end = i
+                break
+            }
+        }
+        return cat(mem, "a default in a header needs parentheses. Write ", swap(p, from, end, glue(mem, ["(", between(p, from, end, "xs else []"), ")"])))
+    }
     if from == 0 or parse_word_at(p, from - 1) != "in" or parse_word_at(p, end) != "{" {
         return "a default in a header needs parentheses, as in for x in (xs else [])"
     }
     return cat(mem, "a default in a header needs parentheses. Write in ", swap(p, from, end, glue(mem, ["(", between(p, from, end, "xs else []"), ")"])))
+}
+
+// Whether the line that starts at a token goes on with an expression of the line before.
+fn continued(p *Parser, first int) -> bool {
+    var i = first - 1
+    while i > 0 and kind_at(p, i) == TK.Newline {
+        i -= 1
+    }
+    let word = parse_word_at(p, i)
+    return i > 0 and p.tokens[i].kind == TK.Symbol and word != "{" and word != "}" and word != ")" and word != "]" and word != ";"
+}
+
+// The source of a bound of a range in a header, where a default and a brace need parentheses.
+fn bounded(p *Parser, from int, to int, other str) -> str {
+    let text = between(p, from, to, other)
+    let whole = parse_word_at(p, from) == "(" and value_end(p, from + 1, "") == to - 1
+    for i in from..to {
+        let word = parse_word_at(p, i)
+        if not whole and p.tokens[i].kind != TK.Str and (word == "else" or word == "{") {
+            return glue(p.src.mem, ["(", text, ")"])
+        }
+    }
+    return text
 }
 
 // (a..b).rev() and (a..b).step_by(n), found at the .. in the parentheses.
@@ -472,8 +534,8 @@ fn range_value(p *Parser) -> str {
     let mem = p.src.mem
     let from = value_start(p, p.i)
     let end = value_end(p, p.i + 1, "")
-    let low = between(p, from, p.i, "a")
-    let high = between(p, p.i + 1, end, "b")
+    let low = bounded(p, from, p.i, "a")
+    let high = bounded(p, p.i + 1, end, "b")
     let dots = parse_word(p)
     let call = parse_word_at(p, end + 2)
     let method = parse_word_at(p, end + 1) == "." and parse_word_at(p, end + 3) == "("
@@ -494,7 +556,11 @@ fn range_value(p *Parser) -> str {
         if last.kind == TK.Int and end == p.i + 2 and last.number > 0 {
             return cat(mem, "to count down, write ", swap(p, from - 1, whole, glue(mem, [number(mem, last.number as int - 1), "..=", low, " by -1"])))
         }
-        return cat(mem, "to count down, write ", swap(p, from - 1, whole, glue(mem, [tight(p, p.i + 1, end, "b"), " - 1..=", low, " by -1"])))
+        var top = tight(p, p.i + 1, end, "b")
+        if begins(high, "(") {
+            top = high
+        }
+        return cat(mem, "to count down, write ", swap(p, from - 1, whole, glue(mem, [top, " - 1..=", low, " by -1"])))
     }
     if method and close > end + 4 and (call == "step_by" or call == "step") {
         return cat(mem, "write ", swap(p, from - 1, whole, glue(mem, [low, dots, high, " by ", between(p, end + 4, close, "n")])))
@@ -575,7 +641,7 @@ fn foreign_loop(p *Parser) -> str {
         var end = value_end(p, i + 5, "{")
         let header = end
         // xs.iter().enumerate() counts by itself here.
-        for call in ["enumerate", "iter", "into_iter", "iter_mut"] {
+        for call in ["enumerate", "iter", "into_iter"] {
             if end - 4 > i + 5 and parse_word_at(p, end - 4) == "." and parse_word_at(p, end - 3) == call and parse_word_at(p, end - 2) == "(" and parse_word_at(p, end - 1) == ")" {
                 end -= 4
             }
@@ -588,7 +654,11 @@ fn foreign_loop(p *Parser) -> str {
     }
     if parse_word_at(p, i + 2) == "range" {
         let end = value_end(p, i + 3, "{")
-        return cat(mem, "write ", swap(p, p.i - 1, end, glue(mem, ["for ", name, ", _ in ", between(p, i + 3, end, "xs")])))
+        let over = between(p, i + 3, end, "n")
+        if end == i + 4 and kind_at(p, i + 3) == TK.Int {
+            return cat(mem, "write ", swap(p, p.i - 1, end, glue(mem, ["for ", name, " in 0..", over])))
+        }
+        return glue(mem, ["there is no range. Write for ", name, " in 0..", over, " to count up to a number, or for ", name, ", _ in ", over, " for each index of a collection"])
     }
     // The three parts of a C loop.
     let first = value_end(p, i + 2, "")
@@ -613,8 +683,8 @@ fn foreign_loop(p *Parser) -> str {
         "<" => "..",
         _ => "..="
     }
-    let start = between(p, i + 2, first, "a")
-    let bound = between(p, first + 3, last, "b")
+    let start = bounded(p, i + 2, first, "a")
+    let bound = bounded(p, first + 3, last, "b")
     let header = loop_header(p, value_end(p, last + 1, "{"), wrapped)
     // A range reads its bounds once, and its variable cannot be set.
     var moved = ""
@@ -1482,14 +1552,14 @@ fn called_elsewhere(b *Body, n *Node) -> str {
             }
         },
         "range" => match second {
-            "" => glue(m, ["Write ", counted(b, n, cat(m, "0..", one)), ", as in for i in 0..", one]),
+            "" => glue(m, ["Write ", counted(b, n, cat(m, "0..", bound(b, first))), ", as in for i in 0..", bound(b, first)]),
             _ => match first.next.next == null {
-                true => glue(m, ["Write ", counted(b, n, glue(m, [one, "..", second])), ", as in for i in ", one, "..", second]),
-                false => glue(m, ["Write ", one, "..", second, " by ", source_of(b, first.next.next)])
+                true => glue(m, ["Write ", counted(b, n, glue(m, [bound(b, first), "..", bound(b, first.next)])), ", as in for i in ", bound(b, first), "..", bound(b, first.next)]),
+                false => glue(m, ["Write ", bound(b, first), "..", bound(b, first.next), " by ", bound(b, first.next.next)])
             }
         },
         "enumerate" => match second {
-            "" => cat(m, "Write for i, x in ", numbered(b, n, one, ty)),
+            "" => cat(m, "Write for i, x in ", numbered(b, n, bound(b, first), ty)),
             _ => glue(m, ["Write for i, x in ", one, ", where i starts at 0, and i + ", second, " in the body"])
         },
         "reversed" => glue(m, ["Count down over the indexes, as in for i in len(", one, ") - 1..=0 by -1"]),
@@ -1573,7 +1643,7 @@ fn member_after(b *Body, n *Node) -> str {
 // What to write for a method of an optional in other languages, or "".
 fn optional_method(b *Body, n *Node) -> str {
     let m = b.mem
-    let value = source_of(b, n.a)
+    let value = operand(b, n.a)
     return match n.name {
         "unwrap", "expect", "get", "value" => glue(m, ["Write (", value, " else die(\"why\"))"]),
         "unwrap_or", "value_or", "or", "orElse", "unwrap_or_else" => match n.a.next == null {
@@ -1641,7 +1711,18 @@ fn emptied(b *Body, n *Node, place str) -> str {
 }
 
 // What to write for a method that other languages have on any collection, or "".
+// An array behind a let has no slice.
 fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
+    let given = method_known(b, n, ty)
+    let slices = ty.kind == T.Array and has_part(given, cat(b.mem, operand(b, n.a), "[..]"))
+    if not slices or has_place(b, n.a) or not begins(given, "Write ") {
+        return given
+    }
+    b.src.fix = null
+    return cat(b.mem, "Only an array in a var can be sliced. Declare one, then write ", given[6..])
+}
+
+fn method_known(b *Body, n *Node, ty *Type) -> str {
     let m = b.mem
     let own = find(b.p, b.src, n.name, null, -1)
     if own != null and not standard(own.src) {
@@ -1701,7 +1782,7 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
     }
     if ty.kind == T.Str {
         return match n.name {
-            "chars", "bytes" => glue(m, ["Write for c in ", loop_over(b, n, place), ", which gives each byte"]),
+            "chars", "bytes" => glue(m, ["Write for c in ", loop_over(b, n, bound(b, n.a)), ", which gives each byte"]),
             "toUpperCase", "upper" => owned_value(b, n, glue(m, [place, ".to_upper()"]), "t"),
             "toLowerCase", "lower" => owned_value(b, n, glue(m, [place, ".to_lower()"]), "t"),
             "charAt", "char_at", "at" => match n.a.next == null {
@@ -1729,11 +1810,15 @@ fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
                 false => cat(m, "Write ", rewrite(b, n, glue(m, [place, "[", given, "]"])))
             },
             "first" => glue(m, ["Write ", place, "[0], after a test of len(", place, ") > 0"]),
-            "iter", "iter_mut", "into_iter" => cat(m, "Write for x in ", loop_over(b, n, place)),
-            "enumerate" => cat(m, "Write for i, x in ", loop_over(b, n, place)),
+            "iter", "into_iter" => cat(m, "Write for x in ", loop_over(b, n, bound(b, n.a))),
+            "iter_mut" => glue(m, ["The item of a loop is a copy. To change the items, write for i in 0..len(", place, ") and change ", place, "[i]"]),
+            "enumerate" => cat(m, "Write for i, x in ", loop_over(b, n, bound(b, n.a))),
             "of" => "Write own xs = List.from([1, 2, 3])",
             "sort", "reverse" => match n.a.next == null {
-                true => cat(m, "Write ", rewrite(b, n, glue(m, [n.name, "(", whole, ")"]))),
+                true => match statement(b.src, n.at, n.end) {
+                    false => glue(m, [n.name, " changes the items in place and returns nothing. Write ", n.name, "(", whole, ") as a statement before this one, and use ", place, " here"]),
+                    true => cat(m, "Write ", rewrite(b, n, glue(m, [n.name, "(", whole, ")"])))
+                },
                 false => ""
             },
             "extend", "extend_from_slice", "addAll" => glue(m, ["Write for x in ", given, " { ", place, ".push(x) }"]),
@@ -1803,7 +1888,11 @@ fn called_method(b *Body, n *Node, prefix str) {
     }
     let owner = owner_name(pointee(ty))
     if library_name(b.p, cat3(m, owner, ".", n.name), false) != null {
-        let whole = rewrite(b, n, glue(m, [operand(b, n.a), ".", n.name, "(", arguments(b, n.a.next), ")"]))
+        var more = arguments(b, n.a.next)
+        if owner == "float" {
+            more = float_arguments(b, n.a.next)
+        }
+        let whole = rewrite(b, n, glue(m, [operand(b, n.a), ".", n.name, "(", more, ")"]))
         reject(b.src, n.at, cat5(m, prefix, ", it is a method of ", owner, ". Call it as ", whole))
     }
 }
@@ -1922,7 +2011,7 @@ fn check_operator(b *Body, n *Node) {
         reject(b.src, n.at, glue(m, ["or takes two bools. For a default write ", whole]))
     }
     if op == "||" and left.kind == T.Option and left.inner == right and right != b.p.bool_ty {
-        let whole = rewrite(b, n, glue(m, ["(", source_of(b, n.a), " else ", source_of(b, n.b), ")"]))
+        let whole = rewrite(b, n, glue(m, ["(", operand(b, n.a), " else ", source_of(b, n.b), ")"]))
         reject(b.src, n.at, cat(m, "or takes two bools. For a default write ", whole))
     }
     if right == null {

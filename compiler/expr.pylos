@@ -236,6 +236,15 @@ fn operand(b *Body, n *Node) -> str {
     return text
 }
 
+// The source of an expression, ready to be a bound in the header of a loop.
+fn bound(b *Body, n *Node) -> str {
+    let text = source_of(b, n)
+    if n.kind == K.Default or n.kind == K.Match or has_part(text, "{") {
+        return cat3(b.mem, "(", text, ")")
+    }
+    return text
+}
+
 // The first of these names that a hint can declare here. The second gets a number if it is
 // taken too.
 fn free_name(b *Body, first str, second str) -> str {
@@ -351,6 +360,30 @@ fn mixed_inside(b *Body, n *Node) -> bool {
         ((x.firm and y.firm) or integer(x.ty) != integer(y.ty))) or mixed_inside(b, n.a) or mixed_inside(b, n.b)
 }
 
+// Whether an expression is a side of a shift or a bit operator, which take no float.
+fn beside_bits(s str, n *Node) -> bool {
+    var from = n.at
+    var to = after_space(s, n.end)
+    while from > 0 {
+        if to + 1 < len(s) and (s[to] == '&' or s[to] == '|' or s[to] == '^' or (s[to] == s[to + 1] and (s[to] == '<' or s[to] == '>'))) {
+            return true
+        }
+        from -= 1
+        while from > 0 and (s[from] == ' ' or s[from] == '\t') {
+            from -= 1
+        }
+        let c = s[from]
+        if c == '&' or c == '|' or c == '^' or c == '~' or (from > 0 and s[from - 1] == c and (c == '<' or c == '>')) {
+            return true
+        }
+        if c != '(' or to >= len(s) or s[to] != ')' {
+            return false
+        }
+        to = after_space(s, to + 1)
+    }
+    return false
+}
+
 // Say how to mix numbers before the operands are typed, because a repair made
 // one operand at a time can compile and compute something else.
 fn check_numbers(b *Body, n *Node, want *Type) {
@@ -360,6 +393,13 @@ fn check_numbers(b *Body, n *Node, want *Type) {
     if texts and (n.name == "+" or n.name == "%") and x.ty != null and y.ty != null {
         // Converting the other side to a str would only lead to this error.
         expr_unsupported(b, n.at, n.name, b.p.str_ty)
+    }
+    if want != null and numeric(x.ty) and numeric(y.ty) and (want == b.p.str_ty or want.inner == b.p.str_ty and want.kind == T.Option) {
+        // The whole becomes text, not each side of the operator.
+        let whole = probe(b, n).ty
+        if whole != null and numeric(whole) {
+            reject(b.src, n.at, cat5(b.mem, "expected ", want.name, ", found ", whole.name, cat(b.mem, ". ", convert_text(b, n, b.p.str_ty, whole))))
+        }
     }
     if n.name == "*" and n.b.kind == K.Unary and n.b.name == "*" and b.src.text[n.b.at - 1] == '*' and numeric(probe(b, n.b.a).ty) {
         reject(b.src, n.b.at - 1, "there is no **. Multiply in a loop, or write x.pow(y) for a float")
@@ -427,7 +467,8 @@ fn check_numbers(b *Body, n *Node, want *Type) {
     }
     let whole = rewrite(b, side, converted(b, side, to))
     // C, Java, Go's readers and Python agree on what these make of two numbers.
-    if (n.name == "+" or n.name == "-" or n.name == "*" or n.name == "/") and (to.kind == T.Float or to.bits == 64) {
+    let whole_wanted = wanted != null and integer(wanted) and to.kind == T.Float
+    if not whole_wanted and not beside_bits(b.src.text, n) and (n.name == "+" or n.name == "-" or n.name == "*" or n.name == "/") and (to.kind == T.Float or to.bits == 64) {
         certain(b.src)
     }
     reject(b.src, n.at, cat3(m, msg, ". Write ", whole))

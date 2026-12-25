@@ -1122,6 +1122,7 @@ fn parse_choice(p *Parser) -> *Node {
         at = p.tokens[p.i].start
         if not eat(p, "if") {
             last.next = parse_branch(p, false)
+            n.end = p.tokens[p.i - 1].end
             p.depth -= 1
             return n
         }
@@ -1468,7 +1469,7 @@ fn pratt(p *Parser, minimum int, records bool) -> *Node {
                     if value_start(p, p.i - 1) == line_start(p, p.i) {
                         swap(p, p.i - 1, p.i + 1, cat3(p.src.mem, " ", op, "= 1"))
                         // In C, *p++ moves the pointer.
-                        if kind_at(p, line_start(p, p.i)) == TK.Ident and after.value != "," {
+                        if kind_at(p, line_start(p, p.i)) == TK.Ident and after.value != "," and not continued(p, line_start(p, p.i)) {
                             certain(p.src)
                         }
                     }

@@ -116,7 +116,46 @@ ABOUT = re.compile(r"expected (str|List\[int\]), found|has no method '(join|to_s
 WITHOUT_CODE = "in new memory, which something has to free after the last use"
 
 
+# The hints about numbers, truths and slices of numbers stand in the same positions. For
+# each type: a value to compare with, one that is made, the functions that take it, and the
+# wrong expressions. q is a var with three numbers.
+OTHERS = {
+    "int": ("5", "n", ["int(f)", "int(n)", "v.max()", "a.min()", "abs(n)", "abs(n - 9)", "v.len()", "a.length", "s.len()", "q.size()", "v.count(1)", "a.count(1)", "q.count(1)",
+                       "ord(c)", "v.sum()", "q.sum()", "sum(a)", "sum(q)", 's.indexOf("b")', "v.first()", "v.last()", "v.get(0)", "n ? 1 : 2", "n + f", "count(q, 1)",
+                       "int(if n > 1 { 1 } else { 2 })", "s", "f", "max(v)", "c", "wl.len()", "m.get(1, 2)"]),
+    "float": ("1.5", "f", ["sqrt(4)", "sqrt(n)", "sqrt(f)", "pow(2, 3)", "pow(n, 2)", "pow(f, 2)", "pow(f, n + 1)", "abs(f)", "abs(-2.5)", "floor(f)", "round(f)", "n * f", "f + n", "f - 1",
+                           "float(n)", "n.sqrt()", "n", "n + 1", "n / 2", "s", "4.sqrt()", "f * (if n > 1 { 1 } else { 2 })", "sin(n)", "f ** 2"]),
+    "bool": ("false", "true", ["v.contains(1)", "a.contains(1)", "q.contains(1)", 's.includes("a")', "v.is_empty()", "a.is_empty()", 's.startsWith("a")', 's.equals("b")',
+                               "s.isEmpty()", "!v.is_empty()", "n", "1 in v", "wl.contains(s)", "bool(n)"]),
+    "[]int": ("v", "clone(v)", ["v.clone()", "a.clone()", "q.clone()", "q[..].clone()", "v.copy()", "q.copy()", "v.slice(0, 1)", "v.to_vec()", "q", "v.sort()",
+                                "q.sort()", "a.sort()", "sorted(v)", "v.reverse()", "reversed(v)", "[1, 2].clone()", "v.concat(v)", "v + v", "v.append(1)"]),
+}
+# Whole statements and declarations. Every repair that check --json offers is made, one
+# after the other.
+WHOLE = [
+    ("", "q.sort()"), ("", "v.sort()"), ("", "a.sort()"), ("", "sort(q)"), ("", "sort(wl)"), ("", "wl.sort()"), ("", "q.reverse()"), ("", "let k = [3, 1]; k.sort(); println(k)"),
+    ("", "for k := range n { println(k) }"), ("", "for k := range 3 { println(k) }"), ("", "for k := range v { println(k) }"), ("", "for k, x := range v { println(k, x) }"),
+    ("", "for k in range(n) { println(k) }"), ("", "for k in range(v.max()) { println(k) }"), ("", "for k in (n) { println(k) }"), ("", "for k in n + 1 { println(k) }"),
+    ("", "for (int k = 0; k < n; k++) { println(k) }"), ("", "for k := 0; k < len(v); k += 2 { println(k) }"), ("", "for x of v { println(x) }"), ("", "for k, x in enumerate(q) { println(k, x) }"),
+    ("", "for x in reversed(v) { println(x) }"), ("", "for k in (0..n).rev() { println(k) }"), ("", "for k in (0..n).step_by(2) { println(k) }"), ("", "for k in 0..s.find(\"c\") else 0 { println(k) }"),
+    ("", "for x in s.find(\"c\") else 0 { println(x) }"), ("", "f + 1"), ("", "v.max()"), ("", "min(n, 2)"), ("", "sum(v)"), ("", "min(n, 2); max(n, 2); sum(v)"),
+    ("", "s.trim(); s.trim()"), ("", "s.find(\"b\")"), ("", "wl.push(1)"), ("", "wl.append(\"x\")"), ("", "n++; println(n)"), ("", "var k = n; k++; println(k)"), ("", "var k = n; k = k++; println(k)"),
+    ("int gN(int a, int b) { return a + b; }\n", "println(gN(1, 2))"), ("fn gN(int a, int b) int { return a + b }\n", "println(gN(1, 2))"), ("def gN(a int, b int) -> int { return a + b }\n", "println(gN(1, 2))"),
+    ("func gN(a int, b int) int { return a + b }\n", "println(gN(1, 2))"), ("fn gN(a: int, b: int): int { return a + b }\n", "println(gN(1, 2))"), ("fn gN(x int[]) -> int => len(x)\n", "println(gN(v))"),
+    ("fn gN(x []int) -> int[] => x\n", "println(gN(v))"), ("struct SN { x int[], y int }\n", "println(SN { x: v, y: 1 })"), ("struct SN {\n    x int[]\n    y str[][]\n}\n", "println(SN { x: v, .. })"),
+    ("enum SN { A(int[]), B }\n", "println(1)"), ("enum SN { A(x int[]), B }\n", "println(SN.A(v))"), ("struct SN { x int? }\n", "println(SN { x: 1 })"), ("struct SN { x int[2] }\n", "println(SN { x: a })"),
+    ("fn gN() -> int? => none\n", "println(gN())"), ("struct SN { x: int, y: int }\n", "println(SN { x: 1, y: 2 })"),
+]
+
+
 def fill(text, kind, expression, number, own="let"):
+    if kind in OTHERS:
+        zero, made, _ = OTHERS[kind]
+        name = kind.replace("[]", "slice_")
+        for word, meaning in (("DO", f"use_{name}"), ("EAT", f"eat_{name}"), ("ID", f"id_{name}"), ("KEEP", f"keep_{name}"), ("ADD", f"add_{name}"), ("ZERO", zero), ("MADE", made),
+                              ("FREE", "println(n)"), ("PAR", PARAMETERS), ("ALL", "s, c, n, i, bs, ws, a, v, f, wl"), ("OWN", "let")):
+            text = text.replace(word, meaning)
+        return re.sub(r"\bT\b", kind, text).replace("gN", f"g{number}").replace("@", expression)
     text_kind = kind == "str"
     for word, meaning in (("DO", "use" if text_kind else "usel"), ("EAT", "eat" if text_kind else "eatl"), ("ID", "id" if text_kind else "idl"),
                           ("KEEP", "keep" if text_kind else "hold"), ("ADD", "add" if text_kind else "addl"), ("ZERO", '"z"' if text_kind else "List.new()"),
@@ -160,6 +199,15 @@ def advice(message):
     return forms
 
 
+def repaired(source, edits):
+    """The text of a program with the edits of one repair made."""
+    lines = source.split("\n")
+    for edit in sorted(edits, key=lambda e: (-e["line"], -e["column"])):
+        first, last = edit["line"] - 1, edit["end_line"] - 1
+        lines[first:last + 1] = (lines[first][:edit["column"] - 1] + edit["text"] + lines[last][edit["end_column"] - 1:]).split("\n")
+    return "\n".join(lines)
+
+
 def followed(position, kind, own, number, before, text):
     """The case with the advice in place of the expression, or None if the two do not fit."""
     declarations, body = POSITIONS[position]
@@ -181,6 +229,19 @@ def followed(position, kind, own, number, before, text):
         head = ""
     result = whole[:start] + space + lines + head.lstrip() + text + whole[at + 1:]
     return case(*result.split("\0"), number)
+
+
+def leaks(compiler, folder, prelude, cases):
+    """The cases that fail or leak, as (outcome, job, message, code). What passed runs together."""
+    source = folder / f"run{cases[0][0]}_{len(cases)}.pylos"
+    source.write_text(program(prelude, [code for _, code, _, _ in cases], [number for number, *_ in cases]))
+    result = subprocess.run([compiler, "run", "--leaks", str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+    if result.returncode == 0 and not result.stderr:
+        return []
+    if len(cases) == 1:
+        return [("wrong when run", cases[0][2], cases[0][3], cases[0][1] + result.stderr[:600])]
+    half = len(cases) // 2
+    return leaks(compiler, folder, prelude, cases[:half]) + leaks(compiler, folder, prelude, cases[half:])
 
 
 def failures(compiler, folder, short=False, workers=4):
@@ -229,18 +290,6 @@ def failures(compiler, folder, short=False, workers=4):
                 break
         return results
 
-    def leaks(prelude, cases):
-        # What passed runs together. A program that fails is looked into by halves.
-        source = folder / f"run{cases[0][0]}_{len(cases)}.pylos"
-        source.write_text(program(prelude, [code for _, code, _, _ in cases], [number for number, *_ in cases]))
-        result = run("run", "--leaks", source)
-        if result.returncode == 0 and not result.stderr:
-            return []
-        if len(cases) == 1:
-            return [("wrong when run", cases[0][2], cases[0][3], cases[0][1] + result.stderr[:600])]
-        half = len(cases) // 2
-        return leaks(prelude, cases[:half]) + leaks(prelude, cases[half:])
-
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         for results in pool.map(follow, enumerate(jobs, 1)):
             for index, (outcome, job, message, code) in enumerate(results):
@@ -250,14 +299,97 @@ def failures(compiler, folder, short=False, workers=4):
                 elif outcome in ("refused", "misplaced"):
                     bad.append((outcome, job, message, code))
         groups = [(prelude, cases[at:at + 40]) for prelude, cases in good.items() for at in range(0, len(cases), 40)]
-        for found in pool.map(lambda group: leaks(*group), groups):
+        for found in pool.map(lambda group: leaks(compiler, folder, *group), groups):
             bad += found
     return [(outcome, *job[1][1:], message, code) for outcome, job, message, code in bad], seen
 
 
+def edited(compiler, folder, short=False, workers=4):
+    """The same for the repairs that check --json offers, each made in its turn until none is left."""
+    folder = pathlib.Path(folder)
+    prelude = PRELUDE + "".join(
+        f"fn use_{name}(x {kind}) {{}}\nfn eat_{name}(x {kind}) -> int => 3\nfn id_{name}(x {kind}) -> {kind} => x\n"
+        f"fn Bag.keep_{name}(g *Bag, x {kind}) {{ g.n += 1 }}\nfn add_{name}(xs *List[{kind}], x {kind}) {{ xs.push(x) }}\n"
+        for kind in OTHERS for name in [kind.replace("[]", "slice_")])
+    local = "var q = [3, 1, 2]\n    "
+
+    def run(*arguments):
+        return subprocess.run([compiler, *map(str, arguments)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+    def whole(kind, position, expression, number):
+        declarations, body = (fill(part, kind, expression, number) for part in POSITIONS[position])
+        # What stands in a function of its own has no q.
+        return None if declarations and re.search(r"\bq\b", expression) else program(prelude, [case(declarations, local + body, number)], [number])
+
+    jobs = [("", "", index) for index in range(len(WHOLE))]
+    for kind, (_, _, expressions) in OTHERS.items():
+        jobs += [(kind, position, expression) for position in POSITIONS for expression in (expressions[::12] if short else expressions)]
+
+    def fits(kind, position):
+        # Not every type can stand everywhere, such as a float as the key of a Map.
+        source = folder / f"fits_{list(OTHERS).index(kind)}_{position}.pylos"
+        source.write_text(whole(kind, position, OTHERS[kind][0], 1))
+        return run("check", source).returncode == 0
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        places = [(kind, position) for kind in OTHERS for position in POSITIONS]
+        fitting = {place for place, fine in zip(places, pool.map(lambda place: fits(*place), places)) if fine}
+
+        def follow(numbered):
+            number, (kind, position, expression) = numbered
+            source = folder / f"edit{number}.pylos"
+            if kind:
+                text = whole(kind, position, expression, number) if (kind, position) in fitting else None
+                name = expression
+            else:
+                declarations, name = WHOLE[expression]
+                name = declarations + name
+                text = program(prelude, [case(declarations.replace("gN", f"g{number}").replace("SN", f"S{number}"), local + WHOLE[expression][1].replace("gN", f"g{number}").replace("SN", f"S{number}"), number)], [number])
+            if text is None:
+                return "does not fit", None
+            before, said = text, []
+            for _ in range(5):
+                source.write_text(text)
+                found = json.loads(run("check", "--json", "--strict", source).stdout)["diagnostics"]
+                if not found:
+                    break
+                first = found[0]
+                said.append(f'{first["line"]}: {first["message"]}')
+                repair = first.get("fix") or first.get("suggest")
+                before_this = re.search(r"\. Write (own .*?) in a line before this one, and (\w+) here$", first["message"])
+                if repair:
+                    text = repaired(text, repair["edits"])
+                elif before_this and kind and text == before:
+                    code = followed(position, kind, "let", number, re.split(r" and (?=(?:own|let|var) )", before_this[1]), before_this[2])
+                    head, body = code.split(f"fn case{number}(", 1)
+                    text = program(prelude, [f"{head}fn case{number}(" + body.replace("{\n    ", "{\n    " + local, 1)], [number])
+                else:
+                    return ("without code" if len(said) == 1 else "ends without code"), (number, "", (kind, name, position), " >> ".join(said))
+            else:
+                return "refused", (number, text[len(prelude):], (kind, name, position), " >> ".join(said))
+            if text == before:
+                return "accepted", None
+            code = text[len(prelude):].split(START)[0]
+            if "which the caller has to free" in said[-1]:
+                code = code.replace(f"let y = g{number}(", f"own y = g{number}(")
+            return "followed", (number, code, (kind, name, position), " >> ".join(said))
+
+        results = list(pool.map(follow, enumerate(jobs, 1)))
+        seen = collections.Counter(outcome for outcome, _ in results)
+        bad = [("refused", job, message, code) for outcome, (_, code, job, message) in ((o, b) for o, b in results if o == "refused")]
+        good = [found for outcome, found in results if outcome == "followed"]
+        for found in pool.map(lambda at: leaks(compiler, folder, prelude, good[at:at + 40]), range(0, len(good), 40)):
+            bad += found
+    return [(outcome, *job, message, code) for outcome, job, message, code in bad], seen
+
+
 if __name__ == "__main__":
+    compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
-        bad, seen = failures(str(pathlib.Path(sys.argv[1]).resolve()), folder)
+        bad, seen = failures(compiler, folder)
+        more, others = edited(compiler, folder)
+        bad += more
+        seen = seen + others
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
     print(dict(seen), len(bad), "wrong")

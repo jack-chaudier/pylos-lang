@@ -6,6 +6,7 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "families"
 import "habits"
 import "library"
 import "load"
@@ -362,18 +363,48 @@ fn unknown_method(b *Body, n *Node) {
         if from != null and from.kind == T.Slice {
             given = operand(b, n.a)
         }
-        let known_place = given != "value" or n.a.kind == K.Name
+        if given == "value" and source_of(b, n.a) != "" {
+            given = operand(b, n.a)
+        }
+        let has_name = given != "value" or n.a.kind == K.Name
         let plain_receiver = from != null and from.kind != T.Ptr
         if library and owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
+            given = cat(m, given, "[..]")
+        } else if ty.kind == T.Array and plain_receiver and takes and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
             given = cat(m, given, "[..]")
         } else if plain_receiver and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.Ptr {
             given = cat(m, "&", given)
         }
         let more = arguments(b, n.a.next)
+        var fits = true
+        if takes and expr_count(free_fn.n.a) != expr_count(n.a) {
+            fits = false
+            if (n.name == "min" or n.name == "max") and standard(free_fn.src) and n.a.next == null {
+                reject(b.src, n.at, cat5(m, msg, ". For a whole slice, start with var best = ", written(b, n.a), "[0] and write best = ", cat(m, n.name, "(best, x) in a loop")))
+            }
+        }
+        if ty.kind == T.Array and takes and has_part(given, "[..]") and not has_place(b, n.a) {
+            reject(b.src, n.at, cat5(m, msg, ". Only an array in a var can be sliced. Declare one named xs, then call the function as ", n.name, "(xs[..]", rest))
+        }
+        if n.name == "concat" and owner != "str" and intrinsic(n.name) {
+            reject(b.src, n.at, cat(m, msg, ". concat makes a str. To join items, push each of them into a List"))
+        }
+        // These give memory that has to be freed.
+        if fits and ((n.name == "clone" and standard(free_fn.src)) or (n.name == "concat" and intrinsic(n.name))) {
+            var all = given
+            if more != "" {
+                all = cat3(m, given, ", ", more)
+            }
+            reject(b.src, n.at, cat3(m, msg, ". ", owned_value(b, n, cat4(m, n.name, "(", all, ")"), free_name(b, "copy", "copied"))))
+        }
+        let known_place = has_name and fits
         if known_place and more == "" {
             rewrite(b, n, cat4(m, n.name, "(", given, ")"))
         } else if known_place {
             rewrite(b, n, cat5(m, n.name, "(", given, ", ", cat(m, more, ")")))
+        }
+        if known_place and more != "" {
+            rest = cat3(m, ", ", more, ")")
         }
         reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, given, rest)))
     }

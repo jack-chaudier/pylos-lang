@@ -201,7 +201,7 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | `s.startsWith(t)`, `s.endswith(t)`, `s.includes(t)` | `s.starts_with(t)`, `s.ends_with(t)`, `s.contains(t)` | there are more arguments |
 | `xs.append(x)`, `m.put(k, v)`, `m.contains_key(k)` | `xs.push(x)`, `m.set(k, v)`, `m.has(k)` | the result is used |
 | `int(n)`, `float(n)`, `ord(c)` | `n as int`, `n as float`, `c as int` | a value could be lost, or `c` is a `str` |
-| `n * x` with an `int` and a `float`, also `+`, `-` and `/` | `n as float * x` | |
+| `n * x` with an `int` and a `float`, also `+`, `-` and `/` | `n as float * x` | an `int` belongs there, or a shift or bit operator is beside it |
 | `f(xs)` with a `List` for a slice | `f(xs[..])` | it is not a plain argument |
 
 ## The test protocol

@@ -358,7 +358,7 @@ println(entries[0].key, len(row.names))
             ("text", 'println(trim(" a "))', "unknown function 'trim', it is a method of str. Call it as \" a \".trim()"),
             ("text", 'println(find("a", "b"))', "unknown function 'find', it is a method of str. Call it as \"a\".find(\"b\")"),
             ("list", "push(1)", "unknown function 'push', it is a method of List. Call it as value.push(...)"),
-            ("math", 'println(" a ".min(1))', "str has no method 'min'. Call the function as min(value, ...)"),
+            ("math", 'println(" a ".min(1))', "str has no method 'min'. Call the function as min(\" a \", 1)"),
         ):
             for head in ("", f'import "std/{module}"\n'):
                 # Whatever comes first in the file.
@@ -607,7 +607,7 @@ println(s, n)
 
     def test_count_needs_a_slice_of_items_with_equality(self):
         pre = 'import "std/list"\nenum F { A(x int), B }\nvar xs List[int] = List.new()\n'
-        self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], ...)")
+        self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], 1)")
         self.check(pre + "let n = count(xs, 1)", "found List[int]. Slice it with [..]")
         self.check("fn f(xs []Json) -> int => count(xs, Json.Null)", "operator '==' is not defined for Json. It has fields that only std/json can see, because they start with _. "
                    "To test only the case, write value == Json.Null, in count[Json]")
@@ -770,8 +770,8 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
             with self.subTest(call=call):
                 message = self.check(f"{pre}let n = {call}", "has no method")["message"]
                 self.assertEqual(message, f"{ty} has no method 'count'")
-        self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], ...)")
-        self.check(pre + "var ys = [1]\nlet n = ys.count(1)", "Call the function as count(ys, ...)")
+        self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], 1)")
+        self.check(pre + "var ys = [1]\nlet n = ys.count(1)", "Call the function as count(ys[..], 1)")
 
     def test_free_all_takes_items_that_own_something(self):
         pre = 'import "std/list"\nimport "std/map"\nstruct S { x int }\nvar xs List[str] = List.new()\nvar m Map[int, S] = Map.new()\n'
@@ -822,13 +822,15 @@ var a = [1, 2]
 var row = Row { cells: a[..] }
 var xs List[int] = List.new()
 """
-        for call, hint in (("a[..].sum()", "sum(a[..])"), ("a[1..].fill(0)", "fill(a[1..], ...)"),
-                           ("row.cells[..1].clone()", "clone(row.cells[..1])"), ("row.cells.sum()", "sum(row.cells)"),
-                           ("alloc(int, 2).sum()", "sum(alloc(int, 2))"), ("xs.clone()", "clone(xs[..])"),
-                           ("xs[..].clone()", "clone(xs[..])")):
+        for call, hint in (("a[..].sum()", "sum(a[..])"), ("a[1..].fill(0)", "fill(a[1..], 0)"),
+                           ("row.cells.sum()", "sum(row.cells)"), ("alloc(int, 2).sum()", "sum(alloc(int, 2))")):
             with self.subTest(call=call):
                 found = self.check(f"{pre}let x = {call}", "Call the function as ")
                 self.assertEqual(found["message"].partition("Call the function as ")[2], hint)
+        # A copy has to be freed, so the hint has the own that does it.
+        for call, hint in (("row.cells[..1].clone()", "clone(row.cells[..1])"), ("xs.clone()", "clone(xs[..])"), ("xs[..].clone()", "clone(xs[..])"), ("a.clone()", "clone(a[..])")):
+            with self.subTest(call=call):
+                self.assertTrue(self.check(f"{pre}let x = {call}", "has no method 'clone'")["message"].endswith(f"Write own x = {hint}"))
 
     def test_a_generic_function_says_when_it_needs_a_slice(self):
         for call, found in (('clone("abc")', "str"), ("clone(3)", "int"), ("clone(o)", "?[]int")):
@@ -7266,7 +7268,8 @@ println(stale(&xs))
             ("for i in (0..=3).rev() {}", "to count down, write 3..=0 by -1"),
             ("let r = (0..3)", "a range is not a value. It stands alone after in, as in for i in 0..3"),
             ("let xs = [1]\nfor i, x := range xs {}", "write for i, x in xs"),
-            ("let xs = [1]\nfor i := range xs {}", "write for i, _ in xs"),
+            ("let xs = [1]\nfor i := range xs {}", "Write for i in 0..xs to count up to a number, or for i, _ in xs for each index of a collection"),
+            ("for i := range 3 {}", "write for i in 0..3"),
             ("let xs = [1]\nfor i, x in enumerate(xs) {}", "Write for i, x in xs"),
             ("let xs = [1]\nfor (i, x) in xs.iter().enumerate() {}", "write for i, x in xs"),
             ("let xs = [1]\nfor (const x of xs) {}", "write for x in xs"),
@@ -7313,7 +7316,8 @@ println(stale(&xs))
             ("var xs List[int] = List.new()\nxs = append(xs, 1)", "Write xs.push(1) as a statement of its own"),
             ("var xs List[int] = [1, 2]", "expected List[int], found [2]int. A List has a copy of the items. Write own xs List[int] = List.from([1, 2])"),
             ('for c in "ab".chars() {}', 'Write for c in "ab", which gives each byte'),
-            ("let xs = [1, 2]\nprintln(xs.contains(2))", "Write count(xs[..], 2) > 0"),
+            ("var xs = [1, 2]\nprintln(xs.contains(2))", "Write count(xs[..], 2) > 0"),
+            ("let xs = [1, 2]\nprintln(xs.contains(2))", "Only an array in a var can be sliced. Declare one, then write count(xs[..], 2) > 0"),
             ('println(chr(65))', "unknown function 'chr'. Write char(65)"),
             ('println(ord("a"[0]))', """A character is a number already. Write "a"[0] as int"""),
             ('let s = "ab"\nlet t str = s[0]', "expected str, found byte. Write char(s[0])"),
@@ -8188,8 +8192,7 @@ fn long(n int) {
              "let xs = [1]\nfor x in xs { print(x) }"),
             ("let xs = [1]\nfor (i, x) in xs.iter().enumerate() { print(i, x) }",
              "let xs = [1]\nfor i, x in xs { print(i, x) }"),
-            ("let xs = [1]\nfor i := range xs { print(i) }",
-             "let xs = [1]\nfor i, _ in xs { print(i) }"),
+            ("for i := range 3 { print(i) }", "for i in 0..3 { print(i) }"),
             ("let xs = [1]\nfor i, x := range xs { print(i, x) }",
              "let xs = [1]\nfor i, x in xs { print(i, x) }"),
             ("fn f() -> ?[]int => none\nfor x in f() else [] { print(x) }",
@@ -8588,6 +8591,23 @@ fn long(n int) {
                         self.assertNotIn(b"runtime error", run.stderr)
                         self.assertNotIn(b'"code":"tool"', run.stdout)
         self.check("fn main[", "this '[' is never closed")
+
+    def test_a_message_shows_the_whole_expression(self):
+        # Every kind of expression, as what a repair moves.
+        pre = "struct R { a int }\nfn h() -> ?int => 1\nfn g(a int) -> int => a\nfn main() {\n    let c = argc() > 0\n    let n = argc()\n    let xs = [1, 2]\n    let s = \"a\\\"b\"\n"
+        post = "\n    println(c, n, xs, s)\n}\n"
+        for value, plain in (("if c { 1 } else { 2 }", False), ("h() else 0", False), ("match n { 1 => 2, _ => 3 }", False), ("R { a: 2 }.a", True), ("g(g(n) + 1)", True),
+                             ("n + 1", False), ("-n", False), ("n as int", False), ("xs[n - 1]", True), ("len(s)", True), ('len("q\\"\\n")', True), ("if c { n } else { 0 } + 1", False)):
+            given = value if plain else f"({value})"
+            for wrong, right in ((f"println(int({value}))", f"println({given} as int)"), (f"println(ord({value}) * 2)", None),
+                                 (f"println(float({value}) * 2.0)", f"println(({given} as float) * 2.0)"),
+                                 (f"for i in range({value}) {{ println(i) }}", "for i in 0.." + (f"({value})" if "{" in value or "else" in value else value) + " { println(i) }")):
+                if right is None:
+                    continue
+                with self.subTest(code=wrong):
+                    found = self.check(pre + "    " + wrong + post, "")
+                    self.assertEqual(hints.repaired(pre + "    " + wrong + post, found["fix"]["edits"]), pre + "    " + right + post)
+                    self.check(pre + "    " + right + post)
 
     def test_an_unknown_name_is_one_report(self):
         def places(code):
@@ -9278,7 +9298,7 @@ let s = join(["a", "b", "c"], ", ")
 defer free(s)
 println(s, " ", len(join(["x"], "")), " ", doubled(4))
 """, b"a, b, c 1 8\n")
-        self.check('import "strings"\nvar xs = ["a"]\nlet s = xs.join("")', "Call the function as join(xs, ...)")
+        self.check('import "strings"\nvar xs = ["a"]\nlet s = xs.join("")', "Call the function as join(xs[..], \"\")")
         self.check("const join = 3", "'join' is a built-in name")
 
     def test_die_writes_to_stderr_and_ends_the_program(self):
