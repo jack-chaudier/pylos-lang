@@ -1837,3 +1837,37 @@ test "arena is still a name" {
     }
     assert(arena.arena == 5 and arena_named(2) == 4)
 }
+
+fn ticket_in_arena(log *List[int], how int) -> int {
+    own outer = Ticket { number: 1, log: log }
+    arena {
+        own first = Ticket { number: 2, log: log }
+        defer log_number(log, 3)
+        own second = alloc(Ticket, 1)
+        second[0] = Ticket { number: 4, log: log }
+        own list List[int] = List.new()
+        list.push(5)
+        defer log_number(log, list[0])
+        if how == 1 {
+            return second[0].number
+        }
+        for i in 0..2 {
+            arena {
+                own inner = Ticket { number: 6 + i, log: log }
+                list.push(inner.number)
+                if how == 2 {
+                    break
+                }
+            }
+        }
+        log.push(len(list))
+    }
+    return 0
+}
+
+test "owned values in an arena are freed before it ends" {
+    own log List[int] = List.new()
+    assert(ticket_in_arena(&log, 0) == 0 and drain(&log) == 6735321)
+    assert(ticket_in_arena(&log, 1) == 4 and drain(&log) == 5321)
+    assert(ticket_in_arena(&log, 2) == 0 and drain(&log) == 625321)
+}

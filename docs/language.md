@@ -441,7 +441,8 @@ assert(sum(5) == 10)
 - A collection that grows after its arena ended, or on a thread other than the one that runs its arena, stops the program, also an optimized one.
 - A thread started inside the block does not share it, and what the thread allocates is ordinary memory. The thread may use memory of the arena if it is joined before the block ends. It cannot free or resize it.
 - Using the memory after the block ended is a mistake like any use of freed memory. A script or `pylos test` reports it. Memory that a C function allocates, also with `realloc` of null, is not part of the arena.
-- `arena` is a name everywhere else. It starts a block only as the first word of a statement with `{` on the same line.
+- The compiler rejects memory that clearly leaves the block: the direct result of `alloc`, `concat`, `stdin`, `new()` or a library function whose result is owned, also through a variable, a slice or `&` of an item, that is returned, assigned to a place from outside, or stored with `push`, `insert` or as the value of `set` in a collection from outside. So is such memory passed to `spawn` when nothing in the block can join the thread. It accepts what is not certain, such as memory inside a struct or from a function of your own, and leaves that to a checked run.
+- `arena` is a name everywhere else. It starts a block only as the first word of a statement with `{` after it.
 
 ### Invalid memory use
 

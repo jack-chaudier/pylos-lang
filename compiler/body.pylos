@@ -51,6 +51,11 @@ struct Binding {
     pair bool
     // Whether a defer calls a function of the program with it, which may join its threads.
     deferred bool
+    // The arena that holds its memory, or 0, and whether it keeps one value in the arena
+    // block that was looked through last. See arena.pylos.
+    held int
+    settled bool
+    settled_in *Node
     next *Binding
 }
 
@@ -96,6 +101,8 @@ struct Scope {
     stop str
     forward str
     ahead *Ahead
+    // How many arena blocks of the function are around it.
+    arena int
 }
 
 // A loop over a range that can check its indexes before it starts. See foresee in
@@ -142,12 +149,17 @@ struct Body {
     brief bool
     kept *Node
     changes *Change
+    // The statements of the outermost arena block around this one.
+    arena *Node
 }
 
 fn enter(b *Body, loop bool) {
     let s = take(b.mem, sizeof(Scope)) as *Scope
     s.prev = b.scope
     s.loop = loop
+    if s.prev != null {
+        s.arena = s.prev.arena
+    }
     b.scope = s
 }
 

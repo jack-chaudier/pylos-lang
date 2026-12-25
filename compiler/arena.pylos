@@ -1,0 +1,359 @@
+// What must not leave an arena block. Only certain mistakes are errors here. The checked
+// run finds the rest, because the author of a correct program could not silence an error.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "enums"
+import "expr"
+import "methods"
+import "program"
+import "types"
+
+// A walk over an arena block that looks at what happens to one variable.
+struct Uses {
+    b *Body
+    item *Binding
+    // Whether it may get another value, and whether anything reads it.
+    changed bool
+    read bool
+    // How many more nodes to look at before the answer is yes.
+    fuel int
+}
+
+// The variable that a chain of fields and items starts from, or null.
+fn root(n *Node) -> *Node {
+    var at = n
+    while at.kind == K.Field or at.kind == K.Index or at.kind == K.Slice {
+        at = at.a
+    }
+    return match at.kind == K.Name {
+        true => at,
+        false => null
+    }
+}
+
+fn walk(u *Uses, first *Node) {
+    var n = first
+    while n != null {
+        u.fuel -= 1
+        if u.fuel < 0 {
+            u.changed = true
+            u.read = true
+            return
+        }
+        let name = u.item.name
+        let k = n.kind
+        var skip *Node = null
+        if k == K.Name and n.name == name {
+            u.read = true
+        }
+        if k == K.Assign or (k == K.Unary and n.name == "&") or k == K.Method {
+            let from = root(n.a)
+            if from != null and from.name == name {
+                let ty = u.item.v.ty
+                // Through a pointer they change what it points to, but not the variable.
+                let kept = from != n.a and ty != null and ty.kind == T.Ptr
+                if k == K.Assign {
+                    var place = n.a
+                    while place.kind == K.Field {
+                        place = place.a
+                    }
+                    u.changed = u.changed or (place.kind == K.Name and not kept)
+                    skip = from
+                } else if k == K.Unary {
+                    u.changed = u.changed or not kept
+                } else {
+                    // A collection of the library stays the same one in its own methods.
+                    var d *Decl = null
+                    if n.a == from and ty != null {
+                        d = method(u.b, pointee(ty), n.name)
+                    }
+                    u.changed = u.changed or (not kept and (d == null or not standard(d.src)))
+                }
+            }
+        }
+        if skip == null {
+            walk(u, n.a)
+        } else {
+            // The place that an assignment changes is not read, but an index in it is.
+            var place = n.a
+            while place != skip {
+                if place.kind == K.Index or place.kind == K.Slice {
+                    walk(u, place.b)
+                    walk(u, place.c)
+                }
+                place = place.a
+            }
+        }
+        walk(u, n.b)
+        walk(u, n.c)
+        walk(u, n.d)
+        n = n.next
+    }
+}
+
+fn uses(b *Body, item *Binding) -> Uses {
+    var u = Uses { b: b, item: item, changed: false, read: false, fuel: 20000 }
+    walk(&u, b.arena)
+    return u
+}
+
+// Whether a variable has one value in the whole block.
+fn settled(b *Body, item *Binding) -> bool {
+    if item.v.storage != Storage.Local {
+        return true
+    }
+    if item.settled_in != b.arena {
+        item.settled = not uses(b, item).changed
+        item.settled_in = b.arena
+    }
+    return item.settled
+}
+
+// The type that an expression has. Only call this for one that was lowered before.
+fn type_kind(b *Body, n *Node) -> T {
+    let ty = probe(b, n).ty
+    if ty == null {
+        return T.Void
+    }
+    return ty.kind
+}
+
+// The arena that holds what a value refers to, counted from the outermost in the function,
+// or 0 if that is not certain. An item or field that is read can refer to anything.
+fn arena_of(b *Body, n *Node) -> int {
+    let k = n.kind
+    if b.scope.arena == 0 {
+        return 0
+    }
+    if k == K.Alloc {
+        return b.scope.arena
+    }
+    if k == K.Name {
+        let item = find_binding(b, n.name)
+        if item == null or item.held == 0 or not settled(b, item) {
+            return 0
+        }
+        return item.held
+    }
+    if k == K.Slice {
+        if type_kind(b, n.a) == T.Array {
+            return 0
+        }
+        return arena_of(b, n.a)
+    }
+    if k == K.Cast and n.b.kind == K.Ptr {
+        return arena_of(b, n.a)
+    }
+    if k == K.Unary and n.name == "&" {
+        // One step stays inside the memory. A second could follow a pointer.
+        var place = n.a
+        while place.kind == K.Field or place.kind == K.Index {
+            let ty = type_kind(b, place.a)
+            if ty == T.Ptr or ty == T.Slice or (ty == T.Record and place.kind == K.Index) {
+                return arena_of(b, place.a)
+            }
+            place = place.a
+        }
+        return 0
+    }
+    if k == K.Call and built_in(b, n.name) {
+        return match n.name {
+            "alloc", "concat", "stdin" => b.scope.arena,
+            "data", "text", "view" => arena_of(b, n.a),
+            _ => 0
+        }
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or (k != K.Method and k != K.Call) {
+        return 0
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn or not standard(d.src) {
+        return 0
+    }
+    return match d.n.name {
+        // The functions whose result the reference calls owned.
+        "io_read", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "Map.entries",
+        "List.new", "Map.new", "Builder.new", "JsonWriter.new", "JsonWriter.pretty" => b.scope.arena,
+        // These give storage that lies where the collection does.
+        "List.view", "Builder.view", "Builder.take", "JsonWriter.view", "JsonWriter.take", "str.trim" => arena_of(b, taken(call.a)),
+        _ => 0
+    }
+}
+
+// The receiver of a method without the & or * that the call adds.
+fn taken(n *Node) -> *Node {
+    return match n.kind == K.Unary and (n.name == "&" or n.name == "*") {
+        true => n.a,
+        false => n
+    }
+}
+
+// The arena around the declaration of the memory that a place is in, or -1 if that is not
+// certain. The first step through a pointer, slice or collection is, if the variable
+// still has the value from before the block.
+fn arena_around(b *Body, place *Node, pointer bool) -> int {
+    var n = place
+    var steps = pointer as int
+    while n.kind != K.Name {
+        if n.kind == K.Method and n.name == "at" {
+            let call = method_call(b, n)
+            if call == null or not standard(global(b.p, call).src) {
+                return -1
+            }
+            steps += (type_kind(b, n.a) == T.Ptr) as int
+        } else if n.kind == K.Unary and n.name == "*" {
+            steps += 1
+        } else if n.kind == K.Field or n.kind == K.Index {
+            if steps > 0 and n.kind == K.Index {
+                return -1
+            }
+            let ty = type_kind(b, n.a)
+            steps += (ty == T.Ptr or (n.kind == K.Index and ty != T.Array)) as int
+        } else {
+            return -1
+        }
+        n = n.a
+    }
+    var s = b.scope
+    while s != null {
+        let item = local(s, n.name)
+        if item != null {
+            if steps > 1 or (steps == 1 and not settled(b, item)) {
+                return -1
+            }
+            return s.arena
+        }
+        s = s.prev
+    }
+    return -1
+}
+
+// Names in messages say what the author wrote.
+fn reject_kept(b *Body, value *Node, place *Node, verb str) {
+    let m = b.mem
+    let from = source_of(b, place)
+    let msg = cat5(m, "cannot ", verb, " memory of the arena in ", from, ", which outlives it. It is released when the block ends. ")
+    var name = ""
+    let ty = probe(b, value).ty
+    if value.kind == K.Method and value.a.kind == K.Name and named_type(b, value.a) != null {
+        name = value.a.name
+    } else if ty != null {
+        name = owner_name(ty)
+    }
+    if name == "List" or name == "Map" or name == "Builder" or name == "JsonWriter" {
+        reject(b.src, value.at, cat4(m, msg, "Make the ", name, " before the arena and fill it inside"))
+    }
+    reject(b.src, value.at, cat(m, msg, "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena to where nothing needs this later"))
+}
+
+// The part of a returned value that is memory of an arena, or null. This looks
+// into a record, an enum case and an array.
+fn arena_part(b *Body, n *Node) -> *Node {
+    if arena_of(b, n) > 0 {
+        return n
+    }
+    var part = first_part(b, n)
+    while part != null {
+        let found = arena_part(b, part_value(n, part))
+        if found != null {
+            return found
+        }
+        part = part.next
+    }
+    return null
+}
+
+// Look at a statement in an arena block that is already known to be correct otherwise.
+fn check_arena(b *Body, n *Node) {
+    if b.scope.arena == 0 {
+        return
+    }
+    let k = n.kind
+    if k == K.Return and n.a != null {
+        if n.a.kind == K.Spawn {
+            check_spawn(b, n.a, null)
+        }
+        let part = arena_part(b, n.a)
+        if part != null {
+            reject(b.src, part.at, "cannot return memory of the arena, which is released when the block ends. Put the arena in the caller, around everything that uses the result, or fill a List, Map or Builder that is made before it")
+        }
+    }
+    if k == K.Assign and n.name == "=" {
+        if n.b.kind == K.Spawn {
+            check_spawn(b, n.b, n.a)
+            return
+        }
+        let held = arena_of(b, n.b)
+        if held > 0 {
+            let around = arena_around(b, n.a, false)
+            if around >= 0 and around < held {
+                reject_kept(b, n.b, n.a, "keep")
+            }
+        }
+    }
+    if k == K.Expr and n.a.kind == K.Method {
+        let call = method_call(b, n.a)
+        if call == null {
+            return
+        }
+        let d = global(b.p, call)
+        let name = d.n.name
+        if not standard(d.src) or (name != "List.push" and name != "List.insert" and name != "Map.set") {
+            return
+        }
+        var item = n.a.a.next
+        if name == "Map.set" {
+            // The map keeps an equal key that it has.
+            item = item.next
+        }
+        while item != null {
+            let held = arena_of(b, item)
+            if held > 0 {
+                let around = arena_around(b, n.a.a, type_kind(b, n.a.a) == T.Ptr)
+                if around >= 0 and around < held {
+                    reject_kept(b, item, n.a.a, "store")
+                }
+            }
+            item = item.next
+        }
+    }
+}
+
+// A thread may use the memory if it is joined in the block. It is not if its value goes
+// to the caller, or to a variable from outside that nothing in the block reads.
+fn check_spawn(b *Body, n *Node, place *Node) {
+    if place != null {
+        let from = root(place)
+        if from == null {
+            return
+        }
+        let item = find_binding(b, from.name)
+        if item == null or uses(b, item).read {
+            return
+        }
+        var s = b.scope
+        while s != null and s.arena > 0 {
+            if local(s, from.name) == item {
+                return
+            }
+            s = s.prev
+        }
+    }
+    // The arguments of a method call follow its receiver.
+    var item = match n.flag {
+        true => n.a.a,
+        false => n.a
+    }
+    while item != null {
+        if arena_of(b, item) > 0 {
+            reject(b.src, item.at, "nothing joins this thread before the arena block ends, which releases this memory. Join it inside the block, or allocate what it uses before the arena")
+        }
+        item = item.next
+    }
+}

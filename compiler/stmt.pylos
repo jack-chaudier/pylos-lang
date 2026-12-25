@@ -1,3 +1,4 @@
+import "arena"
 import "ast"
 import "body"
 import "calls"
@@ -341,6 +342,10 @@ fn begin_arena(b *Body, n *Node) {
     line(b, cat3(m, "py_arena_end(&", name, ");"))
     add_cleanup(b, content(&b.out))
     b.out = saved
+    b.scope.arena += 1
+    if b.scope.arena == 1 {
+        b.arena = n.b
+    }
 }
 
 fn cleanup(b *Body, stop *Scope) {
@@ -456,14 +461,16 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
 
 fn bind_unwrapped(b *Body, n *Node, v Value) {
     var item = unwrapped(b, v)
+    let held = arena_of(b, n.a)
     if n.number == 1 {
         check_owned(b, n, n.a, v)
         item.storage = Storage.Local
         bind_owned(b, n, item)
-        return
+    } else {
+        item.storage = Storage.Immutable
+        bind_kept(b, n.name, item, found_advice(b, n.a), n.a)
     }
-    item.storage = Storage.Immutable
-    bind_kept(b, n.name, item, found_advice(b, n.a), n.a)
+    local(b.scope, n.name).held = held
 }
 
 // Bind a name that cannot change. If its value refers to an owned one, remember which.
@@ -529,6 +536,7 @@ fn binding(b *Body, n *Node) {
         }
         return
     }
+    let held = arena_of(b, n.b)
     let from = n.b.kind
     if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
         bind_fixed(b, n.name, place, copy_advice(b, n, place.ty.kind))
@@ -542,6 +550,7 @@ fn binding(b *Body, n *Node) {
         }
     }
     let kept = local(b.scope, n.name)
+    kept.held = held
     if thread != null {
         hold_thread(b, kept, thread)
         return
@@ -761,6 +770,7 @@ fn return_value(b *Body, n *Node) {
             reject(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
         }
         let v = value(b, n.a, b.ret)
+        check_arena(b, n)
         if v.origin == Origin.Local and owned(b, n.a) == null {
             let keeper = refers_to(b, n.a)
             if keeper != null {
@@ -1238,6 +1248,7 @@ fn statements(b *Body, first *Node) -> bool {
             binding(b, n)
         } else if k == K.Assign {
             assign(b, n)
+            check_arena(b, n)
         } else if k == K.Expr {
             if n.a.kind == K.Default and never(b, n.a.b) {
                 let call = cat(b.mem, n.a.b.name, "(...)")
@@ -1254,6 +1265,7 @@ fn statements(b *Body, first *Node) -> bool {
                 reject(b.src, n.a.at, "expected a call or assignment")
             }
             run_call(b, n.a, false)
+            check_arena(b, n)
             let thread = thread_in(b, n.a)
             if thread != null {
                 hold_thread(b, null, thread)

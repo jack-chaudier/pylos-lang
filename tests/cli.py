@@ -3129,6 +3129,200 @@ if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[
                     error = self.invoke("run", "--release", "main.pylos", op, status=1).stderr.decode()
                     self.assertIn(f"runtime error: {message}\n  Make it outside of that arena", error)
 
+    def test_memory_known_to_leave_an_arena_is_rejected(self):
+        head = """import "std/io"
+import "std/json"
+import "std/list"
+import "std/map"
+import "std/text"
+struct Node { value int, next *Node, name str, names List[str] }
+enum Part { Number(value int), Text(at int, text str) }
+fn node() -> *Node => data(alloc(Node, 1))
+fn use(xs []int) {}
+fn point(p **Node, q *Node) { *p = q }
+fn reset(xs *[]int) { *xs = [] }
+"""
+        returned = "cannot return memory of the arena, which is released when the block ends. Put the arena in the caller"
+        def kept(place):
+            return f"cannot keep memory of the arena in {place}, which outlives it. It is released when the block ends. "
+        def stored(place):
+            return kept(place).replace("keep", "store")
+        text = "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena"
+        threads = "nothing joins this thread before the arena block ends, which releases this memory. Join it inside the block"
+        rejected = [
+            # Every way to make memory, and every view of it.
+            ("fn f() -> []int { arena { return alloc(int, 1) } }", returned),
+            ("fn f() -> str { arena { return concat(1) } }", returned),
+            ("fn f() -> str { arena { return stdin() } }", returned),
+            ("fn f() -> ?str { arena { return io_read(\"x\") } }", returned),
+            ("fn f() -> ?str { arena { return io_read_line() } }", returned),
+            ("fn f() -> ?[]str { arena { return io_list(\"x\") } }", returned),
+            ("fn f() -> JsonDoc { arena { return json_parse(\"1\") } }", returned),
+            ("fn f() -> str { arena { return \"a\".replace(\"a\", \"b\") } }", returned),
+            ("fn f(m Map[int, int]) -> []MapEntry[int, int] { arena { return m.entries() } }", returned),
+            ("fn f() -> List[int] { arena { return List.new() } }", returned),
+            ("fn f() -> Map[int, int] { arena { return Map.new() } }", returned),
+            ("fn f() -> Builder { arena { return Builder.new() } }", returned),
+            ("fn f() -> JsonWriter { arena { return JsonWriter.new() } }", returned),
+            ("fn f() -> JsonWriter { arena { return JsonWriter.pretty() } }", returned),
+            ("fn f() -> List[int] { arena { var xs List[int] = List.new(); xs.push(1); return xs } }", returned),
+            ("fn f() -> []int { arena { var xs List[int] = List.new(); xs.push(1); return xs[..] } }", returned),
+            ("fn f() -> []int { arena { var xs List[int] = List.new(); xs.push(1); return xs.view() } }", returned),
+            ("fn f() -> str { arena { var b = Builder.new(); b.add(1); return b.take() } }", returned),
+            ("fn f() -> str { arena { var b = Builder.new(); b.add(1); return b.view().trim() } }", returned),
+            ("fn f() -> str { arena { var w = JsonWriter.new(); w.add(1); return w.take() } }", returned),
+            ("fn f() -> str { arena { let s = concat(1); let t = s[1..]; return t } }", returned),
+            ("fn f() -> str { arena { return text(alloc(byte, 1)) } }", returned),
+            ("fn f() -> *int { arena { let xs = alloc(int, 4); return &xs[1] } }", returned),
+            ("fn f() -> *int { arena { let p = data(alloc(Node, 1)); return &p.value } }", returned),
+            ("fn f() -> *byte { arena { return data(alloc(int, 4)) as *byte } }", returned),
+            ("fn f() -> str { arena { let s = io_read(\"x\") else return \"\"; return s } }", returned),
+            ("fn f() -> str { arena { if let s = io_read(\"x\") { return s }; return \"\" } }", returned),
+            ("fn f() -> str { arena { let s = concat(1); arena { return s } } }", returned),
+            ("fn f(xs []int) -> []int { arena { return clone(xs) } }", returned),
+            # An owned value is handed to the caller, and so is what a record or a case takes.
+            ("fn f() -> str { arena { own s = concat(1); return s } }", returned),
+            ("fn f() -> str { arena { own s = concat(1); return s[1..] } }", returned),
+            ("fn f() -> str { arena { own s = io_read(\"x\") else return \"\"; return s } }", returned),
+            ("fn f() -> List[int] { arena { own xs List[int] = List.new(); xs.push(1); return xs } }", returned),
+            ("fn f() -> Node { arena { own s = concat(1); return Node { name: s, .. } } }", returned),
+            ("fn f() -> Node { arena { let name = concat(1); return Node { name, .. } } }", returned),
+            ("fn f() -> Part { arena { own s = concat(1); return Part.Text(1, s) } }", returned),
+            ("fn f() -> str { arena { own s = concat(1); arena { return s } } }", returned),
+            # Assigned to a place from outside.
+            ("var s = \"\"\narena { s = concat(1) }", kept("s") + text),
+            ("var xs List[int] = List.new()\narena { xs = List.new() }", kept("xs") + "Make the List before the arena and fill it inside"),
+            ("var m Map[int, int] = Map.new()\narena { m = Map.new() }", "Make the Map before"),
+            ("var b = Builder.new()\narena { b = Builder.new() }", "Make the Builder before"),
+            ("var w = JsonWriter.new()\narena { w = JsonWriter.new() }", "Make the JsonWriter before"),
+            ("var s = \"\"\narena { s = io_read(\"x\") else { panic(\"x\") } }", kept("s")),
+            ("var pair = [\"\"; 2]\narena { pair[1] = concat(1) }", kept("pair[1]")),
+            ("let xs = alloc(str, 2)\narena { xs[1] = concat(1) }", kept("xs[1]")),
+            ("let n = node()\narena { n.next = data(alloc(Node, 1)) }", kept("n.next")),
+            ("let n = node()\narena { (*n).name = concat(1) }", kept("(*n).name")),
+            ("own n = node()\narena { n.next = data(alloc(Node, 1)) }", kept("n.next")),
+            ("var n = node()\narena { n.next = data(alloc(Node, 1)); n.name = \"a\" }", kept("n.next")),
+            ("own xs = alloc(str, 2)\narena { xs[1] = concat(1) }", kept("xs[1]")),
+            ("own xs List[str] = List.new()\narena { own s = concat(1); xs.push(s) }", "'s' is freed at the end of its block, and xs lasts longer"),
+            ("own xs List[int] = List.new()\narena { xs = List.new() }", "keeps its first value"),
+            ("fn f(out *str) { arena { *out = concat(1) } }", kept("*out")),
+            ("fn f(n *Node) { arena { n.names = List.new() } }", kept("n.names")),
+            ("arena { var s = \"\"; arena { s = concat(1) } }", kept("s")),
+            ("var m Map[int, str] = Map.new()\narena { *m.at(1) = concat(1) }", kept("*m.at(1)")),
+            # Stored in a collection from outside.
+            ("var xs List[str] = List.new()\narena { xs.push(concat(1)) }", stored("xs") + text),
+            ("var xs List[str] = List.new()\narena { xs.insert(0, concat(1)) }", stored("xs")),
+            ("var xs List[str] = List.new()\nxs.push(\"\")\narena { let s = concat(1); xs[0] = s[1..] }", kept("xs[0]")),
+            ("var m Map[int, []int] = Map.new()\narena { m.set(1, alloc(int, 1)) }", stored("m")),
+            ("var xs List[List[int]] = List.new()\narena { xs.push(List.new()) }", stored("xs") + "Make the List before"),
+            ("fn f(xs *List[str]) { arena { xs.push(concat(1)) } }", stored("xs")),
+            ("fn f(n *Node) { arena { n.names.push(concat(1)) } }", stored("n.names")),
+            ("var m Map[int, List[str]] = Map.new()\narena { m.at(1).push(concat(1)) }", stored("m.at(1)")),
+            # A thread that goes on.
+            ("var t [1]thread = [spawn use([]); 1]\narena { t[0] = spawn use(alloc(int, 1)) }", threads),
+            ("fn f() -> thread { arena { let xs = alloc(int, 1); return spawn use(xs) } }", threads),
+        ]
+        for code, message in rejected:
+            with self.subTest(code=code):
+                self.check(head + code, message)
+        accepted = [
+            # Plain values, and an item or field, which can refer to anything.
+            "fn f() -> int { arena { let xs = alloc(int, 1); return xs[0] } }",
+            "fn f() -> int { arena { return len(concat(1)) } }",
+            "fn f() -> bool { arena { let s = concat(1); return s == \"1\" } }",
+            "fn f(s str) -> str { arena { let xs = alloc(str, 1); xs[0] = s; return xs[0] } }",
+            "fn f(n *Node) -> *Node { arena { let p = data(alloc(Node, 1)); p.next = n; return p.next } }",
+            "fn f() -> [2]int { arena { let xs = alloc([2]int, 1); return xs[0] } }",
+            "fn f(name str) -> Node { arena { let s = concat(name); return Node { value: len(s), name, .. } } }",
+            "fn f(s str) -> Part { arena { own t = concat(s); return Part.Text(len(t), s) } }",
+            # An owned value from outside that is filled inside, and handed over there.
+            "own xs List[int] = List.new()\narena { own ys = alloc(int, 1); xs.push(ys[0]) }",
+            "fn f() -> List[int] { own xs List[int] = List.new(); arena { xs.push(1); return xs } }",
+            "fn f() -> str { own s = concat(1); arena { own t = concat(2); return s } }",
+            # Memory from outside.
+            "fn f(s str) -> str { arena { let t = s[..]; return t.trim() } }",
+            "fn f(b *Builder) -> str { arena { b.add(concat(1)); return b.take() } }",
+            "fn f() -> str { let s = concat(1); arena { return s } }",
+            "fn f() -> str { var b = Builder.new(); arena { b.add(1); return b.take() } }",
+            "fn f() -> str { var b = Builder.new(); arena { b.add(1) }; return b.take() }",
+            "fn f() -> List[int] { var xs List[int] = List.new(); arena { xs.push(1); return xs } }",
+            "var s = \"\"\narena { s = io_read(\"x\") else \"\" }",
+            # A variable that may have another value by then.
+            "fn f(s str) -> str { arena { var t = concat(1); t = s; return t } }",
+            "fn f(xs []int) -> []int { arena { var ys = alloc(int, 1); if len(xs) > 0 { ys = xs }; return ys } }",
+            "fn f(xs []int) -> []int { arena { var ys = alloc(int, 1); reset(&ys); return ys } }",
+            "fn f(s str) -> str { arena { return match len(s) { 0 => s, _ => concat(1) } } }",
+            "fn f(a *Node) { var p = a; arena { p = node(); p.next = data(alloc(Node, 1)) } }",
+            "fn f(a *Node) { var p = a; arena { point(&p, node()); p.next = data(alloc(Node, 1)) } }",
+            "fn f(a *Node) { arena { a.next.next = data(alloc(Node, 1)) } }",
+            # Places inside the block, or inside an outer one.
+            "arena { var s = \"\"; s = concat(1); println(s) }",
+            "arena { var xs List[str] = List.new(); xs.push(concat(1)); println(xs[0]) }",
+            "arena { let s = concat(1); var t = \"\"; arena { t = s }; println(t) }",
+            "arena { let s = concat(1); var xs List[str] = List.new(); arena { xs.push(s) }; println(xs[0]) }",
+            "var s = \"\"\narena { let t = concat(1); s = \"a\"; println(s, t) }",
+            "var xs List[int] = List.new()\narena { let ys = alloc(int, 1); xs.push(ys[0]) }",
+            "let n = node()\narena { let s = concat(1); n.value = len(s) }",
+            # A map keeps an equal key that it has.
+            "var m Map[str, int] = Map.new()\nm.set(\"1\", 1)\narena { m.set(concat(1), 2) }",
+            # Another block says nothing about this one.
+            "fn f(a *Node) { var p = a; arena { println(p.value) }; arena { p = node(); p.next = data(alloc(Node, 1)) } }",
+            # Threads that are joined, or that use other memory.
+            "arena { let t = spawn use(alloc(int, 1)); join(t) }",
+            "var t [1]thread = [spawn use([]); 1]\njoin(t[0])\narena { t[0] = spawn use(alloc(int, 1)); join(t[0]) }",
+            "var t [1]thread = [spawn use([]); 1]\njoin(t[0])\narena { t[0] = spawn use([]) }\njoin(t[0])",
+            "fn f() -> thread { arena { return spawn use([]) } }",
+        ]
+        for code in accepted:
+            with self.subTest(code=code):
+                self.check(head + code)
+
+    def test_owned_library_results_are_known_to_arenas(self):
+        # The comment before each public function says who frees its result.
+        root = Path(__file__).resolve().parents[1]
+        owned = set()
+        for path in (root / "std").glob("*.pylos"):
+            for comment, name in re.findall(r"((?://.*\n)+)fn ([\w.]+)", path.read_text()):
+                if re.search(r"owned, so free|[Rr]elease it with free|free\(\) on the result", " ".join(comment.split("\n// "))):
+                    owned.add(name)
+        self.assertGreaterEqual(owned, {"clone", "io_read", "List.new", "json_parse", "Builder.take"})
+        known = (root / "compiler/arena.pylos").read_text().split("return match d.n.name {")[1]
+        self.assertLessEqual(owned, set(re.findall(r'"([\w.]+)"', known)))
+
+    def test_owned_values_and_arenas_end_in_order(self):
+        self.source.write_text("""import "std/list"
+struct Tree { name str, parts List[str] }
+fn Tree.free(t *Tree) { free(t.name); t.parts.free() }
+fn name(t *Tree) { t.name = concat("late") }
+let op = arg(0)
+if op == "in" {
+    arena {
+        own t = Tree { name: concat("a"), parts: List.new() }
+        t.parts.push(concat("b"))
+        own s = concat("c")
+        println(t.parts[0], s)
+    }
+}
+if op == "out" {
+    own t = Tree { name: concat("a"), parts: List.new() }
+    arena {
+        for i in 0..100 { t.parts.push("b") }
+    }
+    println(len(t.parts))
+}
+if op == "late" {
+    own t = Tree { name: "", parts: List.new() }
+    arena { name(&t) }
+}
+""")
+        for mode in (["--leaks"], ["--release"], ["--sanitize"]):
+            for op, printed in (("in", b"bc\n"), ("out", b"100\n")):
+                with self.subTest(mode=mode, op=op):
+                    self.assertEqual(self.invoke("run", *mode, "main.pylos", op).stdout, printed)
+        # The value outlives the arena, but the text that a function put into it does not.
+        error = self.invoke("main.pylos", "late", status=1).stderr.decode()
+        self.assertIn("free of memory from an arena that ended\n  5 bytes allocated at main.pylos:4, released when the arena that began at main.pylos:23 ended", error)
+
     def test_arena_memory_is_never_a_leak(self):
         self.source.write_text("""extern fn realloc(p *byte, n uint) -> *byte
 struct C {}
