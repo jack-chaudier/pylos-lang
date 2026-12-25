@@ -337,14 +337,15 @@ fn load_visit(loader *Loader, src *Source, depth int) {
     }
 }
 
-// The path '-e' stands for the code that the command line holds.
+// The path '-e' stands for the code that the command line holds, and check --fix has the
+// text already.
 fn load(mem *Arena, path str, given str, json bool, needs *Need, before *Source, log *Log) -> *Source {
     var code = given
     if before != null {
         code = before.text
     } else if path == "-e" {
         load_valid(mem, path, code, json, null, 0)
-    } else {
+    } else if log == null or not log.fixing {
         code = read_source(mem, path, json)
     }
     let root = source(mem, path, code, json)
@@ -352,9 +353,6 @@ fn load(mem *Arena, path str, given str, json bool, needs *Need, before *Source,
     keep_broken(root, before)
     if log != null {
         log.files = root
-    }
-    if log != null and log.fixed >= 0 and log.fixed < most_repairs {
-        log.target = root
     }
     if path != "-" and path != "-e" {
         root.id = canonical(mem, path)

@@ -8032,14 +8032,15 @@ fn long(n int) {
         text = run.stderr.decode()
         self.assertIn("unknown function 'missing'", text)
         self.assertIn("unknown name 'pub'", text)
-        self.assertTrue(text.endswith("repaired 3 errors in main.pylos\n"), text)
+        self.assertTrue(text.endswith("main.pylos:5: True -> true\nmain.pylos:7: # é -> // é\nmain.pylos:8: assert_eq(1, 1) -> assert(1 == 1)\n"
+                                      "repaired 3 errors in main.pylos\n"), text)
         self.assertIn("fn g() { println(true); missing(2) }\nfn h() {\n    // é\n    assert(1 == 1)\n}\n", self.source.read_text())
         # Without an error it says nothing and leaves the file.
         good = "let x = 1;\n"
         self.source.write_text(good)
         run = self.invoke("check", "main.pylos", "--fix")
         self.assertEqual((run.stdout, run.stderr, self.source.read_text()), (b"", b"", good))
-        self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout), {"ok": True, "diagnostics": [], "warnings": [], "fixed": 0})
+        self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout), {"ok": True, "diagnostics": [], "warnings": [], "fixed": 0, "edits": [], "undone": []})
         # An imported file is reported and not changed.
         (self.root / "other.pylos").write_text("fn f() { println(True) }\n")
         self.source.write_text('import "other"\nprintln(1)\n')
@@ -8047,6 +8048,37 @@ fn long(n int) {
         self.assertEqual((self.root / "other.pylos").read_text(), "fn f() { println(True) }\n")
         error = self.invoke("check", "--fix", "-", data=b"x", status=1).stderr
         self.assertIn(b"--fix changes a file, so it cannot take standard input", error)
+
+    def test_check_fix_takes_back_what_gives_a_new_error(self):
+        # A line that gets another error stays as it was, and the rest of the file is repaired.
+        for line, after, reason in (("def f(a int) -> int { return a.nope }", None, "int has no field 'nope'"),
+                                    ("fn f(a string) -> int => a + 1", None, "operator '+'"),
+                                    ("def f(a string) -> bool => True", "fn f(a str) -> bool => true", None)):
+            with self.subTest(code=line):
+                source = "fn g() -> bool => True\n{}\nprintln(g())\n"
+                self.source.write_text(source.format(line))
+                run = self.invoke("check", "--fix", "--json", "main.pylos", status=int(after is None))
+                report = json.loads(run.stdout)
+                self.assertEqual(self.source.read_text(), source.format(after or line).replace("True\n" + (after or line)[:2], "true\n" + (after or line)[:2]))
+                self.assertEqual(report["edits"][0], {"line": 1, "old": "True", "new": "true"})
+                self.assertEqual(len(report["edits"]), report["fixed"])
+                if after is None:
+                    undone, = report["undone"]
+                    self.assertEqual(undone["line"], 2)
+                    self.assertIn(reason, undone["message"])
+                    self.assertIn(b"main.pylos:2: not repaired, ", self.invoke("check", "--fix", "main.pylos", status=1).stderr)
+                else:
+                    self.assertEqual((report["ok"], report["undone"], report["fixed"]), (True, [], 4))
+        # No more than 100 repairs, also when one gives the next.
+        self.source.write_text("println(True)\n" * 130)
+        report = json.loads(self.invoke("check", "--fix", "--json", "main.pylos", status=1).stdout)
+        self.assertEqual((report["fixed"], len(report["edits"]), self.source.read_text().count("true")), (100, 100, 100))
+        self.assertEqual([edit["line"] for edit in report["edits"]], list(range(1, 101)))
+        # Places are those of the file as it is written.
+        self.source.write_text("println(\"a\");println(True)\nlet mut x = 1\nfor (var i = 0; i < 3; i++) { x += i }\nprintln(x)\n")
+        run = self.invoke("check", "--fix", "main.pylos")
+        self.assertEqual(run.stderr.decode().splitlines(), ["main.pylos:1: True -> true", "main.pylos:2: let mut -> var",
+                         "main.pylos:3: for (var i = 0; i < 3; i++) -> for i in 0..3", "repaired 3 errors in main.pylos"])
 
     def test_a_diagnostic_has_a_code_and_an_end(self):
         root = Path(__file__).resolve().parents[1]

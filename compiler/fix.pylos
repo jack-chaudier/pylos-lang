@@ -1,0 +1,414 @@
+// check --fix. It makes one certain repair at a time and checks the text again in a
+// process of its own, so a repair that breaks something can be taken back. The file is
+// written once, at the end.
+import "ast"
+import "core"
+import "load"
+import "main"
+import "native"
+import "recover"
+import "repair"
+import "types"
+
+// A repair that was made. Its offset follows the text through later ones.
+struct Made {
+    at int
+    old str
+    new str
+    shown str
+    // The error that came after a repair that was taken back.
+    reason str
+    next *Made
+}
+
+// One check of the text: its errors, or none when that check could not finish.
+struct Checked {
+    done bool
+    entries *Entry
+    warnings str
+    // How many more warnings there are.
+    unshown int
+}
+
+// check --fix stops after this many, in case two repairs undo each other.
+const most_repairs = 100
+
+fn put_field(out *Buf, s str) {
+    put(out, number(out.mem, len(s)))
+    push_byte(out, ':')
+    put(out, s)
+}
+
+fn put_number(out *Buf, n int) {
+    put_field(out, number(out.mem, n))
+}
+
+fn take_field(s str, at *int) -> str {
+    var size = 0
+    while s[*at] != ':' {
+        size = size * 10 + (s[*at] - '0') as int
+        *at += 1
+    }
+    let from = *at + 1
+    *at = from + size
+    return s[from..from + size]
+}
+
+fn take_number(s str, at *int) -> int {
+    var n = 0
+    for c in take_field(s, at) {
+        n = n * 10 + (c - '0') as int
+    }
+    return n
+}
+
+// Write what one check found for the process that asked.
+fn send_errors(log *Log) {
+    var out = buffer(log.mem)
+    push_byte(&out, '=')
+    put_field(&out, log.warnings)
+    put_number(&out, log.unshown)
+    var entry = log.entries
+    while entry != null {
+        put_field(&out, entry.path)
+        put_number(&out, entry.at)
+        put_field(&out, entry.msg)
+        put_field(&out, entry.text)
+        var own = 0
+        if entry.fix != null {
+            own = 1
+        }
+        put_number(&out, own)
+        if entry.fix != null {
+            put_number(&out, entry.fix.from)
+            put_number(&out, entry.fix.to)
+            put_field(&out, entry.fix.text)
+        }
+        entry = entry.next
+    }
+    stdout(content(&out))
+}
+
+fn find_errors(task *Task, text str) -> Checked {
+    let mem = task.mem
+    task.log = new_log(mem, task.json)
+    task.log.fixing = true
+    task.code = text
+    let child = driver_child(task) else {
+        perror(cstr(mem, "cannot start another process"))
+        return Checked { done: false, entries: null, warnings: "", unshown: 0 }
+    }
+    let s = child.written
+    if len(s) == 0 or s[0] != '=' {
+        // The check of a file that cannot be read has said so.
+        if s != "" {
+            stdout(s)
+        } else if task.json {
+            fatal(true, unfinished)
+        }
+        return Checked { done: false, entries: null, warnings: "", unshown: 0 }
+    }
+    var at = 1
+    var found = Checked { done: true, entries: null, warnings: take_field(s, &at), unshown: 0 }
+    found.unshown = take_number(s, &at)
+    var last = &found.entries
+    while at < len(s) {
+        let entry = take(mem, sizeof(Entry)) as *Entry
+        entry.path = take_field(s, &at)
+        entry.at = take_number(s, &at)
+        entry.msg = take_field(s, &at)
+        entry.text = take_field(s, &at)
+        if take_number(s, &at) == 1 {
+            let edit = take(mem, sizeof(Edit)) as *Edit
+            edit.from = take_number(s, &at)
+            edit.to = take_number(s, &at)
+            edit.text = take_field(s, &at)
+            entry.fix = edit
+        }
+        *last = entry
+        last = &entry.next
+    }
+    return found
+}
+
+fn row_end(s str, at int) -> int {
+    var to = at
+    while to < len(s) and not line_break(s[to]) {
+        to += 1
+    }
+    return to
+}
+
+// How often the lines between two offsets have a message.
+fn count_errors(found Checked, path str, text str, from int, to int, msg str) -> int {
+    let first = row_start(text, from)
+    let last = row_end(text, to)
+    var count = 0
+    var entry = found.entries
+    while entry != null {
+        count += (entry.path == path and entry.at >= first and entry.at <= last and entry.msg == msg) as int
+        entry = entry.next
+    }
+    return count
+}
+
+// The part of a text that repairs changed, and the same part of the text before them.
+struct Changed {
+    from int
+    to int
+    was_to int
+}
+
+// An error in the lines that repairs changed which the text before them did not have.
+fn new_error(mem *Arena, path str, before Checked, was str, after Checked, text str, part Changed) -> *Entry {
+    let first = row_start(text, part.from)
+    let last = row_end(text, part.to)
+    var entry = after.entries
+    while entry != null {
+        if entry.path == path and entry.at >= first and entry.at <= last {
+            let now = count_errors(after, path, text, part.from, part.to, entry.msg)
+            if now > count_errors(before, path, was, part.from, part.was_to, entry.msg) {
+                return entry
+            }
+        }
+        entry = entry.next
+    }
+    return null
+}
+
+// Move the places after an edit.
+fn shift(list *Made, edit *Edit) {
+    var item = list
+    while item != null {
+        if item.at >= edit.to {
+            item.at += len(edit.text) - (edit.to - edit.from)
+        }
+        item = item.next
+    }
+}
+
+// Whether an edit was made and taken back.
+fn refused(list *Made, edit *Edit) -> bool {
+    var item = list
+    while item != null {
+        if item.at == edit.from and item.new == edit.text {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
+fn last_made(list **Made) -> **Made {
+    var place = list
+    while *place != null {
+        place = &(*place).next
+    }
+    return place
+}
+
+fn new_made(mem *Arena, text str, edit *Edit) -> *Made {
+    let item = take(mem, sizeof(Made)) as *Made
+    item.at = edit.from
+    item.old = text[edit.from..edit.to]
+    item.new = edit.text
+    item.shown = shown_change(mem, text, edit)
+    return item
+}
+
+fn has_words(s str) -> bool {
+    for c in s {
+        if wordy(c) {
+            return true
+        }
+    }
+    return false
+}
+
+// The change on one line. Signs alone say little, so those come with their whole line.
+fn shown_change(mem *Arena, text str, edit *Edit) -> str {
+    var old = text[edit.from..edit.to]
+    var new = edit.text
+    if not has_words(old) or not has_words(new) {
+        var from = row_start(text, edit.from)
+        let to = row_end(text, edit.to)
+        while from < edit.from and (text[from] == ' ' or text[from] == '\t') {
+            from += 1
+        }
+        old = text[from..to]
+        new = cat3(mem, text[from..edit.from], new, text[edit.to..to])
+    }
+    var out = buffer(mem)
+    for c in cat3(mem, old, " -> ", new) {
+        if c == '\n' {
+            put(&out, "\\n")
+        } else if c != '\r' {
+            push_byte(&out, c)
+        }
+    }
+    return content(&out)
+}
+
+fn json_changes(mem *Arena, text str, list *Made) -> str {
+    var out = buffer(mem)
+    var item = list
+    while item != null {
+        put(&out, "{\"line\":")
+        put(&out, number(mem, newlines(text[..item.at])))
+        put(&out, ",\"old\":")
+        json_string(&out, item.old)
+        put(&out, ",\"new\":")
+        json_string(&out, item.new)
+        if item.reason != "" {
+            put(&out, ",\"message\":")
+            json_string(&out, item.reason)
+        }
+        push_byte(&out, '}')
+        if item.next != null {
+            push_byte(&out, ',')
+        }
+        item = item.next
+    }
+    return content(&out)
+}
+
+// The number of the line after a text.
+fn newlines(s str) -> int {
+    var line = 1
+    for c in s {
+        line += (c == '\n') as int
+    }
+    return line
+}
+
+fn print_changes(mem *Arena, path str, text str, list *Made, made bool) {
+    var item = list
+    while item != null {
+        let place = cat5(mem, path, ":", number(mem, newlines(text[..item.at])), ": ", match made {
+            true => "",
+            false => "not repaired, "
+        })
+        stderr(cat3(mem, place, item.shown, match made {
+            true => "\n",
+            false => cat3(mem, " would give: ", item.reason, "\n")
+        }))
+        item = item.next
+    }
+}
+
+// Check a file, make the repairs that its errors name, and report what is left.
+fn driver_fix(task *Task) -> int {
+    let mem = task.mem
+    let path = task.input
+    let original = read_source(mem, path, task.json)
+    let first = find_errors(task, original)
+    if not first.done {
+        return 1
+    }
+    // The last text without a new error, and what a check of it found.
+    var good = original
+    var known = first
+    var made *Made = null
+    var undone *Made = null
+    var count = 0
+    while count < most_repairs {
+        var entry = known.entries
+        while entry != null and (entry.fix == null or refused(undone, entry.fix)) {
+            entry = entry.next
+        }
+        if entry == null {
+            break
+        }
+        // One repair can need the next, as in two habits on one line.
+        var text = good
+        var part = Changed { from: entry.fix.from, to: entry.fix.to, was_to: entry.fix.to }
+        var chain *Made = null
+        var steps = 0
+        var edit = entry.fix
+        var found = known
+        var wrong *Entry = null
+        while true {
+            shift(chain, edit)
+            let item = new_made(mem, text, edit)
+            *last_made(&chain) = item
+            text = cat3(mem, text[..edit.from], edit.text, text[edit.to..])
+            steps += 1
+            part.from = min_end(part.from, edit.from)
+            if edit.to > part.to {
+                part.was_to += edit.to - part.to
+                part.to = edit.to
+            }
+            part.to += len(edit.text) - (edit.to - edit.from)
+            found = find_errors(task, text)
+            if not found.done {
+                return 1
+            }
+            wrong = new_error(mem, path, known, good, found, text, part)
+            if wrong == null or wrong.fix == null or count + steps >= most_repairs {
+                break
+            }
+            edit = wrong.fix
+        }
+        if wrong != null {
+            chain.next = null
+            chain.at = entry.fix.from
+            chain.reason = wrong.msg
+            *last_made(&undone) = chain
+            continue
+        }
+        // The places of the chain are those of the new text, the others still move.
+        let size = len(text) - len(good)
+        for list in [made, undone] {
+            var item = list
+            while item != null {
+                if item.at >= part.was_to {
+                    item.at += size
+                }
+                item = item.next
+            }
+        }
+        *last_made(&made) = chain
+        good = text
+        known = found
+        count += steps
+    }
+    var status = (known.entries != null or (task.strict and known.warnings != "")) as int
+    if count > 0 and (read_source(mem, path, task.json) != original or not native_replace(mem, path, good)) {
+        // Nothing was repaired, so report the file as it is.
+        stderr(cat(mem, path, " changed during the check or cannot be written, so nothing was repaired\n"))
+        good = original
+        known = first
+        made = null
+        undone = null
+        count = 0
+        status = 1
+    }
+    if task.json {
+        let changes = cat5(mem, ",\"fixed\":", number(mem, count), ",\"edits\":[", json_changes(mem, good, made), cat3(mem, "],\"undone\":[", json_changes(mem, good, undone), "]"))
+        stdout(json_report(mem, status == 0, joined_entries(mem, known.entries, true), known.warnings, known.unshown, changes))
+        return status
+    }
+    stderr(joined_entries(mem, known.entries, false))
+    stderr(known.warnings)
+    print_changes(mem, path, good, made, true)
+    print_changes(mem, path, good, undone, false)
+    if count > 0 {
+        stderr(cat5(mem, "repaired ", number(mem, count), match count {
+                    1 => " error in ",
+                    _ => " errors in "
+                }, path, "\n"))
+    }
+    return status
+}
+
+test "fields of any text come back" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    var out = buffer(&mem)
+    put_field(&out, "a:1")
+    put_number(&out, 120)
+    put_field(&out, "")
+    var at = 0
+    assert(take_field(content(&out), &at) == "a:1" and take_number(content(&out), &at) == 120)
+    assert(take_field(content(&out), &at) == "" and at == out.size)
+}

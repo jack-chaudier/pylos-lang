@@ -83,7 +83,7 @@ sudo make install   # optional, copies it to /usr/local/bin
 | `pylos FILE [ARGS...]` | Run a script |
 | `pylos -e CODE [ARGS...]` | Run the code itself |
 | `pylos run [OPTION] FILE` | Run a script with an option, such as `--leaks` |
-| `pylos check [--json] [--fix] FILE` | Find errors without running or compiling, and repair those with one repair |
+| `pylos check [--json] [--fix] FILE` | Find errors without running or compiling, and make the repairs that are certain |
 | `pylos test FILE` | Run the `test` blocks in a file and its imports, each in its own process |
 | `pylos build FILE [-o PATH]` | Write an optimized executable. `--checked` keeps the memory checks |
 | `pylos fmt [--check] FILE...` | Format source |

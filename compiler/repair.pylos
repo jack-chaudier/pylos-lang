@@ -1,8 +1,9 @@
 // What check collects before it ends: the reports of one run, and the edits that make
-// the repairs they name. check --fix applies those to the file and checks it again.
+// the repairs they name.
 import "ast"
 import "core"
 import "families"
+import "fix"
 import "main"
 import "native"
 import "recover"
@@ -14,30 +15,27 @@ struct Edit {
     text str
     // Whether nothing else can be meant. check --fix makes no other.
     sure bool
-    next *Edit
 }
 
 // A report. They print in the order of the text, file by file.
 struct Entry {
     path str
     at int
+    msg str
+    // The message as it is written, in either form.
     text str
+    // The certain repair of an error in the program's own file, for check --fix.
+    fix *Edit
     next *Entry
 }
 
 struct Log {
     mem *Arena
     json bool
-    // The file that check --fix may change, or null.
-    target *Source
-    // How many errors earlier rounds of check --fix repaired, or -1 without it.
-    fixed int
+    // Set in a process of check --fix, which has the text of the program already.
+    fixing bool
     entries *Entry
     count int
-    // The edits for the target, in order and without overlaps, and how many reports
-    // they repair.
-    edits *Edit
-    repairs int
     // What to start again after an error in syntax, and the files read so far.
     task *Task
     files *Source
@@ -56,11 +54,10 @@ struct Log {
     unsure bool
 }
 
-fn new_log(mem *Arena, json bool, fixed int) -> *Log {
+fn new_log(mem *Arena, json bool) -> *Log {
     let log = take(mem, sizeof(Log)) as *Log
     log.mem = mem
     log.json = json
-    log.fixed = fixed
     return log
 }
 
@@ -186,34 +183,16 @@ fn suggest_name(src *Source, at int, word str, best str) {
     }
 }
 
-// Add an edit unless it touches one that is there.
-fn accept(log *Log, edit *Edit) {
-    var last *Edit = null
-    var next = log.edits
-    while next != null and next.from <= edit.from {
-        last = next
-        next = next.next
-    }
-    if (last != null and last.to >= edit.from) or (next != null and edit.to >= next.from) {
-        return
-    }
-    let item = take(log.mem, sizeof(Edit)) as *Edit
-    *item = *edit
-    item.next = next
-    if last == null {
-        log.edits = item
-    } else {
-        last.next = item
-    }
-    log.repairs += 1
-}
-
 // Keep a report for the end of the run.
 fn record(log *Log, src *Source, at int, msg str) {
-    if src == log.target and src.fix != null and src.fix.sure {
-        accept(log, src.fix)
-    }
     let entry = take(log.mem, sizeof(Entry)) as *Entry
+    if log.fixing and src == log.files and src.fix != null and src.fix.sure {
+        entry.fix = take(log.mem, sizeof(Edit)) as *Edit
+        entry.fix.from = src.fix.from
+        entry.fix.to = src.fix.to
+        entry.fix.text = text_copy(log.mem, src.fix.text)
+    }
+    entry.msg = text_copy(log.mem, msg)
     entry.path = src.path
     entry.at = at
     entry.text = diagnostic(src, at, msg)
@@ -230,12 +209,18 @@ fn record(log *Log, src *Source, at int, msg str) {
     log.count += 1
 }
 
-fn all_entries(log *Log) -> str {
-    var out = buffer(log.mem)
-    var item = log.entries
+fn text_copy(mem *Arena, s str) -> str {
+    var out = buffer(mem)
+    put(&out, s)
+    return content(&out)
+}
+
+fn joined_entries(mem *Arena, first *Entry, json bool) -> str {
+    var out = buffer(mem)
+    var item = first
     while item != null {
         put(&out, item.text)
-        if not log.json {
+        if not json {
             push_byte(&out, '\n')
         } else if item.next != null {
             push_byte(&out, ',')
@@ -245,42 +230,14 @@ fn all_entries(log *Log) -> str {
     return content(&out)
 }
 
-fn edited(log *Log) -> str {
-    var out = buffer(log.mem)
-    var done = 0
-    var edit = log.edits
-    while edit != null {
-        put(&out, log.target.given[done..edit.from])
-        put(&out, edit.text)
-        done = edit.to
-        edit = edit.next
-    }
-    put(&out, log.target.given[done..])
-    return content(&out)
-}
-
-// The field that check --fix adds to its report.
-fn fixed_field(mem *Arena, fixed int) -> str => match fixed < 0 {
-    true => "",
-    false => cat(mem, ",\"fixed\":", number(mem, fixed))
-}
-
-// A round of check --fix that changed the file ends with this status and the number of
-// repairs on top of it.
-const repaired = 100
-
-// check --fix stops after this many, in case two repairs undo each other.
-const most_repairs = 100
-
-// Write the reports, or make the repairs they name, and end the run.
+// Write the reports and end the run.
 fn finish_log(log *Log) {
-    if log.edits != null and native_replace(log.mem, log.target.path, edited(log)) {
-        exit((repaired + log.repairs) as i32)
-    }
-    if log.json {
-        stdout(json_report(log.mem, false, all_entries(log), log.warnings, log.unshown, log.fixed))
+    if log.fixing {
+        send_errors(log)
+    } else if log.json {
+        stdout(json_report(log.mem, false, joined_entries(log.mem, log.entries, true), log.warnings, log.unshown, ""))
     } else {
-        stderr(all_entries(log))
+        stderr(joined_entries(log.mem, log.entries, false))
         stderr(log.warnings)
     }
     exit(1)
