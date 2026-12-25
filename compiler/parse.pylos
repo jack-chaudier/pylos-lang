@@ -135,12 +135,16 @@ fn parse_habit(p *Parser) {
         return
     }
     if first.value == "const" {
+        parse_unclosed(p)
         parse_error(p, local_const(p))
     }
     let next = p.tokens[p.i + 1]
     let word = next.kind == TK.Ident and next.value != "as" and next.value != "and" and next.value != "or"
-    if word and (first.value == "del" or first.value == "delete") {
+    if word and (first.value == "del" or first.value == "delete") and place_alone(p, false) {
         parse_error(p, removal(p))
+    }
+    if first.value == "go" and next.value != "func" and not place_alone(p, true) {
+        return
     }
     if word or next.kind == TK.Str or next.value == "{" {
         let repair = foreign(first.value)
@@ -362,6 +366,16 @@ fn parse_error(p *Parser, msg str) {
     var text = msg
     var habit = parse_foreign(p, msg)
     if habit == "" {
+        // After an opener that nothing closes, what looks like a habit is the text that follows.
+        let own = match parse_word(p) {
+            "?", "elif" => true,
+            "in" => not name,
+            "else", "=" => msg == "expected '{'",
+            _ => false
+        }
+        if not own and begins(msg, "expected") {
+            parse_unclosed(p)
+        }
         habit = foreign_syntax(p, msg)
     }
     if habit != "" {
@@ -382,8 +396,6 @@ fn parse_error(p *Parser, msg str) {
     } else if parse_word(p) == "=" and msg == "expected '{'" {
         text = "write == to compare"
         swap(p, p.i, p.i + 1, "==")
-    } else if len(msg) > 8 and msg[..8] == "expected" {
-        parse_unclosed(p)
     }
     if text == msg {
         p.src.fix = given

@@ -255,11 +255,21 @@ fn python_choice(p *Parser) -> str {
     let from = value_start(p, p.i)
     let cond = value_end(p, p.i + 1, "else")
     if from == p.i or parse_word_at(p, cond) != "else" {
-        return "a condition comes first, as in if c { a } else { b }"
+        return ""
     }
     let end = value_end(p, cond + 1, "")
     let mem = p.src.mem
     return cat(mem, "write ", swap(p, from, end, glue(mem, ["if ", between(p, p.i + 1, cond, "c"), " { ", between(p, from, p.i, "a"), " } else { ", between(p, cond + 1, end, "b"), " }"])))
+}
+
+// Whether a for stands in brackets as in [x * 2 for x in xs].
+fn comprehends(p *Parser) -> bool {
+    var i = p.i + 1
+    while kind_at(p, i) == TK.Ident and parse_word_at(p, i) != "in" or parse_word_at(p, i) == "," {
+        i += 1
+    }
+    let close = parse_word_at(p, value_end(p, i, ""))
+    return parse_word_at(p, i) == "in" and (close == ")" or close == "]")
 }
 
 // for x in xs else [] { }, found at the else.
@@ -521,6 +531,35 @@ fn go_method(p *Parser) -> str {
     return cat(mem, "a method starts with the name of its type. Write ", swap(p, p.i - 1, value_end(p, open + 1, ")") + 1, glue(mem, ["fn ", parse_word_at(p, owner), ".", parse_word_at(p, name), "(", receiver, rest])))
 }
 
+// Whether nothing but a place, as x or m.items[k], or a call follows the current word in
+// its statement.
+fn place_alone(p *Parser, call bool) -> bool {
+    let end = value_end(p, p.i + 1, "")
+    var i = p.i + 1
+    var part = "."
+    while i < end {
+        let word = parse_word_at(p, i)
+        if part == "." {
+            if kind_at(p, i) != TK.Ident {
+                return false
+            }
+        } else if word == "[" or word == "(" {
+            // The end of the group.
+            var depth = 1
+            while depth > 0 and i + 1 < end {
+                i += 1
+                let inner = parse_word_at(p, i)
+                depth += (inner == "[" or inner == "(") as int - (inner == "]" or inner == ")") as int
+            }
+        } else if word != "." {
+            return false
+        }
+        part = parse_word_at(p, i)
+        i += 1
+    }
+    return (part == ")") == call and parse_word_at(p, end) != ","
+}
+
 // del m[k] or delete m[k], found at the word.
 fn removal(p *Parser) -> str {
     let mem = p.src.mem
@@ -604,7 +643,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     if word == "if" and (ended or listed or msg == "expected ')'" or msg == "expected ','" or msg == "expected ']'") {
         return python_choice(p)
     }
-    if word == "for" and (msg == "expected ','" or msg == "expected ']'" or listed or msg == "expected ')'") {
+    if word == "for" and (msg == "expected ','" or msg == "expected ']'" or listed or msg == "expected ')'") and comprehends(p) {
         return "there are no comprehensions. Fill a List in a loop, as in for x in xs { ys.push(x * 2) }"
     }
     if (word == ".." or word == "..=") and (msg == "expected ')'" or listed or ended) {
@@ -636,7 +675,9 @@ fn foreign_syntax(p *Parser, msg str) -> str {
         certain(p.src)
         return "write => between a pattern and its value"
     }
-    if word == "->" and touches(p, p.i) and touches(p, p.i + 1) and kind_at(p, p.i + 1) == TK.Ident {
+    let value = before == ")" or before == "]" or (kind_at(p, p.i - 1) == TK.Ident and not parse_keyword(before))
+    if word == "->" and value and touches(p, p.i) and touches(p, p.i + 1) and kind_at(p, p.i + 1) == TK.Ident and
+    not (ended and parse_word_at(p, value_end(p, p.i + 1, "")) == ")") {
         swap(p, p.i, p.i + 1, ".")
         let from = value_start(p, p.i)
         // Anywhere else this can be a function without a name, as in xs.map(x->x + 1).
@@ -647,7 +688,9 @@ fn foreign_syntax(p *Parser, msg str) -> str {
         }
         return glue(mem, ["a point reaches through a pointer too. Write ", before, ".", after])
     }
-    if word == ":" and after == ":" {
+    // A type or module and its member. Apart from each other the two points mean something else.
+    let named = kind_at(p, p.i - 1) == TK.Ident and not parse_keyword(before) and touches(p, p.i) and touches(p, p.i + 1) and touches(p, p.i + 2)
+    if word == ":" and after == ":" and named and (kind_at(p, p.i + 2) == TK.Ident or parse_word_at(p, p.i + 2) == "<") {
         let next = parse_word_at(p, p.i + 2)
         if next == "<" {
             return "a call names no types. To read a number, write s.to_int() or s.to_float()"
@@ -661,8 +704,8 @@ fn foreign_syntax(p *Parser, msg str) -> str {
             return "a literal is a str already. For a copy, write own t = concat(s)"
         }
         let whole = swap(p, p.i - 1, p.i + 3, glue(mem, [name, ".", next]))
-        // A type and its member. In lower case this could be a declaration, as in a :: int.
-        if name == before and capital(name) and kind_at(p, p.i + 2) == TK.Ident and touches(p, p.i) and touches(p, p.i + 1) and touches(p, p.i + 2) {
+        // In lower case this could be a declaration, as in a::int.
+        if name == before and capital(name) {
             certain(p.src)
         }
         return cat(mem, "names are joined by a point. Write ", whole)
@@ -708,7 +751,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     if (word == ".." or word == "..=") and msg == "expected '=>'" {
         return "a pattern is a single value. Write each one, as in 1, 2, 3 => ..., or test the range with if x >= 1 and x <= 5 { ... }"
     }
-    if word == "=" and listed {
+    if word == "=" and listed and after != ")" and after != "," and kind_at(p, p.i - 1) == TK.Ident {
         return named_argument(p)
     }
     return ""
@@ -1568,9 +1611,9 @@ fn check_operator(b *Body, n *Node) {
     }
     if op == "-" or op == "/" or op == "%" {
         // Python formats with "text" % value.
-        if left == b.p.str_ty and numeric(right) and n.a.kind != K.Str {
+        if left == b.p.str_ty and numeric(right) and n.a.kind != K.Str and n.a.kind != K.Binary and n.a.kind != K.Cast {
             reject_text(b, n, n.a, right)
-        } else if right == b.p.str_ty and numeric(left) {
+        } else if right == b.p.str_ty and numeric(left) and n.b.kind != K.Binary and n.b.kind != K.Cast {
             reject_text(b, n, n.b, left)
         }
         return

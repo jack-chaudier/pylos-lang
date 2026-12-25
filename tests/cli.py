@@ -7814,7 +7814,7 @@ fn long(n int) {
             # What a macro prints has places for its values.
             ('println!("n is {}", 1)', 'Write println("n = ", n), which takes the values in order and no places for them'),
             ("let xs = [1]\nxs.map(x->x+1)", "a point reaches through a pointer too"),
-            ("const max = 3\nmax :: int", "names are joined by a point"),
+            ("const max = 3\nmax::int", "names are joined by a point"),
             ("let c byte = 1\nif c == 'é' {}", "Use double quotes for a string"),
             ("let o ?int = 1\nif let Some(None) = o {}", "there is no Some"),
             ("let o ?int = 1\nif let Ok(v) = o {}", "there is no Ok"),
@@ -8048,6 +8048,39 @@ fn long(n int) {
         self.assertEqual((self.root / "other.pylos").read_text(), "fn f() { println(True) }\n")
         error = self.invoke("check", "--fix", "-", data=b"x", status=1).stderr
         self.assertIn(b"--fix changes a file, so it cannot take standard input", error)
+
+    def test_a_habit_message_needs_the_whole_habit(self):
+        # A missing or stray sign can look like the start of another language.
+        for code, line, column, message in (
+            ("fn main() {\n    let n = max(1, 2\n    if n == 1 {\n        println(n)\n    }\n}", 2, 16, "this '(' is never closed"),
+            ("fn main() {\n    let n = max(1, 2\n    if n == 1 { print(n) } else { print(2) }\n}", 2, 16, "this '(' is never closed"),
+            ("fn main() {\n    println(1\n    for i in 0..3 { println(i) }\n}", 2, 12, "this '(' is never closed"),
+            ("fn f(a int, b int -> int {\n    return a\n}\nprintln(f(1, 2))", 1, 5, "this '(' is never closed"),
+            ("fn f(a int, b [2]int-> int => a\nprintln(f(1, 2))", 1, 5, "this '(' is never closed"),
+            ("fn f(x int) -> int => x\nfn g(c bool) {\n    let a = f(f(1) if c { println(1) }\n}", 3, 14, "this '(' is never closed"),
+            ("let xs = [1, 2\nlet a = xs[0] if true else 2", 1, 10, "this '[' is never closed"),
+            ("fn f() -> int {\n    return 1\n\nconst A = 1\nprintln(f() + A)", 1, 15, "this '{' is never closed"),
+            ("fn f(x int) -> int {\n    var y = x\n+\n\nfn g() {}\ng()", 1, 20, "this '{' is never closed"),
+            ("println(1 if true)", 1, 11, "expected ',' or ')'"),
+            ("println(1 for 2)", 1, 11, "expected ',' or ')'"),
+            ("println(:: 2)", 1, 9, "expected an expression"),
+            ("let a = 1\nprintln(a=)", 2, 10, "expected ',' or ')'"),
+            ("go f(x int) {\n    println(x)\n}", 1, 4, "expected a newline or ';'"),
+            ("fn f() {\n    go x = 1\n}", 2, 8, "expected a newline or ';'"),
+            ("del a, b in [1] {\n}", 1, 5, "expected a newline or ';'"),
+            ("del f(x int) -> int {\n    return x\n}", 1, 5, "expected a newline or ';'"),
+            ("fn f() {\n    delete n = 1\n}", 2, 12, "expected a newline or ';'"),
+        ):
+            with self.subTest(code=code):
+                found = self.check(code, message)
+                self.assertEqual((found["line"], found["column"], found["message"]), (line, column, message))
+        self.check("let c = true\nprintln(1 if c else 2)", "write if c { 1 } else { 2 }")
+        for code in ("go f(1)", "go p.run([1, 2], (3))", "go func() { println(1) }()"):
+            self.check(code, "a thread starts with let t = spawn f(x)")
+        for code in ("del xs", "delete p.xs; f()", "fn f() { del a[0].b }"):
+            self.check(code, "write free(x) for memory you own")
+        self.check("del m.sizes[f(1)]", "write m.sizes.remove(f(1))")
+        self.check("let ys = [x * 2 for x in [1, 2]]", "there are no comprehensions")
 
     def test_check_fix_takes_back_what_gives_a_new_error(self):
         # A line that gets another error stays as it was, and the rest of the file is repaired.
