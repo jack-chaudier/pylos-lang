@@ -3619,6 +3619,63 @@ let c = arg(0) == "x"
             later + "while true { if c { free(s)\nsleep(1.0)\nexit(1) } }",
         ])
 
+    def test_local_storage_that_outlives_its_function_is_rejected(self):
+        pre = """import "std/list"
+import "std/map"
+struct Row { p *int, n int }
+struct Table { rows List[[]int] }
+enum Found { Items(xs []int), Nothing }
+fn work(p *int) { *p = 1 }
+fn fill(v *[]int) { *v = alloc(int, 1) }
+"""
+        array = "var a = [1, 2]\n"
+        number = "var x = 1\n"
+        ends = "this refers to 'a', local storage that ends with the function. Return a copy, or allocate its memory with alloc"
+        stored = "this stores a reference to 'a', local storage that ends with the function. Store a copy, or allocate its memory with alloc"
+        thread = "the thread refers to 'x', local storage that ends with the function. Join it before the return, or allocate that memory with alloc"
+        self.rejects(pre, [
+            ("fn f() -> []int {\n" + array + "var v = a[..]\nif v[0] > 1 { v = a[..1] }\nreturn v }", ends, 5),
+            ("fn f() -> []int {\n" + array + "var v = a[..]\nreturn v[1..] }", ends, 4),
+            ("fn f() -> ?[]int {\n" + array + "var v ?[]int = a[..]\nreturn v }", ends, 4),
+            ("fn f() -> Row {\n" + number + "return Row { p: &x, n: 1 } }", "this refers to 'x', local storage", 3),
+            ("fn f() -> Row {\n" + number + "let r = Row { p: &x, n: 1 }\nreturn r }", "this refers to 'x', local storage", 4),
+            ("fn f() -> Found {\n" + array + "return Found.Items(a[..]) }", ends, 3),
+            ("fn f() -> *int {\nvar r = Row { p: null, n: 1 }\nvar p = &r.n\nreturn p }", "this refers to 'r', local storage", 4),
+            ("fn f(out *[]int) {\n" + array + "*out = a[..] }", stored, 3),
+            ("fn f(out *Row) {\n" + number + "out.p = &x\nprintln(x) }", "this stores a reference to 'x'", 3),
+            ("fn f(out *Row) {\n" + number + "*out = Row { p: &x, n: 1 } }", "this stores a reference to 'x'", 3),
+            ("fn f(rows [][]int) {\n" + array + "rows[0] = a[..] }", stored, 3),
+            ("fn f(rows *List[[]int]) {\n" + array + "if len(rows) == 0 { rows.push(a[..]) } }", stored, 3),
+            ("fn f(rows *List[[]int]) {\n" + array + "rows.insert(0, a[..]) }", stored, 3),
+            ("fn f(t *Table) {\n" + array + "t.rows.push(a[..]) }", stored, 3),
+            ("fn f(m *Map[int, []int]) {\n" + array + "m.set(1, a[..]) }", stored, 3),
+            ("fn f() -> thread {\n" + number + "return spawn work(&x) }", thread, 3),
+            ("fn f() -> thread {\n" + number + "let t = spawn work(&x)\nprintln(1)\nreturn t }", thread, 5),
+        ])
+        self.accepts(pre, [
+            # The variable may refer to something else by then.
+            "fn f() -> []int { " + array + "var v = a[..]\nprintln(v[0])\nv = alloc(int, 1)\nreturn v }",
+            "fn f(c bool) -> []int { " + array + "var v = a[..]\nif c { v = alloc(int, 1) }\nreturn v }",
+            "fn f() -> []int { " + array + "var v = a[..]\nfill(&v)\nreturn v }",
+            "fn f() -> []int { " + array + "var v = alloc(int, 1)\nfor i in 0..3 { if i == 1 { return v }\nv = alloc(int, 1) }\nprintln(a[0])\nreturn v }",
+            "fn f(p *int) -> Row { " + number + "var r = Row { p: &x, n: 1 }\nr.p = p\nreturn r }",
+            # A parameter and an allocation outlive the function. A copy does too.
+            "fn f(p *int) -> Row { return Row { p: p, n: 1 } }",
+            "fn f() -> Found { return Found.Items(alloc(int, 2)) }",
+            "fn f() -> [2]int { " + array + "let v = a[..]\nv[0] = 2\nreturn a }",
+            # The store may be undone before the function returns.
+            "fn f(out *[]int) { " + array + "let old = *out\n*out = a[..]\nprintln(len(*out))\n*out = old }",
+            "fn f(rows *List[[]int]) { " + array + "defer rows.clear()\nrows.push(a[..]) }",
+            "fn f(rows *List[[]int]) { " + array + "rows.push(a[..])\nprintln(rows[0][0])\nrows.pop() }",
+            "fn f(out *[]int) { " + array + "*out = a[..]\ndie(1) }",
+            "fn f() { " + array + "var rows List[[]int] = List.new()\nrows.push(a[..]) }",
+            "fn walk(up *Row, d int) -> int { var me = Row { p: &up.n, n: d }\nif d > 3 { return me.n }\nreturn walk(&me, d + 1) }",
+            # The thread may be done.
+            "fn f() -> thread { " + number + "let t = spawn work(&x)\njoin(t)\nreturn t }",
+            "fn f() -> thread { var x = 0\nlet t = spawn work(&x)\nwhile x == 0 { sleep(0.1) }\nreturn t }",
+            "fn f(p *int) -> thread { return spawn work(p) }",
+        ])
+
     def test_elements_of_a_collection_are_not_in_its_record(self):
         source = """import "std/list"
 struct Box { xs List[int] }

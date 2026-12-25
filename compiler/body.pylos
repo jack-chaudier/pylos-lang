@@ -89,6 +89,11 @@ struct Binding {
     // when it last got a new value.
     marks *Mark
     renewed int
+    // The local variable that every value so far refers to, the one that a thread in it
+    // was given, and its declaration.
+    framed *Binding
+    lent *Binding
+    declared *Node
     next *Binding
 }
 
@@ -145,6 +150,8 @@ struct Cleanup {
     user bool
     // Whether it frees what its variable holds by then, and not a copy from before.
     direct bool
+    // The call, or null for own.
+    call *Node
     next *Cleanup
 }
 

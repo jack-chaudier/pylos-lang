@@ -504,7 +504,9 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 `check`, and so every build and run, rejects a mistake with memory when the text of one function shows that it happens each time the line runs:
 
 - `free` of borrowed storage, such as `free("literal")`, `free(arg(0))` or `free(xs[1..])`.
-- `return` of an address or view of local storage, such as `return &x` or `return a[..]` for a fixed array `a`.
+- `return` of an address or view of local storage, such as `return &x` or `return a[..]` for a fixed array `a`. This includes a variable that never had another value, and a field of a returned record or enum case.
+- A store of such a value through a parameter, as in `*out = a[..]`, `out.p = &x` or `rows.push(a[..])`, when nothing that follows in the function could take it out again. A view of what `own` or a `defer` of the function frees counts too, here and in the next rule.
+- `return` of a thread that was given such a value, as in `return spawn work(&x)`.
 - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
 - A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, but not `len(x)`, a comparison of an address, the right side of `and` and `or`, or an arm of a `match`.
 - A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first.

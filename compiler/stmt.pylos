@@ -603,8 +603,16 @@ fn binding(b *Body, n *Node) {
         held = b.scope.arena
     }
     var link = unlinked(b)
-    if allocation(place.ty) and not n.flag {
-        link = link_of(b, n.b)
+    var framed *Binding = null
+    var lent *Binding = null
+    if not n.flag {
+        if allocation(place.ty) {
+            link = link_of(b, n.b)
+        }
+        framed = frame_of(b, n.b)
+        if n.b.kind == K.Spawn {
+            lent = lent_to(b, n.b)
+        }
     }
     let from = n.b.kind
     if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
@@ -637,6 +645,9 @@ fn binding(b *Body, n *Node) {
     let item = local(b.scope, n.name)
     item.at = n.at
     item.link = link
+    item.framed = framed
+    item.lent = lent
+    item.declared = n
     if item.release != null {
         note_own(b, item.release, n, item.v.ty)
     }
@@ -782,6 +793,14 @@ fn assign(b *Body, n *Node) {
     }
     if n.a.kind != K.Name {
         b.epoch += 1
+        return
+    }
+    let item = find_binding(b, n.a.name)
+    if item != null and item.framed != null {
+        item.framed = match n.flag or n.name != "=" {
+            true => null,
+            false => frame_of(b, n.b)
+        }
     }
 }
 

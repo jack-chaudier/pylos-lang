@@ -11,6 +11,7 @@ import "expr"
 import "methods"
 import "program"
 import "stmt"
+import "threads"
 import "trace"
 import "types"
 
@@ -74,7 +75,9 @@ enum Deed {
     // Takes its address.
     Lend,
     // Calls a method on it.
-    Call
+    Call,
+    // Assigns to a part of it, or takes the address of a part.
+    Part
 }
 
 struct Event {
@@ -113,10 +116,28 @@ fn add_event(b *Body, deed Deed, n *Node, at int, method str) {
     *slot = item
 }
 
+// The name that a field or an item belongs to, or null.
+fn entire(place *Node) -> *Node {
+    var n = place
+    while n != null and (n.kind == K.Field or n.kind == K.Index) {
+        n = n.a
+    }
+    if n == null or n.kind != K.Name {
+        return null
+    }
+    return n
+}
+
 fn gather(b *Body, first *Node) {
     var n = first
     while n != null {
         let k = n.kind
+        if n.a != null and n.a.kind != K.Name and (k == K.Assign or k == K.Method or (k == K.Unary and n.name == "&")) {
+            let name = entire(n.a)
+            if name != null {
+                add_event(b, Deed.Part, name, name.at, "")
+            }
+        }
         let named = n.a != null and n.a.kind == K.Name
         if k == K.Assign and named {
             add_event(b, Deed.Set, n.a, n.a.at, "")
@@ -147,7 +168,7 @@ fn whole_body(b *Body) -> *Node {
 // The events of all names in the same slot. Look at the names.
 fn events(b *Body, deed Deed, name str) -> *Event {
     if len(b.events) == 0 {
-        let count = event_slots * 3
+        let count = event_slots * 4
         b.events = view(take(b.mem, count * sizeof(*Event)) as **Event, count)
         gather(b, whole_body(b))
     }
@@ -392,6 +413,7 @@ fn note_defer(b *Body, item *Cleanup, n *Node) {
     item.at = n.at
     item.link = released(b, n)
     item.user = calls_own(b, n)
+    item.call = n
     item.direct = n.a != null and item.link.at == n.a.at
 }
 
@@ -450,6 +472,28 @@ fn check_returned(b *Body, n *Node) {
             part = part.next
         }
         return
+    }
+    if n.kind == K.Spawn {
+        check_thread(b, n, lent_to(b, n))
+        var part = thread_arguments(b, n)
+        while part != null {
+            var given = link_of(b, part)
+            if given.tie != Tie.None and not block_frees(b, given.root) and pending(b, &given, part.at) != null {
+                let name = given.root.name
+                reject(b.src, n.at, cat5(b.mem, "the thread refers to '", name, "', which is freed here. Join it before the return, or free ", name, " after the join"))
+            }
+            part = part.next
+        }
+    }
+    if n.kind == K.Name {
+        let name = find_binding(b, n.name)
+        if name != null and name.lent != null and follows_calmly(b, name.declared) {
+            check_thread(b, n, name.lent)
+        }
+    }
+    let frame = frame_of(b, n)
+    if frame != null {
+        reject(b.src, n.at, cat3(b.mem, "this refers to '", frame.name, "', local storage that ends with the function. Return a copy, or allocate its memory with alloc"))
     }
     var link = link_of(b, n)
     if link.tie == Tie.None {
@@ -663,6 +707,7 @@ fn check_uses(b *Body, n *Node) {
 
 // Note what a statement of this block did for certain.
 fn follow(b *Body, n *Node) {
+    check_stored(b, n)
     if n.kind == K.Assign and n.a.kind == K.Name {
         let item = find_binding(b, n.a.name)
         if item != null {
@@ -847,4 +892,331 @@ fn check_defer(b *Body, item *Cleanup, n *Node) {
         }
     }
     check_again(b, &item.link, x, n.at, true)
+}
+
+// The local variable that is the memory of a place, or null.
+fn frame_place(b *Body, n *Node) -> *Binding {
+    if n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        if item == null or item.declared == null {
+            return null
+        }
+        return item
+    }
+    if n.kind == K.Unary and n.name == "*" {
+        return frame_of(b, n.a)
+    }
+    if n.kind != K.Field and n.kind != K.Index {
+        return null
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null or (n.kind == K.Index and elements(b, ty).method != null) {
+        return null
+    }
+    if allocation(ty) {
+        return frame_of(b, n.a)
+    }
+    if ty.kind != T.Record and ty.kind != T.Array {
+        return null
+    }
+    return frame_place(b, n.a)
+}
+
+// The local variable whose own memory a value surely refers to, or null. A record, an
+// enum case and an optional count when they hold such a value.
+fn frame_of(b *Body, n *Node) -> *Binding {
+    if n == null {
+        return null
+    }
+    let k = n.kind
+    if k == K.Name {
+        let item = find_binding(b, n.name)
+        if item == null or item.framed == null or does(b, Deed.Set, n.name, n.at, ever) or shared(b, item) {
+            return null
+        }
+        if not allocation(item.v.ty) and does(b, Deed.Part, n.name, item.at, ever) {
+            return null
+        }
+        return item.framed
+    }
+    if k == K.Unary and n.name == "&" {
+        return frame_place(b, n.a)
+    }
+    if k == K.Slice {
+        let ty = probe(b, n.a).ty
+        if ty == null {
+            return null
+        }
+        return match ty.kind {
+            T.Str, T.Slice => frame_of(b, n.a),
+            T.Array => frame_place(b, n.a),
+            _ => null
+        }
+    }
+    if k == K.Cast and n.b.kind == K.Ptr {
+        return frame_of(b, n.a)
+    }
+    var part = first_part(b, n)
+    if part != null or k == K.Record {
+        while part != null {
+            let found = frame_of(b, part_value(n, part))
+            if found != null {
+                return found
+            }
+            part = part.next
+        }
+        return null
+    }
+    if k == K.Call and built_in(b, n) {
+        return match n.name {
+            "text", "data", "view" => frame_of(b, n.a),
+            _ => null
+        }
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return null
+    }
+    let d = global(b.p, call)
+    if d == null {
+        return null
+    }
+    var item = call.a
+    var i = 0
+    while item != null {
+        if d.n.kind == K.Fn and i < expr_count(d.n.a) and returns_parameter(b.p, d, i) {
+            let found = frame_of(b, item)
+            if found != null {
+                return found
+            }
+        }
+        item = item.next
+        i += 1
+    }
+    return null
+}
+
+// The first argument of a new thread, or null.
+fn thread_arguments(b *Body, n *Node) -> *Node {
+    if not n.flag {
+        return n.a
+    }
+    let call = method_call(b, n.a)
+    if call == null {
+        return null
+    }
+    return call.a
+}
+
+// The local variable that a new thread is given, or null.
+fn lent_to(b *Body, n *Node) -> *Binding {
+    var item = thread_arguments(b, n)
+    while item != null {
+        let found = frame_of(b, item)
+        if found != null {
+            return found
+        }
+        item = item.next
+    }
+    return null
+}
+
+// Whether a block frees this variable or releases its arena. threads.pylos looks at every
+// thread that uses such memory.
+fn block_frees(b *Body, item *Binding) -> bool {
+    if item.release != null {
+        return true
+    }
+    var s = b.scope
+    while s != null and local(s, item.name) != item {
+        s = s.prev
+    }
+    return s != null and arena_owner(s) != null
+}
+
+fn check_thread(b *Body, n *Node, lent *Binding) {
+    if lent != null and not block_frees(b, lent) {
+        reject(b.src, n.at, cat3(b.mem, "the thread refers to '", lent.name, "', local storage that ends with the function. Join it before the return, or allocate that memory with alloc"))
+    }
+}
+
+// Whether this calls or changes something that could undo a store or wait for a thread.
+fn disturbs(b *Body, first *Node) -> bool {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.While or k == K.Spawn or k == K.Method or (k == K.Assign and n.a.kind != K.Name) {
+            return true
+        }
+        if k == K.Call and (not built_in(b, n) or n.name == "panic" or n.name == "die" or n.name == "join" or n.name == "sleep" or n.name == "assert") {
+            return true
+        }
+        if disturbs(b, n.a) or disturbs(b, n.b) or disturbs(b, n.c) or disturbs(b, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether the return being lowered comes after a statement in the same block, with
+// nothing between that could wait.
+fn follows_calmly(b *Body, declaration *Node) -> bool {
+    var n = declaration.next
+    while n != null and n != b.scope.now {
+        let next = n.next
+        n.next = null
+        let bad = disturbs(b, n)
+        n.next = next
+        if bad {
+            return false
+        }
+        n = next
+    }
+    return n != null
+}
+
+// Whether what this statement stores is still there when the function returns.
+fn stays(b *Body) -> bool {
+    var s = b.scope
+    while s != null {
+        if s.loop or (s.now != null and disturbs(b, s.now.next)) {
+            return false
+        }
+        var item = s.defers
+        while item != null {
+            if item.user or (item.call != null and disturbs(b, item.call)) {
+                return false
+            }
+            item = item.next
+        }
+        s = s.prev
+    }
+    return true
+}
+
+fn parameter(b *Body, n *Node) -> bool {
+    if n.kind != K.Name {
+        return false
+    }
+    let item = find_binding(b, n.name)
+    return item != null and item.v.ty != null and is_parameter(item)
+}
+
+// Whether a place is in memory that a parameter refers to.
+fn outlasts(b *Body, first *Node) -> bool {
+    var n = first
+    while n.kind == K.Field or n.kind == K.Index or (n.kind == K.Unary and n.name == "*") {
+        let ty = probe(b, n.a).ty
+        if ty == null {
+            return false
+        }
+        if allocation(ty) or (n.kind == K.Index and elements(b, ty).method != null) {
+            return parameter(b, n.a)
+        }
+        n = n.a
+    }
+    return false
+}
+
+fn reject_stored(b *Body, n *Node, frame *Binding) {
+    reject(b.src, n.at, cat3(b.mem, "this stores a reference to '", frame.name, "', local storage that ends with the function. Store a copy, or allocate its memory with alloc"))
+}
+
+// Whether a return in these statements names a variable, and may hand its value over.
+fn returns_name(first *Node, name str, inside bool) -> bool {
+    var n = first
+    while n != null {
+        let here = inside or n.kind == K.Return
+        if inside and n.kind == K.Name and n.name == name {
+            return true
+        }
+        if returns_name(n.a, name, here) or returns_name(n.b, name, here) or returns_name(n.c, name, here) or returns_name(n.d, name, here) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Reject a stored value that refers to local storage, or to memory that a deferred call
+// or own frees.
+fn check_put(b *Body, n *Node) {
+    let frame = frame_of(b, n)
+    if frame != null {
+        if stays(b) {
+            reject_stored(b, n, frame)
+        }
+        return
+    }
+    var part = first_part(b, n)
+    if part != null {
+        while part != null {
+            let value = part_value(n, part)
+            if value != null {
+                check_put(b, value)
+            }
+            part = part.next
+        }
+        return
+    }
+    var link = link_of(b, n)
+    if link.tie == Tie.None {
+        return
+    }
+    let item = pending(b, &link, n.at)
+    if item == null or not stays(b) or returns_name(whole_body(b), link.root.name, false) {
+        return
+    }
+    let m = b.mem
+    let name = link.root.name
+    var way = cat3(m, "own frees at the end of its block. Store a copy, or declare ", name, " with let and free it yourself")
+    if not item.owned {
+        way = cat3(m, "the defer on line ", line_of(b, item.at), " frees. Store a copy, or remove that defer")
+    }
+    reject(b.src, n.at, cat4(m, "this stores a reference to '", name, "', which ", way))
+}
+
+// Reject a statement that leaves a reference to local storage where the caller has it.
+fn check_stored(b *Body, n *Node) {
+    if n.kind == K.Assign and n.name == "=" and n.a.kind != K.Name and outlasts(b, n.a) {
+        check_put(b, n.b)
+    }
+    if n.kind != K.Expr or n.a.kind != K.Method and n.a.kind != K.Call {
+        return
+    }
+    var call = n.a
+    if call.kind == K.Method {
+        call = method_call(b, call)
+    }
+    if call == null or call.kind != K.Call or built_in(b, call) {
+        return
+    }
+    let d = global(b.p, call)
+    if d == null or not standard(d.src) or call.a == null {
+        return
+    }
+    let item = match d.n.name {
+        "List.push" => call.a.next,
+        "List.insert", "Map.set" => call.a.next.next,
+        _ => null
+    }
+    if item == null {
+        return
+    }
+    var to = call.a
+    if to.kind == K.Unary and to.name == "&" {
+        to = to.a
+    }
+    let ty = probe(b, to).ty
+    if ty == null or not (match ty.kind == T.Ptr {
+            true => parameter(b, to),
+            false => outlasts(b, to)
+        }) {
+        return
+    }
+    check_put(b, item)
 }
