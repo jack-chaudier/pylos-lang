@@ -209,13 +209,37 @@ fn taken(n *Node) -> *Node {
     }
 }
 
+// The variable for a pointer that a loop fixed when it started, or null.
+fn kept_pointer(b *Body, n *Node) -> *Binding {
+    if n.name == "" or n.name[len(n.name) - 1] != '\'' {
+        return null
+    }
+    let item = find_binding(b, n.name)
+    if item == null or item.made == null {
+        return null
+    }
+    return item
+}
+
 // The arena around the declaration of the memory that a place is in, or -1 if that is not
 // certain. The first step through a pointer, slice or collection is, if the variable
 // still has the value from before the block.
 fn arena_around(b *Body, place *Node, pointer bool) -> int {
     var n = place
     var steps = pointer as int
-    while n.kind != K.Name {
+    // A later variable than this is another one with the name.
+    var last = b.bound
+    while true {
+        if n.kind == K.Name {
+            let item = kept_pointer(b, n)
+            if item == null {
+                break
+            }
+            // A loop that changes its items has a pointer of its own for what it goes over.
+            last = item.order
+            n = item.made.b
+            continue
+        }
         if n.kind == K.Method and n.name == "at" {
             let call = method_call(b, n)
             if call == null or not standard(global(b.p, call).src) {
@@ -238,7 +262,7 @@ fn arena_around(b *Body, place *Node, pointer bool) -> int {
     var s = b.scope
     while s != null {
         let item = local(s, n.name)
-        if item != null {
+        if item != null and item.order <= last {
             if steps > 1 or (steps == 1 and not settled(b, item)) {
                 return -1
             }

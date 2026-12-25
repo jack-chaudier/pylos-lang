@@ -120,6 +120,19 @@ struct Node {
     call_body int
     // The declaration that the name stands for, once known.
     target *byte
+    // For the parts of a place that stands for the item of a loop, and for that loop.
+    pin *Pin
+}
+
+// What a loop that changes its items knows about the place that stands for one.
+struct Pin {
+    // The last variable, in the order of their declaration, that a name in the place may mean.
+    limit int
+    // The name of the item, which no later variable may have where the place is used, or "".
+    // Only the pin of the index or key has it, because the loop itself declares that name.
+    item str
+    // The name that the program gave to an index or key with a hidden one, or "".
+    also str
 }
 
 // A file that another one imports.
@@ -159,6 +172,9 @@ struct Source {
     blind bool
     next *Source
 }
+
+// Whether this finds the value of a Map for the item of a loop that changes it.
+fn entry_lookup(n *Node) -> bool => n.kind == K.Method and n.pin != null
 
 fn owning(n *Node) -> bool => n.kind == K.Var and n.number == 1
 

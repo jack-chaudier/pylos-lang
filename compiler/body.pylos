@@ -476,6 +476,7 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
         item = item or (root.kind == K.Index and root.name != "")
         root = root.a
     }
+    item = item or root.pin != null
     if n.kind == K.Index {
         let owner = known_type(b, n.a)
         if owner != null and owner.kind == T.Str {
@@ -506,8 +507,23 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))
 }
 
+// A place that stands for the item of a loop is used where a newer variable has a name that
+// the place needs.
+fn check_pin(b *Body, n *Node, item *Binding, name str) {
+    if item == null or item.order <= n.pin.limit {
+        return
+    }
+    let m = b.mem
+    let what = source_of(b, n)
+    reject(b.src, n.at, cat5(m, "'", name, "' is a new variable here, but ", what, cat3(m, " is an item of what the loop found through the first '", name, "'. Give the new one another name")))
+}
+
 fn lookup(b *Body, n *Node) -> Value {
     let item = find_binding(b, n.name)
+    if n.pin != null {
+        check_pin(b, n, item, n.name)
+        check_pin(b, n, find_binding(b, n.pin.item), n.pin.item)
+    }
     if item != null {
         if item.copied and n.at > item.last {
             item.last = n.at

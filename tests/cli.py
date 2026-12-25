@@ -7051,8 +7051,8 @@ println(stale(&xs))
         place = "assignment requires a mutable place. "
         kept = "this loop changes its items, and nothing keeps them after it. Put them in a variable first, as in var xs = ..., and loop over xs. To change only a copy, write var y = x in the loop"
         whole = "this loop changes e.value, which a copy of the whole entry would miss. Use e.key and e.value"
-        given = "taking an address requires a mutable place. 'm' is a parameter. Take a *Map[int, int] to change the caller's value. A copy would share its items"
-        other = "'xs' is a new variable here, but x is an item of what the loop found through the first 'xs'. Give the new one another name"
+        given = "changing a value of a Map in a loop requires a mutable place. 'm' is a parameter. Take a *Map[int, int] to change the caller's value. A copy would share its items"
+        other = "'rs' is a new variable here, but x is an item of what the loop found through the first 'rs'. Give the new one another name"
         entry = "'e' is a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"
         self.check_places([(start + line + "\n}", 9, column, message) for line, column, message in (
             ("for x in made() { x += 1 }", 14, kept),
@@ -7062,15 +7062,22 @@ println(stale(&xs))
             ("for x in a { x = 1 }", 18, place + "'a' is a parameter. Take a *[2]int to change the caller's value, or copy it into a var"),
             ("for x in C { x = 1 }", 18, place + "'C' is a const. Copy it into a var"),
             ("let b = [1]; for x in b { x = 1 }", 31, place + "Declare b with var"),
-            ("for x in xs { x += 1; let xs = 1; x += xs }", 39, other),
-            ("for x in xs { x += 1; for xs in rs { bump(&x) } }", 48, other),
+            ("for x in rs { x.n = 1; let rs = 1; x.n = rs }", 40, other),
+            ("for x in rs { for rs in xs { bump(&x.n) } }", 40, other),
             ("var i = 0; for x in rs[i].a { i += 1; let i = 2; x = i; let rs = 1; x = rs }", 73, "'rs' is a new variable here"),
             ("for e in m { e.key = 1 }", 18, entry),
             ("for e in m { bump(&e.key) }", 23, entry),
             ("for e in m { e.value = 1; println(e) }", 39, whole),
             ("for e in m { e.value = 1 }", 18, given),
             ("for _, v in m { v = 1 }", 21, given),
-            ("var n = m; for e in n { e.value = 1; e.key = 1 }", 42, entry),
+            ("var n = m; for e in n { e.value = 1; e.key = 1 }", 42, "a loop over a Map can change e.value, and the key stays. Remove the entry and set another"),
+            ("let n = m; for k, v in n { v = 1 }", 32, "changing a value of a Map in a loop requires a mutable place. Declare n with var"),
+            ("for rs, x in rs { x.n += 1 }", 23, other),
+            ("var e = m; for e in e { e.value = 1 }", 29, "'e' is a new variable here, but e.value is an item of what the loop found through the first 'e'"),
+            ("var n = m; for n, v in n { v = 1 }", 32, "'n' is a new variable here, but v is an item"),
+            ("for x in rs { if let rs = xs.pop() { x.n = rs } }", 42, other),
+            ("for x in rs { for rs in 0..2 { x.n = rs } }", 36, other),
+            ("var b = [1, 2]; let p = &b; for x in p { x = 1 }", 42, "cannot iterate over *[2]int. Write for x in *p"),
             ("var n = m; for k, v in n { v = 1; k = 1 }", 39, "'k' is a loop variable. Copy it into a var"),
             ("for i, x in xs { x = 1; i = 1 }", 29, "'i' is a loop variable. Copy it into a var"),
             ("for i in 0..3 { bump(&i) }", 26, "'i' is a loop variable. Copy it into a var, or use while"),
@@ -7084,6 +7091,8 @@ println(stale(&xs))
             ("own ys List[int] = List.new(); for y in ys { let t = spawn bump(&y) }", 58, "this thread uses 'ys', which is freed at the end of its block. Write join(t) before that"),
             ("var ys List[str] = List.new(); for y in ys { arena { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
             ("var ys List[str] = List.new(); arena { for y in ys { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
+            ("var zs = [R { a: [], n: 1 }]; var p = &zs; arena { for r in *p { r.a = alloc(int, 1) } }", 76, "cannot keep memory of the arena in r.a, which outlives it"),
+            ("var zs = [R { a: [], n: 1 }]; var p = &zs; arena { for r in *p { let p = 1; r.a = alloc(int, p) } }", 87, "cannot keep memory of the arena in r.a, which outlives it"),
         )])
         self.check_places([(line, 1, column, message) for line, column, message in (
             ("fn g() -> *int { var a = [1]; for x in a { return &x }; return null }", 51, "cannot return a reference to local storage"),
@@ -7114,7 +7123,7 @@ println(stale(&xs))
         start = ("struct Row { cells [2]int, items List[int] }\nfn less(xs *List[int]) -> int { xs.pop(); return 1 }\n"
                  "var xs = List.from([3, 4])\nvar rows List[Row] = List.new()\n"
                  "rows.push(Row { cells: [1, 2], .. })\nrows.push(Row { cells: [5, 6], .. })\nlet ys = &xs\n")
-        wrong = "main.pylos:8: runtime error: index %d is out of bounds for length %d"
+        wrong = "main.pylos:8: runtime error: this loop changes its items, and what it goes over got shorter: index %d is out of bounds for length %d"
         for line, output, error in (
             ("for x in xs { ys.clear(); x = 1 }", "", wrong % (0, 0)),
             ("for x in xs { less(&xs); x += 1; print(x) }", "4", wrong % (1, 0)),
@@ -7122,7 +7131,8 @@ println(stale(&xs))
             ("for x in xs { ys.push(9); x += 1; print(x) }", "45", ""),
             ("for x in xs { x += 1; xs = List.from([7, 7]); print(x) }", "77", ""),
             ("for c in rows[0].cells { rows.remove(0); c += 10; print(c); break }", "15", ""),
-            ("for c in rows[1].cells { c += 10; rows.remove(0) }", "", "main.pylos:8: runtime error: index 1 is out of bounds for length 1"),
+            ("for c in rows[1].cells { c += 10; rows.remove(0) }", "", wrong % (1, 1)),
+            ("for x in xs[1..] { xs.free(); x += 1 }", "", "main.pylos:8: runtime error: this loop changes its items, and what it goes over got shorter: slice 1..0 is out of bounds for length 0"),
             # An index or pointer on the way is read once.
             ("var i = 0; for c in rows[i].cells { i = 1; c += 10; print(c) }", "1112", ""),
             ("var p = &rows[0]; for c in p.cells { p = &rows[1]; c += 10; print(c) }", "1112", ""),
@@ -7137,6 +7147,92 @@ println(stale(&xs))
                     result = self.invoke(*arguments, status=status)
                     self.assertEqual(result.stdout.decode(), output)
                     self.assertIn(error, result.stderr.decode())
+
+    def test_no_name_or_index_moves_a_loop_that_changes_its_items(self):
+        start = ("struct H { n int, rows [2][2]int }\nfn put(p *int, n int) { *p = n }\nfn turn(p **H, q *H) { *p = q }\nfn drop(m *Map[int, int], k int) -> int { m.remove(k); return 1 }\n"
+                 "fn bump(p *int, n int) { *p += n }\nfn half(n int) -> ?int { if n % 2 == 0 { return n / 2 }; return none }\n"
+                 "var g = [[1, 2], [3, 4]]\nvar h = H { n: 0, rows: [[1, 2], [3, 4]] }\nvar o = h\nvar p = &h\nvar ms [2]Map[int, int] = [Map.new(), Map.new()]\nms[0].set(1, 5); ms[1].set(0, 6)\n"
+                 "var j = 1\nlet k = 1\nvar pj = &j\nvar pp = &p\n")
+        gone = "main.pylos:17: runtime error: this loop changes the values of a Map, and the entry for this key was removed"
+        second = "[[1, 2], [13, 14]]"
+        for line, output, error in (
+            # The names of the loop.
+            ("for j, x in g[j] { x += 10 }; print(g)", second, ""),
+            ("for k, x in g[k] { x += 10 }; print(g)", second, ""),
+            ("for i, r in g { for i, x in r { x = 10 + i } }; print(g)", "[[10, 11], [10, 11]]", ""),
+            ("for i, r in g { for i in 0..2 { r[i] = 7 } }; print(g)", "[[7, 7], [7, 7]]", ""),
+            ("for x in g { for x in x { x += 10 } }; print(g)", "[[11, 12], [13, 14]]", ""),
+            ("for j, v in ms[j] { v += 10 }; print(ms)", "[{1: 5}, {0: 16}]", ""),
+            ("for k, x in g[k..] { x[0] = k }; print(g)", "[[1, 2], [0, 4]]", ""),
+            ("for i, x in g[1] { for j in 0..1 { x += 10 * (i + 1) + j } }; print(g)", "[[1, 2], [13, 24]]", ""),
+            # An item of an inner loop with the name of what the outer one is over.
+            ("var c = [[[5, 6], [7, 8]]]; for x in g { for g in c { g[0][0] += 1; x[1] = 9 } }; print(g, c)", "[[1, 9], [3, 9]][[[7, 6], [7, 8]]]", ""),
+            ("for x in g { for i, g in h.rows { g[i] += 1; x[1] = 9 } }; print(g, h.rows)", "[[1, 9], [3, 9]][[3, 2], [3, 6]]", ""),
+            ("for e in ms[0] { for i, ms in g[0] { ms += e.key; e.value += i } }; print(ms, g)", "[{1: 6}, {0: 6}][[2, 3], [3, 4]]", ""),
+            # Those that the body declares.
+            ("for x in g[k] { let k = 0; x += 10 + k }; print(g)", second, ""),
+            ("for x in g[k] { if let k = half(4) { x += 8 + k } }; print(g)", second, ""),
+            ("for x in g[k] { while let k = half(4) { x += 8 + k; break } }; print(g)", second, ""),
+            ("for x in g[k] { for k in 0..2 { x += 5 } }; print(g)", second, ""),
+            ("for x in g[k] { for _, k in [5, 5] { x += k } }; print(g)", second, ""),
+            ("for i, x in g[1] { { let i = 10; x += i } }; print(g)", second, ""),
+            ("for x in g[1] { x += 10; let x = 5; print(x) }; print(g)", "55" + second, ""),
+            ("for x in g[1] { x += 10; if let x = half(4) { print(x) } }; print(g)", "22" + second, ""),
+            ("for x in g[1] { x += 10; for x in 0..1 { print(x) } }; print(g)", "00" + second, ""),
+            # A change of an index or a pointer, direct and through its address.
+            ("for x in g[j] { j = 0; x += 10 }; print(g)", second, ""),
+            ("for x in g[j] { *pj = 0; x += 10 }; print(g)", second, ""),
+            ("for x in g[j] { put(&j, 0); x += 10 }; print(g)", second, ""),
+            ("for x in g[*pj] { *pj = 0; x += 10 }; print(g)", second, ""),
+            ("for x in g[h.n + 1] { h.n = 9; x += 10 }; print(g)", second, ""),
+            ("for r in g[j..] { *pj = 0; r[0] += 10 }; print(g)", "[[1, 2], [13, 4]]", ""),
+            ("for x in p.rows[j] { p = &o; x += 10 }; print(h.rows)", second, ""),
+            ("for x in p.rows[j] { *pp = &o; x += 10 }; print(h.rows)", second, ""),
+            ("for x in p.rows[j] { turn(&p, &o); x += 10 }; print(h.rows)", second, ""),
+            ("for x in (*pp).rows[j] { *pp = &o; x += 10 }; print(h.rows)", second, ""),
+            ("for v in ms[j] { v.value += 10; j = 0 }; print(ms)", "[{1: 5}, {0: 16}]", ""),
+            # A key that is gone.
+            ("for k, v in ms[0] { ms[0].remove(k); v += 1 }; print(ms)", "", gone),
+            ("for k, v in ms[0] { v += 1; ms[0].remove(k); println(v) }", "", gone),
+            ("for e in ms[0] { ms[0].clear(); e.value += 1 }", "", gone),
+            ("for k, v in ms[0] { v += drop(&ms[0], k) }", "", gone),
+            ("for k, v in ms[0] { v = drop(&ms[0], k) }", "", gone),
+            ("for k, v in ms[0] { bump(&v, drop(&ms[0], k)) }", "", gone),
+            ("for k, v in ms[0] { ms[0].remove(k); ms[0].set(k, 7); v += 1 }; print(ms)", "[{1: 8}, {0: 6}]", ""),
+        ):
+            for mode in ("--checked", "--sanitize", "--release"):
+                with self.subTest(line=line, mode=mode):
+                    self.source.write_text(start + line + "\n")
+                    arguments = ("run", "main.pylos") if mode == "--checked" else ("run", mode, "main.pylos")
+                    result = self.invoke(*arguments, status=int(error != ""))
+                    self.assertEqual(result.stdout.decode(), output)
+                    self.assertIn(error, result.stderr.decode())
+
+    def test_a_loop_that_changes_a_map_and_a_copy_of_the_map_give_one_message(self):
+        """What a copy did is told as everywhere else. The loop has a message for its own map alone."""
+        pre = "fn drop(m *Map[int, int], k int) { m.remove(k) }\nfn add(m *Map[int, int]) { m.set(9, 9) }\nfn wipe(m *Map[int, int]) { m.clear() }\nvar m Map[int, int] = Map.new()\nfor i in 0..3 { m.set(i, i) }\nvar c = m\n"
+        gone = "this loop changes the values of a Map, and the entry for this key was removed"
+        copy = "a copy of this Map changed the entries that they share"
+        for body, line, checked, release in [
+            ("if k == 1 { drop(&m, 1) }\nv += 1 }", 8, gone, gone),
+            ("if k == 1 { drop(&c, 1) }\nv += 1 }", 8, copy, gone),
+            ("if k == 1 { wipe(&c) }\nv += 1 }", 8, copy, gone),
+            ("if k == 1 { add(&c) }\nv += 1 }", 8, copy, ""),
+            # A loop skips what a copy removed, so only the next use after it stops.
+            ("if k == 1 { drop(&c, 0) }\nv += 1 }\nprintln(len(m))\nprintln(m.has(1))", 10, copy, ""),
+        ]:
+            self.source.write_text(pre + "for k, v in m { " + body + "\n")
+            for mode, message in [([], checked), (["--checked"], checked), (["--release"], release)]:
+                with self.subTest(body=body, mode=mode):
+                    result = self.invoke("run", *mode, "main.pylos", status=1 if message else 0)
+                    if message:
+                        self.assertTrue(result.stderr.startswith(f"main.pylos:{line}: runtime error: {message}".encode()), result.stderr)
+                    else:
+                        self.assertEqual(result.stderr, b"")
+
+    def test_an_item_whose_view_takes_a_pointer_can_be_changed(self):
+        self.script("struct B { data [2]int, n int }\nfn B.view(b *B) -> []int { b.n += 1; return b.data[..] }\nvar xs = [B { data: [1, 2], .. }]\n"
+                    "for x in xs { x[0] += 10; for v in x { v += 100 } }\nprint(xs[0].data)", b"[111, 102]")
 
     def test_an_if_that_gives_a_value(self):
         start = "struct P { x int }\nfn owned() -> str => concat(\"a\")\nfn f(a bool, v ?int, s str) -> int {\n    "

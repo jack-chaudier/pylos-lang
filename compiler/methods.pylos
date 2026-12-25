@@ -93,6 +93,11 @@ fn find_method(b *Body, n *Node) -> *Node {
         // The program that calls the library says how to order what it passes.
         src = b.viewer
     }
+    if entry_lookup(n) {
+        // The value of a Map in a loop that changes it. It adds no entry for a removed key.
+        call.name = "Map._held"
+        src = type_decl(ty).src
+    }
     let d = use(b.p, src, call.name, type_decl(ty), n.at, false)
     if d == null {
         return null
@@ -112,6 +117,7 @@ fn find_method(b *Body, n *Node) -> *Node {
         let wants = first.a.kind == K.Ptr
         if wants and not pointed {
             call.a = wrap(b, "&", receiver)
+            call.a.pin = n.pin
             if warns(b) and collection(ty) {
                 note_resized(b, n, ty)
             }

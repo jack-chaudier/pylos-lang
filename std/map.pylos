@@ -113,6 +113,22 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
     return &m._entries[m._slots[slot] - 1].value
 }
 
+// Internal. The value for a key, or null. A loop that changes the values finds them here.
+fn Map._held[K, V](m *Map[K, V], key K) -> *V {
+    // As in Map.view, a copy can remove other keys, but not add one.
+    _check_count(m._slots, m._end)
+    var index = 0
+    if m._count > 0 {
+        index = m._slots[m._slot(key)]
+    }
+    if index == 0 {
+        // If a copy removed the key, a checked run says so here.
+        _check_count(m._entries, 2 * m._end - m._count)
+        return null
+    }
+    return &m._entries[index - 1].value
+}
+
 // Set the value for a key, adding the key if it is new.
 // The map borrows a new str key, so its bytes must stay alive and unchanged. When an equal
 // key is there, the map keeps that one in its place, and the old value is not freed.

@@ -720,6 +720,9 @@ fn inert(b *Body, n *Node) -> bool {
             }
         }
     }
+    if entry_lookup(n) {
+        return inert(b, n.a)
+    }
     if k == K.Index or k == K.Binary {
         return inert(b, n.a) and inert(b, n.b)
     }
@@ -1106,6 +1109,12 @@ fn range_loop(b *Body, n *Node) {
     var index = plain(lo.ty, i)
     index.storage = Storage.Immutable
     bind_fixed(b, n.name, index, "a loop variable. Copy it into a var, or use while")
+    if n.pin != null {
+        if n.pin.also != "" {
+            bind_fixed(b, n.pin.also, index, "a loop variable. Copy it into a var")
+        }
+        n.pin.limit = b.bound
+    }
     statements(b, n.d)
     mark(b, n.at)
     leave(b)
@@ -1268,6 +1277,9 @@ fn each_loop(b *Body, whole *Node) {
         if integer(ty) {
             repair = cat4(m, ". Write for ", n.name, " in ", rewrite(b, n.a, cat(m, "0..", source_of(b, n.a))))
         }
+        if ty.kind == T.Ptr and (ty.inner.kind == T.Array or ty.inner.kind == T.Slice) {
+            repair = cat4(m, ". Write for ", n.name, " in ", rewrite(b, n.a, cat(m, "*", source_of(b, n.a))))
+        }
         reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
     }
     let i = fresh(b)
@@ -1301,6 +1313,13 @@ fn each_loop(b *Body, whole *Node) {
     }
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, fixed)
+    if n.pin != null {
+        if n.pin.also != "" {
+            bind_fixed(b, n.pin.also, local(b.scope, n.c.name).v, "a loop variable. Copy it into a var")
+            link_name(b, n.pin.also, n.a, true)
+        }
+        n.pin.limit = b.bound
+    }
     mark_pair(b, n, pair)
     note_item(b, n, elem)
     link_name(b, n.name, n.a, true)
