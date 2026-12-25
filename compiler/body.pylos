@@ -279,6 +279,9 @@ struct Body {
     writes int
     id int
     path str
+    // Where the program asks for what is being written: the statement or the operator, also
+    // in a function that belongs to a type.
+    needs_at int
     // Code for the file and line of every report, in a function that is told them.
     where str
     // Whether that function is told where the outermost comparison began on the stack.

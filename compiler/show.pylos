@@ -156,6 +156,7 @@ fn unshown_part(b *Body, ty *Type, way *Way, look int) -> str {
 fn body_for(mem *Arena, b *Body, file_line str) -> *Body {
     let h = new_body(mem, b.p, b.src, b.p.void_ty)
     h.viewer = b.viewer
+    h.needs_at = b.needs_at
     h.where = file_line
     return h
 }

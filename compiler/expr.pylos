@@ -846,7 +846,17 @@ fn type_arguments(b *Body, d *Decl, args *TypeArg) -> *TypeArg {
     return ordered
 }
 
-fn instantiate_at(b *Body, at int, d *Decl, args *TypeArg) -> *Decl {
+// Where something stands. A function that belongs to a type has no place of its own, so
+// what it needs is needed where the program asks for it.
+fn place_of(b *Body, at int) -> int {
+    if at > 0 {
+        return at
+    }
+    return b.needs_at
+}
+
+fn instantiate_at(b *Body, place int, d *Decl, args *TypeArg) -> *Decl {
+    let at = place_of(b, place)
     needed_at(b.p, b.src, at)
     return instantiate(b.p, b.src, at, d, args)
 }
@@ -1668,8 +1678,10 @@ fn compare_records(b *Body, at int, op str, left Value, right Value) -> Value {
     return temp(b, b.p.bool_ty, cat(m, sign, same))
 }
 
-fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
+fn binary(b *Body, place int, op str, left Value, right Value) -> Value {
     let m = b.mem
+    let at = place_of(b, place)
+    b.needs_at = at
     let ty = left.ty
     if shifts(op) {
         if not integer(right.ty) {

@@ -1572,6 +1572,7 @@ fn statements(b *Body, first *Node) -> bool {
         let k = n.kind
         mark(b, n.at)
         b.statement = n
+        b.needs_at = n.at
         let start = b.out.size
         let outer = b.storage
         b.storage = buffer(b.mem)
