@@ -82,6 +82,8 @@ struct DocItem {
     row str
     comment str
     signature str
+    // Whether a search has printed it.
+    shown bool
     next *DocItem
 }
 
@@ -293,15 +295,77 @@ fn doc_overview(mem *Arena) {
     stdout(content(&out))
 }
 
+// Words that no hint in a program needs to know, because they are not calls there, or C's.
+fn doc_foreign(word str) -> str => match word {
+    "strlen" => "Write len(s)",
+    "substr" => "Write s[start..end]",
+    "strcmp" => "Write a == b or a < b",
+    "strcat" => "Write concat(a, b), which returns an owned str",
+    "strdup", "copy" => "Write concat(s) for a str and clone(xs) for a slice",
+    "atoi", "strtol" => "Write s.to_int()",
+    "atof", "strtod" => "Write s.to_float()",
+    "getenv", "environ" => "Write io_env(name)",
+    "argv", "args", "sys.argv", "os.args" => "Write arg(i) and argc()",
+    "fopen", "fread", "readfile", "read_to_string" => "Write io_read(path)",
+    "fwrite", "writefile" => "Write io_write(path, s)",
+    "scanf", "getline", "gets", "scanner" => "Write io_read_line()",
+    "puts", "echo", "console.log", "cout", "fmt.println" => "Write println(x)",
+    "stderr" => "Write eprintln(x)",
+    "dict", "hashmap", "hash", "btreemap", "defaultdict", "counter" => "Use Map",
+    "vector", "vec", "arraylist", "array_list" => "Use List",
+    "stringbuilder", "string_builder", "stringio" => "Use Builder",
+    "sorted", "qsort" => "Write sort(xs), or sort_by(xs, before) with the name of a function",
+    "go", "thread_create", "pthread_create" => "Write spawn f(x) and join(t)",
+    "calloc", "make" => "Write alloc(T, n)",
+    "delete", "drop" => "Write free(x), or declare x with own",
+    "null_check", "unwrap", "expect" => "Write let x = f() else die(\"reason\")",
+    "foreach" => "Write for x in xs",
+    "ord" => "Write c as int",
+    "chr" => "Write n as byte",
+    "assert_eq" => "Write assert(a == b)",
+    "now", "date" => "Write unix_time(), Date.today() or time()",
+    _ => ""
+}
+
+fn doc_small(mem *Arena, s str) -> str {
+    let out = view(take(mem, len(s)), len(s))
+    for i in 0..len(s) {
+        out[i] = s[i]
+        if s[i] >= 'A' and s[i] <= 'Z' {
+            out[i] += 'a' - 'A'
+        }
+    }
+    return text(out)
+}
+
+// A name without case, points or _, so that toInt and io.read find to_int and io_read.
+fn doc_key(mem *Arena, s str) -> str {
+    var out = buffer(mem)
+    for c in doc_small(mem, s) {
+        if c != '_' and c != '.' {
+            push_byte(&out, c)
+        }
+    }
+    return content(&out)
+}
+
+// Where a word is in s, or -1. In a sentence it starts a word.
+fn doc_find(s str, word str, whole bool) -> int {
+    for i in 0..len(s) - len(word) + 1 {
+        if s[i..i + len(word)] == word and (not whole or i == 0 or not doc_letter(s[i - 1])) {
+            return i
+        }
+    }
+    return -1
+}
+
+fn doc_letter(c byte) -> bool => c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
+
 // What a name from another language is here, in the words of the compiler's errors, or "".
 fn doc_habit(mem *Arena, name str) -> str {
     let dot = method_dot(name)
-    if dot > 0 {
-        let instead = method_habit(name[..dot], name[dot + 1..])
-        return match instead {
-            "" => "",
-            _ => cat(mem, ". ", instead)
-        }
+    if dot > 0 and method_habit(name[..dot], name[dot + 1..]) != "" {
+        return cat(mem, ". ", method_habit(name[..dot], name[dot + 1..]))
     }
     var out = ""
     if type_habit(name) != "" {
@@ -318,28 +382,147 @@ fn doc_habit(mem *Arena, name str) -> str {
     if out == "" and foreign(name) != "" {
         out = cat(mem, ", ", foreign(name))
     }
+    if out == "" and doc_foreign(doc_small(mem, name)) != "" {
+        out = cat(mem, ". ", doc_foreign(doc_small(mem, name)))
+    }
+    if out == "" and doc_small(mem, name) != name {
+        return doc_habit(mem, doc_small(mem, name))
+    }
+    if out == "" and dot > 0 {
+        return doc_habit(mem, name[dot + 1..])
+    }
     return out
 }
 
-fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
-    var g = guess(name)
-    if file == "" {
-        for entry in builtin_docs {
-            consider(&g, doc_builtin_name(entry))
+// One line for an entry: its signature, where it is and its first sentence.
+fn doc_match(mem *Arena, item *DocItem) -> str {
+    var place = item.origin
+    if place[0] == 'i' {
+        place = place[len("import \"")..len(place) - 1]
+    }
+    return cat5(mem, doc_row(mem, "", item.signature, ""), "  ", place, "  // ", cat(mem, doc_summary(item.comment), "\n"))
+}
+
+// The built-ins as items before those of the library.
+fn doc_builtins(mem *Arena, first *DocItem) -> *DocItem {
+    let head = take(mem, sizeof(DocItem)) as *DocItem
+    var last = head
+    for entry in builtin_docs {
+        let item = take(mem, sizeof(DocItem)) as *DocItem
+        item.name = doc_builtin_name(entry)
+        item.origin = "built in"
+        // A comment goes on where its line ends, and this list shows the first sentence.
+        var start = len(entry)
+        while entry[start - 1] != '\n' {
+            start -= 1
         }
-        for module in standard_modules {
-            consider(&g, module)
+        item.signature = entry[start..]
+        var out = buffer(mem)
+        var i = len("// ")
+        while i < start - 1 and (entry[i] != '.' or entry[i + 1] > ' ') {
+            if entry[i] == '\n' {
+                push_byte(&out, ' ')
+                i += len("\n// ")
+            } else {
+                push_byte(&out, entry[i])
+                i += 1
+            }
+        }
+        push_byte(&out, '.')
+        item.comment = content(&out)
+        last.next = item
+        last = item
+    }
+    last.next = first
+    return head.next
+}
+
+// Whether an answer tells to use a name, and does not only have the word in a sentence.
+fn doc_names(answer str, name str) -> bool {
+    for i in 0..len(answer) - len(name) + 1 {
+        let end = i + len(name)
+        if answer[i..end] == name and (i == 0 or not doc_letter(answer[i - 1])) and (end == len(answer) or not doc_letter(answer[end])) {
+            let called = end < len(answer) and answer[end] == '('
+            if called or doc_find(name, "_", false) >= 0 or (i > 4 and answer[i - 4..i] == "Use ") {
+                return true
+            }
         }
     }
+    return false
+}
+
+// Search for a name that the library does not have: what other languages call by it, then
+// the names that contain it, then, without such an answer, the first lines of the comments.
+// Print at most 12 entries.
+fn doc_search(mem *Arena, library *DocItem, name str, owner str) -> bool {
+    let first = doc_builtins(mem, library)
+    let habit = doc_habit(mem, name)
+    let dot = method_dot(name)
+    let word = doc_small(mem, name[dot + 1..])
+    let key = doc_key(mem, word)
+    let full = doc_key(mem, name)
+    var g = guess(name[dot + 1..])
+    var out = buffer(mem)
+    var count = 0
+    for step in 0..4 {
+        var item = first
+        let typo = step == 3 and count == 0 and habit == ""
+        while item != null and count < 12 {
+            let own = item.name[method_dot(item.name) + 1..]
+            var hit = false
+            if step == 0 {
+                consider(&g, own)
+                hit = doc_names(habit, own)
+            } else if step == 1 {
+                let have = doc_key(mem, item.name)
+                hit = len(key) > 1 and (doc_find(have, full, false) >= 0 or doc_find(doc_key(mem, own), key, false) >= 0)
+            } else if step == 2 {
+                hit = habit == "" and len(word) > 2 and doc_find(doc_small(mem, doc_summary(item.comment)), word, true) >= 0
+            } else {
+                hit = typo and own == g.best
+            }
+            if hit and not item.shown and (owner == "" or doc_owned_by(item, owner)) {
+                item.shown = true
+                put(&out, doc_match(mem, item))
+                count += 1
+            }
+            item = item.next
+        }
+    }
+    if habit == "" and count == 0 {
+        return false
+    }
+    var answer = habit
+    if count > 0 {
+        answer = cat(mem, habit, ". Close:")
+    }
+    stdout(display_text(mem, cat5(mem, "no '", name, "'", answer, cat(mem, "\n", content(&out)))))
+    return true
+}
+
+fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
     let dot = method_dot(name)
     var owner = ""
     var item = first
     while item != null {
-        consider(&g, item.name)
-        consider(&g, item.name[method_dot(item.name) + 1..])
         if dot > 0 and doc_owned_by(item, name[..dot]) {
             owner = name[..dot]
         }
+        item = item.next
+    }
+    if file == "" and doc_search(mem, first, name, owner) {
+        return 0
+    }
+    var g = guess(name)
+    if file == "" {
+        for module in standard_modules {
+            consider(&g, module)
+        }
+    }
+    item = first
+    while item != null {
+        consider(&g, item.name)
+        consider(&g, item.name[method_dot(item.name) + 1..])
         item = item.next
     }
     var where = ""
@@ -348,13 +531,7 @@ fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
         where = cat(mem, " in ", file)
         place = cat(mem, file, " ")
     }
-    var hint = ""
-    if file == "" {
-        hint = doc_habit(mem, name)
-    }
-    if hint == "" {
-        hint = did_you_mean(mem, &g)
-    }
+    var hint = did_you_mean(mem, &g)
     if hint == "" and owner != "" {
         hint = cat4(mem, ". List the methods with pylos doc ", place, owner, "")
     } else if hint == "" {

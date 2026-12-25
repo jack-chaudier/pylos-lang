@@ -642,7 +642,7 @@ fn main() { println(double(4), _step(4), Point { x: 6 }.half()) }
         ):
             with self.subTest(use=use):
                 self.assertEqual(self.check(f"{seen}println({use})", message)["message"], message)
-        for use in ("_io_open", "Date._floor", "clock_gettime", "Entry", "_SortSpan.skip"):
+        for use in ("_io_open", "Date._floor", "clock_gettime", "_SortSpan.skip"):
             with self.subTest(doc=use):
                 error = self.invoke("doc", use, status=1).stderr.decode()
                 self.assertNotIn("did you mean", error)
@@ -4141,6 +4141,43 @@ println(stale(&xs))
                                '    println(io_env(name) else "none")\n}\n')
         self.assertEqual(self.invoke("main.pylos", SETV="val").stdout, b"val\nnone\nnone\nnone\nnone\n")
 
+    def test_doc_searches_for_an_unknown_name(self):
+        def found(*args):
+            head, *lines = self.doc(*args).splitlines()
+            self.assertLessEqual(len(lines), 12)
+            for line in lines:
+                self.assertRegex(line, r"^[^/]+  (built in|std/[a-z]+)  // .+\.$")
+            return head, [re.sub(r"^(?:fn |struct )?([\w.]+).*", r"\1", line) for line in lines]
+
+        # The name without case, _ and points, then a part of it, then the comments, then a misspelling.
+        self.assertEqual(found("toInt"), ("no 'toInt'. Close:", ["str.to_int", "Json.to_int"]))
+        self.assertIn("io_read", found("io.read")[1])
+        self.assertEqual(found("month"), ("no 'month'. Close:", ["Date"]))
+        self.assertEqual(found("trimm"), ("no 'trimm'. Close:", ["str.trim"]))
+        self.assertEqual(found("List.pusj"), ("no 'List.pusj'. Close:", ["List.push"]))
+        self.assertEqual(len(found("the")[1]), 12)
+        # Names of other languages get the answer that the compiler gives in a program, then what it names.
+        for name, answer, first in (
+            ("List.append", "Use push", ["List.push"]),
+            ("append", "On a List: Use push. On a Builder: Use add", ["Builder.add", "Builder.add_byte", "List.push"]),
+            ("exit", 'Return a status from fn main() -> int, stop with die("reason") for status 1, or declare extern', ["die"]),
+            ("os.Exit", "Return a status from fn main() -> int", ["die"]),
+            ("upper", "On a str: ", ["byte.to_lower", "byte.to_upper", "str.to_lower"]),
+            ("strlen", "Write len(s)", ["len"]),
+            ("substr", "Write s[start..end]", []),
+            ("HashMap", "Use Map", ["Map"]),
+            ("format", "Write concat(", ["concat"]),
+            ("fopen", "Write io_read(path)", ["io_read"]),
+            ("sorted", "Write sort(xs)", ["sort", "sort_by"]),
+        ):
+            with self.subTest(name=name):
+                head, names = found(name)
+                self.assertTrue(head.startswith(f"no '{name}'. {answer}"), head)
+                self.assertEqual(names[:len(first)], first)
+        self.assertIn("The type is byte", found("char")[0])
+        self.assertIn(", functions are not values", found("lambda")[0])
+        self.assertIn(", there are no generators", found("yield")[0])
+
     def test_doc_reports_unknown_names_and_bad_input(self):
         self.source.write_text("struct Point { x int }\nfn Point.norm(p Point) {}\n")
         self.assertRegex(self.doc("own"), r"\Abuilt in\n(// .+\n)+own x = value\n\Z")
@@ -4163,20 +4200,10 @@ println(stale(&xs))
         self.assertEqual(self.doc("items.pylos", "P"),
                          "items.pylos:1\nstruct P { x int }\n2: fn P.a(p P)\n3: fn P.b(p P)\n")
         for args, error in (
-            (["trimm"], b"unknown name 'trimm', did you mean 'trim'?"),
-            (["io.read"], b"did you mean 'io_read'?"),
             (["std/txt"], b"did you mean 'std/text'?"),
             (["List.sizes"], b"unknown name 'List.sizes'. List the methods with pylos doc List"),
-            # Names of other languages get the answer that the compiler gives in a program.
-            (["List.append"], b"unknown name 'List.append'. Use push"),
-            (["append"], b"unknown name 'append'. On a List: Use push. On a Builder: Use add"),
-            (["exit"], b"unknown name 'exit'. Return a status from fn main() -> int, stop with die(\"reason\") for status 1, or declare extern"),
-            (["char"], b"unknown name 'char'. The type is byte"),
-            (["format"], b"unknown name 'format'. Write concat("),
-            (["lambda"], b"unknown name 'lambda', functions are not values"),
-            (["yield"], b"unknown name 'yield', there are no generators"),
             (["zzzzzz"], b"Run pylos doc for the modules and built-ins"),
-            (["fopen"], b"unknown name 'fopen'"),
+            # A name in a file is not searched for, and without a match nothing is printed.
             (["main.pylos", "nrom"], b"unknown name 'nrom' in main.pylos, did you mean 'norm'?"),
             (["main.pylos", "Point.zzz"], b"pylos doc main.pylos Point"),
             (["main.pylos", "println"], b"unknown name 'println' in main.pylos"),
