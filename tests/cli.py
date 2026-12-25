@@ -5470,6 +5470,24 @@ match switch {
         # Repeated signs with a space between them are still two operators.
         self.check("let x = 1\nlet y = 3 - -\n    x\nprintln(y, 1 - -1)")
 
+    def test_a_c_compiler_writes_only_in_a_private_directory(self):
+        # Some compilers delete the file they write first. Run as root with one of those, a
+        # check that writes to /dev/null would take that from the whole system.
+        log, cc, _ = self.compilers()
+        self.source.write_text('println(1)\ntest "a" { assert(true) }\n')
+        plain = {name: value for name, value in os.environ.items() if name != "CC"}
+        env = {**plain, "PATH": f"{cc.parent}:{os.environ['PATH']}"}
+        for more in ({}, {"CC": str(cc)}, {"PYLOS_CACHE": "off"}):
+            for command in (["run"], ["run", "--release"], ["run", "--sanitize"], ["test"], ["build", "-o", "made"], ["build", "--debug", "-o", "made"]):
+                with self.subTest(command=command, more=more):
+                    log.write_text("")
+                    subprocess.run([PYLOS, *command, "main.pylos"], cwd=self.root, capture_output=True, timeout=45, check=True,
+                                   env={**env, "PYLOS_CACHE": str(self.cache.parent), **more})
+                    for line in log.read_text().splitlines():
+                        words = line.split()
+                        self.assertRegex(words[words.index("-o") + 1], r"^/.*/\.pylos-\w{6}/(program|heap\.o)$")
+                        self.assertNotIn("/dev/", line)
+
     def test_output_never_replaces_a_special_file(self):
         self.source.write_text("println(1)")
         pipe = self.root / "pipe"
