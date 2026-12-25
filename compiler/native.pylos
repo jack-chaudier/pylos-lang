@@ -85,11 +85,11 @@ fn native_shell(mem *Arena, script str, first str, second str) -> int {
 
 // Replace a source file in one step, so a full disk cannot truncate it. The
 // copy keeps the file's mode. Anything but a regular file is written directly,
-// and so is a file whose directory cannot hold the copy.
+// and so are a file with a second hard link and one whose directory cannot hold the copy.
 fn native_replace(mem *Arena, path str, contents str) -> bool {
     let dest = canonical(mem, path)
     if dest == "" or access(cstr(mem, dest), 2) != 0 or access(cstr(mem, parent_dir(dest)), 2) != 0 or
-    not native_test(mem, "[ -f \"$0\" ]", dest) {
+    not native_test(mem, "[ -f \"$0\" ] && [ -z \"$(find \"$0\" -links +1)\" ]", dest) {
         return native_write(mem, path, contents)
     }
     let held = native_hold(mem)

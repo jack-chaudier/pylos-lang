@@ -86,14 +86,14 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 - A failure without a source position, such as a missing entry file, has null values for `file`, `line`, `column`, `end_line` and `end_column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
 
-`pylos check --fix FILE` makes the repairs that stand as a `fix`, one at a time, and checks the text after each. When the lines that a repair changed get an error that they did not have, the repair is taken back. The file is written once, at the end. `--fix` then reports the errors that remain, as `check` does, and exits with status 1 if there are any. It does not change imported files, and it stops after 100 repairs.
+`pylos check --fix FILE` makes every repair that stands as a `fix`. It makes those of one check together and checks the text again, because a repair can uncover the next error, also on the same line. A repair that leaves its error as it was is taken back. The file is written once, at the end, and one with a second hard link is written in place, so both names stay one file. `--fix` then reports the errors that remain, as `check` does, and exits with status 1 if there are any. It does not change imported files, and it stops after 100 repairs.
 
-Each repair is one line on standard error, and so is each one that was taken back:
+Each repair is one line on standard error, in the order of the file, and so is each one that was taken back:
 
 ```text
 main.pylos:3: True -> true
-main.pylos:9: not repaired, def -> fn would give: int has no field 'size'
-repaired 1 error in main.pylos
+main.pylos:9: def -> fn
+repaired 2 errors in main.pylos
 ```
 
 With `--json` the object also has `fixed`, the number of repairs, and the lists `edits` and `undone`. Their entries have `line`, `old` and `new`, and those of `undone` have the error as `message`. Lines count in the file as it was written.

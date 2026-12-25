@@ -8530,7 +8530,7 @@ fn long(n int) {
         text = run.stderr.decode()
         self.assertIn("unknown function 'missing'", text)
         self.assertIn("unknown name 'pub'", text)
-        self.assertTrue(text.endswith("main.pylos:7: # é -> // é\nmain.pylos:5: True -> true\nmain.pylos:8: assert_eq(1, 1) -> assert(1 == 1)\n"
+        self.assertTrue(text.endswith("main.pylos:5: True -> true\nmain.pylos:7: # é -> // é\nmain.pylos:8: assert_eq(1, 1) -> assert(1 == 1)\n"
                                       "repaired 3 errors in main.pylos\n"), text)
         self.assertIn("fn g() { println(true); missing(2) }\nfn h() {\n    // é\n    assert(1 == 1)\n}\n", self.source.read_text())
         # Without an error it says nothing and leaves the file.
@@ -8630,26 +8630,24 @@ fn long(n int) {
                                 "fn d(q Q) -> int => q.y\nfn e() -> int => gone(1)\nfn g() -> int => gone(2)\nfn h() -> int => lost\n"),
                          [(2, "unknown-type"), (4, "unknown-field"), (6, "unknown-function"), (8, "unknown-name")])
 
-    def test_check_fix_takes_back_what_gives_a_new_error(self):
-        # A line that gets another error stays as it was, and the rest of the file is repaired.
-        for line, after, reason in (("def f(a int) -> int { return a.nope }", None, "int has no field 'nope'"),
-                                    ("fn f(a string) -> int => a + 1", None, "operator '+'"),
-                                    ("def f(a string) -> bool => True", "fn f(a str) -> bool => true", None)):
+    def test_check_fix_makes_every_certain_repair(self):
+        # An error that a repair uncovers is reported, and the repair stays.
+        for line, after, reason in (("def f(a int) -> int { return a.nope }", "fn f(a int) -> int { return a.nope }", "int has no field 'nope'"),
+                                    ("fn f(a string) -> int => a + 1", "fn f(a str) -> int => a + 1", "operator '+'"),
+                                    ("def f(a string) -> bool => True", "fn f(a str) -> bool => true", None),
+                                    ("fn f(n int, x float) -> float => x * int(n)", "fn f(n int, x float) -> float => x * ((n as int) as float)", None)):
             with self.subTest(code=line):
                 source = "fn g() -> bool {{ let mut x = true; return x }}\n{}\nprintln(g())\n"
                 self.source.write_text(source.format(line))
-                run = self.invoke("check", "--fix", "--json", "main.pylos", status=int(after is None))
-                report = json.loads(run.stdout)
-                self.assertEqual(self.source.read_text(), source.format(after or line).replace("let mut", "var"))
+                offered = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                report = json.loads(self.invoke("check", "--fix", "--json", "main.pylos", status=int(reason is not None)).stdout)
+                self.assertEqual(self.source.read_text(), source.format(after).replace("let mut", "var"))
                 self.assertEqual(report["edits"][0], {"line": 1, "old": "let mut", "new": "var"})
-                self.assertEqual(len(report["edits"]), report["fixed"])
-                if after is None:
-                    undone, = report["undone"]
-                    self.assertEqual(undone["line"], 2)
-                    self.assertIn(reason, undone["message"])
-                    self.assertIn(b"main.pylos:2: not repaired, ", self.invoke("check", "--fix", "main.pylos", status=1).stderr)
-                else:
-                    self.assertEqual((report["ok"], report["undone"], report["fixed"]), (True, [], 4))
+                self.assertEqual((len(report["edits"]), report["undone"]), (report["fixed"], []))
+                self.assertGreaterEqual(report["fixed"], sum("fix" in item for item in offered))
+                self.assertEqual(any("fix" in item for item in report["diagnostics"]), False)
+                if reason:
+                    self.assertIn(reason, report["diagnostics"][0]["message"])
         # No more than 100 repairs, also when one gives the next.
         self.source.write_text("println(True)\n" * 130)
         report = json.loads(self.invoke("check", "--fix", "--json", "main.pylos", status=1).stdout)
@@ -8658,8 +8656,19 @@ fn long(n int) {
         # Places are those of the file as it is written.
         self.source.write_text("println(\"a\");println(True)\nlet mut x = 1\nfor (var i = 0; i < 3; i++) { x += i }\nprintln(x)\n")
         run = self.invoke("check", "--fix", "main.pylos")
-        self.assertEqual(run.stderr.decode().splitlines(), ["main.pylos:2: let mut -> var",
-                         "main.pylos:3: for (var i = 0; i < 3; i++) -> for i in 0..3", "main.pylos:1: True -> true", "repaired 3 errors in main.pylos"])
+        self.assertEqual(run.stderr.decode().splitlines(), ["main.pylos:1: True -> true", "main.pylos:2: let mut -> var",
+                         "main.pylos:3: for (var i = 0; i < 3; i++) -> for i in 0..3", "repaired 3 errors in main.pylos"])
+        # A warning is printed once, and another name of the file stays one.
+        self.source.write_text("def f() {}\nfor i in 5..0 { print(i) }\nf()\n")
+        os.link(self.source, self.root / "other.pylos")
+        self.assertEqual(self.invoke("check", "--fix", "main.pylos").stderr.count(b"warning: "), 1)
+        self.assertEqual((self.root / "other.pylos").read_bytes(), self.source.read_bytes())
+        self.assertIn(b"fn f() {}", self.source.read_bytes())
+        # The repairs of one check are made at once, so many broken functions take a few checks.
+        self.source.write_text("".join(f"def f{i}(a int) -> int {{ return a }}\n" for i in range(5000)))
+        started = time.monotonic()
+        self.assertEqual(self.invoke("check", "--fix", "main.pylos", status=1).stderr.count(b": def -> fn\n"), 100)
+        self.assertLess(time.monotonic() - started, 9)
 
     def test_a_diagnostic_has_a_code_and_an_end(self):
         root = Path(__file__).resolve().parents[1]

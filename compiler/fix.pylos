@@ -1,6 +1,6 @@
-// check --fix. It makes one certain repair at a time and checks the text again in a
-// process of its own, so a repair that breaks something can be taken back. The file is
-// written once, at the end.
+// check --fix. It makes the certain repairs that one check found and checks the text again
+// in a process of its own, because a repair can uncover the next error. The file is written
+// once, at the end.
 import "ast"
 import "core"
 import "load"
@@ -16,7 +16,7 @@ struct Made {
     old str
     new str
     shown str
-    // The error that came after a repair that was taken back.
+    // The error that a repair left as it was, so that it was taken back.
     reason str
     next *Made
 }
@@ -139,41 +139,16 @@ fn row_end(s str, at int) -> int {
     return to
 }
 
-// How often the lines between two offsets have a message.
-fn count_errors(found Checked, path str, text str, from int, to int, msg str) -> int {
-    let first = row_start(text, from)
-    let last = row_end(text, to)
-    var count = 0
+// Whether the error of a repair is still in its place after it.
+fn still_stands(found Checked, path str, at int, msg str) -> bool {
     var entry = found.entries
     while entry != null {
-        count += (entry.path == path and entry.at >= first and entry.at <= last and entry.msg == msg) as int
-        entry = entry.next
-    }
-    return count
-}
-
-// The part of a text that repairs changed, and the same part of the text before them.
-struct Changed {
-    from int
-    to int
-    was_to int
-}
-
-// An error in the lines that repairs changed which the text before them did not have.
-fn new_error(mem *Arena, path str, before Checked, was str, after Checked, text str, part Changed) -> *Entry {
-    let first = row_start(text, part.from)
-    let last = row_end(text, part.to)
-    var entry = after.entries
-    while entry != null {
-        if entry.path == path and entry.at >= first and entry.at <= last {
-            let now = count_errors(after, path, text, part.from, part.to, entry.msg)
-            if now > count_errors(before, path, was, part.from, part.was_to, entry.msg) {
-                return entry
-            }
+        if entry.path == path and entry.at == at and entry.msg == msg {
+            return true
         }
         entry = entry.next
     }
-    return null
+    return false
 }
 
 // Move the places after an edit.
@@ -187,6 +162,16 @@ fn shift(list *Made, edit *Edit) {
     }
 }
 
+// A list of repairs is in the order of the text.
+fn add_made(list **Made, item *Made) {
+    var place = list
+    while *place != null and (*place).at <= item.at {
+        place = &(*place).next
+    }
+    item.next = *place
+    *place = item
+}
+
 // Whether an edit was made and taken back.
 fn refused(list *Made, edit *Edit) -> bool {
     var item = list
@@ -197,14 +182,6 @@ fn refused(list *Made, edit *Edit) -> bool {
         item = item.next
     }
     return false
-}
-
-fn last_made(list **Made) -> **Made {
-    var place = list
-    while *place != null {
-        place = &(*place).next
-    }
-    return place
 }
 
 fn new_made(mem *Arena, text str, edit *Edit) -> *Made {
@@ -290,7 +267,7 @@ fn print_changes(mem *Arena, path str, text str, list *Made, made bool) {
         })
         stderr(cat3(mem, place, item.shown, match made {
             true => "\n",
-            false => cat3(mem, " would give: ", item.reason, "\n")
+            false => cat3(mem, " would leave: ", item.reason, "\n")
         }))
         item = item.next
     }
@@ -305,72 +282,79 @@ fn driver_fix(task *Task) -> int {
     if not first.done {
         return 1
     }
-    // The last text without a new error, and what a check of it found.
     var good = original
     var known = first
     var made *Made = null
     var undone *Made = null
     var count = 0
     while count < most_repairs {
+        // Every repair of one check that touches no other is made at once.
+        var text = buffer(mem)
+        var round *Entry = null
+        var last = &round
+        var size = 0
+        var at = 0
         var entry = known.entries
-        while entry != null and (entry.fix == null or refused(undone, entry.fix)) {
+        while entry != null and count + size < most_repairs {
+            let edit = entry.fix
+            if edit != null and (edit.from > at or round == null) and not refused(undone, edit) {
+                let part = take(mem, sizeof(Entry)) as *Entry
+                *part = *entry
+                part.next = null
+                *last = part
+                last = &part.next
+                put(&text, good[at..edit.from])
+                put(&text, edit.text)
+                at = edit.to
+                size += 1
+            }
             entry = entry.next
         }
-        if entry == null {
+        if round == null {
             break
         }
-        // One repair can need the next, as in two habits on one line.
-        var text = good
-        var part = Changed { from: entry.fix.from, to: entry.fix.to, was_to: entry.fix.to }
-        var chain *Made = null
-        var steps = 0
-        var edit = entry.fix
-        var found = known
-        var wrong *Entry = null
-        while true {
-            shift(chain, edit)
-            let item = new_made(mem, text, edit)
-            *last_made(&chain) = item
-            text = cat3(mem, text[..edit.from], edit.text, text[edit.to..])
-            steps += 1
-            part.from = min_end(part.from, edit.from)
-            if edit.to > part.to {
-                part.was_to += edit.to - part.to
-                part.to = edit.to
-            }
-            part.to += len(edit.text) - (edit.to - edit.from)
-            found = find_errors(task, text)
-            if not found.done {
-                return 1
-            }
-            wrong = new_error(mem, path, known, good, found, text, part)
-            if wrong == null or wrong.fix == null or count + steps >= most_repairs {
-                break
-            }
-            edit = wrong.fix
+        put(&text, good[at..])
+        let found = find_errors(task, content(&text))
+        if not found.done {
+            return 1
         }
-        if wrong != null {
-            chain.next = null
-            chain.at = entry.fix.from
-            chain.reason = wrong.msg
-            *last_made(&undone) = chain
+        // Without those that left their error as it was, the others are made again.
+        var useless = false
+        var part = round
+        while part != null {
+            var place = part.at
+            var other = round
+            while other != null {
+                if part.at >= other.fix.to and other.fix.to > other.fix.from or part.at > other.fix.from and other.fix.to == other.fix.from {
+                    place += len(other.fix.text) - (other.fix.to - other.fix.from)
+                }
+                other = other.next
+            }
+            if still_stands(found, path, place, part.msg) {
+                let item = new_made(mem, good, part.fix)
+                item.reason = part.msg
+                add_made(&undone, item)
+                useless = true
+            }
+            part = part.next
+        }
+        if useless {
             continue
         }
-        // The places of the chain are those of the new text, the others still move.
-        let size = len(text) - len(good)
-        for list in [made, undone] {
-            var item = list
-            while item != null {
-                if item.at >= part.was_to {
-                    item.at += size
-                }
-                item = item.next
+        // From the last to the first, so that the places of the rest still hold.
+        for i in size - 1..=0 by -1 {
+            part = round
+            for _ in 0..i {
+                part = part.next
             }
+            let item = new_made(mem, good, part.fix)
+            shift(made, part.fix)
+            shift(undone, part.fix)
+            add_made(&made, item)
         }
-        *last_made(&made) = chain
-        good = text
+        good = content(&text)
         known = found
-        count += steps
+        count += size
     }
     var status = (known.entries != null or (task.strict and known.warnings != "")) as int
     if count > 0 and (read_source(mem, path, task.json) != original or not native_replace(mem, path, good)) {
