@@ -404,22 +404,40 @@ static void py_extend(void *list, size_t count, size_t *room, const char *file, 
     if (!old) py_misused(file, line, "out of memory");
     memcpy(list, &old, sizeof(old));
 }
+/* These lists take the lock, because another thread looks for its mistakes in them. */
 static void py_own_other(void *p, const char *file, int line) {
     if (!py_now) return;
+    py_lock();
     py_extend(&py_now->others, py_now->other_count, &py_now->other_room, file, line);
     py_now->others[py_now->other_count++] = p;
+    py_unlock();
 }
-/* Take memory from C out of the arena of this thread that owns it, and return that
- * arena. It is probably recent. */
-static py_region *py_disown_other(const void *p) {
-    for (py_region *r = py_inner; r; r = r->outer) {
+static _Noreturn void py_foreign(const char *what, const py_block *block, const py_place *began, const char *file, int line) {
+    py_problem(what);
+    py_say(" of memory from an arena of another thread");
+    if (block) py_describe(block);
+    py_say_place("\n  That arena began at ", (py_place){NULL, began->file, began->line});
+    py_misused(file, line, py_text);
+}
+/* Take memory from C out of the arena that owns it, and return that arena, or null. It is
+ * probably recent. An arena belongs to one thread, and it alone may free or resize its
+ * memory. */
+static py_region *py_disown_other(const void *p, const char *what, const char *file, int line) {
+    py_region *owner = NULL;
+    py_place other = {0};
+    py_lock();
+    for (py_region *r = py_regions; r && !owner; r = r->next) {
         for (size_t i = r->other_count; i--;) {
             if (r->others[i] != p) continue;
-            r->others[i] = r->others[--r->other_count];
-            return r;
+            owner = r;
+            if (r->thread != &py_inner) other = *r->at;
+            else r->others[i] = r->others[--r->other_count];
+            break;
         }
     }
-    return NULL;
+    py_unlock();
+    if (other.file) py_foreign(what, NULL, &other, file, line);
+    return owner;
 }
 
 void *py_alloc(size_t size, int64_t count, const char *file, int line) {
@@ -478,14 +496,8 @@ static void py_not_static(const void *p, const char *file, int line) {
 #else
 #define py_not_static(p, file, line) ((void)0)
 #endif
-/* An arena belongs to one thread, and it alone may free or resize its memory. */
 static void py_own_region(const py_block *block, const char *what, const char *file, int line) {
-    if (!block->region || block->region->thread == &py_inner) return;
-    py_problem(what);
-    py_say(" of memory from an arena of another thread");
-    py_describe(block);
-    py_say_place("\n  That arena began at ", (py_place){NULL, block->region->at->file, block->region->at->line});
-    py_misused(file, line, py_text);
+    if (block->region && block->region->thread != &py_inner) py_foreign(what, block, block->region->at, file, line);
 }
 /* Mark a block as gone and queue it. Its first mark is cleared already. */
 static void py_retire(py_block *block, const void *gone, uint32_t line) {
@@ -505,7 +517,7 @@ void py_free(void *p, const char *file, int line) {
     if (!p) return;
     if (!PY_INSIDE(p)) {
         py_not_static(p, file, line);
-        py_disown_other(p);
+        py_disown_other(p, "free", file, line);
         free(p);
         return;
     }
@@ -624,7 +636,7 @@ void py_home_leave(int64_t was) { py_now = (py_region *)was; }
 void *py_resize(void *old, size_t size, const char *file, int line) {
     if (old && !PY_INSIDE(old)) {
         py_not_static(old, file, line);
-        py_region *now = py_now, *owner = py_disown_other(old);
+        py_region *now = py_now, *owner = py_disown_other(old, "resize", file, line);
         old = realloc(old, size + !size);
         if (!old) py_misused(file, line, "out of memory");
         py_now = owner;
@@ -667,7 +679,9 @@ void py_lend_inside(const void *p) {
 /* A collection changes. If its storage was lent, move it, so that the next use of
  * an older view is caught even when there was room for the change. Storage that
  * the library did not allocate stays, and so does what List.reserve promised.
- * Large blocks can only move so often, because copying them takes time. */
+ * Large blocks can only move so often, because copying them takes time. Storage in an
+ * arena of another thread stays too. A change that needs no more storage is allowed there,
+ * as in an optimized program, and only that thread could move it. */
 void py_renew(void *slot, int64_t bytes, const char *file, int line) {
     static PY_OWN uint64_t changes, copied;
     void *old;
@@ -675,6 +689,7 @@ void py_renew(void *slot, int64_t bytes, const char *file, int line) {
     ++changes;
     if (!py_whole(old)) return;
     py_block *block = (py_block *)old - 1;
+    if (block->region && block->region->thread != &py_inner) return;
     if (!block->note || block->size != (size_t)bytes || block->made_line || strcmp(py_marked(block->made, 0).function, "List.reserve") == 0 ||
         copied + block->size > ((uint64_t)64 << 20) + 256 * changes) return;
     copied += block->size;

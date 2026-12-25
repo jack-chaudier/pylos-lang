@@ -4017,14 +4017,17 @@ if op == "full" { xs = made(8); xs.push(1) }
 if op == "room" { xs = made(7); xs.push(1) }
 if op == "items" { arena { let lists = alloc(List[int], 2); join(spawn push(&lists[1])) } }
 if op == "thread" { arena { var ys = made(0); join(spawn push(&ys)) } }
-if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[..]; join(spawn push(&ys)) } }
+if op == "lent" { arena { var ys List[int] = List.new(); ys.push(1); let v = ys[..]; join(spawn push(&ys)); println(v[0], len(ys), ys[1]) } }
 """)
+        # A change that fits in the storage is fine from any thread, also when a view was taken.
+        for mode in (("run",), ("run", "--release"), ("run", "--sanitize")):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(*mode, "main.pylos", "lent").stdout, b"121\n")
         ended = "growth of a collection whose arena ended, in _grow (<std/list>:53)\n  Make it outside of that arena, so that it can outlive it\n"
         thread = "growth of a collection in an arena of another thread, in _grow (<std/list>:53)\n  That arena began at main.pylos:{}. Only the thread that runs it can add to the collection\n  Fill one that this thread makes, or make this one outside of every arena\n"
         grown = (ended, thread.format(14), thread.format(15))
         for op, line, message in (("full", 12, grown[0]), ("items", 2, grown[1]), ("thread", 2, grown[2]),
-                                  ("room", 13, "use of memory from an arena that ended"),
-                                  ("lent", 2, "resize of memory from an arena of another thread")):
+                                  ("room", 13, "use of memory from an arena that ended")):
             with self.subTest(op=op):
                 self.assertIn(f"main.pylos:{line}: runtime error: {message}", self.invoke("main.pylos", op, status=1).stderr.decode())
                 if message in grown:
@@ -4526,6 +4529,30 @@ rows.free()
         for mode in (("run", "--leaks"), ("run", "--release"), ("run", "--sanitize")):
             with self.subTest(mode=mode):
                 self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"12\n")
+
+    @unittest.skipUnless(sys.platform == "linux", "a limit on the address space")
+    def test_a_run_without_checks_reports_a_free_by_another_thread(self):
+        # Under the limit, the memory comes from C. The arena would free it a second time.
+        self.source.write_text("""extern fn realloc(p *byte, n uint) -> *byte
+fn drop(xs []int) { free(xs) }
+fn more(p *byte) { realloc(p, 100000) }
+arena {
+    let xs = alloc(int, 100)
+    let ys = alloc(int, 100)
+    free(ys)
+    if arg(0) == "free" { join(spawn drop(xs)) }
+    if arg(0) == "resize" { join(spawn more(data(xs) as *byte)) }
+    if arg(0) == "own" { println(realloc(data(xs) as *byte, 100000)[99999] as int) }
+}
+""")
+        for op, line in (("free", 2), ("resize", 3), ("own", 0)):
+            for limit in ("unlimited", 900000):
+                with self.subTest(op=op, limit=limit):
+                    result = self.invoke("-c", f'ulimit -v {limit}; exec "$0" main.pylos {op}', PYLOS, exe="/bin/sh", status=int(line > 0))
+                    self.assertEqual(b"does not check memory" in result.stderr, limit != "unlimited")
+                    if line:
+                        self.assertIn(f"main.pylos:{line}: runtime error: {op} of memory from an arena of another thread\n".encode(), result.stderr)
+                        self.assertIn(b"  That arena began at main.pylos:4\n", result.stderr)
 
     def test_a_list_without_memory_in_an_arena_names_the_library(self):
         # The first storage of a list takes another way than a larger one.
