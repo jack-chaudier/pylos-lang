@@ -198,6 +198,8 @@ struct Task {
     // Where the arguments of a script start.
     rest int
     needs *Need
+    // How often the program was loaded again for them.
+    loads int
     files *Source
     reported *Report
     reports Buf
@@ -384,6 +386,7 @@ fn driver(mem *Arena) -> int {
         timeout: timeout,
         rest: i,
         needs: null,
+        loads: 0,
         files: null,
         reported: null,
         reports: buffer(mem),

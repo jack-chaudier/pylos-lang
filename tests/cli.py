@@ -293,6 +293,26 @@ println(entries[0].key, len(row.names))
         self.script('fn join(a int, b int) -> int => a * b\nfn str.to_upper(s str) -> int => 5\nstruct Heap { n int }\nfn sort_with(n int) -> int => n\nlet h = Heap { n: 1 }\n'
                     'own w = "a b".words().to_list()\nprintln(join(2, 3), "a".to_upper(), h.n, sort_with(4), w[1])', b"6514b\n")
 
+    def test_a_program_without_imports_loads_a_few_times(self):
+        # Methods and functions of the program with the names of the library, in files that do
+        # not see them, hide what a file needs. Each file then needs something else.
+        uses = ['s.contains("a") as int', 'len(s.trim())', "s.to_int() else 0", "(2.5).floor() as int", "(-3).abs()",
+                "len(s.words().to_list())", "len(s.replace(s, s))", "s[0].is_digit() as int", "(s.to_date() == none) as int"]
+        clash = "struct R { x int }\n" + "".join(f"fn R.{name}(r R) -> int => r.x\n" for name in (
+            "contains", "trim", "to_int", "floor", "abs", "words", "replace", "is_digit", "to_date", "to_list"))
+        count = 300
+        for i in range(count):
+            body = f"fn h_{i}(s str) -> int => {uses[i % len(uses)]}\n"
+            (self.root / f"m{i}.pylos").write_text(body)
+        calls = "".join(f'    n += h_{i}(" a ")\n' for i in range(count))
+        imports = "".join(f'import "m{i}"\n' for i in range(count))
+        self.source.write_text(f"{imports}{clash}fn main() {{\n    var n = 0\n{calls}    println(n)\n}}\n")
+        # Nothing of an earlier load is given back, so the memory of a check counts them.
+        # Four take 12 MB here, and one for each file took more than 400 MB.
+        result = subprocess.run(["/bin/sh", "-c", 'ulimit -v 100000 2>/dev/null; exec "$0" check main.pylos', PYLOS],
+                                cwd=self.root, capture_output=True, timeout=45)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+
     def test_names_of_the_program_come_before_the_library(self):
         # The file that uses text for trim keeps its own names of that module, and of others.
         self.files(shapes="struct Date { x int }\nfn count(n int) -> int => n + 100\nfn trimmed(s str) -> str => s.trim()\n"

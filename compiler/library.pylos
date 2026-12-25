@@ -150,8 +150,31 @@ fn has_method(p *Program, src *Source, name str) -> bool {
     return false
 }
 
-// Collect what else a file needs, first by its names and then by its methods, so that the
-// program loads twice and not once for each module.
+// Collect every module that some name in a file could need, whatever else has the name.
+fn library_visit_wide(p *Program, src *Source, first *Node) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.Call or k == K.Named or k == K.Name or k == K.Record or k == K.Method {
+            for slot in p.library {
+                var item = slot
+                while item != null {
+                    if item.name == n.name or method_named(item.name, n.name) {
+                        library_need(p, src, item.module)
+                    }
+                    item = item.next
+                }
+            }
+        }
+        library_visit_wide(p, src, n.a)
+        library_visit_wide(p, src, n.b)
+        library_visit_wide(p, src, n.c)
+        library_visit_wide(p, src, n.d)
+        n = n.next
+    }
+}
+
+// Collect what else a file needs, first by its names and then by its methods.
 fn library_visit(p *Program, src *Source, first *Node, methods bool) {
     var n = first
     while n != null {
@@ -199,12 +222,27 @@ fn library_find(p *Program, src *Source, name str, owner *Decl, at int, value bo
     if found.other != "" {
         reject(src, at, cat5(p.mem, cat3(p.mem, "'", name, "' is in both "), found.module, " and ", found.other, ". Add the import of the one that you mean"))
     }
-    library_need(p, src, found.module)
+    library_load(p, src, found.module)
+}
+
+// Load the program again with a module for a file, and with what else its files need. The
+// first time collects the modules that they are likely to need, and it is nearly always
+// enough. The second time takes each that they could need, and the third takes all, so
+// there are at most four loads whatever the program declares.
+fn library_load(p *Program, src *Source, module str) {
+    library_need(p, src, module)
+    p.task.loads += 1
     var file = p.files
     while file != null {
-        if not standard(file) {
+        if not standard(file) and p.task.loads == 1 {
             library_visit(p, file, file.root, false)
             library_visit(p, file, file.root, true)
+        } else if not standard(file) and p.task.loads == 2 {
+            library_visit_wide(p, file, file.root)
+        } else if not standard(file) {
+            for name in standard_modules {
+                library_need(p, file, name)
+            }
         }
         file = file.next
     }
