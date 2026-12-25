@@ -3802,6 +3802,15 @@ let c = argc() > 9
                 found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
                 self.assertEqual([(d["line"], d["code"]) for d in found], expected)
 
+    def test_a_local_array_that_a_loop_or_slice_changes_may_be_returned(self):
+        """Its pointers may lead somewhere else by then. A loop that only reads leaves them."""
+        pre = "fn put(v []*int, q *int) { v[0] = q }\n"
+        for change in ["for p in a { p = q }", "for p in a[..] { p = q }", "let v = a[..]\nv[0] = q", "put(a[..], q)", "fill(a[..], q)", "for i, p in a { a[i] = q }"]:
+            with self.subTest(change=change):
+                self.script(f"{pre}fn f(q *int) -> [1]*int {{ var x = 1; var a = [&x]\n{change}\nreturn a }}\nvar y = 5\nprintln(*f(&y)[0])", b"5\n")
+        self.script("fn f(q *int) -> [1][1]*int { var x = 1; var a = [[&x]]\nfor r in a { for p in r { p = q } }\nreturn a }\nvar y = 5\nprintln(*f(&y)[0][0])", b"5\n")
+        self.rejects("", [("fn f() -> [1]*int { var x = 1; var a = [&x]\nfor p in a { println(*p) }\nreturn a }", "this refers to 'x', local storage that ends with the function", 3)])
+
     def test_writing_a_whole_value_reads_it(self):
         two = "let xs = alloc(int, 2)\n"
         view = "own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\n"
@@ -3835,7 +3844,7 @@ let c = argc() > 9
                 self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=status).stderr, b"")
 
     def test_the_item_of_a_changing_loop_is_the_element(self):
-        """Such a loop changes the list, and the list can change its item, so check says nothing."""
+        """Such a loop changes the list, and the list can change its item, so check says only what is certain."""
         one = "own xs = List.from([concat(\"a\", 1)])\n"
         for code, expected in [
             (one + "free_all(xs[..])\nfor t in xs { t = \"z\" }\nprintln(xs[0])", b"z\n"),
@@ -3851,6 +3860,21 @@ let c = argc() > 9
             with self.subTest(code=code):
                 self.script(code, expected)
                 self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stdout, expected)
+        # What is known of xs[i] is known of the item, by the name that the loop gives it.
+        rows = "own rows List[List[int]] = List.new()\nrows.push(List.new())\nrows[0].push(1)\n"
+        self.rejects(one, [
+            ("for t in xs { free_all(xs[..])\nprintln(t); t = \"\" }", "'t' was freed by free_all on line 2. Move that call", 2),
+            ("for t in xs { free_all(xs[..])\nfree(t); t = \"\" }", "'t' was already freed by free_all on line 2", 2),
+            ("for t in xs { let v = t; free_all(xs[..])\nprintln(v); t = \"\" }", "'v' was freed by free_all on line 2", 2),
+        ])
+        self.rejects("", [("own n List[int] = List.new()\nn.push(1)\nfor x in n { let p = &x; n.push(2)\nprintln(*p) }", "'p' refers to 'n', which List.push changed on line 3", 4),
+                          ("let v = alloc(int, 2)\nfree(v)\nfor x in v { x = 1 }", "'v' was freed on line 2", 3)])
+        # The loop finds its list again at each use, so a change is neither an error nor a warning.
+        for code in [rows + "for r in rows { r.push(1); rows.push(List.new()) }", rows + "for r in rows { r.push(1); if len(rows) < 3 { rows.push(List.new()) } }",
+                     "own n List[int] = List.new()\nn.push(1)\nfor x in n { x += 1; if x < 9 { n.push(x) } }\nprintln(n)"]:
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                self.assertEqual(self.invoke("run", "main.pylos").stderr, b"")
         # The item of any other loop is a copy.
         self.rejects(one, [("for t in xs { free(t); println(t) }", "'t' was freed on line 2", 1),
                            ("for t in xs { free(t); free(t) }", "'t' was already freed on line 2", 1)])

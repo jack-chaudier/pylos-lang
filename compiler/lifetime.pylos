@@ -89,7 +89,7 @@ enum Deed {
     Call,
     // Calls reserve on it.
     Reserve,
-    // Assigns to a part of it, or takes the address of a part.
+    // Assigns to a part of it, or takes the address or a slice of a part.
     Part
 }
 
@@ -207,7 +207,7 @@ fn add_event(b *Body, deed Deed, n *Node, at int, method str) {
 // The name that a field or an item belongs to, or null.
 fn entire(place *Node) -> *Node {
     var n = place
-    while n != null and (n.kind == K.Field or n.kind == K.Index) {
+    while n != null and (n.kind == K.Field or n.kind == K.Index or n.kind == K.Slice) {
         n = n.a
     }
     if n == null or n.kind != K.Name {
@@ -225,6 +225,9 @@ fn gather(b *Body, first *Node) {
             if name != null {
                 add_event(b, Deed.Part, name, name.at, "")
             }
+        }
+        if k == K.Slice and entire(n.a) != null {
+            add_event(b, Deed.Part, entire(n.a), n.at, "")
         }
         let named = n.a != null and n.a.kind == K.Name
         if k == K.Assign and named {
@@ -246,6 +249,15 @@ fn gather(b *Body, first *Node) {
         gather(b, n.b)
         gather(b, n.c)
         gather(b, n.d)
+        if k == K.Each {
+            // A loop that changes its item changes a part of what it is over. All events
+            // after the loop starts are in it so far.
+            let over = entire(n.a)
+            let part = does(b, Deed.Part, n.name, n.at, ever)
+            if over != null and (part or does(b, Deed.Set, n.name, n.at, ever) or does(b, Deed.Lend, n.name, n.at, ever) or does(b, Deed.Call, n.name, n.at, ever)) {
+                add_event(b, Deed.Part, over, n.at, "")
+            }
+        }
         n = n.next
     }
 }
@@ -2254,6 +2266,10 @@ fn loops_over(b *Body, s *Scope, root *Binding) -> bool {
         return false
     }
     let loop = s.prev.now
+    if loop.call != null and loop.call_body == b.id and loop.call.kind == K.Range {
+        // It changes its item, so it takes the list again at each use.
+        return false
+    }
     let inner = b.scope
     b.scope = s.prev
     let source = find_binding(b, loop.a.name)
