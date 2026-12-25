@@ -797,26 +797,6 @@ void py_note_taken(const void *p, int64_t count, bool *same, const py_place *sit
     __atomic_store_n(&change->early, site, __ATOMIC_RELEASE);
     __atomic_store_n(&change->of, p, __ATOMIC_RELEASE);
 }
-static _Noreturn void py_report_taken(const char *kind, const void *then, py_place at, const py_place *site, const char *file, int line) {
-    py_problem("a later part of the same expression changed this ");
-    py_say("%s after it was taken", kind);
-    if (PY_INSIDE(then) && !PY_NOTED(then)) {
-        py_block dead = {0};
-        py_find_dead(then, &dead);
-        if (dead.gone) at = py_marked(dead.gone, dead.note);
-    }
-    py_say("\n  That part is at %s:%d", site->file, site->line);
-    if (at.file) py_say_place(", and the change at ", at);
-    py_say("\n  %s", site->function);
-    py_misused(file, line, py_text);
-}
-/* The program looked at the variable itself, where the storage of the value that was taken
- * could not tell. then and now are the storage. */
-void py_changed_since(const char *kind, const void *then, const void *now, const py_place *site, const char *file, int line) {
-    const py_place *at = NULL;
-    if (PY_NOTED(now) && __atomic_load_n(&PY_CHANGE(now)->of, __ATOMIC_ACQUIRE) == now) at = __atomic_load_n(&PY_CHANGE(now)->at, __ATOMIC_ACQUIRE);
-    py_report_taken(kind, then, at ? *at : (py_place){0}, site, file, line);
-}
 void (py_check_count)(const void *p, int64_t count, const char *file, int line) {
     if (!PY_INSIDE(p)) return;
     uint32_t note = PY_NOTED(p) ? PY_COUNT_OF(p) : 0;
@@ -833,7 +813,16 @@ void (py_check_count)(const void *p, int64_t count, const char *file, int line) 
     bool heap = strcmp(file, "<std/heap>") == 0;
     py_place at = change.at ? *change.at : (py_place){0};
     if (change.early) {
-        py_report_taken(heap ? "Heap" : "Map", p, at, change.early, file, line);
+        py_problem(heap ? "a later part of the same expression changed this Heap after it was taken" : "a later part of the same expression changed this Map after it was taken");
+        if (!note) {
+            py_block dead = {0};
+            py_find_dead(p, &dead);
+            if (dead.gone) at = py_marked(dead.gone, dead.note);
+        }
+        py_say("\n  That part is at %s:%d", change.early->file, change.early->line);
+        if (at.file) py_say_place(", and the change at ", at);
+        py_say("\n  %s", change.early->function);
+        py_misused(file, line, py_text);
     }
     py_problem(heap ? "a copy of this Heap changed the items that they share" : "a copy of this Map changed the entries that they share");
     if (at.file) py_say_place("\n  The copy changed at ", at);

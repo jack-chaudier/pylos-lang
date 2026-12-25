@@ -4280,87 +4280,62 @@ h.push(1)
                 self.source.write_text(pre + code + "\n")
                 self.assertEqual(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"], [])
 
-    def test_a_checked_run_looks_at_a_collection_that_a_later_argument_lends(self):
-        # Without storage, a Map or Heap has no place for a number that tells of a change.
-        maps = """fn intern(m *Map[str, int], name str) -> str {
-    if not m.has(name) { m.set(name, len(*m)) }
-    return name
+    def test_a_collection_that_a_call_took_stays_as_it_was(self):
+        """A later argument may give the variable another one, or fill an empty one that has no storage."""
+        for code, output, warned in (
+            ("""fn rotate(open *List[int], done *List[List[int]]) -> int {
+    done.push(*open)
+    *open = List.new()
+    return len(*done)
 }
-fn peek(m *Map[str, int], name str) -> str { if m.has("zz") { return "zz" }; return name }
-fn again(m *Map[str, int], name str) -> str { for k, v in *m { m.set(k, v + 1) }; return name }
-fn wipe(m *Map[str, int], name str) -> str { m.clear(); return name }
-fn show(c Map[str, int], key str) -> int => c.get(key) else -1
-fn both(c Map[str, int], a str, b str) -> int => (c.get(a) else -1) + (c.get(b) else -1)
-var c Map[str, int] = Map.new()
-"""
-        heaps = """import "std/heap"
+fn report(batch List[int], closed int) { println(len(batch), " items, batch ", closed) }
+var open = List.from([1, 2])
+var done List[List[int]] = List.new()
+report(open, rotate(&open, &done))
+for i in 0..len(done) { done[i].free() }
+done.free()
+open.free()
+""", b"2 items, batch 1\n", 0),
+            ("""fn rotate(open *Map[str, int], done *List[Map[str, int]]) -> int {
+    done.push(*open)
+    *open = Map.new()
+    return len(*done)
+}
+fn report(batch Map[str, int], closed int) { println(batch, " ", closed) }
+var open Map[str, int] = Map.new()
+open.set("a", 1)
+var done List[Map[str, int]] = List.new()
+report(open, rotate(&open, &done))
+for i in 0..len(done) { done[i].free() }
+done.free()
+open.free()
+""", b'{"a": 1} 1\n', 0),
+            ("""fn intern(ids *Map[str, int], name str) -> str { ids.set(name, 7); return name }
+var ids Map[str, int] = Map.new()
+println(ids.get(intern(&ids, "a")))
+println(ids)
+ids.free()
+""", b'none\n{"a": 7}\n', 1),
+            ("""import "std/heap"
 fn put(h *Heap[int], n int) -> int { h.push(n); return n }
-fn first(h *Heap[int], n int) -> int => (h.pop() else 0) + n
-fn peek(h *Heap[int], n int) -> int => (h.peek() else 0) + n
-fn show(c Heap[int], n int) -> int => (c.peek() else 0) + n
-var c Heap[int] = Heap.new()
-"""
-        lists = """fn put(xs *List[int], n int) -> int { xs.push(n); return n }
-fn last(xs *List[int], n int) -> int => (xs.pop() else 0) + n
-fn peek(xs *List[int], n int) -> int => (xs.last() else 0) + n
-fn turn(xs *List[int], n int) -> int { for i in 0..len(*xs) { xs[i] = n }; return n }
-fn show(c List[int], n int) -> int { var sum = n; for x in c { sum += x }; return sum }
-var c List[int] = List.new()
-"""
-        for kind, pre, fill, stops, runs in (
-            ("Map", maps, 'c.set("k", 5)', [
-                ('c.get(intern(&c, "x")) else -1', "key", 'intern(&c, "x")', True),
-                ('show(c, intern(&c, "x"))', "key", 'intern(&c, "x")', True),
-                ('c, intern(&c, "x")', "value", 'intern(&c, "x")', True),
-                ('both(c, peek(&c, "x"), intern(&c, "x"))', "b", 'intern(&c, "x")', True),
-                ('show(c, wipe(&c, "x"))', "key", 'wipe(&c, "x")', False),
-            ], ['c.get(peek(&c, "k")) else -1', 'show(c, peek(&c, "k"))', 'c, peek(&c, "k")', 'show(c, again(&c, "k"))']),
-            ("Heap", heaps, "c.push(5)", [
-                ("show(c, put(&c, 1))", "n", "put(&c, 1)", True),
-                ("show(c, first(&c, 1))", "n", "first(&c, 1)", False),
-            ], ["show(c, peek(&c, 1))", "c, peek(&c, 1)"]),
-            ("List", lists, "c.push(5)", [
-                ("show(c, put(&c, 1))", "n", "put(&c, 1)", True),
-                ("c, last(&c, 1)", "value", "last(&c, 1)", False),
-            ], ["show(c, peek(&c, 1))", "c, peek(&c, 1)", "show(c, turn(&c, 1))"]),
+fn size(h Heap[int], n int) -> int => len(h) + n
+var h Heap[int] = Heap.new()
+println(size(h, put(&h, 5)))
+h.free()
+""", b"5\n", 1),
+            ("""fn put(xs *List[int], n int) -> int { xs.push(n); return n }
+fn size(xs List[int], n int) -> int => len(xs) + n
+var xs List[int] = List.new()
+println(size(xs, put(&xs, 5)), size(xs, put(&xs, 5)))
+xs.free()
+""", b"56\n", 1),
         ):
-            for start in ("", fill):
-                at = pre.count("\n") + 2
-                for value, name, part, first in stops:
-                    self.source.write_text(f"{pre}{start}\nprintln({value})\nc.free()\n")
-                    if not start and not first:
-                        # An empty one that stays empty is no other one.
-                        self.invoke("run", "main.pylos")
-                        continue
-                    for command in (("run",), ("run", "--checked")):
-                        with self.subTest(value=value, start=start, command=command):
-                            result = self.invoke(*command, "main.pylos", status=1)
-                            error = result.stderr.decode()
-                            self.assertEqual(result.stdout, b"")
-                            self.assertEqual(error.count("runtime error"), 1)
-                            self.assertTrue(error.startswith("main.pylos:"), error)
-                            self.assertIn(f" runtime error: a later part of the same expression changed this {kind} after it was taken", error)
-                            self.assertIn(f"\n  That part is at main.pylos:{at}", error)
-                            self.assertIn(f"\n  Write let {name} = {part} on the line before, and use {name} there\n", error)
-                    # The advice holds, and an unchecked program has no such check.
-                    self.invoke("run", "--release", "main.pylos")
-                    self.source.write_text(f"{pre}{start}\nlet {name} = {part}\nprintln({value.replace(part, name)})\nc.free()\n")
-                    self.invoke("run", "main.pylos")
-                for value in runs:
-                    with self.subTest(value=value, start=start):
-                        self.source.write_text(f"{pre}{start}\nprintln({value})\nc.free()\n")
-                        self.assertEqual(self.invoke("run", "main.pylos").stdout, self.invoke("run", "--release", "main.pylos").stdout)
-        # A test stops too, and so does a condition, with advice that works there.
-        self.source.write_text(maps + """c.free()
-test "first" {
-    var m Map[str, int] = Map.new()
-    defer m.free()
-    while show(m, intern(&m, "x")) != 0 { break }
-}
-""")
-        output = self.invoke("test", "main.pylos", status=1).stdout.decode()
-        self.assertIn("main.pylos:15: a later part of the same expression changed this Map after it was taken", output)
-        self.assertIn("A line before the loop would run only once, so write while true", output)
+            self.source.write_text(code)
+            for flags in ((), ("--leaks",), ("--checked",), ("--release",), ("--sanitize",)):
+                with self.subTest(code=code, flags=flags):
+                    self.assertEqual(self.invoke("run", *flags, "main.pylos").stdout, output)
+            found = json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"]
+            self.assertEqual({w["code"] for w in found}, {"stale-argument"} if warned else set())
 
     def test_a_loop_can_clear_the_places_it_goes_over(self):
         pre = "fn f(slots []*int, n int) {\nvar a = 1\nslots[0] = &a\n"

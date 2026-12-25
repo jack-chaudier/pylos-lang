@@ -103,7 +103,6 @@ void py_note_count(const void *p, int64_t count, const char *file, int line);
 void py_check_count(const void *p, int64_t count, const char *file, int line);
 bool py_same_count(const void *p, int64_t count);
 void py_note_taken(const void *p, int64_t count, bool *same, const py_place *site);
-_Noreturn __attribute__((cold)) void py_changed_since(const char *kind, const void *then, const void *now, const py_place *site, const char *file, int line);
 extern PY_OWN uint64_t py_changes; // calls of py_renew
 #ifdef PY_SITES
 static __attribute__((constructor)) void py_reserve_first(void) { py_reserve(); }

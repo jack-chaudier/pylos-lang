@@ -876,7 +876,6 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var arg_node = n.a
     var declared = d.n.a
     var taken *Taken = null
-    var watched *Watched = null
     // Only this call's own arguments count, not those of calls inside them.
     var witness = b.witness
     b.witness = null
@@ -899,11 +898,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
             if arg_node.kind == K.Unary and arg_node.name == "&" {
                 forget(b, root)
             }
-            check_watched(b, watched, arg_node, declared.name)
         } else {
             b.brief = receiver
             v = argument(b, n, arg_node, declared.a, param.ty)
-            check_watched(b, watched, arg_node, declared.name)
             note_taken(b, taken, arg_node, declared.name)
             if n.kind != K.Spawn and not all_inert(b, arg_node.next) {
                 take_shared(b, v, &taken)
@@ -911,7 +908,6 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         }
         if arg_node.kind == K.Name and param.ty.kind == T.Record and arg_node.next != null {
             check_passed(b, arg_node, arg_node, declared)
-            watch(b, arg_node, arg_node, v, &watched)
         }
         b.brief = false
         if arg_node.kind == K.Unary and arg_node.name == "&" {
@@ -1115,7 +1111,6 @@ fn pieces(b *Body, first *Node) -> []Piece {
     }
     var x = first
     var taken *Taken = null
-    var watched *Watched = null
     for i in 0..count {
         let item = &items[i]
         var n = x
@@ -1142,10 +1137,8 @@ fn pieces(b *Body, first *Node) -> []Piece {
             item.v = freeze(b, value(b, n, null))
         }
         let ty = item.v.ty
-        check_watched(b, watched, x, "value")
         if n.kind == K.Name and ty.kind == T.Record and x.next != null {
             check_passed(b, n, x, null)
-            watch(b, n, x, item.v, &watched)
         }
         if whole(b, ty) {
             let reason = unshown(b, ty)

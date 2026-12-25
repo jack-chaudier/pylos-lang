@@ -2944,7 +2944,7 @@ fn check_passed(b *Body, item *Node, x *Node, param *Node) {
             return
         }
         if warns(b) {
-            let call = lends(b, later, item.name, false)
+            let call = lends(b, later, item.name)
             if call != null {
                 warn_passed(b, item, cat5(m, "a later part of the same expression may change this ", owner, " after it was taken, in ", source_of(b, call), cat(m, ". ", earlier_line(b, later, name))))
                 return
@@ -3028,8 +3028,8 @@ fn named(n *Node, name str) -> bool {
 
 // The call in an expression that may change a collection in a variable, or null. It takes
 // out an entry, or gives the address to a function of the program that changes something
-// through it. With any, only a function of the program counts, whatever it does.
-fn lends(b *Body, n *Node, name str, any bool) -> *Node {
+// through it.
+fn lends(b *Body, n *Node, name str) -> *Node {
     if n == null {
         return null
     }
@@ -3043,13 +3043,13 @@ fn lends(b *Body, n *Node, name str, any bool) -> *Node {
             var given = call.a
             var index = 0
             while given != null {
-                if given.kind == K.Unary and given.name == "&" and given.a.kind == K.Name and given.a.name == name and (any or changes_parameter(b.p, d, index, 0)) {
+                if given.kind == K.Unary and given.name == "&" and given.a.kind == K.Name and given.a.name == name and changes_parameter(b.p, d, index, 0) {
                     return n
                 }
                 given = given.next
                 index += 1
             }
-        } else if d != null and not any and (d.n.name == "Map.remove" or d.n.name == "Heap.pop") and named(call.a, name) {
+        } else if d != null and (d.n.name == "Map.remove" or d.n.name == "Heap.pop") and named(call.a, name) {
             // There may be nothing to take out.
             return n
         }
@@ -3057,7 +3057,7 @@ fn lends(b *Body, n *Node, name str, any bool) -> *Node {
     for part in [n.a, n.b, n.c, n.d] {
         var item = part
         while item != null {
-            let found = lends(b, item, name, any)
+            let found = lends(b, item, name)
             if found != null {
                 return found
             }
