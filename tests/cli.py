@@ -8245,6 +8245,30 @@ fn main() {
 }
 """)
 
+    def test_spawn_dropped(self):
+        self.code = "spawn-dropped"
+        work = "fn work(n int) {\n    println(n)\n}\n"
+        self.warned(work + "spawn work(1)\nlet t = spawn work(1)\nvar u = spawn work(2)\nsleep(0.01)\n", 4, 5, 6)
+        self.warned(work + """fn wait(t thread) { join(t) }
+fn thread.free(t thread) { join(t) }
+fn start() -> thread {
+    let t = spawn work(1)
+    return t
+}
+let a = spawn work(1)
+join(a)
+let b = spawn work(1)
+wait(b)
+let c = spawn work(1)
+defer join(c)
+own d = spawn work(1)
+let e = spawn work(1)
+let all = [e, spawn work(1)]
+for t in all { join(t) }
+join(start())
+let _ = spawn work(3)
+""")
+
 
 class Parallel(unittest.TestSuite):
     """Run tests on every core. Each has its own directory and run cache.

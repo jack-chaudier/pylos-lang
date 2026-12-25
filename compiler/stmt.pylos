@@ -615,6 +615,11 @@ fn binding(b *Body, n *Node) {
     if n.kind == K.Var and not n.flag and not owning(n) and warns(b) {
         note_copy(b, n, kept)
     }
+    if n.b.kind == K.Spawn and not owning(n) and warns(b) {
+        kept.used = false
+        kept.also = b.begun
+        b.begun = kept
+    }
     let other = stored(b, n.b)
     if other != null and kept.keeper == null and not n.flag {
         hold_value(b, kept, other, false)
@@ -1423,6 +1428,9 @@ fn statements(b *Body, first *Node) -> bool {
             }
             run_call(b, n.a, false)
             check_arena(b, n)
+            if n.a.kind == K.Spawn and warns(b) {
+                warn_spawn(b, n.a)
+            }
             exits = never(b, n.a)
         } else if k == K.Defer {
             defer_call(b, n)

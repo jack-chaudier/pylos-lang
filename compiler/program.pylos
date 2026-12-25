@@ -47,6 +47,7 @@ fn without_repeats(mem *Arena, code str) -> str {
 // Write a finished body. The symbol is its name in C. The label, a C literal or
 // NULL, is what a list of callers calls it.
 fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
+    warn_ending(b)
     warn_copies(b)
     if b.emit {
         let p = b.p

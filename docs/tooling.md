@@ -123,6 +123,7 @@ A warning is about code that is legal and probably not what was meant. `check` p
 | --- | --- | --- |
 | `unused-result` | A call whose result is lost, although it does nothing else or its `bool` tells of a failure | `let short = s.trim()` |
 | `collection-copy` | A copy of a `List`, `Map`, `Heap` or `Builder` that grows or shrinks, while the original is still used. It has a length of its own but the same items | `let ys = &xs`, or change `xs` |
+| `spawn-dropped` | A thread that nothing joins, so the end of the program stops it | `join(t)` |
 
 The message names the form that ends the warning. No comment switches one off. `pylos doc unused-result` explains a code. There are none about the library. Later versions can add codes, so a program without warnings can get one from a newer compiler, while its errors stay the same.
 

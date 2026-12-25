@@ -58,6 +58,7 @@ fn warn(b *Body, n *Node, code str, msg str) {
 fn warning_doc(code str) -> str => match code {
     "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nlet _ = save(path)        // ignores a bool that tells of a failure\n",
     "collection-copy" => "// A warning of pylos check: a copy of a List, Map, Heap or Builder that grows or shrinks while the original is still used. A copy has a length of its own but the same items.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\n",
+    "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)\nlet _ = spawn work(1)     // may be stopped at any time\n",
     _ => ""
 }
 
@@ -400,5 +401,22 @@ fn warn_dropped(b *Body, n *Node, ty *Type) {
         warn(b, n, "unused-result", cat5(m, "nothing uses the ", ty.name, " that this returns, and it does nothing else. Write ", keep, cat3(m, " result = ", text, ", or leave the call out")))
     } else if not standard(d.src) and tells_failure(b.p, d) {
         warn(b, n, "unused-result", cat5(m, "nothing uses the bool that tells whether this worked. Write if not ", text, cat3(m, " { ... }, or let _ = ", text, " to ignore it"), "", ""))
+    }
+}
+
+fn warn_spawn(b *Body, n *Node) {
+    let text = source_of(b, n)
+    warn(b, n, "spawn-dropped", cat5(b.mem, "nothing joins this thread, and the end of the program stops it. Write let t = ", text, " and join(t)", ", or let _ = ", cat(b.mem, text, " to let it run")))
+}
+
+// What only the end of a function decides.
+fn warn_ending(b *Body) {
+    // A thread that got a name which nothing uses.
+    var item = b.begun
+    while item != null {
+        if not item.used {
+            warn(b, item.made, "spawn-dropped", cat3(b.mem, "nothing joins this thread, and the end of the program stops it. Write join(", item.name, "), or name it _ to let it run"))
+        }
+        item = item.also
     }
 }
