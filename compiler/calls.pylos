@@ -185,7 +185,7 @@ fn unknown_function(b *Body, n *Node) {
     if n.name == "fixed" or n.name == "pad" {
         reject(b.src, n.at, cat3(m, "'", n.name, "' describes how to write a value, so it works only as an argument of print, concat or Builder.add. For a string you own, write concat(fixed(x, 2)) or concat(pad(n, 8))"))
     }
-    offer_guess(b.src, n.at, n.name, g.best)
+    suggest_name(b.src, n.at, n.name, g.best)
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 

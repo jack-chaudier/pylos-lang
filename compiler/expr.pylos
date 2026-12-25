@@ -1905,7 +1905,7 @@ fn guess_field(b *Body, ty *Type, name str, at int) -> str {
         }
         f = f.next
     }
-    offer_guess(b.src, at, name, g.best)
+    suggest_name(b.src, at, name, g.best)
     return did_you_mean(b.mem, &g)
 }
 
@@ -2412,7 +2412,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
             }
             other = other.next
         }
-        offer_guess(b.src, n.at, n.name, g.best)
+        suggest_name(b.src, n.at, n.name, g.best)
         reject(b.src, n.at, cat4(m, "unknown struct '", n.name, "'", did_you_mean(m, &g)))
     }
     check_maker(b, n, d)
@@ -2424,7 +2424,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
         let field = member(d.ty, item.name)
         if field == null {
             // A field without a value takes the variable of its name, so it keeps it.
-            var repair = guess_field(b, d.ty, item.name, match item.a.flag {
+            var repair = guess_field(b, d.ty, item.name, match item.a.flag and item.a.kind == K.Name {
                 true => -1,
                 false => item.at
             })

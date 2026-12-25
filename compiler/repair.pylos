@@ -69,8 +69,7 @@ fn exact(src *Source, from int, to int, text str) -> bool =>
 from >= 0 and from <= to and to <= len(src.given) and not has_part(src.given[from..to], "//") and
 not has_part(src.given[from..to], "/*") and not has_part(text, "...")
 
-// Say how to make the repair that the next message names. Without this a diagnostic has
-// no fix, so offer one only where the message gives the one thing to write.
+// Say how to make the repair that the next message names, where that is the only one.
 fn offer(src *Source, from int, to int, text str) {
     if not exact(src, from, to, text) {
         src.fix = null
@@ -156,18 +155,13 @@ fn statement(src *Source, from int, to int) -> bool {
     return (left == "" or left == "\n" or left == "{" or left == ";") and (right == "" or right == "\n" or right == "\r" or right == "}" or right == ";")
 }
 
-// Say how to repair a name that resembles another. A short name or one with a number
-// resembles too many to change it without looking.
-fn offer_guess(src *Source, at int, word str, best str) {
-    if len(word) < 4 or len(best) < 4 {
-        return
+// Suggest a name that resembles another. Of two such names one can undo what the other
+// does, as lock and unlock, so this is never more than a suggestion.
+fn suggest_name(src *Source, at int, word str, best str) {
+    if best != "" {
+        offer_word(src, at, word, best)
+        unsure(src)
     }
-    for c in best {
-        if c >= '0' and c <= '9' {
-            return
-        }
-    }
-    offer_word(src, at, word, best)
 }
 
 // Add an edit unless it touches one that is there.

@@ -676,6 +676,7 @@ fn unknown_name(b *Body, n *Node) {
     if g.best == "" and library_function(b.p, n.name) {
         reject(b.src, n.at, cat(m, prefix, ". The library has a function of that name, but functions are not values. Call it with parentheses"))
     }
+    suggest_name(b.src, n.at, n.name, g.best)
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 

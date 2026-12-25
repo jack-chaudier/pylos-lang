@@ -7739,12 +7739,6 @@ fn long(n int) {
              'import "std/math"\nprint(4.0.sqrt())'),
             ('import "std/math"\nprint(sqrt(4.0))',
              'import "std/math"\nprint(4.0.sqrt())'),
-            ("pritnln(1)",
-             "println(1)"),
-            ("struct Point { left int }\nlet p = Point { lfet: 1 }\nprint(p.left)",
-             "struct Point { left int }\nlet p = Point { left: 1 }\nprint(p.left)"),
-            ("enum Color { Green }\nprintln(Color.Gren)",
-             "enum Color { Green }\nprintln(Color.Green)"),
             ("enum C { Red }\nprintln(C.Red())",
              "enum C { Red }\nprintln(C.Red)"),
             ("let o ?int = 1\nlet n = o || 2\nprint(n)",
@@ -7760,22 +7754,51 @@ fn long(n int) {
                     if report["ok"]:
                         break
                     self.assertIn("fix", report["diagnostics"][0], code)
-                    edit, = report["diagnostics"][0]["fix"]["edits"]
-                    self.assertEqual(set(edit), {"line", "column", "end_line", "end_column", "text"})
-                    lines = code.split("\n")
-                    offsets = [sum(len(line) + 1 for line in lines[:edit[line] - 1]) + edit[column] - 1
-                               for line, column in (("line", "column"), ("end_line", "end_column"))]
-                    code = code[:offsets[0]] + edit["text"] + code[offsets[1]:]
+                    code = self.edited(code, report["diagnostics"][0]["fix"])
                 self.assertEqual(code, after)
                 self.source.write_text(before)
                 self.assertTrue(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout)["ok"])
                 self.assertEqual(self.source.read_text(), after)
 
+    def test_a_guessed_name_is_only_suggested(self):
+        account = "struct Account { balance int, is_locked bool }\nfn Account.deposit(a *Account, n int) { a.balance += n }\n"
+        for before, wrong, right in (
+            ("fn lock_account(n int) { println(n) }\nunlock_account(1)", "unlock_account", "lock_account"),
+            (account + "var a = Account { balance: 1, is_locked: true }\na.undeposit(1)", "undeposit", "deposit"),
+            (account + "let a = Account { balance: 1, is_locked: true }\nprintln(a.is_unlocked)", "is_unlocked", "is_locked"),
+            (account + "let a = Account { balance: 1, is_unlocked: true }\nprintln(a.balance)", "is_unlocked", "is_locked"),
+            (account + "let a = Acount { balance: 1, is_locked: true }\nprintln(a.balance)", "Acount", "Account"),
+            ("fn is_valid(n int) -> bool => n > 0\nprintln(is_invalid(5))", "is_invalid", "is_valid"),
+            ("fn far() {}\nfra()", "fra", "far"),
+            ("fn step_1() {}\nstep_2()", "step_2", "step_1"),
+            ("let count = 1\nprint(cuont)", "cuont", "count"),
+            ("enum Color { Green }\nprintln(Color.Gren)", "Gren", "Green"),
+            ("pritnln(1)", "pritnln", "println"),
+        ):
+            with self.subTest(before=before):
+                self.source.write_text(before)
+                item, = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertIn(f"did you mean '{right}'?", item["message"])
+                self.assertNotIn("fix", item)
+                self.assertEqual(self.edited(before, item["suggest"]), before.replace(wrong, right))
+                report = json.loads(self.invoke("check", "--fix", "--json", "main.pylos", status=1).stdout)
+                self.assertEqual((report["fixed"], self.source.read_text()), (0, before))
+        # No message with a guess makes a fix, wherever it is written.
+        for file in (ROOT / "compiler").glob("*.pylos"):
+            code = re.sub(r"fn suggest_name\(.*?\n}\n", "", file.read_text(), flags=re.S)
+            for call in re.finditer(r"(?:offer|offer_word|rewrite)\([^\n]*\b\w+\.best\b", code):
+                self.fail(f"{file.name}: {call.group()}")
+
+    def edited(self, code, repair):
+        edit, = repair["edits"]
+        self.assertEqual(set(edit), {"line", "column", "end_line", "end_column", "text"})
+        lines = code.split("\n")
+        start, end = (sum(len(line) + 1 for line in lines[:edit[line] - 1]) + edit[column] - 1
+                      for line, column in (("line", "column"), ("end_line", "end_column")))
+        return code[:start] + edit["text"] + code[end:]
+
     def test_no_fix_where_the_program_must_decide(self):
-        for code, error in (("let count = 1\nprint(cuont)", "did you mean 'count'?"),
-                            ("fn far() {}\nfra()", "did you mean 'far'?"),
-                            ("fn step_1() {}\nstep_2()", "did you mean 'step_1'?"),
-                            ("let x = 2.5\nlet n int = x", "which drops the fraction"),
+        for code, error in (("let x = 2.5\nlet n int = x", "which drops the fraction"),
                             ("let o ?int = 1\nif not o.is_some() {}", "Write o != none"),
                             ("fn f() -> ?int => nil", "write none, or null for a pointer"),
                             ("let x = 1 /* why */ ? 2 : 3", "there is no ?:"),
@@ -7879,14 +7902,14 @@ fn long(n int) {
                 self.assertLessEqual(len(found), 1, (broken[max(0, start - 40):start + 40], found))
 
     def test_check_fix_repairs_what_it_can(self):
-        self.source.write_text("fn f() -> int {\n    let x = pub\n    5\n}\nfn g() { pritnln(1); missing(2) }\nfn h() {\n    # é\n    assert_eq(1, 1)\n}\n")
+        self.source.write_text("fn f() -> int {\n    let x = pub\n    5\n}\nfn g() { println(True); missing(2) }\nfn h() {\n    # é\n    assert_eq(1, 1)\n}\n")
         run = self.invoke("check", "--fix", "main.pylos", status=1)
         self.assertEqual(run.stdout, b"")
         text = run.stderr.decode()
         self.assertIn("unknown function 'missing'", text)
         self.assertIn("unknown name 'pub'", text)
         self.assertTrue(text.endswith("repaired 3 errors in main.pylos\n"), text)
-        self.assertIn("fn g() { println(1); missing(2) }\nfn h() {\n    // é\n    assert(1 == 1)\n}\n", self.source.read_text())
+        self.assertIn("fn g() { println(true); missing(2) }\nfn h() {\n    // é\n    assert(1 == 1)\n}\n", self.source.read_text())
         # Without an error it says nothing and leaves the file.
         good = "let x = 1;\n"
         self.source.write_text(good)
@@ -7894,10 +7917,10 @@ fn long(n int) {
         self.assertEqual((run.stdout, run.stderr, self.source.read_text()), (b"", b"", good))
         self.assertEqual(json.loads(self.invoke("check", "--fix", "--json", "main.pylos").stdout), {"ok": True, "diagnostics": [], "warnings": [], "fixed": 0})
         # An imported file is reported and not changed.
-        (self.root / "other.pylos").write_text("fn f() { pritnln(1) }\n")
+        (self.root / "other.pylos").write_text("fn f() { println(True) }\n")
         self.source.write_text('import "other"\nprintln(1)\n')
         self.invoke("check", "--fix", "main.pylos", status=1)
-        self.assertEqual((self.root / "other.pylos").read_text(), "fn f() { pritnln(1) }\n")
+        self.assertEqual((self.root / "other.pylos").read_text(), "fn f() { println(True) }\n")
         error = self.invoke("check", "--fix", "-", data=b"x", status=1).stderr
         self.assertIn(b"--fix changes a file, so it cannot take standard input", error)
 

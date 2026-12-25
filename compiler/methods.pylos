@@ -373,6 +373,6 @@ fn unknown_method(b *Body, n *Node) {
     if library {
         library_consider(b.p, &g, owner)
     }
-    offer_guess(b.src, member_at(b, n), n.name, g.best)
+    suggest_name(b.src, member_at(b, n), n.name, g.best)
     reject(b.src, n.at, cat(m, msg, did_you_mean(m, &g)))
 }
