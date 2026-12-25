@@ -191,6 +191,10 @@ fn borrowed_part(b *Body, n *Node) -> *Node {
     if k == K.Cast {
         return borrowed_part(b, n.a)
     }
+    if k == K.Spawn or k == K.Binary or (k == K.Unary and n.name != "*" and n.name != "&") or k == K.Bool or only_literals(n) {
+        // A new thread, number or bool.
+        return null
+    }
     if k == K.Field and leaves_field(b, n) {
         return null
     }
@@ -211,7 +215,10 @@ fn gives_away(b *Body, call *Node) -> bool {
         if name == "text" or name == "data" or name == "view" {
             return borrowed_part(b, call.a) == null
         }
-        return name == "concat" or name == "stdin" or name == "panic" or name == "die"
+        return match name {
+            "concat", "stdin", "panic", "die", "len", "argc", "time", "hash_of" => true,
+            _ => false
+        }
     }
     let d = global(b.p, call)
     if d == null or constructed(d.n) != null {

@@ -572,6 +572,16 @@ println(s, n)
                 found = self.check(head + code + tail, "'R.free' is in both")
                 self.assertEqual((found["file"], found["line"], found["column"]), ("main.pylos", 6, 7))
 
+    def test_own_takes_a_new_thread_number_or_bool(self):
+        self.script('fn thread.free(t thread) {\n    join(t)\n}\n\nfn work() {}\n\nown a = spawn work()', b"")
+        self.script("fn thread.free(t thread) {\n    println(\"joining\")\n    join(t)\n}\nfn work() => println(\"work\")\nif true { own t = spawn work() }\nprintln(\"end\")".replace("fn work() =>", "fn work() {").replace('println("work")', 'println("work") }'), b"joining\nwork\nend\n")
+        pre = 'fn int.free(x int) => println("free ", x)\nfn bool.free(x bool) => println("free ", x)\nvar n = 4\n'
+        for value, shown in (("1 + 2", b"3"), ('len("abc")', b"3"), ("7", b"7"), ("-n", b"-4"), ("n * 2", b"8"), ("n < 5", b"true"), ("not (n < 5)", b"false"), ("true", b"true")):
+            with self.subTest(value=value):
+                self.script(f"{pre}own a = {value}", b"free " + shown + b"\n")
+        self.check(pre + "own a = n", "this one is borrowed")
+        self.check(pre + "let p = &n\nown a = *p", "this one is borrowed")
+
     def test_own_calls_the_free_method_of_a_built_in_type(self):
         for ty, value, shown in (("int", "3", "3"), ("bool", "true", "true"), ("float", "2.5", "2.5"), ("f32", "1.5", "1.5"),
                                  ("u16", "9", "9"), ("byte", "7", None)):
@@ -596,7 +606,7 @@ if own o = maybe() {{ println("in") }}""", f"freed {shown or 7}\nfreed {shown or
         self.script(pre + "own p = data(alloc(int, 1))", b"mine\n")
         self.script(pre + "fn maybe() -> ?[]int => alloc(int, 2)\nown a = alloc(int, 1)\nif own b = maybe() { println(len(b)) }", b"2\n")
         self.check(pre + "own a = [1, 2]", "[2]int has nothing to free. Write let a")
-        self.check(pre + "own a = 3", "this one is borrowed. Write let a")
+        self.check(pre + "let n = 3\nown a = n", "this one is borrowed. Write let a")
         self.check(pre + "own a = [3][0]", "this one is borrowed")
 
     def test_free_all_calls_the_method_that_own_would(self):
