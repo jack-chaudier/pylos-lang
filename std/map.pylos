@@ -1,6 +1,8 @@
 // Hash maps that keep insertion order. The hash is fast and unseeded, so do not fill a
 // map with keys chosen by an attacker.
 
+import "std/sort"
+
 extern fn memset(p *byte, value i32, size uint) -> *byte
 
 // One key and its value, as for e in m gives them.
@@ -216,6 +218,29 @@ fn Map.entries[K, V](m Map[K, V]) -> []MapEntry[K, V] {
         count += 1
     }
     return copy
+}
+
+// A copy of the entries in ascending order of their keys, by bytes for a str.
+// The slice is owned, so free it. Its keys and values still borrow what they did before.
+fn Map.entries_by_key[K, V](m Map[K, V]) -> []MapEntry[K, V] {
+    let entries = m.entries()
+    sort_by(entries, _lower_key)
+    return entries
+}
+
+fn _lower_key[K, V](a MapEntry[K, V], b MapEntry[K, V]) -> bool => a.key < b.key
+
+// A copy of the entries with the largest value first, to show the top of a count.
+// Entries with equal values are in ascending order of their keys. The slice is owned, so
+// free it. Its keys and values still borrow what they did before.
+fn Map.entries_by_value[K, V](m Map[K, V]) -> []MapEntry[K, V] {
+    let entries = m.entries()
+    sort_by(entries, _higher_value)
+    return entries
+}
+
+fn _higher_value[K, V](a MapEntry[K, V], b MapEntry[K, V]) -> bool {
+    return b.value < a.value or (not (a.value < b.value) and a.key < b.key)
 }
 
 // Remove every key and keep the storage for the next ones.

@@ -959,6 +959,32 @@ test "count finds equal items" {
     assert(count(cells[..], cell) == 1)
 }
 
+test "map entries come in order of their keys or values" {
+    own counts Map[str, int] = Map.new()
+    own none_by_key = counts.entries_by_key()
+    own none_by_value = counts.entries_by_value()
+    assert(len(none_by_key) == 0 and len(none_by_value) == 0)
+    for word in ["pear", "fig", "Zoo", "fig", "apple", "gone", "pear", "kiwi"] {
+        *counts.at(word) += 1
+    }
+    let _ = counts.remove("gone")
+    own by_key = counts.entries_by_key()
+    let keys = ["Zoo", "apple", "fig", "kiwi", "pear"]
+    own by_value = counts.entries_by_value()
+    let ranked = ["fig", "pear", "Zoo", "apple", "kiwi"]
+    assert(len(by_key) == 5 and len(by_value) == 5)
+    for i in 0..5 {
+        assert(by_key[i].key == keys[i] and by_value[i].key == ranked[i], i)
+        assert(by_value[i].value == counts.get(ranked[i]))
+    }
+    // The values need no order when the keys decide.
+    own lists Map[int, List[int]] = Map.new()
+    lists.at(-1).push(4)
+    own one = lists.entries_by_key()
+    assert(len(one) == 1 and one[0].key == -1 and one[0].value[0] == 4)
+    lists.at(-1).free()
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))

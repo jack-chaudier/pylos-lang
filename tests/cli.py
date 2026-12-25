@@ -281,7 +281,7 @@ xs.free()""", b"k5372\n41\n")
             self.assertNotIn(". ", self.check(f'import "std/io"\nimport "std/sort"\n{name}', "unknown function")["message"])
 
     def test_names_the_library_gained_after_1_0_give_way(self):
-        imports = 'import "std/json"\nimport "std/list"\nimport "std/math"\n'
+        imports = 'import "std/json"\nimport "std/list"\nimport "std/map"\nimport "std/math"\n'
         for code, output in (
                 # Functions of the program, with other parameters and results.
                 ("""fn sum(a int, b int) -> str => "mine"
@@ -352,6 +352,11 @@ if true {
     for i in 0..3 { count += i }
     println(count)
 }""", b'8own3\n3\n'),
+                ("""fn Map.entries_by_key[K, V](m Map[K, V], n int) -> int => n
+fn Map.entries_by_value[K, V](m Map[K, V]) -> str => "mine"
+fn sort(n int) -> int => n
+var m Map[str, int] = Map.new()
+println(m.entries_by_key(3), m.entries_by_value(), sort(4))""", b'3mine4\n'),
                 # The library's own code still means its own names.
                 ("""fn sort_by(x int) -> int => x
 fn memcpy(x int) -> int => x
@@ -390,6 +395,10 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
         self.check(pre + "let n = xs.count(1)", "Call the function as count(xs[..], ...)")
         self.check(pre + "let n = count(xs, 1)", "found List[int]. Slice it with [..]")
         self.check(pre + "let n = count([F.B], F.B)", "operator '==' is not defined for F")
+
+    def test_entries_by_value_need_ordered_values(self):
+        pre = 'import "std/map"\nstruct S { x int }\nvar m Map[int, S] = Map.new()\n'
+        self.check(pre + "let a = m.entries_by_key()\nlet b = m.entries_by_value()", "operator '<' is not defined for S")
 
     def test_sum_takes_numbers(self):
         pre = """import "std/math"
