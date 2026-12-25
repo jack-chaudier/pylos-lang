@@ -227,6 +227,7 @@ fn method_habit(owner str, name str) -> str => match owner {
         "length", "size" => "Write len(s)",
         "index_of", "indexOf", "index" => "Use find",
         "includes" => "Use contains",
+        "count_matches", "occurrences" => "Use count",
         "strip" => "Use trim",
         "startsWith", "startswith", "hasPrefix" => "Use starts_with",
         "endsWith", "endswith", "hasSuffix" => "Use ends_with",

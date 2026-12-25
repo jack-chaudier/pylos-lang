@@ -1804,6 +1804,7 @@ fn foreign_module(name str, item str) -> str => match name {
         "Join" => "Write own s = join(parts, sep)",
         "Repeat" => "Write pad(\"\", n, '-') in print or concat for a repeated character",
         "Contains", "Index" => "A str has methods, as in s.contains(part) and s.find(part)",
+        "Count" => "Write s.count(part)",
         "HasPrefix", "HasSuffix" => "A str has methods, as in s.starts_with(part) and s.ends_with(part)",
         "Split", "Fields" => "A str has methods, as in s.split(\",\") and s.words()",
         "TrimSpace", "Trim" => "Write s.trim()",

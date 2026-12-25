@@ -767,7 +767,7 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
 
     def test_a_function_for_slices_is_named_only_for_slices(self):
         pre = 'import "std/list"\nimport "std/map"\nimport "std/text"\nvar m Map[int, int] = Map.new()\nvar b = Builder.new()\nvar xs List[int] = List.new()\n'
-        for call, ty in (('"abc".count("a")', "str"), ("3.count(3)", "int"), ("m.count(1)", "Map[int, int]"),
+        for call, ty in (("3.count(3)", "int"), ("m.count(1)", "Map[int, int]"),
                          ("b.count('a')", "Builder"), ('"a".words().count("a")', "_Words")):
             with self.subTest(call=call):
                 message = self.check(f"{pre}let n = {call}", "has no method")["message"]
@@ -7706,6 +7706,7 @@ println(stale(&xs))
             ('exit("no")', 'exit takes a status from 0 to 255. Write die("no")'),
             ("exit(256)", "exit status 256 is outside 0..=255"),
             ('for w in "a b".fields() {}', """the bytes to split on. Write "a b".words() to split on any whitespace"""),
+            ('println(strings.Count("ab", "a"))', "unknown name 'strings'. Write s.count(part)"),
             ('println(utf8.RuneCountInString("a"))', "unknown name 'utf8'. Write s.char_count()"),
             ("println(sys.argv[1])", "Write arg(i) for an argument and argc() for their number"),
             ('println(fmt.Sprintf("a"))', "unknown name 'fmt'. Write own s = concat("),
@@ -10982,11 +10983,12 @@ match arg(0) {
         self.script("""import "std/text"
 fn str.char_count(s str) -> str => "mine"
 fn str.utf8_error(s str) -> int => 7
+fn str.count(s str, part str) -> str => part
 fn str.fields(s str) -> int => 3
 fn fields(s str) -> int => 4
 fn char_count(s str) -> int => 5
-println("a".char_count(), "x".utf8_error(), "a b".fields(), fields("x"), char_count("x"))
-""", b"mine7345\n")
+println("ab".count("b"), "a".char_count(), "x".utf8_error(), "a b".fields(), fields("x"), char_count("x"))
+""", b"bmine7345\n")
 
     def test_a_program_can_have_its_own_die(self):
         # Every one of these ran in 1.0.
@@ -11030,6 +11032,7 @@ println(n, match 2 { 1 => 0, _ => die(2) })
 
     def test_split_and_replace_need_a_text_to_look_for(self):
         for call, reason in (('for x in "ab".split("") {}', "panic: split needs a separator that is not empty"),
+                             ('println("ab".count(""))', "panic: count needs a text to look for that is not empty"),
                              ('free("ab".replace("", "-"))', "panic: replace needs a text to look for that is not empty")):
             self.source.write_text('import "std/text"\n' + call)
             error = self.invoke("main.pylos", status=1).stderr.decode()

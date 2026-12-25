@@ -1019,6 +1019,22 @@ test "a list from a slice has a copy of its items" {
     assert(xs.last() == 5150)
 }
 
+test "str.count counts without overlap" {
+    assert("a b  c".count(" ") == 3 and "".count("x") == 0 and "abc".count("d") == 0 and "ab".count("abc") == 0)
+    assert("aaa".count("aa") == 1 and "aaaa".count("aa") == 2 and "ababa".count("aba") == 1 and "abab".count("abab") == 1)
+    assert("h\xc3\xa9 \xc3\xa9".count("\xc3\xa9") == 2 and "a\0b\0".count("\0") == 2)
+    own many = concat(pad("", 1000, 'a'), "b", pad("", 1000, 'a'))
+    // Also for needles that the search treats in other ways.
+    for size in [1, 2, 7, 16, 17, 40, 999] {
+        own needle = concat(pad("", size, 'a'))
+        own marked = many.replace(needle, "")
+        assert(many.count(needle) == 1000 / size * 2 and many.count(needle) == (len(many) - len(marked)) / size)
+    }
+    // The function for slices has the same name.
+    var bytes = ['a', 'b', 'a']
+    assert(count(bytes[..], 'a') == "aba".count("a"))
+}
+
 test "fields split on any of the given bytes" {
     let s = " a\tb \x0bc\r"
     own fields = s.fields(" \t\r").to_list()
