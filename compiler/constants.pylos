@@ -6,6 +6,7 @@ import "core"
 import "enums"
 import "expr"
 import "program"
+import "reach"
 import "types"
 
 struct Ready {
@@ -117,10 +118,19 @@ fn constants(p *Program, globals *Buf, init *Buf) {
         d.exact = v.exact
         if not p.checking {
             let fixed = initializer(b, n.b, v)
+            let name = cat(&mem, "pyc_", d.symbol)
+            part(globals, name)
             if fixed != "" {
                 put(globals, cat5(&mem, "static const ", v.ty.c, " pyc_", d.symbol, cat3(&mem, " = ", fixed, ";\n")))
             } else {
                 put(globals, cat5(&mem, "static ", v.ty.c, " pyc_", d.symbol, ";\n"))
+                // Working out a value can stop the program, as in 7 % 0, also if nothing uses
+                // it. Code that can do so names its place.
+                if b.path == "" {
+                    part(init, name)
+                } else {
+                    part(init, "")
+                }
                 put(init, "{\n")
                 put(init, content(&b.out))
                 put(init, cat5(&mem, "pyc_", d.symbol, " = ", v.code, ";\n}\n"))

@@ -57,7 +57,7 @@ Messages say `int`, `uint`, `byte` and `float`, even where a program writes `i64
 | `'laps' is a field of Workout.Swim, but this arm matches Workout.Walk` | Read the field in the arm of its own case. |
 | `'f' must return int on every path` | Add a `return` for the remaining path. |
 
-A misspelt `extern` function passes `check`, because Pylos cannot see the C library. The build then fails in the linker and ends with `native compilation failed`.
+A misspelt `extern` function passes `check`, because Pylos cannot see the C library. The build of a program that calls it then fails in the linker and ends with `native compilation failed`.
 
 ## Tests
 

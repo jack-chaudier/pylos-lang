@@ -9,6 +9,7 @@ import "expr"
 import "methods"
 import "parse"
 import "program"
+import "reach"
 import "types"
 
 fn has_fields(d *Decl) -> bool => d != null and d.n.kind == K.Enum and d.n.flag
@@ -91,6 +92,7 @@ fn named_constructor(p *Program, n *Node) -> bool {
 
 fn constructor(p *Program, d *Decl, out *Buf) {
     let m = p.mem
+    part(out, cat(m, "pyf_", d.symbol))
     put(out, cat5(m, "static inline ", d.ty.c, " pyf_", d.symbol, "("))
     parameter_list(out, d.params, false)
     put(out, cat5(m, ") {\n", d.ty.c, " v = {.tag = ", decimal(m, d.n.c.number), "};\n"))

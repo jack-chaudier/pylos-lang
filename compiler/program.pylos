@@ -12,6 +12,7 @@ import "load"
 import "main"
 import "methods"
 import "parse"
+import "reach"
 import "stmt"
 import "types"
 import "../target/bootstrap/embedded"
@@ -50,6 +51,7 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
         if p.traced {
             code = without_repeats(m, code)
         }
+        part(out, symbol)
         if p.lines {
             put(out, line_directive(b, at))
             code = joined(m, code)
@@ -60,8 +62,10 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
         put(out, header)
         put(out, " {\n")
         if p.traced {
-            p.function_count += 1
-            put(out, cat5(m, "PY_FUNCTION(\"", symbol, "\", ", number(m, p.function_count), ");\n"))
+            put(out, cat3(m, "PY_FUNCTION(\"", symbol, "\", "))
+            push_byte(out, part_index)
+            put(out, ");\n")
+            part(&p.functions, symbol)
             put(&p.functions, cat5(m, "{", label, ", ", loc(b, at), "},\n"))
         }
         put(out, code)
@@ -331,16 +335,16 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     functions(p, files, &bodies, &entry)
 
     var out = buffer(mem)
+    var made = buffer(mem)
     if checking {
-        definitions(p, &out)
+        definitions(p, &made)
         return ""
     }
     var d = p.first
     while d != null and not d.spawned {
         d = d.next
     }
-    let headers = len(runtime_header) + len(trace_header) + len(test_header) + len(checked_header) + len(arena_header)
-    reserve(&out, headers + bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
+    reserve(&made, bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
     // Reports can also name the runtime and the code around the program's own.
     let generated = "#line 1 \"<generated>\"\n"
     if p.checked {
@@ -377,43 +381,55 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     if lines {
         put(&out, generated)
     }
-    definitions(p, &out)
-    put(&out, content(&globals))
-    put(&out, content(&prototypes))
+    definitions(p, &made)
+    put(&made, content(&globals))
+    put(&made, content(&prototypes))
     d = p.first
     while d != null {
         if d.spawned {
-            wrapper(p, d, &out)
+            part(&made, cat(mem, "pyspawn_", d.symbol))
+            wrapper(p, d, &made)
         }
         if d.shown {
-            case_names(p, d, &out)
+            part(&made, cat(mem, "pycase_", d.symbol))
+            case_names(p, d, &made)
         }
         d = d.next
     }
-    put(&out, content(&bodies))
+    put(&made, content(&bodies))
+    part(&made, "")
     if lines {
-        put(&out, generated)
+        put(&made, generated)
     }
     if traced {
-        put(&out, cat3(mem, "const py_function py_functions[] = {{0},\n", content(&p.functions), "};\n"))
+        put(&made, "const py_function py_functions[] = {{0},\n")
+        put(&made, content(&p.functions))
+        part(&made, "")
+        put(&made, "};\n")
     }
     if tests {
         // Each test starts in a process of its own, so that is where the
         // constants get their values.
-        put(&out, test_header)
-        put(&out, cat3(mem, "static const py_test py_tests[] = {\n", content(&entry), "};\n"))
-        put(&out, cat3(mem, "static void py_constants(void) {\n", content(&init), "}\n"))
-        outermost(p, &out, "main", "int ", "(int argc, char **argv)")
-        put(&out, cat3(mem, "return py_run_tests(py_tests, ", number(mem, p.test_id), ", py_constants, argc, argv);\n}\n"))
+        put(&made, test_header)
+        put(&made, cat3(mem, "static const py_test py_tests[] = {\n", content(&entry), "};\n"))
+        put(&made, "static void py_constants(void) {\n")
+        put(&made, content(&init))
+        part(&made, "")
+        put(&made, "}\n")
+        outermost(p, &made, "main", "int ", "(int argc, char **argv)")
+        put(&made, cat3(mem, "return py_run_tests(py_tests, ", number(mem, p.test_id), ", py_constants, argc, argv);\n}\n"))
+        put(&out, reached(mem, content(&made)))
         return content(&out)
     }
-    outermost(p, &out, "main", "int ", "(int argc, char **argv)")
-    put(&out, "py_start(argc, argv);\n")
+    outermost(p, &made, "main", "int ", "(int argc, char **argv)")
+    put(&made, "py_start(argc, argv);\n")
     if p.checked {
-        put(&out, "py_start_checked();\n")
+        put(&made, "py_start_checked();\n")
     }
-    put(&out, content(&init))
-    put(&out, content(&entry))
-    put(&out, cat3(mem, "return py_finish(", finishing(p, "0"), ");\n}\n"))
+    put(&made, content(&init))
+    part(&made, "")
+    put(&made, content(&entry))
+    put(&made, cat3(mem, "return py_finish(", finishing(p, "0"), ");\n}\n"))
+    put(&out, reached(mem, content(&made)))
     return content(&out)
 }

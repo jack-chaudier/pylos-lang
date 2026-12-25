@@ -11,6 +11,7 @@ import "main"
 import "methods"
 import "parse"
 import "program"
+import "reach"
 
 enum T {
     Void,
@@ -153,7 +154,6 @@ struct Program {
     // Whether the program carries a table of its lines, see runtime/trace.h.
     traced bool
     functions Buf
-    function_count int
     // Whether the program checks its use of memory.
     checked bool
     // Whether a file has an arena block, so that the program needs their runtime.
@@ -1131,6 +1131,7 @@ fn layout(p *Program, t *Type, depth int, root *Type, out *Buf) {
     if p.checking {
         return
     }
+    part(out, t.c)
     put(out, cat3(p.mem, "struct ", t.c, " {\n"))
     if t.kind == T.Array {
         put(out, cat4(p.mem, t.inner.c, " data[", number(p.mem, t.count), "];\n"))
@@ -1156,6 +1157,7 @@ fn definitions(p *Program, out *Buf) {
     var t = p.aggregates
     if not p.checking {
         while t != null {
+            part(out, t.c)
             put(out, cat5(p.mem, "typedef struct ", t.c, " ", t.c, ";\n"))
             t = t.next
         }

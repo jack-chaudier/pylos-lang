@@ -6,6 +6,7 @@ import "core"
 import "enums"
 import "parse"
 import "program"
+import "reach"
 import "types"
 
 // A method is a function named after its type. Give it the type's own name,
@@ -327,6 +328,7 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     parameter_list(&out, d.params, false)
     put(&out, ")")
     d.signature = content(&out)
+    part(prototypes, cat(p.mem, "pyf_", d.symbol))
     if n.flag and math_builtin(p, d) {
         // Let the host compiler replace the call with an instruction.
         put(prototypes, cat5(p.mem, "static inline double pyf_", d.symbol, "(double x) { return __builtin_", n.name[method_dot(n.name) + 1..], "(x); }\n"))

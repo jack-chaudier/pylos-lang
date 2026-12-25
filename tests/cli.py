@@ -4342,6 +4342,51 @@ test "after" {
         self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr,
                          b"main.pylos:2: leak: 40 bytes in 1 block, never freed\n")
 
+    def test_only_reached_code_is_compiled(self):
+        self.source.write_text("""extern fn nowhere_at_all(n int) -> int
+enum Shape { Dot, Box(w int) }
+enum Color { Red, Green }
+struct Row { n int, s str }
+struct Lost { a [3]Row }
+const LIMIT = 10
+const UNUSED = "never"
+const TABLE = [Row { n: 1, s: "x" }, Row { n: LIMIT, s: "y" }]
+fn unused() -> int => nowhere_at_all(1)
+fn also_unused(x Lost) -> int => unused() + len(UNUSED)
+fn older(a Row, b Row) -> bool => rank(a) > rank(b)
+fn rank(r Row) -> int => r.n
+fn work(n *int) { *n = helper(*n) }
+fn helper(n int) -> int => n + LIMIT
+struct Held { p []int }
+fn Held.free(h *Held) { released() ; free(h.p) }
+fn released() { println("freed") }
+fn main() {
+    var rows = TABLE
+    sort_by(rows[..], older)
+    var n = 1
+    join(spawn work(&n))
+    own h = Held { p: alloc(int, 2) }
+    println(rows[0].n, " ", n, " ", Shape.Dot == Shape.Dot, " ", Color.Red)
+}
+test "one" { assert(helper(1) == 11) }
+""")
+        modes = (["run"], ["run", "--release"], ["run", "--sanitize"])
+        for mode in modes:
+            # Nothing calls nowhere_at_all, so the linker does not look for it. The compiler
+            # reaches the others through sort_by, spawn, own and a print.
+            self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"10 11 true Red\nfreed\n")
+        self.assertEqual(self.invoke("test", "main.pylos").stdout, b"1 passed\n")
+        found = self.invoke("emit-c", "main.pylos").stdout.decode()
+        for name in ("older", "rank", "work", "helper", "released", "TABLE", "Held_free"):
+            self.assertRegex(found, rf"py[fc]_(\d+_)?{name}\b")
+        for name in ("nowhere_at_all", "unused", "also_unused", "UNUSED", "Builder_add", "List_push"):
+            self.assertNotRegex(found, rf"py[fc]_(\d+_)?{name}\b")
+        # The checker still reads all of it.
+        self.check("fn unused() -> int => \"a\"\nprintln(1)", "expected int, found str")
+        # Working out a constant can stop the program, so it stays.
+        self.source.write_text("const N = 7 % 0\nprintln(1)")
+        self.assertEqual(self.invoke("main.pylos", status=1).stderr, b"main.pylos:1: runtime error: division by zero\n")
+
     def test_a_search_for_leaks_runs_the_same_program(self):
         entries = lambda: [x for x in self.cache.glob("run-*")]
         self.source.write_text("""extern fn getenv(name *byte) -> *byte
