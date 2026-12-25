@@ -1654,6 +1654,46 @@ println(len(s))''')
                 if status:
                     self.assertIn(b"main.pylos:3: runtime error: this system does not give an arena its memory in the way that Pylos expects. Please report this", result.stderr)
 
+    @unittest.skipUnless(sys.platform == "linux", "the way in which macOS gives memory back")
+    def test_memory_that_is_mapped_again_is_zero_and_hidden(self):
+        # With PY_PROBE, Linux takes the way of macOS, as far as its own calls allow.
+        self.source.write_text("""import "std/list"
+fn used(bytes []byte) -> int {
+    var n = 0
+    for x in bytes { n += (x != 0) as int }
+    return n
+}
+fn main() {
+    let size = len(arg(0)) * 1000000
+    var kept []byte = []
+    for i in 0..3 {
+        arena {
+            let a = alloc(byte, size)
+            println(used(a))
+            fill(a, 7 as byte)
+            if argc() > 1 { point(&kept, a) }
+        }
+    }
+    if argc() > 1 { println(kept[size / 2] as int) }
+}
+fn point(p *[]byte, to []byte) { *p = to }
+""")
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        flags = ("-std=c11", "-O1", "-w", "-DPY_PROBE=2", "main.c", "-lm", "-lpthread")
+        self.invoke(*flags, "-o", "main", exe="cc")
+        # Blocks below 4 MB are kept for the next arena, and larger ones go back.
+        for size in ("1", "123456"):
+            with self.subTest(size=size):
+                self.assertEqual(self.invoke(size, exe=self.root / "main").stdout, b"0\n0\n0\n")
+        # The sanitizer has to report a later use of either.
+        apple = self.root / "cc"
+        apple.write_text('#!/bin/sh\nexec cc -DPY_PROBE=2 "$@"\n')
+        apple.chmod(0o755)
+        for size in ("1", "123456"):
+            with self.subTest(size=size, sanitize=True):
+                result = self.invoke("run", "--sanitize", "main.pylos", size, "x", status=1, CC=str(apple), PYLOS_CACHE="off")
+                self.assertIn(b"use-after-poison", result.stderr)
+
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing
 fn b[T](x T) -> T => other

@@ -20,6 +20,12 @@ int close(int);
 #include <unistd.h>
 #endif
 
+/* Only on Linux does madvise leave memory that reads as zero. Other systems map new memory
+ * over the old, and so does Linux if a test asks for it. */
+#if !defined(__linux__) || defined(PY_PROBE)
+#define PY_REMAP 1
+#endif
+
 #ifdef PY_SANITIZED
 void __asan_poison_memory_region(const volatile void *, size_t);
 void __asan_unpoison_memory_region(const volatile void *, size_t);
@@ -313,7 +319,7 @@ static void py_chunk_give(py_chunk *c) {
         return;
     }
     PY_UNSCAN(c, size);
-#ifdef __APPLE__
+#ifdef PY_REMAP
     bool gone = mmap(c, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED;
 #else
     bool gone = !madvise(c, size, MADV_DONTNEED);
@@ -322,6 +328,8 @@ static void py_chunk_give(py_chunk *c) {
         PY_SHOW(c, size);
         memset(c, 0, size);
     }
+    // A sanitizer takes what mmap returns for new memory and shows it.
+    PY_HIDE(c, size);
     py_range_lock();
     py_run_give((uint8_t *)c, size / PY_GRAIN);
     py_range_unlock();
