@@ -784,6 +784,9 @@ fn follows(log *Log, src *Source, at int, msg str) -> bool {
         return false
     }
     let code = family(src.mem, msg, false)
+    if log.unparsed and begins(code, "unknown-") {
+        return true
+    }
     let part = find_part(log, src.path, unit_around(src.text, at))
     if part != null and (part.errors >= most_in_part or not has_any(code, ["unknown-", "wrong-type", "wrong-operator", "argument-count"])) {
         return true

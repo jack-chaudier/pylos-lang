@@ -52,6 +52,10 @@ struct Log {
     unshown int
     // Set when a broken part ended too early, so statements after it can belong to it.
     unsure bool
+    // Set when a part could not be parsed. It can be what declares a name that is missing.
+    unparsed bool
+    // The unknown names that were reported.
+    unknown *Lost
 }
 
 fn new_log(mem *Arena, json bool) -> *Log {

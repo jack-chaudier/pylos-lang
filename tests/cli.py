@@ -1825,7 +1825,7 @@ fn d() -> int => missing""")
         result = self.invoke("check", "--json", "main.pylos", status=1)
         self.assertEqual(result.stderr, b"")
         self.assertEqual([d["line"] for d in json.loads(result.stdout)["diagnostics"]], [2, 5])
-        self.source.write_text("\n".join(f"fn f{i}_() -> int => bad" for i in range(50)))
+        self.source.write_text("\n".join(f"fn f{i}_() -> int => bad{i}" for i in range(50)))
         result = self.invoke("check", "--json", "main.pylos", status=1)
         self.assertEqual(len(json.loads(result.stdout)["diagnostics"]), 20)
 
@@ -8032,7 +8032,7 @@ fn long(n int) {
         text = run.stderr.decode()
         self.assertIn("unknown function 'missing'", text)
         self.assertIn("unknown name 'pub'", text)
-        self.assertTrue(text.endswith("main.pylos:5: True -> true\nmain.pylos:7: # é -> // é\nmain.pylos:8: assert_eq(1, 1) -> assert(1 == 1)\n"
+        self.assertTrue(text.endswith("main.pylos:7: # é -> // é\nmain.pylos:5: True -> true\nmain.pylos:8: assert_eq(1, 1) -> assert(1 == 1)\n"
                                       "repaired 3 errors in main.pylos\n"), text)
         self.assertIn("fn g() { println(true); missing(2) }\nfn h() {\n    // é\n    assert(1 == 1)\n}\n", self.source.read_text())
         # Without an error it says nothing and leaves the file.
@@ -8082,18 +8082,39 @@ fn long(n int) {
         self.check("del m.sizes[f(1)]", "write m.sizes.remove(f(1))")
         self.check("let ys = [x * 2 for x in [1, 2]]", "there are no comprehensions")
 
+    def test_an_unknown_name_is_one_report(self):
+        def places(code):
+            self.source.write_text(code)
+            run = self.invoke("check", "--json", "main.pylos", status=1)
+            return [(item["line"], item["code"]) for item in json.loads(run.stdout)["diagnostics"]]
+        # What cannot be read can be what declares a name.
+        for code in ("fn save(n int) { println(n) }\n delete_all(n int) { println(n) }\nfn main() {\n    save(1)\n    delete_all(2)\n}\n",
+                     "fn f() -> int => 1\nstrct R { x int }\nfn g(r *R) -> int { return r.x }\nfn h(r R) -> int => r.x\nprintln(f())\n",
+                     "fn f() {\n    let = 3\n    println(n)\n}\nfn g() { println(n) }\n",
+                     "enum Color Red, Blue }\nfn f(c Color) -> bool => c == Color.Red\n",
+                     "fn main() {\n    own  = concat(\"a\", \"b\")\n    println(s)\n}\n"):
+            with self.subTest(code=code):
+                found = places(code)
+                self.assertEqual([kind for _, kind in found if kind.startswith("unknown-")], [])
+                self.assertEqual(len(found), 1, found)
+        self.check('own  = concat("a", "b")', 'own needs a name, as in own s = concat("a", "b")')
+        # Each name once, whether it is a type, a function or a field.
+        self.assertEqual(places("struct Q { x int }\nfn a(r *R) -> int => 1\nfn b(r *R) -> int => 2\nfn c(q Q) -> int => q.y\n"
+                                "fn d(q Q) -> int => q.y\nfn e() -> int => gone(1)\nfn g() -> int => gone(2)\nfn h() -> int => lost\n"),
+                         [(2, "unknown-type"), (4, "unknown-field"), (6, "unknown-function"), (8, "unknown-name")])
+
     def test_check_fix_takes_back_what_gives_a_new_error(self):
         # A line that gets another error stays as it was, and the rest of the file is repaired.
         for line, after, reason in (("def f(a int) -> int { return a.nope }", None, "int has no field 'nope'"),
                                     ("fn f(a string) -> int => a + 1", None, "operator '+'"),
                                     ("def f(a string) -> bool => True", "fn f(a str) -> bool => true", None)):
             with self.subTest(code=line):
-                source = "fn g() -> bool => True\n{}\nprintln(g())\n"
+                source = "fn g() -> bool {{ let mut x = true; return x }}\n{}\nprintln(g())\n"
                 self.source.write_text(source.format(line))
                 run = self.invoke("check", "--fix", "--json", "main.pylos", status=int(after is None))
                 report = json.loads(run.stdout)
-                self.assertEqual(self.source.read_text(), source.format(after or line).replace("True\n" + (after or line)[:2], "true\n" + (after or line)[:2]))
-                self.assertEqual(report["edits"][0], {"line": 1, "old": "True", "new": "true"})
+                self.assertEqual(self.source.read_text(), source.format(after or line).replace("let mut", "var"))
+                self.assertEqual(report["edits"][0], {"line": 1, "old": "let mut", "new": "var"})
                 self.assertEqual(len(report["edits"]), report["fixed"])
                 if after is None:
                     undone, = report["undone"]
@@ -8110,8 +8131,8 @@ fn long(n int) {
         # Places are those of the file as it is written.
         self.source.write_text("println(\"a\");println(True)\nlet mut x = 1\nfor (var i = 0; i < 3; i++) { x += i }\nprintln(x)\n")
         run = self.invoke("check", "--fix", "main.pylos")
-        self.assertEqual(run.stderr.decode().splitlines(), ["main.pylos:1: True -> true", "main.pylos:2: let mut -> var",
-                         "main.pylos:3: for (var i = 0; i < 3; i++) -> for i in 0..3", "repaired 3 errors in main.pylos"])
+        self.assertEqual(run.stderr.decode().splitlines(), ["main.pylos:2: let mut -> var",
+                         "main.pylos:3: for (var i = 0; i < 3; i++) -> for i in 0..3", "main.pylos:1: True -> true", "repaired 3 errors in main.pylos"])
 
     def test_a_diagnostic_has_a_code_and_an_end(self):
         root = Path(__file__).resolve().parents[1]

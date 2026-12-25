@@ -59,6 +59,9 @@ fn family(mem *Arena, full str, syntax bool) -> str {
     if begins(msg, "unknown standard module") or begins_any(msg, ["cannot import ", "cannot read ", "could not read ", "import nesting", "imported files may only", "expected a module name", "expected a quoted import path", "write import \"", "the path of an import"]) or has_part(msg, "so no file can import it") {
         return "import"
     }
+    if begins(msg, "own needs a name") {
+        return "syntax"
+    }
     if begins(msg, "unknown name") {
         return "unknown-name"
     }

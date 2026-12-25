@@ -8,6 +8,7 @@ import "core"
 import "decl"
 import "enums"
 import "expr"
+import "families"
 import "load"
 import "main"
 import "methods"
@@ -187,6 +188,35 @@ fn reject(src *Source, at int, msg str) {
     resume(p)
 }
 
+// Whether an error about an unknown name repeats one. A mistake in a declaration can
+// leave its name unknown in many places.
+fn reported_name(log *Log, msg str) -> bool {
+    if not begins(family(log.mem, msg, false), "unknown-") {
+        return false
+    }
+    // unknown type 'T' without what follows, or the whole of T has no field 'x'.
+    var end = len(msg)
+    if begins(msg, "unknown ") {
+        for i in 1..len(msg) {
+            if msg[i] == '\'' and msg[i - 1] != ' ' {
+                end = min_end(end, i)
+            }
+        }
+    }
+    var item = log.unknown
+    while item != null {
+        if item.name == msg[..end] {
+            return true
+        }
+        item = item.next
+    }
+    item = take(log.mem, sizeof(Lost)) as *Lost
+    item.name = text_copy(log.mem, msg[..end])
+    item.next = log.unknown
+    log.unknown = item
+    return false
+}
+
 fn report(source *Source, position int, msg str) {
     var src = source
     var at = position
@@ -219,7 +249,9 @@ fn report(source *Source, position int, msg str) {
         seen = seen.next
     }
     // Every instance of a generic function repeats its errors.
-    if seen == null {
+    if seen == null and reported_name(p.log, msg) {
+        source.fix = null
+    } else if seen == null {
         let item = take(p.mem, sizeof(Report)) as *Report
         item.src = src
         item.at = at
