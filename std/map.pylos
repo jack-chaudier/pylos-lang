@@ -227,6 +227,7 @@ fn Map.entries[K, V](m Map[K, V]) -> []MapEntry[K, V] {
 }
 
 // A copy of the entries in ascending order of their keys, by bytes for a str.
+// false comes before true, and the cases of an enum are in the order of their declaration.
 // The slice is owned, so free it. Its keys and values still borrow what they did before.
 fn Map.entries_by_key[K, V](m Map[K, V]) -> []MapEntry[K, V] {
     let entries = m.entries()
@@ -237,8 +238,9 @@ fn Map.entries_by_key[K, V](m Map[K, V]) -> []MapEntry[K, V] {
 fn _lower_key[K, V](a MapEntry[K, V], b MapEntry[K, V]) -> bool => a.key < b.key
 
 // A copy of the entries with the largest value first, to show the top of a count.
-// Entries with equal values are in ascending order of their keys. The slice is owned, so
-// free it. Its keys and values still borrow what they did before.
+// Entries with equal values are ordered as by entries_by_key, and those with a float NaN come
+// after all others. A value is a number, str, bool or enum. The slice is owned, so free it.
+// Its keys and values still borrow what they did before.
 fn Map.entries_by_value[K, V](m Map[K, V]) -> []MapEntry[K, V] {
     let entries = m.entries()
     sort_by(entries, _higher_value)
@@ -246,7 +248,15 @@ fn Map.entries_by_value[K, V](m Map[K, V]) -> []MapEntry[K, V] {
 }
 
 fn _higher_value[K, V](a MapEntry[K, V], b MapEntry[K, V]) -> bool {
-    return b.value < a.value or (not (a.value < b.value) and a.key < b.key)
+    if a.value < b.value or b.value < a.value {
+        return b.value < a.value
+    }
+    // Only a NaN is not <= itself.
+    let ordered = a.value <= a.value
+    if ordered != (b.value <= b.value) {
+        return ordered
+    }
+    return a.key < b.key
 }
 
 // Remove every key and keep the storage for the next ones.

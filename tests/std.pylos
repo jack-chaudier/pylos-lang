@@ -1037,6 +1037,66 @@ test "to_lower copies a str" {
     assert(copy == same and data(copy) != data(same))
 }
 
+enum Level { Low, Middle, High }
+
+test "sorted copies of a map take every type of key" {
+    own by_level Map[Level, int] = Map.new()
+    by_level.set(Level.High, 1)
+    by_level.set(Level.Low, 1)
+    by_level.set(Level.Middle, 2)
+    own levels = by_level.entries_by_key()
+    assert(levels[0].key == Level.Low and levels[1].key == Level.Middle and levels[2].key == Level.High)
+    own top = by_level.entries_by_value()
+    assert(top[0].key == Level.Middle and top[1].key == Level.Low and top[2].key == Level.High)
+    own by_bool Map[bool, bool] = Map.new()
+    by_bool.set(true, false)
+    by_bool.set(false, true)
+    own keys = by_bool.entries_by_key()
+    own values = by_bool.entries_by_value()
+    assert(not keys[0].key and keys[1].key and values[0].value and not values[1].value)
+    own by_byte Map[byte, Level] = Map.new()
+    by_byte.set(2, Level.Low)
+    by_byte.set(1, Level.High)
+    own bytes = by_byte.entries_by_key()
+    own ranked = by_byte.entries_by_value()
+    assert(bytes[0].key == 1 and ranked[0].value == Level.High)
+}
+
+test "entries_by_value puts NaN after every number" {
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    // Every way to start the same entries, so that each NaN meets each neighbor.
+    let values = [1.0, 2.0, nan, 3.0, 9.0, nan, -inf, -0.0, nan, inf, 0.0, 2.0]
+    let order = [9, 4, 3, 1, 11, 0, 7, 10, 6, 2, 5, 8]
+    for shift in 0..12 {
+        own m Map[int, float] = Map.new()
+        for i in 0..12 {
+            let key = (i * 5 + shift) % 12
+            m.set(key, values[key])
+        }
+        own entries = m.entries_by_value()
+        for i, entry in entries { assert(entry.key == order[i], shift, " ", i) }
+    }
+    // More than the sort handles by insertion.
+    own many Map[int, float] = Map.new()
+    for i in 0..500 {
+        let key = i * 37 % 500
+        var value = (key * 91 % 101) as float
+        if key % 7 == 0 { value = nan }
+        many.set(key, value)
+    }
+    own sorted = many.entries_by_value()
+    for i in 1..len(sorted) {
+        let a = sorted[i - 1]
+        let b = sorted[i]
+        if b.key % 7 == 0 {
+            assert(a.key % 7 != 0 or a.key < b.key)
+        } else {
+            assert(a.key % 7 != 0 and (a.value > b.value or (a.value == b.value and a.key < b.key)))
+        }
+    }
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))

@@ -407,8 +407,13 @@ fn JsonWriter.sort_keys(w *JsonWriter) -> int => 4
         self.check(pre + "let n = count([F.B], F.B)", "operator '==' is not defined for F")
 
     def test_entries_by_value_need_ordered_values(self):
-        pre = 'import "std/map"\nstruct S { x int }\nvar m Map[int, S] = Map.new()\n'
-        self.check(pre + "let a = m.entries_by_key()\nlet b = m.entries_by_value()", "operator '<' is not defined for S")
+        pre = 'import "std/map"\nstruct S { x int }\nenum F { A(x int), B }\n'
+        for ty in ("S", "F", "?int", "[]int", "*int", "[2]int"):
+            with self.subTest(ty=ty):
+                error = self.check(f"{pre}var m Map[int, {ty}] = Map.new()\nlet a = m.entries_by_key()\nlet b = m.entries_by_value()", ty)
+                self.assertEqual(error["message"], f"Map.entries_by_value needs values that have an order, and {ty} has none. "
+                                 "Take a copy with m.entries(), and sort it with sort_by and a function of your own")
+                self.assertEqual((error["line"], error["column"]), (6, 9))
 
     def test_own_calls_the_free_method_of_a_built_in_type(self):
         for ty, value, shown in (("int", "3", "3"), ("bool", "true", "true"), ("float", "2.5", "2.5"), ("f32", "1.5", "1.5"),

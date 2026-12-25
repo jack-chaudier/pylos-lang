@@ -1297,6 +1297,9 @@ fn compare_optional(b *Body, n *Node, optional_left bool, right *Type) -> Compar
 }
 
 fn expr_unsupported(b *Body, at int, op str, ty *Type) {
+    if b.src.id == "<std/map>" and expr_compare(op) and op != "==" {
+        reject(b.src, at, cat4(b.mem, public_name(b.p), " needs values that have an order, and ", ty.name, " has none. Take a copy with m.entries(), and sort it with sort_by and a function of your own"))
+    }
     let msg = cat4(b.mem, "operator '", op, "' is not defined for ", ty.name)
     if (op == "+" or op == "%") and ty.kind == T.Str {
         reject(b.src, at, cat(b.mem, msg, ". Use concat(a, b), or pass several values to print"))
@@ -1481,7 +1484,9 @@ fn binary(b *Body, at int, op str, left Value, right Value) -> Value {
     if expr_compare(op) and ty.kind == T.Str {
         return temp(b, b.p.bool_ty, cat5(m, cat3(m, "py_str_cmp(", a, ", "), c, ") ", op, " 0"))
     }
-    if not numeric(ty) and not (eq and (ty.kind == T.Bool or ty.kind == T.Ptr or ty.kind == T.Enum)) {
+    // The sorted copies of a Map take every type that a key can have.
+    let map_order = expr_compare(op) and (ty.kind == T.Bool or ty.kind == T.Enum) and b.src.id == "<std/map>"
+    if not numeric(ty) and not map_order and not (eq and (ty.kind == T.Bool or ty.kind == T.Ptr or ty.kind == T.Enum)) {
         expr_unsupported(b, at, op, ty)
     }
     if expr_compare(op) or ty.kind == T.Float {
