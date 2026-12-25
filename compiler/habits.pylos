@@ -1774,7 +1774,8 @@ fn check_default(b *Body, n *Node) {
         reject(b.src, n.at, glue(m, ["arg gives a str, not an optional. Write ", whole, " for a default"]))
     }
     let ty = probe(b, from).ty
-    if from.kind == K.Index and ty != null and ty.kind != T.Option {
+    // An index with a name stands for the item of a loop.
+    if from.kind == K.Index and from.name == "" and ty != null and ty.kind != T.Option {
         let items = source_of(b, from.a)
         let at = source_of(b, from.b)
         reject(b.src, n.at, glue(m, ["an index gives a value, not an optional, and stops the program where there is none. Test it, as in if ", at, " < len(", items, ") { ", items, "[", at, "] } else { ", source_of(b, n.b), " }"]))

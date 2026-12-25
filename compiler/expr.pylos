@@ -229,6 +229,10 @@ fn source_between(b *Body, from int, to int) -> str {
 fn operand(b *Body, n *Node) -> str {
     let text = source_of(b, n)
     let k = n.kind
+    // The item of a loop over a Map can stand for an expression that the program does not have.
+    if text != "" and right_of(text, 0) == text {
+        return text
+    }
     if k == K.Binary or k == K.Default or k == K.Unary or k == K.Cast or k == K.Match {
         return cat3(b.mem, "(", text, ")")
     }
@@ -1833,6 +1837,11 @@ fn written(b *Body, n *Node) -> str {
     if n.kind == K.Name or (n.kind == K.Index and n.name != "") {
         // An index with a name stands for the item of a loop.
         return n.name
+    }
+    let shown = source_of(b, n)
+    if n.kind == K.Unary and right_of(shown, 0) == shown {
+        // So does this, for one of a Map.
+        return shown
     }
     if n.kind == K.Field {
         let base = written(b, n.a)

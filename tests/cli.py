@@ -7090,6 +7090,21 @@ println(stale(&xs))
         self.script('import "std/list"\nown xs List[int] = List.new()\nxs.push(1)\n'
                     "for x in xs {\n    x = 5\n    for i in 0..99 { xs.push(i) }\n    x += 1\n}\nprint(xs[0], xs[1], len(xs))", b"60100")
 
+    def test_errors_in_a_loop_that_changes_its_item_name_the_item(self):
+        # Such a loop is written as one over the indexes before it is checked.
+        for lines, name in (("var xs = [1, 2]\nfor x in xs {", "x"), ("own xs = List.from([1])\nfor i, x in &xs {", "x"),
+                            ("own m Map[str, int] = Map.new()\nfor k, x in m {", "x"),
+                            ("struct P { x int }\nvar ps = [P { x: 1 }]\nfor p in ps {", "p.x")):
+            for wrong, quoted, message in (("let c = X.equals(2)", "X", "Write X == 2"), ("let c = float(X)", "float", "Write X as float"),
+                                           ("let c = (X else 1)", "X", "expected an optional value, found int"),
+                                           ("if X { }", "X", "Write X != 0"), ("let c str = X", "X", "concat(X)")):
+                with self.subTest(lines=lines, wrong=wrong):
+                    line = f"    {wrong}".replace("X", name)
+                    self.source.write_text(f"{lines}\n    {name} += 1\n{line}\n}}\n")
+                    found, = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                    self.assertIn(message.replace("X", name), found["message"])
+                    self.assertEqual(line[found["column"] - 1:found["end_column"] - 1], quoted.replace("X", name.split(".")[0]))
+
     def test_a_loop_that_changes_its_items_is_a_loop_over_the_indexes(self):
         start = ("struct Row { cells [2]int, items List[int] }\nfn less(xs *List[int]) -> int { xs.pop(); return 1 }\n"
                  "var xs = List.from([3, 4])\nvar rows List[Row] = List.new()\n"
@@ -9470,6 +9485,10 @@ fn cyclic() -> List[N] {
             ("own m Map[str, int] = Map.new()\n", 'm.entry("a", 0) += 1', 'Write *m.at("a") += 1', '*m.at("a") += 1\nprintln(m)', '{"a": 1}\n'),
             ("own m Map[str, List[int]] = Map.new()\n", 'm.setdefault("a", List.new())', 'Write m.at("a").push(x)', 'm.at("a").push(1)\nprintln(m)\nm.at("a").free()', '{"a": [1]}\n'),
             ("own m Map[str, str] = Map.new()\n", 'm.setdefault("a", "x")', 'Write if not m.has("a") { m.set("a", "x") }', 'if not m.has("a") { m.set("a", "x") }\nprintln(m)', '{"a": "x"}\n'),
+            # A loop that changes its item stands for one over the indexes, and hints still name the item.
+            ("var xs = [1, 2]\n", "for x in xs { x += 1; print(x.to_string()) }", "Write x", "for x in xs { x += 1; print(x) }", "23"),
+            ("var xs = [1, 2]\n", "for x in xs { x += 1; if x.equals(3) { print(x) } }", "Write x == 3", "for x in xs { x += 1; if x == 3 { print(x) } }", "3"),
+            ('own m Map[str, int] = Map.new()\nm.set("a", 1)\n', "for k, v in m { v += 1; print(v * 0.5) }", "Write v as float", "for k, v in m { v += 1; print(v as float * 0.5) }", "1"),
             # Only a function with an optional result passes none on.
             ("", 'fn f(s str) -> int {\n    let n = s.to_int()?\n    return n\n}\nprintln(f("4"))', 'write (s.to_int() else other) for a default, or let x = s.to_int() else die("why")',
              'fn f(s str) -> int {\n    let x = s.to_int() else die("why")\n    return x + (s.to_int() else 0)\n}\nprintln(f("4"))', "8\n"),
