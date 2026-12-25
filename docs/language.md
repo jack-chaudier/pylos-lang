@@ -481,7 +481,7 @@ assert(sum(5) == 10)
 ```
 
 - What the block or anything it calls allocates on the same thread belongs to it. All of it is released together when the block ends, also through `return`, `break` or `continue`. A return value is computed first and a `defer` in the block runs before the release.
-- `free` still works inside the block and is not needed, except for storage that lies outside, such as the text that `take()` gives from a `Builder` or `JsonWriter` made before the block. An optimized program then keeps the memory until the block ends.
+- `free` still works inside the block and is not needed, except for storage that lies outside, such as the text that `take()` gives from a `Builder` or `JsonWriter` made before the block. An optimized program without `--checked` then keeps the memory until the block ends.
 - Memory belongs to the innermost block that runs, also when that block is in a calling function.
 - A `List`, `Map` or `Builder` has its storage where it is itself: in a variable with the arena that runs at the declaration, in an item or a field with the memory that holds it. So a collection that was made outside the block can collect results in it and outlive it, also in a value of a `Map` or an item of `alloc(List[int], n)`. One made inside goes with the arena. Storage outside every arena is ordinary memory, and still needs its `free`.
 - A copy of a collection, such as a parameter or `var c = xs`, keeps the place of the one it was copied from, also when that one is still empty. So `out = add(out, 1)` in the block leaves `out` with storage outside, where `add` copies its parameter, pushes and returns it. `List.new()` has no place yet and gets that of the variable, item or field it is stored in.
@@ -538,7 +538,7 @@ if done { free(s) }
 println(s)                      // accepted: s may not be freed
 ```
 
-A block that stands alone and an [arena block](#arena-blocks) always run, so a `free`, a change or a `defer` in one counts for the code after it too. In an arena block the same rules apply: `free(x)` ends `x` there as well, and a checked run stops at a later use, although an optimized program keeps the memory until the block ends.
+A block that stands alone and an [arena block](#arena-blocks) always run, so a `free`, a change or a `defer` in one counts for the code after it too. In an arena block the same rules apply: `free(x)` ends `x` there as well. A run stops at a later use, and so does an optimized program built with `--checked`. Without it, an optimized program keeps the memory until the block ends.
 
 A part of a line that the line may not evaluate never counts. These are the values after the condition of an `assert`, the right side of `and` and `or`, the value after `else`, an arm of a `match` that gives a value, and the patterns of an arm:
 
