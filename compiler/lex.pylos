@@ -16,7 +16,11 @@ fn lex(src *Source) -> []Token => lex_from(src, 0, len(src.text), false)
 fn lex_from(src *Source, start int, end int, skip bool) -> []Token {
     var l = Lexer { src: src, s: src.text[..end], i: start }
     var function = false
-    var tokens = alloc(Token, 128)
+    // Room for the usual number of tokens, because growing copies them.
+    var tokens = alloc(Token, 16 + (end - start) / match skip {
+        true => 12,
+        false => 4
+    })
     var count = 0
     while true {
         if count == len(tokens) {
