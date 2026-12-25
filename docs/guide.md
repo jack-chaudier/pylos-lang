@@ -102,7 +102,7 @@ println(size)
 - Logic is written `and`, `or` and `not`. `and` and `or` stop at the side that decides, so `i < len(s) and s[i] == '-'` is safe. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes, and `==` compares records, slices, lists, maps, optionals and enums by what is in them, so `xs == [1, 2]` works for a `List` too.
 - `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`.
 - `if` gives a value when both branches are one value: `let sign = if n < 0 { -1 } else { 1 }`. A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.
-- Changing the item of a `for` over a list, or the value over a `Map`, changes the collection: `for t in traders { t.cash += 10 }`. Such a loop does not visit items added in it. Using an item after the list got too short for it, or a value after its key was removed, stops the program.
+- The item of a `for` is a copy. To change the elements, write `for i in 0..len(xs) { xs[i] += 1 }`, or `for key, _ in m { *m.at(key) += 1 }` for a `Map`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
 - `panic(...)` and `die(...)` stand for any value after `else` and in an arm or branch, as in `_ => die("bad ", n)`.
 - `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`. The float `4.0` prints as `4`.

@@ -485,7 +485,7 @@ PY_COLD _Noreturn void py_bad_status(int64_t status, const char *file, int line)
     py_fail(file, line, text);
 }
 PY_COLD _Noreturn void py_bad_index(const char *what, int64_t i, int64_t len, const char *file, int line) {
-    char text[192];
+    char text[96];
     snprintf(text, sizeof(text), "%s %lld is out of bounds for length %lld", what, (long long)i, (long long)len);
     py_fail(file, line, text);
 }
@@ -1224,22 +1224,6 @@ static inline void py_nonnull(const void *p, const char *file, int line) {
 static inline int64_t py_index(int64_t i, int64_t len, const char *file, int line) {
     if ((uint64_t)i >= (uint64_t)len) py_bad_index("index", i, len, file, line);
     return i;
-}
-/* The same checks for the item of a loop that changes its items. Its author wrote no index. */
-#define PY_SHRUNK "this loop changes its items, and what it goes over got shorter: "
-static inline int64_t py_item(int64_t i, int64_t len, const char *file, int line) {
-    if ((uint64_t)i >= (uint64_t)len) py_bad_index(PY_SHRUNK "index", i, len, file, line);
-    return i;
-}
-static inline void py_part(int64_t start, int64_t end, int64_t len, const char *file, int line) {
-    if (start < 0 || end < start || end > len) {
-        char text[192];
-        snprintf(text, sizeof(text), PY_SHRUNK "slice %lld..%lld is out of bounds for length %lld", (long long)start, (long long)end, (long long)len);
-        py_fail(file, line, text);
-    }
-}
-static inline void py_entry(const void *p, const char *file, int line) {
-    if (!p) py_fail(file, line, "this loop changes the values of a Map, and the entry for this key was removed");
 }
 /* Whether i + offset is an index for each i from low up to high. */
 static inline bool py_fits(int64_t low, int64_t high, int64_t offset, int64_t len) {

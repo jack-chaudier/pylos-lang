@@ -137,41 +137,26 @@ println(size, " ", grade(85))
 A statement that starts with `{` is a block with its own scope. Its names, its `own` variables and its `defer` calls end with it, and `return`, `break` and `continue` pass through it. Use one to free a large value before the function goes on.
 
 - `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right. The bounds have the same integer type, and the step can have any. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
-- `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element, unless the body [changes it](#changing-the-items-of-a-loop).
-- `for i, item in items` also counts the items from 0 in `i`, an `int`. Over a [`Map`](#imports-and-the-standard-library) or its `view()` the two names are the key and the value, as in `for word, count in counts`. A `continue` counts too. A range takes one name. Name what you do not need `_`. The position and the key cannot be changed.
+- `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
+- `for i, item in items` also counts the items from 0 in `i`, an `int`. Over a [`Map`](#imports-and-the-standard-library) or its `view()` the two names are the key and the value, as in `for word, count in counts`. A `continue` counts too. A range takes one name. Name what you do not need `_`. Neither name can be assigned to.
 - `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind. To free one value, [`own`](#owned-bindings) is shorter.
 
-### Changing the items of a loop
-
-A loop that changes its item changes the element itself.
+The item of a `for` loop is a copy, so assigning to it or a part of it, taking its address, slicing an array in it or calling a method on it that takes a pointer is an error. The same holds for the value of a `Map` entry. To change the element, loop over the indexes, and for a `Map` use the pointer from `m.at(key)`:
 
 ```pylos
 struct Trader {
-    cash int,
-    history List[int]
+    cash int
 }
 
-var traders = [Trader { cash: 5, .. }, Trader { cash: 7, .. }]
-for t in traders {
-    t.cash += 10
-    t.history.push(t.cash)
-}
+var traders = [Trader { cash: 5 }, Trader { cash: 7 }]
+for i in 0..len(traders) { traders[i].cash += 10 }
 own stock Map[str, int] = Map.new()
 stock.set("bolt", 4)
-for name, count in stock { count *= 2 }
-println(traders[1].history[0], " ", stock.get("bolt") else 0)
-for t in traders { t.history.free() }
+for name, _ in stock { *stock.at(name) *= 2 }
+println(traders[1].cash, " ", stock.get("bolt") else 0)
 ```
 
-- The body changes the item if it assigns to it or a part of it, takes the address or a slice of one, or calls a method on one that takes a pointer, which can be the `view()` behind `x[0]`. A nested loop that changes the items of an array in the item does too. What a pointer or slice in the item refers to is not a part of it.
-- This goes for an array, a slice, a `List` or another type whose `view()` is a slice, and for the value of a `Map` entry, as in `for e in m { e.value += 1 }`. A pointer to a `List`, a `Map` or such a type works too, but one to an array or a slice is written `for x in *p`. In every other loop the item is a copy. A range, a string, an iterator, the position and the key give nothing to change.
-- In a loop that changes its item, `x` stands for `c[i]` at each use, where `c` is the collection and `i` counts from 0 to the length it had when the loop started: `for x in c { x += 1 }` is the loop `for i in 0..len(c) { c[i] += 1 }`. All rules for `c[i]` hold for `x`, such as those for [`own`](#owned-bindings) and for `&xs[i]`.
-- The place is fixed when the loop starts. Each index, slice bound and pointer in `c` is evaluated once, before the first pass. In `for x in rows[j]` the loop stays in the row that `j` named then, and in `for x in p.items` with the record that `p` pointed to, whatever the body does to `j` or `p`. Only the variable that `c` starts with is still that variable: after `xs = other` a loop over `xs` goes on in the new list.
-- The contents are read at each use. So the item is what the element holds now, items that are added are not visited, and new storage is found. If the collection got shorter, using an item that is gone stops every build with `this loop changes its items, and what it goes over got shorter`, the index and the length.
-- For a `Map` the value is that of the key, looked up at each use, so the map must be mutable. After `m.remove(key)` a use of the value stops every build with `this loop changes the values of a Map, and the entry for this key was removed`. Do not add keys in the loop. The compiler leaves the lookups out where it can tell that the body leaves the map alone, as in `for _, n in counts { n += 1 }`. A call of your own function in the body keeps them.
-- In `for e in m` a use of the whole `e` is then an error, `this loop changes e.value, which a copy of the whole entry would miss. Use e.key and e.value`.
-- The names of the loop and those that the body declares hide others only where the program uses them, so `for j, x in rows[j]` goes over the row of the outer `j`. If `c` starts with a variable that is not a pointer and a new one takes its name, as in `for x in xs { let xs = 5; x += 1 }`, using the item after it is an error that asks for another name.
-- The items must have a place that lasts: an array is a `var`, and the result of a call or a literal goes into a variable first.
+What a pointer or slice in the item refers to is not a part of the copy, so `for r in rows { r.cells[0] = 1 }` is allowed when `cells` is a slice or a `List`.
 
 ## Enums with fields
 

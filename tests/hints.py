@@ -383,6 +383,94 @@ def edited(compiler, folder, short=False, workers=4):
     return [(outcome, *job, message, code) for outcome, job, message, code in bad], seen
 
 
+# Loops over each kind of collection, whose body below changes the item, which is a copy. Each is
+# what the function declares, the loop, and what the body changes in it.
+LOOP_START = """struct C { v int }
+fn C.up(c *C) { c.v += 1 }
+struct R { n int, a [2]int, h List[int], c C, m Map[int, int] }
+fn R.up(r *R) { r.n += 1 }
+struct H { rs List[R], one [1]R }
+fn put(n *int) { *n = 1 }
+fn made() -> List[R] => List.from([R { n: 1, .. }])
+fn held() -> Map[int, R] {
+    var m Map[int, R] = Map.new()
+    m.set(1, R { n: 1, .. })
+    return m
+}
+"""
+KEEP = "own xs = made()\n    own m = held()\n    let i = 0\n    "
+LOOPS = [
+    (f"{owner} {name} = {value}", f"for {names} in {over}", item)
+    for owner, name, value in (("var", "ar", "[R { n: 1, .. }]"), ("let", "ar", "[R { n: 1, .. }]"), ("let", "ar", "xs[..]"), ("let", "ar", "&xs"), ("let", "ar", "H { rs: xs, one: [R { n: 1, .. }] }"))
+    for over in (("ar.rs", "ar.one", "ar.one[..]") if value.startswith("H") else ("ar", "*ar", "ar[..]", "ar[i..]") if value == "&xs" else ("ar",) if value == "xs[..]" else ("ar", "ar[..]"))
+    for names, item in (("x", "x"), ("j, x", "x"), ("_, x", "x"))
+    if not (owner == "let" and value[0] == "[" and over != "ar") and not (value.startswith("H") and over == "ar.one[..]")
+] + [("let ar = 1", f"for {names} in {over}", item) for over in ("made()", "[R { n: 1, .. }]") for names, item in (("x", "x"), ("j, x", "x"))] + [
+    (start, f"for {names} in {over}", item)
+    for start, overs in (("let ar = 1", ("m", "m.view()", "held()")), ("let ar = &m", ("ar", "*ar", "ar.view()")), ("let ar = m", ("ar",)))
+    for over in overs for names, item in (("k, x", "x"), ("_, x", "x"), ("x", "x.value"))
+    if not (over.endswith("view()") and names == "x")
+]
+LOOP_CHANGES = ["@ = R { n: 2, .. }", "@.n += 2", "@.a[0] = 2", "put(&@.n)", "put(&@.a[1])", "let p = &@; put(&p.n)", "@.up()", "@.c.up()", "for y in @.a { y += 1 }", "for z, y in @.a { put(&y) }"]
+
+
+def follow_loop(text, message):
+    """The program after one step of what a message about the item of a loop says."""
+    found = re.search(r"'(\w+)' is (?:a part of '(\w+)', which is )?(?:a part of '(\w+)', which is )?a copy of", message)
+    item = found[3] or found[2] or found[1]
+    first = re.search(r"First (declare (\w+) with var|write (.*?) before the loop)\. ", message)
+    loop = re.search(rf"for (?:\w+, )?{item} in ", text)
+    # The brace of the body is the first one outside of brackets.
+    end = next(at for at in range(loop.end(), len(text)) if text[at:at + 2] == " {" and text[loop.end():at].count("[") == text[loop.end():at].count("]"))
+    head = text[loop.start():end]
+    if first and first[2]:
+        text = text.replace(f"let {first[2]} =", f"var {first[2]} =")
+        return text
+    if first:
+        name = first[3].split()[1]
+        return text[:loop.start()] + first[3] + "; " + text[loop.start():loop.end()] + name + text[end:]
+    body = text[end:]
+    if found := re.search(r"or through the pointer (.*)$", message):
+        whole = item + (".value" if ", " not in head else "")
+        body = re.sub(rf"&{re.escape(whole)}(?![\w.])", lambda _: found[1], body)
+        body = re.sub(rf"\b{re.escape(whole)}(?= =)", lambda _: "*" + found[1], body)
+        body = re.sub(rf"\b{re.escape(whole)}\b(?!:)", lambda _: found[1], body)
+        if key := re.search(r"Name its key, as in (.*?)\. Then", message):
+            head = key[1]
+        return text[:loop.start()] + head + body
+    if found := re.search(r"Loop over the indexes with (.*?) and change (.*)$", message):
+        return text[:loop.start()] + found[1] + re.sub(rf"\b{item}\b(?!:)", lambda _: found[2], body)
+    found = re.search(r"Change (.*)$", message)
+    return text[:loop.end()].replace(f", {item} in", ", _ in") + text[loop.end():end] + re.sub(rf"\b{item}\b(?!:)", lambda _: found[1], body)
+
+
+def loop_failures(compiler, folder, short=False, workers=4):
+    """Every loop that changes its item and is accepted, or whose message does not lead to a program that runs
+    and leaks nothing, and how many there were."""
+    def go(job):
+        number, (start, loop, item, change) = job
+        source = pathlib.Path(folder) / f"loop{number}.pylos"
+        text = f"{LOOP_START}fn f() {{\n    {KEEP}{start}\n    {loop} {{ {change.replace('@', item)} }}\n    println(ar, i)\n}}\nf()\n"
+        given, said = text, []
+        for step in range(6):
+            source.write_text(text)
+            found = json.loads(subprocess.run([compiler, "check", "--json", str(source)], capture_output=True, text=True, timeout=600).stdout)["diagnostics"]
+            if not found:
+                break
+            said.append(found[0]["message"])
+            if " is a copy of" not in said[-1] and "which is a copy of" not in said[-1]:
+                break
+            text = follow_loop(text, said[-1])
+        result = subprocess.run([compiler, "run", "--leaks", str(source)], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+        if not said or result.returncode or result.stderr:
+            return [(given, said, text, result.stderr[:600])]
+        return []
+
+    jobs = [(*loop, change) for loop in LOOPS for change in LOOP_CHANGES][::7 if short else 1]
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        return [x for found in pool.map(go, enumerate(jobs)) for x in found], len(jobs)
+
+
 if __name__ == "__main__":
     compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
@@ -390,7 +478,10 @@ if __name__ == "__main__":
         more, others = edited(compiler, folder)
         bad += more
         seen = seen + others
+        loops, count = loop_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    print(dict(seen), len(bad), "wrong")
-    sys.exit(bool(bad))
+    for given, said, text, error in loops:
+        print(f"{given}\n{said}\n{text}\n{error}")
+    print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong")
+    sys.exit(bool(bad or loops))

@@ -219,15 +219,6 @@ fn trace_value(t *Trace, at *Statement, n *Node) -> bool {
     if k == K.Unary and n.name == "&" {
         // One step stays inside the storage. A second could follow a pointer.
         let place = n.a
-        if place.kind == K.Name {
-            // The address of a loop variable is that of an element.
-            let loop = binder(at, place.name)
-            if loop == null or loop.n.kind != K.Each {
-                return false
-            }
-            t.indexed = true
-            return trace_value(t, loop, loop.n.a)
-        }
         if place.kind == K.Field and t.indexed {
             return false
         }

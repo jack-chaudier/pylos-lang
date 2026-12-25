@@ -294,15 +294,6 @@ fn gather(b *Body, first *Node) {
         gather(b, n.b)
         gather(b, n.c)
         gather(b, n.d)
-        if k == K.Each {
-            // A loop that changes its item changes a part of what it is over. All events
-            // after the loop starts are in it so far.
-            let over = entire(n.a)
-            let part = does(b, Deed.Part, n.name, n.at, ever)
-            if over != null and (part or does(b, Deed.Set, n.name, n.at, ever) or does(b, Deed.Lend, n.name, n.at, ever) or does(b, Deed.Call, n.name, n.at, ever)) {
-                add_event(b, Deed.Part, over, n.at, "")
-            }
-        }
         n = n.next
     }
 }
@@ -2387,10 +2378,6 @@ fn disturbs(b *Body, first *Node) -> bool {
         if k == K.While or k == K.Spawn or k == K.Method or (k == K.Assign and n.a.kind != K.Name) {
             return true
         }
-        // An assignment to the item of a loop changes what the loop goes through.
-        if k == K.Each and does(b, Deed.Set, n.name, n.at, ever) {
-            return true
-        }
         if k == K.Call and (not built_in(b, n) or n.name == "panic" or n.name == "die" or n.name == "join" or n.name == "sleep" or n.name == "assert") {
             return true
         }
@@ -2739,10 +2726,6 @@ fn loops_over(b *Body, s *Scope, root *Binding) -> bool {
         return false
     }
     let loop = s.prev.now
-    if loop.call != null and loop.call_body == b.id and loop.call.kind == K.Range {
-        // It changes its item, so it takes the list again at each use.
-        return false
-    }
     let inner = b.scope
     b.scope = s.prev
     let source = find_binding(b, loop.a.name)

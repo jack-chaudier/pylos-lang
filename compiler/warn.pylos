@@ -7,7 +7,6 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
-import "items"
 import "methods"
 import "parse"
 import "repair"
@@ -722,16 +721,57 @@ fn has_collection(ty *Type) -> bool {
     return ty.holds == 2
 }
 
-// The item of a loop that does not change it. What is copied from it is part of what the
+fn larger(a int, b int) -> int {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+// Whether something is still there after a loop over it. The result of a call or a literal
+// is not, unless a pointer leads to it.
+fn lasting(b *Body, n *Node) -> bool {
+    var x = n
+    while true {
+        let ty = probe(b, x).ty
+        if x.kind == K.Name or (ty != null and ty.kind == T.Ptr) or (x.kind == K.Unary and x.name == "*") {
+            return true
+        }
+        if x.kind != K.Field and x.kind != K.Index and x.kind != K.Slice {
+            return false
+        }
+        x = x.a
+    }
+    return false
+}
+
+// The item of a loop, which is a copy. What is copied from it is part of what the
 // loop is over, which is there for longer than the item.
-fn note_item(b *Body, n *Node, elem *Type) {
+fn note_item(b *Body, n *Node, elem *Type, element Original) {
     let item = local(b.scope, n.name)
-    if warns(b) and item != null and has_collection(elem) {
-        item.part = lasting(b, n.a)
-        if probe(b, n.a).ty.kind == T.Array {
-            item.fixed = let_around(b, n.a)
+    if warns(b) and item != null and has_collection(elem) and lasting(b, n.a) {
+        item.part = true
+        item.original = element
+    }
+}
+
+// The text with another one for a name in it.
+fn exchanged(mem *Arena, text str, name str, new str) -> str {
+    var result = ""
+    var from = 0
+    var i = 0
+    while i + len(name) <= len(text) {
+        let starts = i == 0 or not (wordy(text[i - 1]) or text[i - 1] == '.')
+        let end = i + len(name)
+        if starts and text[i..end] == name and (end == len(text) or not wordy(text[end])) {
+            result = cat3(mem, result, text[from..i], new)
+            from = end
+            i = end
+        } else {
+            i += 1
         }
     }
+    return cat(mem, result, text[from..])
 }
 
 // The let that a place is part of, so that nothing can change it, or "".
@@ -754,7 +794,7 @@ fn let_around(b *Body, n *Node) -> str {
     if root.made != null and root.made.kind == K.Let {
         return root.name
     }
-    return root.fixed
+    return ""
 }
 
 // Remember a var that starts as a copy of a place with a collection.
@@ -921,12 +961,9 @@ fn copied_remedy(b *Body, copy *Copy) -> str {
             back = cat5(m, base, ".set(", key, ", ", cat(m, name, ")"))
         }
     } else if from.kind == K.Unary {
-        // The value of a Map in a loop is written as its name.
-        if source_of(b, from.a) != text {
-            place = source_of(b, from.a)
-        }
+        place = source_of(b, from.a)
         back = cat3(m, text, " = ", name)
-    } else if from.kind == K.Index or (from.kind == K.Name and copy.root.part) {
+    } else if from.kind == K.Index {
         back = cat3(m, text, " = ", name)
     }
     var separate = ""
@@ -941,8 +978,35 @@ fn copied_remedy(b *Body, copy *Copy) -> str {
         }
         return cat5(m, head, ", and write let ", name, " = ", cat3(m, place, " here", separate))
     }
-    if from.kind == K.Name and copy.root.part and owner_name(copy.item.v.ty) == "MapEntry" and standard(type_decl(copy.item.v.ty).src) {
-        return cat3(m, "To change the original, use ", text, " itself here")
+    let root = copy.root
+    let source = root.original
+    if root.part and source.place == "" {
+        // The original is in the item of a loop around this one, which is a copy too.
+        return cat(m, "Change the original where it is stored", separate)
+    }
+    if root.part {
+        // The item of a loop is a copy already.
+        let entry = owner_name(root.v.ty) == "MapEntry" and standard(type_decl(root.v.ty).src)
+        if entry and from.kind == K.Name {
+            return cat3(m, "To change the original, use what ", source.place, " points to here")
+        }
+        var whole = root.name
+        if entry {
+            whole = cat(m, whole, ".value")
+        }
+        place = exchanged(m, place, whole, source.place)
+        if text == whole and source.place[len(source.place) - 1] == ')' {
+            // This is a pointer.
+            place = source.place
+        }
+        var way = "To change the original, "
+        if source.first != "" {
+            way = cat3(m, way, source.first, ", then ")
+        }
+        if source.loop != "" {
+            way = cat4(m, way, "loop with ", source.loop, " and ")
+        }
+        return cat5(m, way, "write let ", name, " = ", cat(m, place, separate))
     }
     var first = "write"
     if copy.fixed != "" {
@@ -1013,7 +1077,7 @@ fn warn_ending(b *Body) {
                 warn_at(b.p, b.src, kept.made.at, kept.made.b.end, "spawn-dropped", cat5(m, "nothing joins this thread, so the end of the program stops it, finished or not. Write join(", kept.name, "), or let _ = ", source_of(b, kept.made.b), " if it may be stopped"), null)
             }
         } else {
-            var puts = Puts { name: kept.name, put: null, used: false, id: b.id }
+            var puts = Puts { name: kept.name, put: null, used: false }
             thread_uses(&puts, b.first)
             if puts.put != null and not puts.used {
                 let text = cat3(m, "for t in ", kept.name, " { join(t) }")
@@ -1031,19 +1095,12 @@ struct Puts {
     put *Node
     // Whether they do more than put threads into it, count them and free it.
     used bool
-    // The function that is looked through. See each_loop.
-    id int
 }
 
 fn thread_uses(puts *Puts, first *Node) {
     var n = first
     while n != null {
         let k = n.kind
-        if k == K.Each and n.call != null and n.call_body == puts.id {
-            thread_uses(puts, n.call)
-            n = n.next
-            continue
-        }
         var place = n.a
         var given *Node = null
         if (k == K.Let or k == K.Var) and n.name == puts.name {
@@ -1105,8 +1162,7 @@ fn detached(first *Node, thread *Node) -> bool {
 fn starts_thread(first *Node, thread *Node) -> bool {
     var n = first
     while n != null {
-        // One in a loop that changes its item is a copy.
-        if (n.kind == K.Spawn and n.at == thread.at) or starts_thread(n.a, thread) or starts_thread(n.b, thread) or starts_thread(n.c, thread) or starts_thread(n.d, thread) {
+        if n == thread or starts_thread(n.a, thread) or starts_thread(n.b, thread) or starts_thread(n.c, thread) or starts_thread(n.d, thread) {
             return true
         }
         n = n.next

@@ -71,8 +71,6 @@ struct Type {
     weight int
     // may_reach said no at every depth up to one below this.
     apart int
-    // leads_nowhere said yes at every depth up to one below this, without and with text.
-    leaves [2]int
     // The last look that came here. See passed.
     walked int
     visiting bool

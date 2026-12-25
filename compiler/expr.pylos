@@ -226,10 +226,6 @@ fn source_between(b *Body, from int, to int) -> str {
 fn operand(b *Body, n *Node) -> str {
     let text = source_of(b, n)
     let k = n.kind
-    // The item of a loop over a Map can stand for an expression that the program does not have.
-    if text != "" and right_of(text, 0) == text {
-        return text
-    }
     if k == K.Binary or k == K.Default or k == K.Unary or k == K.Cast or k == K.Match {
         return cat3(b.mem, "(", text, ")")
     }
@@ -1013,13 +1009,6 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         if call == null {
             unknown_method(b, n)
         }
-        if n.pin != null and n.a.next.pin.value != null and b.emit {
-            // Check the lookup and use the address that it would find.
-            b.emit = false
-            expr_call(b, call, hint)
-            b.emit = true
-            return *(n.a.next.pin.value as *Value)
-        }
         return expr_call(b, call, hint)
     }
     if k == K.Spawn and n.flag {
@@ -1212,10 +1201,7 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
             lend(b, b.borrowed)
         }
         if not writable(v) {
-            need_mutable(b, n.at, n.a, match n.pin == null {
-                true => "taking an address",
-                false => "changing a value of a Map in a loop"
-            })
+            need_mutable(b, n.at, n.a, "taking an address")
         }
         let root = root_of(b, n.a)
         if root != null {
@@ -1229,12 +1215,6 @@ fn expr_unary(b *Body, n *Node, hint *Type) -> Value {
         return result
     }
     if op == "*" and ty.kind == T.Ptr {
-        if entry_lookup(n.a) {
-            // The value of a Map in a loop that changes it. Its key may be gone.
-            let found = freeze(b, v)
-            line(b, cat5(m, "py_entry(", found.code, ", ", loc(b, n.at), ");"))
-            return expr_deref(b, n.at, found)
-        }
         return expr_deref(b, n.at, v)
     }
     if op == "-" and integer(ty) {
@@ -1925,14 +1905,8 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
 
 // A variable or its field as written, for use in a message.
 fn written(b *Body, n *Node) -> str {
-    if n.kind == K.Name or (n.kind == K.Index and n.name != "") {
-        // An index with a name stands for the item of a loop.
+    if n.kind == K.Name {
         return n.name
-    }
-    let shown = source_of(b, n)
-    if n.kind == K.Unary and right_of(shown, 0) == shown {
-        // So does this, for one of a Map.
-        return shown
     }
     if n.kind == K.Field {
         let base = written(b, n.a)
@@ -2094,13 +2068,9 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
 
 // A stepped range permits the fast path only for its exact induction variable.
 // The comparison still uses the current length in case a slice was rebound.
-fn expr_index_check(b *Body, at int, idx str, length str, pinned bool) -> str {
+fn expr_index_check(b *Body, at int, idx str, length str) -> str {
     let m = b.mem
-    let check_name = match pinned {
-        true => "py_item(",
-        false => "py_index("
-    }
-    let head = cat5(m, check_name, idx, ", ", length, ", ")
+    let head = cat5(m, "py_index(", idx, ", ", length, ", ")
     let check = cat3(m, head, loc(b, at), ")")
     var scope = b.scope
     while scope != null {
@@ -2176,8 +2146,6 @@ fn foresee(b *Body, n *Node, idx str, length str, check str) -> str {
     b.scope = loop.prev
     enter(b, false)
     bind(b, ahead.name, plain(b.p.int_ty, "INT64_C(0)"))
-    // It takes the place of the variable of the loop, also for a pin.
-    local(b.scope, ahead.name).order = local(loop, ahead.name).order
     let offset = lower_late(b, n.b, b.p.int_ty, &ahead.steps)
     b.scope = saved
     if ahead.fits.size > 0 {
@@ -2217,23 +2185,12 @@ fn loop_code(mem *Arena, code str, checked bool) -> str {
 // than once.
 fn settle(b *Body, n *Node) -> *Node {
     let k = n.kind
-    if entry_lookup(n) {
-        // A step of the place, like an index. Its key is fixed.
-        let place = node(b.src, k, n.at)
-        *place = *n
-        place.a = settle(b, n.a)
-        place.a.next = n.a.next
-        place.call = null
-        place.call_body = 0
-        place.probe_body = 0
-        return place
-    }
     if k == K.Field or k == K.Index or k == K.Slice or (k == K.Unary and (n.name == "*" or n.name == "&")) {
         let place = node(b.src, k, n.at)
         *place = *n
         place.a = settle(b, n.a)
         let through = probe(b, place.a).ty
-        if through != null and through.kind == T.Ptr and n.name != "&" and not entry_lookup(place.a) {
+        if through != null and through.kind == T.Ptr and n.name != "&" {
             // Follow a pointer now, because a later call can point it elsewhere.
             place.a = hold(b, place.a, null)
         }
@@ -2352,7 +2309,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         if warns(b) {
             warn_index(b, whole, ty, low, found.method != null and not standard(found.method.src))
         }
-        var check = expr_index_check(b, n.at, low.code, length, whole.pin != null)
+        var check = expr_index_check(b, n.at, low.code, length)
         if ty.kind != T.Array and found.method == null {
             check = foresee(b, n, low.code, length, check)
         }
@@ -2386,10 +2343,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
             warn_slice(b, whole, ty, high)
         }
     }
-    let head = cat5(m, match whole.pin != null {
-            true => "py_part(",
-            false => "py_bounds("
-        }, start, ", ", end, ", ")
+    let head = cat5(m, "py_bounds(", start, ", ", end, ", ")
     line(b, cat5(m, head, length, ", ", loc(b, n.at), ");"))
     var result_ty = ty
     if ty.kind != T.Str {

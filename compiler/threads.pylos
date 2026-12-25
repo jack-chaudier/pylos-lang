@@ -625,27 +625,17 @@ fn turn(state int, from int, to int) -> int {
     return (state & ~from) | to
 }
 
-// What a loop that changes its items was written as. The threads that the body starts are
-// in that copy of it.
-fn as_lowered(b *Body, n *Node) -> *Node {
-    if n.kind == K.Each and n.call != null and n.call_body == b.id {
-        return n.call
-    }
-    return n
-}
-
-fn contains(b *Body, whole *Node, goal *Node) -> bool {
-    if whole == null or goal == null {
+fn contains(n *Node, goal *Node) -> bool {
+    if n == null or goal == null {
         return false
     }
-    let n = as_lowered(b, whole)
     if n == goal {
         return true
     }
     for first in [n.a, n.b, n.c, n.d] {
         var x = first
         while x != null {
-            if contains(b, x, goal) {
+            if contains(x, goal) {
                 return true
             }
             x = x.next
@@ -712,7 +702,7 @@ fn after(f *Flow, n *Node, state int) -> int {
     if n == null or state == 0 {
         return state
     }
-    if f.thread != null and contains(f.b, n, f.thread.n) {
+    if f.thread != null and contains(n, f.thread.n) {
         return lost_state
     }
     if risky(f, n) {
@@ -865,7 +855,7 @@ fn step(f *Flow, n *Node, state int) -> int {
         if f.thread != null and call.kind == K.Call and call.name == "join" and call.a == f.thread.n {
             return state
         }
-        if f.many and f.thread != null and call.kind == K.Method and is_name(f, call.a) and contains(f.b, call, f.thread.n) {
+        if f.many and f.thread != null and call.kind == K.Method and is_name(f, call.a) and contains(call, f.thread.n) {
             return turn(state, free_state | kept_states, moved_state)
         }
         if never(f.b, call) {
@@ -902,7 +892,7 @@ fn step(f *Flow, n *Node, state int) -> int {
         return out
     }
     if k == K.While or k == K.Range or k == K.Each {
-        return step_loop(f, as_lowered(f.b, n), state)
+        return step_loop(f, n, state)
     }
     if k == K.Break or k == K.Continue {
         if f.depth == 0 {
@@ -997,10 +987,10 @@ fn step_loop(f *Flow, n *Node, state int) -> int {
                 index = n.c.name
             }
         }
-        if f.thread != null and index != "" and contains(f.b, n, f.thread.n) {
+        if f.thread != null and index != "" and contains(n, f.thread.n) {
             if f.slot == null {
                 // The thread was not started yet. Find out where it goes.
-                f.slot = slot_in(f.b, body, f.thread.n)
+                f.slot = slot_in(body, f.thread.n)
             }
             moves = f.slot != null and names(f.slot, index)
         }
@@ -1050,20 +1040,19 @@ fn step_loop(f *Flow, n *Node, state int) -> int {
 }
 
 // The place in a list that a thread goes to somewhere in a block, or null.
-fn slot_in(b *Body, first *Node, thread *Node) -> *Node {
-    var all = first
-    while all != null {
-        let n = as_lowered(b, all)
+fn slot_in(first *Node, thread *Node) -> *Node {
+    var n = first
+    while n != null {
         if n.kind == K.Assign and n.b == thread and n.a.kind == K.Index {
             return n.a.b
         }
         for part in [n.b, n.c, n.d] {
-            let found = slot_in(b, part, thread)
+            let found = slot_in(part, thread)
             if found != null {
                 return found
             }
         }
-        all = all.next
+        n = n.next
     }
     return null
 }
@@ -1190,7 +1179,7 @@ fn reject_thread(b *Body, thread *Thread, item *Binding, leaves *Node) {
         other = cat3(m, "declare ", item.name, " with let and free it after the join")
     }
     var way = ". "
-    if leaves != null and not contains(b, leaves, thread.n) {
+    if leaves != null and not contains(leaves, thread.n) {
         way = cat3(m, ". The way out on line ", number(m, location(b.src, leaves.at)), " has no join before it. ")
     }
     var repair = "Keep it, as in let t = spawn f(x), and write join(t) before that"

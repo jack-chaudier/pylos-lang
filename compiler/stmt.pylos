@@ -7,7 +7,6 @@ import "core"
 import "enums"
 import "expr"
 import "habits"
-import "items"
 import "lifetime"
 import "methods"
 import "parse"
@@ -337,7 +336,7 @@ fn borrowed_repair(b *Body, n *Node, from *Node, part *Node, copied bool) -> str
             true => "",
             false => owner_name(pointee(place))
         }
-        let removes = (owner == "List" and part.kind == K.Index and part.name == "") or owner == "Map"
+        let removes = (owner == "List" and part.kind == K.Index) or owner == "Map"
         if key != null and removes and standard(type_decl(pointee(place)).src) {
             return cat5(m, keep, ", or take the item out with ", source_of(b, part.a), cat3(m, ".remove(", source_of(b, key), ")"), "")
         }
@@ -719,9 +718,6 @@ fn inert(b *Body, n *Node) -> bool {
                 return false
             }
         }
-    }
-    if entry_lookup(n) {
-        return inert(b, n.a)
     }
     if k == K.Index or k == K.Binary {
         return inert(b, n.a) and inert(b, n.b)
@@ -1112,12 +1108,6 @@ fn range_loop(b *Body, n *Node) {
     var index = plain(lo.ty, i)
     index.storage = Storage.Immutable
     bind_fixed(b, n.name, index, "a loop variable. Copy it into a var, or use while")
-    if n.pin != null {
-        if n.pin.also != "" {
-            bind_fixed(b, n.pin.also, index, "a loop variable. Copy it into a var")
-        }
-        n.pin.limit = b.bound
-    }
     statements(b, n.d)
     mark(b, n.at)
     leave(b)
@@ -1126,21 +1116,147 @@ fn range_loop(b *Body, n *Node) {
     }
 }
 
-// How to change a value of a Map in a loop over keys and values.
-fn value_advice(b *Body, n *Node) -> str {
+// Whether this is a variable or a part of one that advice can write again.
+fn named_place(n *Node) -> bool {
+    if n.kind == K.Index {
+        return (n.b.kind == K.Name or n.b.kind == K.Int) and named_place(n.a)
+    }
+    return n.kind == K.Name or ((n.kind == K.Field or (n.kind == K.Unary and n.name == "*")) and named_place(n.a))
+}
+
+// What a loop goes over, how to name it and what makes it one that can change.
+fn collection_advice(b *Body, n *Node, map bool) -> Original {
     let m = b.mem
-    var key = n.c.name
-    var name = ""
+    var place = n.a
+    if map and place.kind == K.Method and place.name == "view" {
+        place = place.a
+    }
+    if map and place.kind == K.Unary and place.name == "*" {
+        // A pointer to a Map has its methods.
+        place = place.a
+    }
+    let ty = probe(b, place).ty
+    let let_name = let_around(b, place)
+    var result = Original { place: "", from: operand(b, place), first: "", loop: "" }
+    // The items of a slice or a List can change in one that cannot.
+    let whole = map or ty.kind == T.Array
+    if named_place(place) {
+        if not whole or ty.kind == T.Ptr or has_place(b, place) {
+            return result
+        }
+        if let_name != "" {
+            result.first = cat3(m, "declare ", let_name, " with var")
+            return result
+        }
+        let root = root_of(b, place)
+        if root != null and is_parameter(root) and map and place.kind == K.Name {
+            result.first = cat4(m, "take ", root.name, " as a *", ty.name)
+            return result
+        }
+        if root != null and not is_parameter(root) {
+            // The item of a loop around this one is a copy too.
+            result.from = ""
+            result.first = cat4(m, "a part of '", root.name, "', which is ", root.advice)
+            return result
+        }
+    }
+    var word = "let "
+    if ty.kind != T.Array and not array_literal(place) and borrowed_part(b, place) == null {
+        word = "own "
+    } else if whole {
+        word = "var "
+    }
+    result.from = free_name(b, "items", "values")
+    result.first = cat5(m, "write ", word, result.from, " = ", cat(m, source_of(b, place), " before the loop"))
+    return result
+}
+
+// The element of an array, slice or list that the item of a loop is a copy of, with an index
+// that nothing else uses.
+fn element_advice(b *Body, n *Node) -> Original {
+    let m = b.mem
+    var result = collection_advice(b, n, false)
+    if result.from == "" {
+        return result
+    }
+    if n.c != null and n.c.name != "_" {
+        result.place = cat4(m, result.from, "[", n.c.name, "]")
+        return result
+    }
+    var index = "i"
+    for name in ["i", "j", "k", "at"] {
+        if find_binding(b, name) == null and name != n.name and not occurs(n.b, name) {
+            index = name
+            break
+        }
+    }
+    result.place = cat4(m, result.from, "[", index, "]")
+    var list = result.from
+    if list[0] == '(' {
+        list = source_of(b, n.a)
+    }
+    result.loop = cat5(m, "for ", index, " in 0..len(", list, ")")
+    return result
+}
+
+// The step that has to come first, as a sentence.
+fn first_step(b *Body, found Original) -> str {
+    if found.first == "" {
+        return ""
+    }
+    return cat3(b.mem, "First ", found.first, ". ")
+}
+
+fn element_text(b *Body, found Original) -> str {
+    let m = b.mem
+    if found.from == "" {
+        return found.first
+    }
+    if found.loop == "" {
+        return cat4(m, "a copy of the element. ", first_step(b, found), "Change ", found.place)
+    }
+    return cat5(m, "a copy of the element. ", first_step(b, found), "Loop over the indexes with ", found.loop, cat(m, " and change ", found.place))
+}
+
+// The same for the value of a Map, in a loop over its entries or over keys and values.
+fn value_advice(b *Body, n *Node) -> Original {
+    let m = b.mem
+    var result = collection_advice(b, n, true)
+    if result.from == "" {
+        return result
+    }
+    var key = cat(m, n.name, ".key")
+    if n.c != null {
+        key = n.c.name
+    }
     if key == "_" {
         key = match n.name {
             "key" => "k",
             _ => "key"
         }
-        name = cat5(m, "Name its key, as in for ", key, ", ", n.name, cat3(m, " in ", source_of(b, n.a), ". Then change"))
-    } else {
-        name = "Change"
+        result.loop = cat5(m, "for ", key, ", ", n.name, cat(m, " in ", source_of(b, n.a)))
     }
-    return cat5(m, "a copy of the value. ", name, " it with set(", key, cat3(m, ", value) or through the pointer at(", key, ")"))
+    result.place = cat4(m, result.from, ".at(", key, ")")
+    return result
+}
+
+fn value_text(b *Body, n *Node, found Original) -> str {
+    let m = b.mem
+    if found.from == "" {
+        return found.first
+    }
+    var what = "a copy of the entry. "
+    var change = "Change its value"
+    if n.c != null {
+        what = "a copy of the value. "
+        change = "Change it"
+    }
+    if found.loop != "" {
+        change = cat3(m, "Name its key, as in ", found.loop, ". Then change it")
+    }
+    let key = found.place[len(found.from) + 4..]
+    let set = cat4(m, found.from, ".set(", key[..len(key) - 1], ", value)")
+    return cat5(m, what, first_step(b, found), change, " with ", cat3(m, set, " or through the pointer ", found.place))
 }
 
 // The first name of a loop with two.
@@ -1205,7 +1321,7 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
         // The view of a Map gives what a loop over the Map does.
         bind_first(b, n, member(item.ty, "key").ty, cat(b.mem, item.code, ".f_key"))
         item = temp(b, member(item.ty, "value").ty, cat(b.mem, item.code, ".f_value"))
-        fixed = value_advice(b, n)
+        fixed = value_text(b, n, value_advice(b, n))
     } else {
         bind_first(b, n, b.p.int_ty, first)
     }
@@ -1221,17 +1337,8 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     leave(b)
 }
 
-fn each_loop(b *Body, whole *Node) {
+fn each_loop(b *Body, n *Node) {
     let m = b.mem
-    let n = item_loop(b, whole)
-    if n != whole {
-        whole.call = n
-        whole.call_body = b.id
-    }
-    if n.kind == K.Range {
-        range_loop(b, n)
-        return
-    }
     var from = n.a
     if not inert(b, from) {
         from = settle(b, from)
@@ -1244,14 +1351,13 @@ fn each_loop(b *Body, whole *Node) {
         lend_result(b, found.method, seq)
     }
     var gone = ""
-    var fixed = "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"
+    var advice = Original { place: "", from: "", first: "", loop: "" }
+    var fixed = ""
     if found.method != null and seq.ty.kind == T.Record and standard(found.method.src) {
         // The view of a Map. Its next would take a call for each entry.
         gone = seq.code
-        fixed = cat5(m, "a copy of the entry. Change its value with set(", n.name, ".key, value) or through the pointer at(", n.name, ".key)")
-        if n.c != null {
-            fixed = value_advice(b, n)
-        }
+        advice = value_advice(b, n)
+        fixed = value_text(b, n, advice)
         seq = plain(seq.ty.fields.ty, cat(m, gone, ".f__entries"))
     }
     let next = accessor(b, seq.ty, "next")
@@ -1285,6 +1391,10 @@ fn each_loop(b *Body, whole *Node) {
         }
         reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
     }
+    if fixed == "" {
+        advice = element_advice(b, n)
+        fixed = element_text(b, advice)
+    }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
     line(b, cat5(m, head, size, "; ++", i, ") {"))
@@ -1308,16 +1418,6 @@ fn each_loop(b *Body, whole *Node) {
     } else {
         bind_first(b, n, b.p.int_ty, i)
     }
-    if n.pin != null and n.pin.value != null {
-        // This loop changes the values of a Map and leaves the rest of it alone.
-        var kept = elem
-        var place = own
-        if not pair {
-            kept = member(elem, "value").ty
-            place = cat(m, item, ".f_value")
-        }
-        *(n.pin.value as *Value) = temp(b, pointer(b.p, kept), cat(m, "&", place))
-    }
     var read = plain(elem, own)
     read.storage = Storage.Indirect
     var v = carried(b, read)
@@ -1326,15 +1426,8 @@ fn each_loop(b *Body, whole *Node) {
     }
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, fixed)
-    if n.pin != null {
-        if n.pin.also != "" {
-            bind_fixed(b, n.pin.also, local(b.scope, n.c.name).v, "a loop variable. Copy it into a var")
-            link_name(b, n.pin.also, n.a, true)
-        }
-        n.pin.limit = b.bound
-    }
     mark_pair(b, n, pair)
-    note_item(b, n, elem)
+    note_item(b, n, elem, advice)
     link_name(b, n.name, n.a, true)
     if n.c != null and n.c.name != "_" {
         link_name(b, n.c.name, n.a, true)

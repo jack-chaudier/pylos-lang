@@ -39,6 +39,18 @@ struct Value {
     exact ?int
 }
 
+// What the advice about the item of a loop says. The item is a copy, so this is about what
+// the program can change instead.
+struct Original {
+    // The element, as in xs[i], or a pointer to the value of a Map, as in m.at(k).
+    place str
+    // The collection, and what has to be done before the program can change it, or "".
+    from str
+    first str
+    // The loop that has such an index, or "" if this one does.
+    loop str
+}
+
 struct Binding {
     name str
     v Value
@@ -75,10 +87,9 @@ struct Binding {
     // The last place that names it, if it was copied that way.
     copied bool
     last int
-    // Whether it is an item of something that is there after the loop.
+    // Whether it is an item of something that is there after the loop, and how to change that.
     part bool
-    // The let that has to become a var before the item can change, or "".
-    fixed str
+    original Original
     // Where it is declared, for let and var, and what its first value refers to. See
     // lifetime.pylos.
     at int
@@ -518,13 +529,9 @@ fn keeper_in(b *Body, first *Node) -> *Binding {
 // variable at its root, because a parameter or a loop item cannot be a var.
 fn need_mutable(b *Body, at int, n *Node, what str) {
     var root = n
-    // An index with a name stands for the item of a loop, whose list is what var has to declare.
-    var item = false
     while root.kind == K.Field or root.kind == K.Index or root.kind == K.Slice {
-        item = item or (root.kind == K.Index and root.name != "")
         root = root.a
     }
-    item = item or root.pin != null
     if n.kind == K.Index {
         let owner = known_type(b, n.a)
         if owner != null and owner.kind == T.Str {
@@ -532,9 +539,6 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
         }
     }
     var advice = "Declare it with var"
-    if item {
-        advice = cat3(b.mem, "Declare ", root.name, " with var")
-    }
     if root.kind != K.Name {
         advice = "Store it in a var first"
     }
@@ -555,23 +559,8 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))
 }
 
-// A place that stands for the item of a loop is used where a newer variable has a name that
-// the place needs.
-fn check_pin(b *Body, n *Node, item *Binding, name str) {
-    if item == null or item.order <= n.pin.limit {
-        return
-    }
-    let m = b.mem
-    let what = source_of(b, n)
-    reject(b.src, n.at, cat5(m, "'", name, "' is a new variable here, but ", what, cat3(m, " is an item of what the loop found through the first '", name, "'. Give the new one another name")))
-}
-
 fn lookup(b *Body, n *Node) -> Value {
     let item = find_binding(b, n.name)
-    if n.pin != null {
-        check_pin(b, n, item, n.name)
-        check_pin(b, n, find_binding(b, n.pin.item), n.pin.item)
-    }
     if item != null {
         if item.copied and n.at > item.last {
             item.last = n.at
