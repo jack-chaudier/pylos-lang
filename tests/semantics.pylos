@@ -1525,6 +1525,70 @@ fn blocks(log *List[int], how int) -> int {
     }
 }
 
+fn sign(n int) -> int => if n < 0 { -1 } else if n == 0 { 0 } else { 1 }
+
+fn noted(cond bool, calls *int) -> bool {
+    *calls += 1
+    return cond
+}
+
+fn noted_value(calls *int, result int) -> int {
+    *calls += 1
+    return result
+}
+
+fn as_item[T](first bool, a T, b T) -> T => if first { a } else { b }
+
+test "an if gives a value" {
+    assert(sign(-7) == -1 and sign(0) == 0 and sign(7) == 1)
+    var calls = 0
+    // The condition runs once, and then only the branch that is taken.
+    let x = if noted(true, &calls) { noted_value(&calls, 5) } else { noted_value(&calls, 6) }
+    assert(x == 5 and calls == 2)
+    let n = 3
+    assert(1 + if n > 2 { 10 } else { 20 } + 100 == 111)
+    assert((if n > 5 { 1 } else { 2 }) * 3 == 6)
+    let xs = [if n == 3 { 7 } else { 8 }, sign(if n < 0 { n } else { -n })]
+    assert(xs[0] == 7 and xs[1] == -1)
+    let small u8 = if n == 3 { 200 } else { 100 }
+    assert(small == 200)
+    let some ?int = if n == 3 { none } else { n }
+    assert(some == none)
+    let deep = if n > 0 {
+        if n > 5 { "far" } else { "near" }
+    } else {
+        "back"
+    }
+    assert(deep == "near")
+    let name = match n {
+        1 => "one",
+        _ => if n % 2 == 0 { "even" } else { "odd" }
+    }
+    assert(name == "odd")
+    assert(as_item(true, "a", "b") == "a" and as_item(false, 1.5, 2.5) == 2.5)
+    let o ?int = 4
+    assert((o else if n == 1 { 1 } else { 2 }) == 4)
+    let p = Pair_item { a: if n == 3 { 1 } else { 2 }, b: n }
+    assert(p.a == 1)
+    var turns = 0
+    for c in if n == 3 { "abc" } else { "d" } { turns += (c == 'c') as int + 1 }
+    while if turns < 9 { true } else { false } { turns += 1 }
+    if if turns == 9 { true } else { false } { turns = 0 }
+    assert(turns == 0)
+    let long = if n > 5 {
+        // A branch can be on lines of its own.
+        "big"
+    } else {
+        "small"
+    }
+    assert(long == "small")
+}
+
+struct Pair_item {
+    a int,
+    b int
+}
+
 test "a block is a statement with its own scope" {
     own log List[int] = List.new()
     assert(blocks(&log, 0) == 1 and len(log) == 6 and log[0] == 0 and log[1] == 100 and log[5] == 100)

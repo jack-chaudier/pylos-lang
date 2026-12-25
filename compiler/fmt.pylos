@@ -23,10 +23,14 @@ struct Frame {
     group Group
     header Group
     matches int
+    // How many headers go on after an if in them that gives a value.
+    around int
     // Whether an arm of a match is past its patterns.
     arrow bool
     // How far the lines inside are indented.
     indent int
+    // The same for the last block inside, which an else after it takes over.
+    within int
     // The line that a call opens on, or -1 for other groups.
     line int
     // The word or arrow that starts a header or an arm, or -1.
@@ -35,6 +39,8 @@ struct Frame {
     flat bool
     // Whether the last block inside did, with each else after it.
     chain bool
+    // Whether the header being read goes on after an if.
+    linked bool
 }
 
 struct Previous {
@@ -93,6 +99,9 @@ fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
         // A default value follows else in a binding. No block does.
         frame.header = Group.Root
     }
+    if s == "if" and left != "else" and frame.header == Group.Block {
+        frame.around += 1
+    }
     if s == "struct" {
         frame.header = Group.Struct
     } else if s == "enum" {
@@ -138,6 +147,10 @@ fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
         }
         let group = frame.header
         frame.header = Group.Root
+        if left == "else" and frame.around > 0 {
+            frame.around -= 1
+            frame.header = Group.Block
+        }
         if group == Group.Root {
             return Group.Record
         }
@@ -312,8 +325,6 @@ fn format_source(src *Source) -> str {
     var comment = false
     // Whether a line ended since the last token that is not a comment.
     var ended = true
-    // Whether the header being read goes on after an if.
-    var linked = false
     // Whether the next brace starts a block that is a statement, which always expands.
     var alone = false
     // What the closing brace before this token closed.
@@ -405,7 +416,7 @@ fn format_source(src *Source) -> str {
         let chained = s == "else" and closed == Group.Block
         if chained {
             // An else is on the line of its if when both stay as they were.
-            linked = true
+            frame.linked = true
         }
         if s == "if" or s == "while" or s == "for" or s == "struct" or s == "enum" or s == "fn" or s == "test" or s == "else" or s == "=>" {
             frame.word = i
@@ -419,16 +430,20 @@ fn format_source(src *Source) -> str {
             while s == "{" and stack[depth - calls].line == line {
                 calls += 1
             }
-            let inside = stack[depth - last_argument(src, tokens[i..], calls)].indent + 1
+            var inside = stack[depth - last_argument(src, tokens[i..], calls)].indent + 1
+            if frame.linked {
+                inside = frame.within
+            }
+            frame.within = inside
             depth += 1
-            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, arrow: false, indent: inside, line: -1, word: -1, flat: false, chain: false }
+            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, around: 0, arrow: false, indent: inside, within: 0, line: -1, word: -1, flat: false, chain: false, linked: false }
             if (open == Group.Block and not alone) or open == Group.Struct or open == Group.Enum {
-                stack[depth].flat = match linked {
+                stack[depth].flat = match frame.linked {
                     true => frame.chain,
                     false => one_line(tokens, frame.word, i)
                 }
                 frame.chain = stack[depth].flat
-                linked = false
+                frame.linked = false
             }
             alone = false
             if open == Group.Parens and prev.operand {

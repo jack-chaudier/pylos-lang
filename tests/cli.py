@@ -4590,7 +4590,7 @@ println(stale(&xs))
             ('import "std/list"\nvar rows List[[]int] = List.new()\nrows.push([1])', "use alloc if the slice is kept"),
             ("fn f(xs []int) {}\njoin(spawn f([1]))", "a thread can outlive"),
             ("fn f() -> int { 3 }", "return before"),
-            ("let x = if true { 1 } else { 2 }", "match cond"),
+            ("let x = if true { 1 }", "as in if n < 0 { -1 } else { 1 }"),
             ("let x = 1\nx.push(2)", "int has no method 'push'"),
             ("let xs = [1]\nprintln(xs.len())", "as len(xs)"),
             ('println("a".len())', "as len(value)"),
@@ -4829,9 +4829,9 @@ println(stale(&xs))
             ("pub fn f() {}", "remove pub", "fn f() {}"),
             ("async fn f() {}", "Use spawn and join", "fn f() {}"),
             ("loop {\n    break\n}", "write while true", "while true {\n    break\n}"),
-            ("let n = 1\nlet s = n > 0 ? 1 : 2", "match cond { true => a, false => b }",
-             "let n = 1\nlet s = match n > 0 { true => 1, false => 2 }"),
-            ("println(true ? 1 : 2)", "match cond { true => a, false => b }", "println(match true { true => 1, false => 2 })"),
+            ("let n = 1\nlet s = n > 0 ? 1 : 2", "if cond { a } else { b }",
+             "let n = 1\nlet s = if n > 0 { 1 } else { 2 }"),
+            ("println(true ? 1 : 2)", "if cond { a } else { b }", "println(if true { 1 } else { 2 })"),
             (text + 'let n = "1".to_int() ?? 0', "Write (value else other) for a default", text + 'let n = "1".to_int() else 0'),
             (text + 'let n = "1".to_int()?', "let x = value else return none to pass none on", text + 'let n = "1".to_int() else 0'),
             ("fn f(x int?) {}", "as in ?int", "fn f(x ?int) {}"),
@@ -5112,6 +5112,59 @@ println(stale(&xs))
         ))
         # A map that finds no key by its hash can have any.
         self.check(start + "let m Map[Point, int] = Map.new()\nfor e in m { println(e.key.x) }\nprintln(len(m))")
+
+    def test_an_if_that_gives_a_value(self):
+        start = "struct P { x int }\nfn owned() -> str => concat(\"a\")\nfn f(a bool, v ?int, s str) -> int {\n    "
+        branch = "a branch of an if that gives a value is one value. Declare a var before the if and assign in the branches"
+        missing = "an if that gives a value needs an else, as in if n < 0 { -1 } else { 1 }"
+        plain = "an if that gives a value has a plain condition. For a default write (v else b), or declare a var before the if and assign in the branches"
+        braces = "both values of an if stand in { }, as in if n < 0 { -1 } else { 1 }"
+        record = "a record in the header of if, while, for or match needs parentheses, as in (P { ... }). Without them its brace starts the body"
+        guard = "a pattern is only the name of a case. Put the condition inside the arm"
+        places = []
+        for line, column, message in (
+            ("let x = if a { 1 }", 13, missing),
+            ("return if a { 1 } else if a { 2 }", 28, missing),
+            ("let x = if a { return 1 } else { 2 }", 20, branch),
+            ("let x = if a { 1 } else { }", 31, branch),
+            ("let x = if a { let y = 1; y } else { 2 }", 20, branch),
+            ("let x = if a { { 1 } } else { 2 }", 20, branch),
+            ("let x = if a { f(a, v, s); 1 } else { 2 }", 32, branch),
+            ("let x = if a { own y = owned(); 1 } else { 2 }", 24, branch),
+            ("var x = 1; x = if a { x = 2 } else { 3 }", 29, branch),
+            ("let x = if a { 1 2 } else { 3 }", 22, "expected '}'"),
+            ("let x = if a { 1 } else 2", 29, braces),
+            ("let x = if a { 1 } else return", 29, braces),
+            ("let x = if a { 1 } elif a { 2 } else { 3 }", 24, "write else if"),
+            ("let x = if a { 1 } else { \"s\" }", 20, "expected str, found int"),
+            ("let x = if v { 1 } else { 2 }", 16, "expected bool, found ?int. Write v != none"),
+            ("let x = if 3 { 1 } else { 2 }", 16, "expected bool, found int"),
+            ("let x = if let y = v { y } else { 2 }", 16, plain),
+            ("let x = if own y = v { y } else { 2 }", 20, plain),
+            ("let p = P { x: 1 }; let x = if p == P { x: 1 } { 1 } else { 2 }", 43, record),
+            ("let x = if a { die(s) } else { panic(s) }", 13, "no branch of this if gives a value. Write it as a statement"),
+            ("own x = if a { owned() } else { s }", 37, "own frees a value at the end of its block, and this one is borrowed. Write concat(s), or let x"),
+            ("let x = match 3 { if a => 1, _ => 2 }", 23, guard),
+            ("defer if a { f(a, v, s) } else { f(a, v, s) }", 11, "defer expects a call"),
+            # A statement that starts with if stays one.
+            ("if a { 1 } else { 2 }", 12, "expected a call or assignment. Write return before a result"),
+        ):
+            places.append((start + line + "\n    return 0\n}", 4, column, message))
+        self.check_places(places)
+        # own frees the value of either branch, and a path can end the program.
+        source = """fn upper(s str, wanted bool) -> str {
+    own t = if wanted { concat(s, "!") } else { concat(s) }
+    println(t)
+    return if len(t) > 2 { concat(t) } else { "" }
+}
+own a = upper("ab", true)
+let n = if len(a) == 3 { 3 } else { die("no") }
+println(a, n)
+println(if n == 4 { "four" } else { die("end ", n) })
+"""
+        self.source.write_text(source)
+        result = self.invoke("run", "main.pylos", status=1)
+        self.assertEqual((result.stdout, result.stderr), (b"ab!\nab!3\n", b"end 3\n"))
 
     def test_a_bool_match_takes_any_condition(self):
         self.check('let x = 7\nprintln(match true { x > 5 or x < 1 => "out", _ => "in" })')
@@ -5479,6 +5532,19 @@ fn long(n int) {
             ("if x{return\n}\nif f(1,\n2){return}\nstruct P{x int\ny int}\nstruct S{a int;b int}",
              "if x {\n    return\n}\nif f(1,\n    2) {\n    return\n}\nstruct P {\n    x int\n    y int\n}\n"
              "struct S {\n    a int\n    b int\n}\n"),
+            # An if that gives a value is like the statement. After it, the header or the value goes on.
+            ("let x=if n<0{-1}else if n==0{0}else{1}+f(if a{b}else{c},[if a{1}else{2}])\nreturn if a{P{x:1}}else{g(2)}\nfn f(n int)->int=>if n<0{-n}else{n}",
+             "let x = if n < 0 { -1 } else if n == 0 { 0 } else { 1 } + f(if a { b } else { c }, [if a { 1 } else { 2 }])\n"
+             "return if a { P { x: 1 } } else { g(2) }\nfn f(n int) -> int => if n < 0 { -n } else { n }\n"),
+            ("let x=if a{\n1}else{2}\nf(1,if a{2}else if b{// c\n3}else{4})\ng(\nif a{\n1}\nelse{2},\n3)",
+             "let x = if a {\n    1\n} else {\n    2\n}\nf(1, if a {\n    2\n} else if b { // c\n    3\n} else {\n    4\n})\n"
+             "g(\n    if a {\n        1\n    }\n    else {\n        2\n    },\n    3)\n"),
+            ("let x=if a{if b{1}else{2}}else{3}\nif a{return if b{1}else{2}}\nmatch v{1=>if a{1}else{2},_=>3}",
+             "let x = if a {\n    if b { 1 } else { 2 }\n} else {\n    3\n}\nif a {\n    return if b { 1 } else { 2 }\n}\n"
+             "match v {\n    1 => if a { 1 } else { 2 },\n    _ => 3\n}\n"),
+            ("for x in if a{b}else{c}{f(x);g(x)}\nwhile if a{b}else{c}{f()}\nif if a{b}else{c}{\nf()}else if (if a{b}else{c}){g()}\nlet y=(o else if a{1}else{2})",
+             "for x in if a { b } else { c } {\n    f(x)\n    g(x)\n}\nwhile if a { b } else { c } { f() }\nif if a { b } else { c } {\n    f()\n"
+             "} else if (if a { b } else { c }) {\n    g()\n}\nlet y = (o else if a { 1 } else { 2 })\n"),
             # The line break stands for the semicolon it replaces. One at the end of a line stays.
             ("a=1 ;;; // d\nb=2;;\nif x{;;f()}\n;;c()\n;\n;", "a = 1; // d\nb = 2;\nif x {\n    f()\n}\nc()\n;\n;\n"),
             ("var a=0;var b=0\na=1;;-b;\nb=2;// c\nif x{f();}",

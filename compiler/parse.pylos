@@ -83,6 +83,8 @@ s == "false" or s == "null" or s == "none" or s == "and" or s == "or" or s == "n
 s == "try" or s == "yield"
 
 const no_tuples = "there are no tuples. Use a struct"
+const no_guards = "a pattern is only the name of a case. Put the condition inside the arm"
+const one_value = "a branch of an if that gives a value is one value. Declare a var before the if and assign in the branches"
 const closures = "functions are not values. Name one for sort_by, as in sort_by(users, older). Elsewhere, match on an enum, or pass a record with a method to a generic function"
 
 // What to write instead of another language's syntax, at a place that is
@@ -317,7 +319,7 @@ fn parse_error(p *Parser, msg str) {
         text = habit
     } else if parse_word(p) == "?" {
         // A ternary, ??, a postfix ? or a type written int? all end up here.
-        text = "? only marks an optional type, as in ?int. Write (value else other) for a default, let x = value else return none to pass none on, or match cond { true => a, false => b } for a choice"
+        text = "? only marks an optional type, as in ?int. Write (value else other) for a default, let x = value else return none to pass none on, or if cond { a } else { b } for a choice"
     } else if parse_word(p) == "elif" {
         text = foreign("elif")
     } else if parse_word(p) == "in" and not name {
@@ -585,6 +587,9 @@ fn parse_item(p *Parser, kind K) -> *Node {
         if parse_word(p) == "case" and (after == TK.Int or after == TK.Str or after == TK.Ident) {
             parse_error(p, foreign("case"))
         }
+        if parse_word(p) == "if" {
+            parse_error(p, no_guards)
+        }
         if not eat(p, "_") {
             var patterns = NodeList { first: null, last: null }
             append_node(&patterns, parse_expr(p))
@@ -598,7 +603,7 @@ fn parse_item(p *Parser, kind K) -> *Node {
             item.a = patterns.first
         }
         if parse_word(p) == "if" {
-            parse_error(p, "a pattern is only the name of a case. Put the condition inside the arm")
+            parse_error(p, no_guards)
         }
         expect(p, "=>")
         parse_lines(p)
@@ -919,6 +924,71 @@ fn parse_branches(p *Parser, first *Node) {
         n.c = node(p.src, K.If, at)
         n = n.c
     }
+}
+
+// An if that gives a value. It is the same tree as match cond { true => a, false => b },
+// so nothing after the parser tells them apart but a message.
+fn parse_choice(p *Parser) -> *Node {
+    parse_enter(p)
+    let n = node(p.src, K.Match, p.tokens[p.i].start)
+    n.flag = true
+    expect(p, "if")
+    if parse_word(p) == "let" or eat_own(p) {
+        parse_error(p, "an if that gives a value has a plain condition. For a default write (v else b), or declare a var before the if and assign in the branches")
+    }
+    n.a = parse_header(p)
+    n.b = parse_branch(p, true)
+    parse_lines(p)
+    if not eat(p, "else") {
+        if parse_record_body(p) != "" or parse_word(p) == "elif" {
+            parse_error(p, one_value)
+        }
+        fail(p.src, n.at, "an if that gives a value needs an else, as in if n < 0 { -1 } else { 1 }")
+    }
+    parse_lines(p)
+    if parse_word(p) == "if" {
+        let other = node(p.src, K.Arm, p.tokens[p.i].start)
+        other.a = truth(p, false)
+        other.b = parse_choice(p)
+        n.b.next = other
+    } else {
+        n.b.next = parse_branch(p, false)
+    }
+    p.depth -= 1
+    return n
+}
+
+fn truth(p *Parser, value bool) -> *Node {
+    let n = node(p.src, K.Bool, p.tokens[p.i].start)
+    n.flag = value
+    return n
+}
+
+// The block of an if that gives a value, as the arm of a match.
+fn parse_branch(p *Parser, value bool) -> *Node {
+    parse_lines(p)
+    if not value and parse_word(p) != "{" {
+        fail(p.src, p.tokens[p.i].start, "both values of an if stand in { }, as in if n < 0 { -1 } else { 1 }")
+    }
+    let arm = node(p.src, K.Arm, p.tokens[p.i].start)
+    arm.a = truth(p, value)
+    expect(p, "{")
+    parse_separators(p)
+    match parse_word(p) {
+        "}", "{", "let", "var", "return", "break", "continue", "while", "for", "defer" => parse_error(p, one_value),
+        _ => {
+            if eat_own(p) {
+                parse_error(p, one_value)
+            }
+        }
+    }
+    arm.b = parse_expr(p)
+    let ended = parse_separators(p)
+    if (ended and parse_word(p) != "}") or parse_assignment(parse_word(p)) or parse_word(p) == ":=" {
+        parse_error(p, one_value)
+    }
+    expect(p, "}")
+    return arm
 }
 
 // own is a word of the language only before a name at the start of a statement.
@@ -1281,7 +1351,7 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
     } else if t.kind != TK.Ident {
         parse_error(p, "expected an expression")
     } else if s == "if" {
-        parse_error(p, "if is a statement, not a value. Use match cond { true => a, false => b }")
+        return parse_choice(p)
     } else if eat(p, "true") or eat(p, "false") {
         n.kind = K.Bool
         n.flag = s == "true"

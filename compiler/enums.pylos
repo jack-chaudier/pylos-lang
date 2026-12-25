@@ -376,8 +376,8 @@ fn same_path(a *Node, c *Node) -> bool {
 }
 
 // Lower the subject of a match. Only the tag of an enum with fields is copied.
-fn match_subject(b *Body, n *Node, cases *Cases) -> Value {
-    let v = enum_place(b, n.at, value(b, n, null))
+fn match_subject(b *Body, n *Node, want *Type, cases *Cases) -> Value {
+    let v = enum_place(b, n.at, value(b, n, want))
     cases.ty = v.ty
     if v.ty.kind == T.Option and v.ty.inner.kind == T.Tagged {
         reject(b.src, n.at, cat(b.mem, v.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))

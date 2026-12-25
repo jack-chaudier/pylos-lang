@@ -1245,7 +1245,7 @@ fn branches(b *Body, first *Node) -> bool {
 // break and continue still belong to the loop around the match.
 fn match_statement(b *Body, n *Node) -> bool {
     let cases = match_cases(b, n)
-    let subject = match_subject(b, n.a, cases)
+    let subject = match_subject(b, n.a, null, cases)
     let done = fresh(b)
     var exits = true
     var changes *Change = null

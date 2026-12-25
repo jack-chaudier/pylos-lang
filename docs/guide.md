@@ -1,6 +1,6 @@
 # Pylos in one page
 
-Pylos is a statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, closures, exceptions, garbage collector, interpolation, truthiness, ternary, `++` or implicit conversions.
+Pylos is a statically typed language that compiles to native code through C. Memory is managed by hand. Failure is an optional value. There are no classes, closures, exceptions, garbage collector, interpolation, truthiness, `?:`, `++` or implicit conversions.
 
 ## Loop
 
@@ -99,9 +99,10 @@ println(size)
 - Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.
 - `'a'` is a `byte`, like `s[0]`. A byte wraps at 256, so write `(c - 'a') as int * 26`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Logic is written `and`, `or` and `not`. `and` and `or` stop at the side that decides, so `i < len(s) and s[i] == '-'` is safe. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes, and `==` compares records field by field if each field has `==`.
-- `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`. `if` has no value. A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.
+- `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`.
+- `if` gives a value when both branches are one value: `let sign = if n < 0 { -1 } else { 1 }`. A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
-- `panic(...)` and `die(...)` stand for any value after `else` and in an arm, as in `_ => die("bad ", n)`.
+- `panic(...)` and `die(...)` stand for any value after `else` and in an arm or branch, as in `_ => die("bad ", n)`.
 - `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`. The float `4.0` prints as `4`.
 - A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`. `[]` is an empty slice where the type is known. An array variable is passed as `xs[..]` and must be a `var`, even if it is only read.
 - Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero. In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`. `p.x`, methods, `xs[i]`, `len` and `for` also work through a pointer, such as a `*List[T]` or `*Map[K, V]`.

@@ -2534,7 +2534,12 @@ fn match_end(b *Body, n *Node, cases *Cases) {
 fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     let m = b.mem
     let cases = match_cases(b, n)
-    let subject = match_subject(b, n.a, cases)
+    var want *Type = null
+    if n.flag {
+        // It was written as an if.
+        want = b.p.bool_ty
+    }
+    let subject = match_subject(b, n.a, want, cases)
     let name = fresh(b)
     var ty = hint
     if ty == null {
@@ -2569,6 +2574,9 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
         line(b, "break;")
         line(b, "}")
         arm = arm.next
+    }
+    if not gives and n.flag {
+        reject(b.src, n.at, "no branch of this if gives a value. Write it as a statement")
     }
     if not gives {
         reject(b.src, n.at, "no arm of this match gives a value. Write it as a statement, which needs { } after an else")

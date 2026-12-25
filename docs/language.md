@@ -62,7 +62,7 @@ let ratio = (count as float) / 4.0
 - `and`, `or`, `not` mean `&&`, `||`, `!`. Logical AND and OR short-circuit. Conditions require `bool`. `while true` without a break needs no return after it. Equality and ordering on strings compare bytes.
 - `==` and `!=` compare two records of the same type field by field, and pointers in them by address. A record with a field that has no `==`, such as a slice, an array, an optional or an enum with fields, cannot be compared, nor can one with a field starting with `_` outside the file that declares it.
 
-An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or a match result. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
+An annotation, function signature or typed peer can set a literal's width. For example, with `let offset i32 = 3`, both `-1 < offset` and `offset > -1` work. Numeric context can also come from a field, an indexed value, an array element or the result of a `match` or `if`. Existing typed values keep their width. Use `as` when crossing widths deliberately. A local name hides an enum of the same name during field lookup.
 
 ## Expression order
 
@@ -117,6 +117,21 @@ fn sign(n int) -> int {
 ```
 
 Use `if condition { ... } else if condition { ... } else { ... }`, `while condition { ... }`, `break` and `continue`. Parenthesize a record literal used directly in a control header to distinguish its braces from the body.
+
+`if` gives a value where an expression is expected.
+
+```pylos
+fn grade(points int) -> str => if points > 89 { "A" } else if points > 79 { "B" } else { "C" }
+
+let n = -4
+let size = if n < 0 { -n } else { n }
+println(size, " ", grade(85))
+```
+
+- `if c { a } else { b }` means exactly `match c { true => a, false => b }`: the types must agree, only the chosen branch runs, and `own` takes its value if it can own both.
+- Each branch is one value and the last `else` is required. For more than one step, declare a `var` before an `if` statement and assign in its branches.
+- The condition is a `bool` and unwraps nothing. For a default write `(v else b)`.
+- A statement that starts with `if` stays a statement, whatever its blocks hold. A function returns the value with `=>` or `return`.
 
 A statement that starts with `{` is a block with its own scope. Its names, its `own` variables and its `defer` calls end with it, and `return`, `break` and `continue` pass through it. Use one to free a large value before the function goes on.
 
@@ -217,7 +232,7 @@ assert(n == 0 and quarter(6) == none)
 - `let x = value else { ... }` binds the value. Its block must return, break, continue, panic or die. It also works with `var`. An annotation gives the type of `x`, without the question mark. An assignment to an existing variable takes the same block, as in `x = value else { return }` or `total += value else { break }`.
 - `else return`, `else return result`, `else break` and `else continue` stand for a block with that one statement. They end a `let`, `var` or assignment and stay on its line, so they cannot be used inside brackets, in a header or after an expression that is a statement or a `return` value. The result can have a default of its own: `let x = a else return b else 0` returns `b else 0`. `fmt` keeps the form that was written.
 - `value else other` is the value inside, or `other`, which is evaluated only for `none`. It binds more loosely than every operator, so use parentheses inside a larger expression, as in `(s.to_int() else 0) + 1`, and in the header of `if`, `while`, `for` or `match`. Outside brackets, `value else` and the start of `other` stay on one line.
-- `panic(...)` and `die(...)` end the program, so they can stand where a default or an arm of a `match` gives a value of any type, as in `(s.to_int() else die("not a number: ", s)) + 1` and `_ => panic("no such case")`. At least one arm must give a value.
+- `panic(...)` and `die(...)` end the program, so they can stand where a default, an arm of a `match` or a branch of an `if` gives a value of any type, as in `(s.to_int() else die("not a number: ", s)) + 1` and `_ => panic("no such case")`. At least one arm or branch must give a value.
 - `if let x = value { ... } else { ... }` binds x in the first block. `while let x = value { ... }` evaluates value before each pass and stops at `none`. With `own` in the place of `let`, the block also [frees](#owned-bindings) x.
 - `==` and `!=` compare an optional with `none` or with a plain value, which is equal when the optional holds it. Two optionals cannot be compared, and optionals cannot be printed. Zeroed storage is `none`.
 
@@ -491,7 +506,7 @@ assert(len(all) == 2 and all[1] == "green")
 - The value must be one that the block may free: the result of `alloc`, `concat` or `stdin`, of a function or method of the program, or of a library function that hands over what it returns, such as `io_read`, `List.new` or `clone`. A record or enum case may stand there too. `xs.pop()`, `xs.remove(i)` and `m.remove(key)` take the item out of the collection.
 - `own left = pair.left` takes a field out of a record or enum case of the program. The record does not own it any more, so nothing else may free it. This is how a value leaves a result, as in `own all = names.all`. It is refused for the field of another `own` variable whose type has a `free` method, because that method may free the field too.
 - Anything else is refused, because something else owns it: a literal, another variable, a parameter, an item `xs[i]`, a slice, and library results that borrow, such as `m.get(key)` or `s.trim()`. A result that is a view of an argument counts as that argument. The message says what to write: a copy, `let`, or a call that takes the item out. A function that is to free its parameter says `defer free(s)`.
-- Every value that a variable can get must be one that the block may free, also each fallback after an `else` and each arm of a `match`. An empty `""` or `[]`, `null` and `none` are harmless, so `own s = io_read(path) else ""` works. For other text write a copy, as in `else concat("none")`, or leave, as in `else return`.
+- Every value that a variable can get must be one that the block may free, also each fallback after an `else` and each arm of a `match` and branch of an `if`. An empty `""` or `[]`, `null` and `none` are harmless, so `own s = io_read(path) else ""` works. For other text write a copy, as in `else concat("none")`, or leave, as in `else return`.
 - A value whose type has a `free` method, such as a `List` or your own record, is released as by `x.free()`. So is a pointer to such a type. Any other slice, `str` or pointer is released as by `free(x)`. An optional of one of these is released only when it holds a value. Any other type is an error.
 - `if own x = f() { ... }` and `while own x = f() { ... }` unwrap an optional like `if let` and `while let`, and free its value when that block or pass ends. With `none` there is nothing to free. `while own item = items.pop() { ... }` empties a list of owned values.
 - For a pointer to a type with a `free` method, `own` calls that method and nothing else, so the method must free the pointer too. If it frees only what the value holds, the block that the pointer refers to is left. `pylos test` and `pylos run --leaks` report that.

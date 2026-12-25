@@ -63,6 +63,8 @@ first: Thu
 
 The first `match` produces a value, so its arms must agree on a type. The second stands alone as a statement, and each arm is one statement or a block. `match` must cover every variant. Add a variant and `check` fails until each `match` decides what it means. A final `_ => ...` covers the rest when one fallback suits them all.
 
+An `if` also produces a value when each branch is one value: `let label = if r.steps < 5000 { "keep going" } else { "goal reached" }`. It always needs the `else`.
+
 `first_reached` returns `?str`. Return a plain value when you find one and `none` when you do not. `week` is a `var` because `week[..]` takes a slice of it.
 
 A field that takes a variable of its own name needs no colon. With `let day = "Mon"`, `Reading { day, steps: 5000 }` means `Reading { day: day, steps: 5000 }`. End a record with `..` when the other fields start at zero, as in `Reading { day, .. }`.
