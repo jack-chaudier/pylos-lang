@@ -17,11 +17,11 @@ import "stmt"
 import "trace"
 import "types"
 
-const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die"]
+const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die", "char"]
 
 // Built-in functions that are newer than 1.0 give way to any declaration of the
 // same name, so that they do not break a program that has one.
-fn gives_way(name str) -> bool => name == "die"
+fn gives_way(name str) -> bool => name == "die" or name == "char"
 
 // Whether a call means a built-in function. A program may have its own join.
 fn built_in(b *Body, name str) -> bool {
@@ -88,6 +88,8 @@ fn advice(name str) -> str => match name {
     "format", "sprintf" => "Write concat(\"n = \", n), which returns an owned str",
     "str", "string", "String" => "print and concat take numbers as they are. For an owned str, write concat(x)",
     "int", "float", "int64", "float64" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str",
+    "chr" => "Write char(c), where c is a byte",
+    "ord" => "Write s[0] as int, or 'a' as int for a character",
     "range" => "Write for i in 0..n",
     "enumerate" => "Write for i, x in xs",
     "rename", "remove", "exists" => "std/io has io_rename, io_remove and io_exists",
@@ -966,14 +968,10 @@ struct Piece {
 fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name == name and find(b.p, b.src, name, null, -1) == null
 
 // A lone byte could mean a character or a number, so show how to write each.
-fn reject_byte(b *Body, n *Node, padded bool) {
+fn reject_byte(b *Body, n *Node) {
     let m = b.mem
     let shown = source_of(b, n)
-    var character = cat3(m, "pad(\"\", 1, ", shown, ")")
-    if padded {
-        character = cat3(m, "let t = concat(", character, "), pad t and free(t)")
-    }
-    reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write ", character, " for the character, or ", cat(m, operand(b, n), " as int for the number")))
+    reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write char(", shown, ") for the character, or ", cat(m, operand(b, n), " as int for the number")))
 }
 
 // Lower the values to write, in order.
@@ -1023,7 +1021,7 @@ fn pieces(b *Body, first *Node) -> []Piece {
             reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, repair))
         }
         if ty == b.p.byte_ty {
-            reject_byte(b, n, n != x)
+            reject_byte(b, n)
         }
         if n != x {
             item.width = freeze(b, value(b, n.next, b.p.int_ty)).code
@@ -1241,6 +1239,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "join" {
         first = p.thread_ty
     }
+    if name == "char" {
+        first = p.byte_ty
+    }
     if name == "view" {
         second = p.int_ty
     }
@@ -1302,7 +1303,11 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "join" {
         join_threads(b, n.a)
     }
-    if name == "arg" or name == "panic" or name == "sleep" or name == "join" {
+    if name == "char" {
+        ret = p.str_ty
+        origin = Origin.View
+        code = cat3(m, "py_char(", a, ")")
+    } else if name == "arg" or name == "panic" or name == "sleep" or name == "join" {
         if name == "arg" {
             ret = p.str_ty
             origin = Origin.View

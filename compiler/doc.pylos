@@ -17,7 +17,7 @@ const arena_doc = "// Release everything that is allocated while the block runs,
 
 // Each entry is its comment and then its signature, as pylos doc prints it.
 const builtin_docs = [
-    "// Write the values to stdout in order, with no spaces, newline or {} placeholders.\n// Writes str, numbers, bool, pointers and the name of an enum's case. fixed and pad format one.\n// A byte needs c as int for its number or pad(\"\", 1, c) for its character. Records, arrays, slices,\n// optionals and enums with fields cannot be printed. A pipe or file gets a buffer at a time.\nprint(...)",
+    "// Write the values to stdout in order, with no spaces, newline or {} placeholders.\n// Writes str, numbers, bool, pointers and the name of an enum's case. fixed and pad format one.\n// A byte needs c as int for its number or char(c) for its character. Records, arrays, slices,\n// optionals and enums with fields cannot be printed. A pipe or file gets a buffer at a time.\nprint(...)",
     "// The same as print, then a newline.\nprintln(...)",
     "// The same as print on stderr, unbuffered and after any held stdout.\neprint(...)",
     "// The same as eprint, then a newline.\neprintln(...)",
@@ -41,6 +41,7 @@ const builtin_docs = [
     "// The size of type T in bytes.\nsizeof(T) -> int",
     "// A pointer to the start of a slice or str. It borrows x and nothing checks its bounds.\n// A str has no zero byte at its end, and data(\"\") is null.\ndata(x) -> *T",
     "// The n elements starting at pointer p, as a slice that borrows that memory.\n// A negative n, or a null p with n above 0, stops the program.\nview(p, n) -> []T",
+    "// The byte c as a str of length 1, such as \"a\". The result is borrowed from a fixed table, so\n// there is nothing to free. For a character that is not ASCII, slice the text it is in.\n// A program's own char comes first.\nchar(c) -> str",
     "// The []byte as a str, without copying. It borrows bytes, so it changes and dies with them.\ntext(bytes) -> str",
     "// A hash of a str, integer, bool or enum. Equal values give equal hashes.\n// It is unseeded, so keys can be chosen to collide.\nhash_of(x) -> uint"
 ]
@@ -320,8 +321,6 @@ fn doc_foreign(word str) -> str => match word {
     "delete", "drop" => "Write free(x), or declare x with own",
     "null_check", "unwrap", "expect" => "Write let x = f() else die(\"reason\")",
     "foreach" => "Write for x in xs",
-    "ord" => "Write c as int",
-    "chr" => "Write n as byte",
     "assert_eq" => "Write assert(a == b)",
     "now", "date" => "Write unix_time(), Date.today() or time()",
     _ => ""

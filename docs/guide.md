@@ -84,7 +84,7 @@ for i, word in "go on".words() { // i counts from 0, with all of those but a Map
 let name = "pylos"
 println(name[1..3] == "yl" and name[0] < 'z', " ", len(name))
 if name[0].is_letter() or name[0].is_digit() or name[0].is_space() {
-    println(pad("", 1, name[0].to_upper()), name[1..]) // Pylos. A byte prints only through pad or as int
+    println(char(name[0].to_upper()), name[1..]) // Pylos. A byte prints only as char(c) or c as int
 }
 let size = match len(name) {
     0 => "none",
@@ -212,10 +212,11 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 
 | Call | Result |
 | --- | --- |
-| `print(...)`, `println(...)` | Write strings, numbers, bools and enums in order, with no separators. For a `byte`, write `c as int` or `pad("", 1, c)`. |
+| `print(...)`, `println(...)` | Write strings, numbers, bools and enums in order, with no separators. For a `byte`, write `char(c)` or `c as int`. |
 | `eprint(...)`, `eprintln(...)` | The same on stderr, unbuffered |
 | `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
 | `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. The width counts characters, not bytes. `pad(7, 2, '0')` writes `07`. |
+| `char(c)` | The byte `c` as a borrowed `str` |
 | `len(x)`, `argc()`, `arg(i)`, `stdin()` | Length, argument count, argument without the program name, and all of standard input as an **owned** `str` |
 | `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`, empty for `alloc(T, 0)`. A zeroed `List`, `Map` or `Builder` is an empty one. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |

@@ -4267,7 +4267,8 @@ println(stale(&xs))
                 head, names = found(name)
                 self.assertTrue(head.startswith(f"no '{name}'. {answer}"), head)
                 self.assertEqual(names[:len(first)], first)
-        self.assertIn("The type is byte", found("char")[0])
+        self.assertEqual(found("chr"), ("no 'chr'. Write char(c), where c is a byte. Close:", ["char"]))
+        self.assertIn("Write s[0] as int", found("ord")[0])
         self.assertIn(", functions are not values", found("lambda")[0])
         self.assertIn(", there are no generators", found("yield")[0])
 
@@ -4490,8 +4491,8 @@ println(stale(&xs))
             ('eprintln("{} of {:.2}!", 1, 2.0)', "no placeholders"),
             ('let s = concat("hi {}", 1)', "split the text"),
             ('import "std/text"\nvar b = Builder.new()\nb.add("{:5.1f}", 1.0)', "no placeholders"),
-            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', 'Write pad("", 1, "x"[0]) for the character, or "x"[0] as int for the number'),
-            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', '''Write pad("", 1, 'x') for the character'''),
+            ('import "std/text"\nvar b = Builder.new()\nb.add("x", "x"[0])', 'Write char("x"[0]) for the character, or "x"[0] as int for the number'),
+            ('import "std/text"\nvar b = Builder.new()\nb.add(\'x\')', "Write char('x') for the character"),
             ("let s = fixed(1.5, 2)", "concat(fixed(x, 2))"),
             ("println(pad(1))", "as in pad(n, 8)"),
             ("println(fixed(1, 2))", "as float"),
@@ -4592,13 +4593,13 @@ println(stale(&xs))
             (text + "let x = -7.5.abs().sqrt()", "Write (-7.5).abs().sqrt() or -(7.5.abs().sqrt())",
              text + 'import "std/math"\nlet n = 7.5\nassert((-7.5).abs().sqrt() == -(-(7.5.abs().sqrt())) and -n.abs() == -7.5)'),
             ("let none = 1", "found keyword 'none'", "let n = 1"),
-            ("println('a')", """Write pad("", 1, 'a') for the character, or 'a' as int for the number""",
-             """assert(concat(pad("", 1, 'a'), 'a' as int) == "a97")"""),
-            ('let c = "ab"[1]\nassert(false, c | 1)', 'Write pad("", 1, c | 1) for the character, or (c | 1) as int',
-             'let c = "ab"[1]\nassert(concat(pad("", 1, c | 1), (c | 1) as int) == "c99")'),
+            ("println('a')", "Write char('a') for the character, or 'a' as int for the number",
+             """assert(concat(char('a'), 'a' as int) == "a97")"""),
+            ('let c = "ab"[1]\nassert(false, c | 1)', 'Write char(c | 1) for the character, or (c | 1) as int',
+             'let c = "ab"[1]\nassert(concat(char(c | 1), (c | 1) as int) == "c99")'),
             ('let c = "ab"[1]\nprintln(pad(c, 3))',
-             'Write let t = concat(pad("", 1, c)), pad t and free(t) for the character, or c as int for the number',
-             'let c = "ab"[1]\nlet s = concat(pad("", 1, c))\nassert(concat(pad(s, 3), pad(c as int, 3)) == "  b 98")'),
+             'Write char(c) for the character, or c as int for the number',
+             'let c = "ab"[1]\nassert(concat(pad(char(c), 3), pad(c as int, 3)) == "  b 98")'),
             ("let c = 'a'\nlet n int = c", "Convert with c as int", "let c = 'a'\nlet n int = c as int"),
             ("let n = 1 << 1.5", "a shift count must be an integer, found float", "let n = 1 << 1"),
             ("var n = 1\nn <<= \"a\"", "a shift count must be an integer, found str", "var n = 1\nn <<= 'a' - '`'"),
@@ -5551,7 +5552,7 @@ show(3, 0, -1)
 show(0, 0, -1)
 show(0, 255, -1)
 show(255, 0, -9223372036854775808)
-for c in 'e'..='a' by -2 { print(pad("", 1, c)) }
+for c in 'e'..='a' by -2 { print(char(c)) }
 let top uint = 18446744073709551615
 let back i8 = -128
 for i in top..top - 256 by back { print(" ", top - i) }
@@ -5854,7 +5855,7 @@ fn main() {
                     self.check(text + code.replace("die", call), rule.replace("die", call))
         self.check('die("no")\nprintln(1)', "unreachable statement")
         self.check('let x = 1 else die("no")', "Only optionals need unwrapping")
-        self.check("die('a')", "Write pad(")
+        self.check("die('a')", "Write char('a')")
         self.check('spawn die("no")', "spawn expects a named function")
 
     def test_a_call_that_ends_the_program_stands_for_any_value(self):
@@ -5970,6 +5971,41 @@ assert(x == y)
                         self.assertEqual(found["line"], 5)
                         if start != "match MAX":
                             self.assertEqual(found["column"], column)
+
+    def test_char_gives_the_text_of_a_byte(self):
+        self.source.write_text("""import "std/text"
+struct Name { first str }
+fn initial(s str) -> str => char(s[0])
+fn mark(good bool) -> str => match good { true => char('+'), _ => "none" }
+var all = Builder.new()
+for i in 0..256 { all.add(char(i as byte)) }
+assert(len(all) == 256)
+for i, c in all.view() { assert(c as int == i and len(char(c)) == 1) }
+all.free()
+let n = Name { first: initial("Ada") }
+var last = ""
+for c in "a-\\xcf\\x80" { last = char(c) }
+arena { last = char('z') }
+println(n.first, initial("Bo"), pad(char('c'), 3), char(65), mark(true), last, char(' ') == " ")
+""")
+        for modes in ([], ["run", "--release"], ["run", "--sanitize"], ["run", "--leaks"]):
+            with self.subTest(modes=modes):
+                self.assertEqual(self.invoke(*modes, "main.pylos").stdout, b"AB  cA+ztrue\n")
+        for code, rule in (("free(char('a'))", "cannot free borrowed storage"), ('char("a")', "expected byte, found str"),
+                           ("let n = 65\nlet s = char(n)", "expected byte, found int"), ("let s = char(300)", "out of range for byte"),
+                           ("own s = char('a')", "char('a')"), ("fn f() -> str => char('a')\nown s = f()", "f()"),
+                           ("let s = char()", "'char' expects 1 argument, got 0"), ("let s = chr(65)", "Write char(c), where c is a byte"),
+                           ('let n = ord("a")', "Write s[0] as int")):
+            with self.subTest(code=code):
+                self.check(code, rule)
+        # Every one of these ran in 1.0.
+        for code, out in (("fn char(n int) -> int => n + 1\nprintln(char(1))", b"2\n"), ("struct char { n int }\nprintln(char { n: 2 }.n)", b"2\n"),
+                          ("let char = \"ab\"[0]\nfor char in 0..1 { print(char) }\nprintln(char as int)", b"097\n"),
+                          ("fn char(c byte) -> str => concat(c as int)\nown s = char('a')\nprintln(s)", b"97\n")):
+            with self.subTest(code=code):
+                self.script(code, out)
+        (self.root / "chars.pylos").write_text("fn char(n int) -> int => n * 2\n")
+        self.script('import "chars"\nprintln(char(4))', b"8\n")
 
     def test_a_program_can_have_its_own_die(self):
         # Every one of these ran in 1.0.

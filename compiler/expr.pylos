@@ -560,7 +560,7 @@ fn probe_intrinsic(b *Body, n *Node) -> Probe {
     if name == "len" or name == "argc" {
         return firm(p.int_ty)
     }
-    if name == "arg" or name == "stdin" or name == "concat" or name == "text" {
+    if name == "arg" or name == "stdin" or name == "concat" or name == "text" or name == "char" {
         return firm(p.str_ty)
     }
     if name == "time" {

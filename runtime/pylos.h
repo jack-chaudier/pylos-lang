@@ -983,6 +983,15 @@ static inline py_str py_arg(int64_t i, const char *file, int line) {
     const char *s = py_argv[i + 1];
     return (py_str){(const uint8_t *)s, (int64_t)strlen(s)};
 }
+/* The text of one byte, which nobody has to free. */
+static inline py_str py_char(uint8_t c) {
+#define PY_4(n) n, n + 1, n + 2, n + 3
+#define PY_32(n) PY_4(n), PY_4(n + 4), PY_4(n + 8), PY_4(n + 12), PY_4(n + 16), PY_4(n + 20), PY_4(n + 24), PY_4(n + 28)
+    static const uint8_t bytes[256] = {PY_32(0), PY_32(32), PY_32(64), PY_32(96), PY_32(128), PY_32(160), PY_32(192), PY_32(224)};
+#undef PY_32
+#undef PY_4
+    return (py_str){&bytes[c], 1};
+}
 static inline py_str py_concat(py_str a, py_str b, const char *file, int line) {
     if (a.len > INT64_MAX - b.len) py_fail(file, line, "string too long");
     uint8_t *buf = py_alloc_text(a.len + b.len, file, line);
