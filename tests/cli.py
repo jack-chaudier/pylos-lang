@@ -6290,9 +6290,9 @@ fn long(n int) {
             ("x = & &p\nreturn\n-1", "x = & &p\nreturn\n-1\n"),
             ("fn f(p * * int,a [3] * int)->[]int{return a[0..2]}", "fn f(p **int, a [3]*int) -> []int { return a[0..2] }\n"),
             ("let xs [4]int=[-2;4]\nx:=xs[1]* *p+(-3)\ny:=alloc(*int,4) as **int",
-             "let xs [4]int = [-2; 4]\nx := xs[1] * *p + (-3)\ny := alloc(*int, 4) as **int\n"),
+             "let xs [4]int = [-2; 4]\nvar x = xs[1] * *p + (-3)\nvar y = alloc(*int, 4) as **int\n"),
             ('fn f(x int)->int=>match x{0=>-1,_=>x}\np:=Person{name:"Jo",age:2}',
-             'fn f(x int) -> int => match x {\n    0 => -1,\n    _ => x\n}\np := Person { name: "Jo", age: 2 }\n'),
+             'fn f(x int) -> int => match x {\n    0 => -1,\n    _ => x\n}\nvar p = Person { name: "Jo", age: 2 }\n'),
             ("fn f(x int){match x{0=>{g();h()},1=>return\n_=>{for i in 0..x{g()}}}}",
              "fn f(x int) {\n    match x {\n        0 => {\n            g()\n            h()\n        },\n        1 => return\n"
              "        _ => {\n            for i in 0..x { g() }\n        }\n    }\n}\n"),
@@ -6310,7 +6310,7 @@ fn long(n int) {
             ("if match true {true=>true,false=>false}{println(1)}",
              "if match true {\n    true => true,\n    false => false\n} {\n    println(1)\n}\n"),
             ("fn f(){own a[]int=g()\nown  b *List[str]=g()else   return\nown c:?str=x else{return}\nown=[1]\nown[0]=2\nif own and xs[a*b]{own(1)}\nx=own\ny[0]=1}",
-             "fn f() {\n    own a []int = g()\n    own b *List[str] = g() else return\n    own c: ?str = x else { return }\n"
+             "fn f() {\n    own a []int = g()\n    own b *List[str] = g() else return\n    own c ?str = x else { return }\n"
              "    own = [1]\n    own[0] = 2\n    if own and xs[a * b] { own(1) }\n    x = own\n    y[0] = 1\n}\n"),
             ("struct S{own List[int],own2 own}\nfn f(own List[int])->own{}", "struct S { own List[int], own2 own }\nfn f(own List[int]) -> own {}\n"),
             # A block of one plain statement and a declaration stay on the line they were written on.
@@ -6365,10 +6365,31 @@ fn long(n int) {
             ("for x in if a{b}else{c}{f(x);g(x)}\nwhile if a{b}else{c}{f()}\nif if a{b}else{c}{\nf()}else if (if a{b}else{c}){g()}\nlet y=(o else if a{1}else{2})",
              "for x in if a { b } else { c } {\n    f(x)\n    g(x)\n}\nwhile if a { b } else { c } { f() }\nif if a { b } else { c } {\n    f()\n"
              "} else if (if a { b } else { c }) {\n    g()\n}\nlet y = (o else if a { 1 } else { 2 })\n"),
-            # The line break stands for the semicolon it replaces. One at the end of a line stays.
-            ("a=1 ;;; // d\nb=2;;\nif x{;;f()}\n;;c()\n;\n;", "a = 1; // d\nb = 2;\nif x {\n    f()\n}\nc()\n;\n;\n"),
+            # A line break stands for a semicolon, so none ends a line.
+            ("a=1 ;;; // d\nb=2;;\nif x{;;f()}\n;;c()\n;\n;", "a = 1 // d\nb = 2\nif x {\n    f()\n}\nc()\n"),
             ("var a=0;var b=0\na=1;;-b;\nb=2;// c\nif x{f();}",
-             "var a = 0\nvar b = 0\na = 1\n-b;\nb = 2; // c\nif x {\n    f()\n}\n"),
+             "var a = 0\nvar b = 0\na = 1\n-b\nb = 2 // c\nif x { f() }\n"),
+        ]
+        cases += [
+            # One spelling for what the parser takes in two.
+            ("if a&&b||!c{f()}\nlet x=!(a&&!b)\nwhile a&&\nb{}", "if a and b or not c { f() }\nlet x = not (a and not b)\nwhile a and\nb {}\n"),
+            ('println("a && !b; x := 1") // a: int;', 'println("a && !b; x := 1") // a: int;\n'),
+            ("x:=1;\nmatch x{1=>y:=2;_=>{}}\nfor i in 0..2{z:=i}",
+             "var x = 1\nmatch x {\n    1 => var y = 2\n    _ => {}\n}\nfor i in 0..2 { var z = i }\n"),
+            ("let a:int=1\nvar b: ?int=none\nconst C:[2]int=[1,2]\nlet own:int=1\nown d:[]int=f()",
+             "let a int = 1\nvar b ?int = none\nconst C [2]int = [1, 2]\nlet own int = 1\nown d []int = f()\n"),
+            ("struct P{x:int,\n// c: d\ny:*P}\nstruct Q[T]{x:T;y:int;}\nenum S{A(x:int,y:[]str),B}",
+             "struct P {\n    x int,\n    // c: d\n    y *P\n}\nstruct Q[T] {\n    x T\n    y int\n}\nenum S { A(x int, y []str), B }\n"),
+            ("fn P.f[T](p:*P,\nx:T)->bool{return p.x==P{x:1,y:none}.x}\nextern fn g(c:i32)->i32;\nfn h(own:int,let_:int)->int=>own",
+             "fn P.f[T](p *P,\n    x T) -> bool {\n    return p.x == P { x: 1, y: none }.x\n}\nextern fn g(c i32) -> i32\nfn h(own int, let_ int) -> int => own\n"),
+            ("if(a){f()}else if((b)){g()}\nwhile (a or b) {}\nfor x in (xs) {}\nlet y=match (a){_=>1}\nmatch(a)\n{_=>{}}",
+             "if a { f() } else if b { g() }\nwhile a or b {}\nfor x in xs {}\nlet y = match a {\n    _ => 1\n}\nmatch a\n{\n    _ => {}\n}\n"),
+            # Parentheses that a header needs, or that hold only a part of it, stay.
+            ("if (P{x:1}==p){}\nfor x in (xs else []){}\nif (a) or (b){}\nif (a)==b{}\nif (a and\nb){}\nif (a/* c */){}\nfor i in (a)..(b){}\nif f(a){}",
+             "if (P { x: 1 } == p) {}\nfor x in (xs else []) {}\nif (a) or (b) {}\nif (a) == b {}\nif (a and\n    b) {}\nif (a /* c */) {}\nfor i in (a)..(b) {}\nif f(a) {}\n"),
+            ("a=1; /* c */ b=2\nc=3; /* d */", "a = 1; /* c */\nb = 2\nc = 3; /* d */\n"),
+            # Dropping one of these would join two statements or belongs to an array.
+            ("let p=P;\n{x: 1}\nlet a=[0;\n4]\nif a{b();}", "let p = P;\n{\n    x: 1\n}\nlet a = [0;\n    4]\nif a { b() }\n"),
         ]
         for source, expected in cases:
             with self.subTest(source=source[:40]):
@@ -6377,6 +6398,33 @@ fn long(n int) {
         for bad, column in (("f(]", 3), ("/*", 1)):
             result = self.invoke("fmt", "-", data=bad.encode(), status=1)
             self.assertIn(f"-:1:{column}: error".encode(), result.stderr)
+
+    def test_formatting_to_one_spelling_keeps_the_program(self):
+        source = """struct P { x: int; y: ?str; }
+enum S { Text(text: str, more: int), None_ }
+const LIMIT: int = 3;
+fn f(a: int, b: *P, c: [2]int) -> bool { return !(a > 1) && b.x == 1 || c[0] == 9; }
+fn main() {
+    let a: int = 1; // note
+    n := 3;;
+    p := P { x: 1, y: "z" };
+    if ((n == 3)) { println("a && b; x := 1"); }
+    else if (n) == 1 && (n == 2) { n = 2; }
+    while (!(n > 9)) { n += 1; }
+    for i in ([1, 2]) { print(i); print(!true); }
+    match (n) {
+        10 => { println(f(a, &p, [1, 2])); }
+        2 => k := 2;
+        _ => {};
+    }
+    return;
+}
+"""
+        self.script(source, b"a && b; x := 1\n1false2falsetrue\n")
+        written = self.invoke("fmt", "-", data=source.encode()).stdout.decode()
+        for sign in ("&&", "||", "!", ":=", ": int", ";", "(("):
+            self.assertNotIn(sign, written.replace('"a && b; x := 1"', ""))
+        self.script(written, b"a && b; x := 1\n1false2falsetrue\n")
 
     def test_formatted_sources_stay_as_they_are(self):
         root = Path(__file__).resolve().parents[1]
