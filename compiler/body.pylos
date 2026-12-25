@@ -257,6 +257,9 @@ struct Body {
     constant bool
     script bool
     serial int
+    // How many names hints gave to results that nothing uses, and where the last one stands.
+    results int
+    result_at int
     // How many names this function has bound.
     bound int
     // How many times this function has started a print, concat or Builder.add.

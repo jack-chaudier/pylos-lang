@@ -10942,8 +10942,10 @@ fn tally(xs []int) -> List[int] {
         head = own + "var ys = [1, 2]\nlet p = P { n: 1 }\n"
         n = head.count("\n")
         found = self.warned(head + "\n".join(calls) + "\n", *range(n + 1, n + 1 + len(calls)), message="and it does nothing else")
-        for call, w in zip(calls, found):
-            self.assertIn(f"Write {'own' if call in owned else 'let'} result = {call} and use result", w["message"])
+        for i, (call, w) in enumerate(zip(calls, found), 1):
+            # Each gets a name of its own, so that every hint can be followed.
+            name = f"result{i}" if i > 1 else "result"
+            self.assertIn(f"Write {'own' if call in owned else 'let'} {name} = {call} and use {name}", w["message"])
             self.assertEqual("let _ = " in w["message"], call not in owned)
         # The advice ends the warning, and nothing leaks.
         self.warned(head + "".join(f"{'own' if c in owned else 'let'} r{i} = {c}\n" for i, c in enumerate(calls)))

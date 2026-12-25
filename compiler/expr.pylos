@@ -260,6 +260,20 @@ fn free_name(b *Body, first str, second str) -> str {
     return name
 }
 
+// The name for a result that nothing uses. Each statement gets another one, because the
+// program can follow every hint.
+fn result_name(b *Body, at int) -> str {
+    if at + 1 > b.result_at {
+        b.results += 1
+        b.result_at = at + 1
+    }
+    let name = match b.results {
+        1 => "result",
+        _ => cat(b.mem, "result", number(b.mem, b.results))
+    }
+    return free_name(b, name, name)
+}
+
 // Whether an array has a place that a slice of it can refer to and change.
 fn has_place(b *Body, n *Node) -> bool {
     var x = n

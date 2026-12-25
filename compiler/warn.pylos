@@ -976,10 +976,11 @@ fn warn_dropped(b *Body, n *Node, ty *Type) {
         false => only_calculates(b.p, d)
     }
     if pure {
-        var remedy = cat5(m, "let result = ", text, " and use result, or let _ = ", text, " if losing it is meant")
+        let name = result_name(b, n.at)
+        var remedy = cat5(m, "let ", name, " = ", text, cat5(m, " and use ", name, ", or let _ = ", text, " if losing it is meant"))
         // Losing what own would free leaks it.
         if (allocation(ty) or free_in(b.p, b.viewer, ty) != null) and borrowed_part(b, n) == null {
-            remedy = cat3(m, "own result = ", text, " and use result, or leave the call out")
+            remedy = cat5(m, "own ", name, " = ", text, cat3(m, " and use ", name, ", or leave the call out"))
         }
         warn(b, n, "unused-result", cat4(m, "nothing uses the ", ty.name, " that this returns, and it does nothing else. Write ", remedy))
     } else if not standard(d.src) and tells_failure(b.p, d) {

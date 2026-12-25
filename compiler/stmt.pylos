@@ -462,7 +462,7 @@ fn run_call(b *Body, n *Node, deferred bool) {
     var advice = match ty.kind {
         T.Bool => cat3(m, "Write if not ", source_text, " { ... }"),
         T.Option => cat3(m, "Write if let x = ", source_text, " { ... }"),
-        _ => cat3(m, "Write let result = ", source_text, " and test it")
+        _ => cat5(m, "Write let ", result_name(b, n.at), " = ", source_text, " and test it")
     }
     var ignore = ", or let _ = "
     if deferred {
