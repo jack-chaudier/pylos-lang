@@ -3723,6 +3723,7 @@ println(stale(&xs))
         self.assertRegex(self.doc("own"), r"\Abuilt in\n(// .+\n)+own x = value\n\Z")
         for name in ("match", "defer", "let", "i32", "none"):
             self.assertEqual(self.doc(name), f"{name} is part of the language, not the library. Run pylos guide.\n")
+        self.assertRegex(self.doc("arena"), r"^// Release everything .*\n(// .*\n)+arena \{ \.\.\. \}\n$")
         for alias, name in (("u8", "byte"), ("f64", "float")):
             self.assertEqual(self.doc(alias), self.doc(name))
         self.assertEqual(self.doc("std/text", "trim"), self.doc("trim"))

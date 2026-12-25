@@ -201,6 +201,7 @@ To pass a failure on as another `Result`, write `return Result.Error(port.messag
 - A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. Only a `Map` lets its loop remove keys, and `m.at(k)` lasts while others are removed. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
 - A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. To add or remove, take a `*List[T]`, where `xs[i]` works too.
+- `arena { ... }` releases everything that is allocated while the block runs, on every way out. Nothing in it needs a `free` or an `own`. A `List`, `Map` or `Builder` made before the block keeps its storage outside, so collect results in one, as plain values. Do not return, or store outside, a `str`, slice or pointer made inside. In a loop, put the arena in the loop.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
 
 ## Generics

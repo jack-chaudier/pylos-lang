@@ -125,7 +125,50 @@ println(count)
 | A fixed array or a record | The language. Heap data that its fields refer to still needs an owner. |
 | The result of `alloc`, `concat`, `stdin`, `io_read`, `io_read_line`, `Map.entries` or `Builder.take` | `own` frees it at the end of the block. After `let`, call `free` once on the original result. |
 | A `List`, `Map` or `Builder` | `own`, or a call of its `free` method, as in `xs.free()`. Free what its items own first, as in `free_all(xs[..])` or `m.free_values()`. |
+| Anything allocated in an `arena` block | The block, at its end. |
 | A literal, argument, subslice, `text` or `trim` result | Keep the original storage alive. Never free the view. |
+
+## Release everything at once
+
+A block of work often makes many small things and needs none of them afterwards. An arena block owns all of them.
+
+```pylos
+import "std/list"
+import "std/map"
+import "std/text"
+
+// Add the longest word of each line to lengths, as a number.
+fn measure(text str, lengths *List[int]) {
+    for line in text.lines() {
+        arena {
+            var words Map[int, List[str]] = Map.new()
+            var longest = 0
+            for word in line.words() {
+                words.at(len(word)).push(word)
+                if len(word) > longest {
+                    longest = len(word)
+                }
+            }
+            lengths.push(longest)
+            println(concat(longest, " letters: "), words.at(longest)[0])
+        }
+    }
+}
+
+own lengths List[int] = List.new()
+measure("a small part\nof everything", &lengths)
+println(lengths[0] + lengths[1])
+```
+
+```text
+5 letters: small
+10 letters: everything
+15
+```
+
+The map, the lists in it and the text from `concat` have no `free` and no `own`. All of it goes at the end of each pass, also after a `return`, `break` or `continue`.
+
+`lengths` was made outside, so it keeps its storage outside and lasts. Take results out like this, as plain values in a collection from outside. A `str` or slice made inside is gone after the block. The compiler rejects the clear cases, such as `return concat(longest, "")` in the arena, and a checked run reports the others.
 
 ## What the compiler cannot see
 
