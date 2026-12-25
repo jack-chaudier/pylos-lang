@@ -12,7 +12,7 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
 | Assemble | [program](../compiler/program.pylos), [embed](../bootstrap/embed.pylos) | Compose the translation unit with the [runtime](../runtime/pylos.h), the [line table](../runtime/trace.h), the [test runner](../runtime/test.h), the [memory of arena blocks](../runtime/arena.h) and, for checked runs, [their heap](../runtime/heap.c) |
 | Drive | [main](../compiler/main.pylos), [native](../compiler/native.pylos) | Parse options, stage outputs, invoke the toolchain and run programs |
 | Format | [fmt](../compiler/fmt.pylos) | Preserve tokens, comments and statement boundaries |
-| Look up | [doc](../compiler/doc.pylos) | Print signatures and comments from the standard modules or a file, and describe built-ins |
+| Look up | [doc](../compiler/doc.pylos) | Print signatures and comments from the standard modules or a file, and describe built-ins and words of the language |
 
 ## Invariants
 

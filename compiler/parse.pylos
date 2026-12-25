@@ -95,6 +95,7 @@ fn foreign(word str) -> str => match word {
     "case" => "a match arm has no case. Write 1 => ..., and _ => ... for the rest",
     "elif" => "write else if",
     "try" => "there are no exceptions. Failure is an optional: let x = f() else return none",
+    "yield" => "there are no generators. For works with a type that has a method next, as in fn Name.next(it *Name) -> ?int",
     "raise", "throw" => "there are no exceptions. Stop with panic(message), or return none from a function with a ?T result",
     "pub" => "remove pub. Importers see every name that does not start with _",
     "async", "await" => "there is no async. Use spawn and join",

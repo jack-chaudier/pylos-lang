@@ -192,6 +192,27 @@ class Docs(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertRegex(pylos_doc(name), r"\Abuilt in\n(// .+\n)+", "add it to builtin_docs in compiler/doc.pylos")
 
+    def test_pylos_doc_explains_every_word_of_the_language(self):
+        source = (ROOT / "compiler/parse.pylos").read_text()
+        words = [word for name in ("parse_keyword", "scalar_name")
+                 for word in re.findall(r'"(\w+)"', re.search(rf"fn {name}\b.*?\n\n", source, re.S)[0])]
+        self.assertGreater(len(words), 40)
+        lines = {line.lstrip("- ") for line in (ROOT / "docs/guide.md").read_text().split("\n")}
+        for word in sorted({*words, "by"} - {"try", "yield"}):
+            shown = pylos_doc(word)
+            if re.search(r"^(built in|import .*)$", shown, re.M) or word == "arena":
+                continue
+            for line in shown.rstrip("\n").split("\n"):
+                with self.subTest(word=word, line=line):
+                    line = line.removeprefix("// ")
+                    self.assertTrue(line.strip() in lines or any(line in other for other in lines),
+                                    "compiler/doc.pylos quotes the guide, so change doc_language too")
+
+    def test_the_library_is_listed_in_the_order_of_the_guide(self):
+        order = re.search(r"const standard_modules = \[(.*?)\]", LOAD.read_text())[1]
+        rows = re.findall(r"^\| `(std/\w+)` \|", (ROOT / "docs/guide.md").read_text(), re.M)
+        self.assertEqual(re.findall(r'"(.*?)"', order), rows)
+
     def test_pylos_doc_explains_every_library_function(self):
         for file in (ROOT / "std").glob("*.pylos"):
             listing = pylos_doc(f"std/{file.stem}")

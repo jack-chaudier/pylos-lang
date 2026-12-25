@@ -3,17 +3,19 @@
 // Built-ins have their entries here.
 import "ast"
 import "body"
+import "calls"
 import "core"
 import "lex"
 import "load"
 import "main"
+import "methods"
 import "parse"
 import "types"
 
-// Each entry is its comment and then its signature, as pylos doc prints it.
-// The one statement with an entry, because its name does not say what it releases.
+// Its name does not say what it releases, so it has more than a line of the guide.
 const arena_doc = "// Release everything that is allocated while the block runs, by it or by what it calls.\n// Nothing in it needs a free, except what take() gives you from a Builder or JsonWriter\n// made before the block. A List, Map or Builder has its storage where it is itself:\n// in a variable with the arena that runs at the declaration, in an item or a field with\n// the memory that holds it. So collect results in one from before the block. Do not return\n// or keep a str, slice or pointer made inside.\narena { ... }\n"
 
+// Each entry is its comment and then its signature, as pylos doc prints it.
 const builtin_docs = [
     "// Write the values to stdout in order, with no spaces, newline or {} placeholders.\n// Writes str, numbers, bool, pointers and the name of an enum's case. fixed and pad format one.\n// A byte needs c as int for its number or pad(\"\", 1, c) for its character. Records, arrays, slices,\n// optionals and enums with fields cannot be printed. A pipe or file gets a buffer at a time.\nprint(...)",
     "// The same as print, then a newline.\nprintln(...)",
@@ -21,7 +23,7 @@ const builtin_docs = [
     "// The same as eprint, then a newline.\neprintln(...)",
     "// The values as print writes them, joined into a new str. The result is owned, so free it.\n// It takes at least one value and rejects a byte, which could mean a character or a number.\n// concat(s) copies s.\nconcat(...) -> str",
     "// Only inside print, concat and Builder.add: the float x with 0 to 100 decimal places.\n// It rounds the exact binary value, ties to even: fixed(2.5, 0) is 2 and fixed(2.675, 2) is 2.67.\nfixed(x, places)",
-    "// Only inside print, concat and Builder.add: spaces, or the fill byte, before value up to width\n// characters, or after it for a negative width. Longer values are not cut.\n// pad(-7, 4, '0') writes -007.\npad(value, width, fill)",
+    "// Only inside print, concat and Builder.add: spaces, or the fill byte, before value up to width\n// characters (code points, not bytes), or after it for a negative width. Longer values are not cut.\n// pad(-7, 4, '0') writes -007.\npad(value, width, fill)",
     "// Stop with status 1 and the source line on stderr when cond is false, in every build.\n// A failed comparison such as a == b also shows both values when they can be printed.\nassert(cond)",
     "// Write the source line and msg to stderr and stop with status 1. Deferred calls do not run.\npanic(msg)",
     "// The same as eprintln, then stop with status 1, for a failure that is not a mistake in the program.\n// It writes held output but no source line, and deferred calls do not run.\n// let s = io_read(path) else die(\"cannot read \", path) needs no block. A program's own die comes first.\ndie(...)",
@@ -42,6 +44,36 @@ const builtin_docs = [
     "// The []byte as a str, without copying. It borrows bytes, so it changes and dies with them.\ntext(bytes) -> str",
     "// A hash of a str, integer, bool or enum. Equal values give equal hashes.\n// It is unseeded, so keys can be chosen to collide.\nhash_of(x) -> uint"
 ]
+
+// What the guide says about a word of the language, line for line, or "". A test compares them.
+fn doc_language(word str) -> str => match word {
+    "and", "or", "not", "true", "false" => "// Logic is written `and`, `or` and `not`. `and` and `or` stop at the side that decides, so `i < len(s) and s[i] == '-'` is safe.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n}\n",
+    "if" => "// `if` has no value.\n// In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`.\n// Short blocks belong on one line: `if not ok { return false }`.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n} else if fixed == 5 {\n    println(\"no\")\n} else {\n    println(\"maybe\")\n}\nif let n = half(\"8\") {\n    println(n)\n}\n",
+    "else" => "// `panic(...)` and `die(...)` stand for any value after `else` and in an arm, as in `_ => die(\"bad \", n)`.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n} else if fixed == 5 {\n    println(\"no\")\n} else {\n    println(\"maybe\")\n}\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nvar port = \"x\".to_int() else 0 // a default value. In a header, put it in ( )\n",
+    "for", "in", "by" => "for i in -2..3 { // -2 to 2. With 3 it is -2..=3, and 6..=0 by -2 goes down. An empty range runs no times\n    if i == 0 { continue } // or break, also in while\n    print(i, \" \")\n}\nfor item in grid { // also a slice, List, Map or iterator, or a str byte by byte\n    print(item, \" \")\n}\nfor i, word in \"go on\".words() { // i counts from 0, with all of those but a Map: for key, value in m\n    print(i, \":\", word, \" \")\n}\n",
+    "while" => "while count < 10 { // also while true, and while let x = f() { }, which stops at none\n    count += 4\n}\n",
+    "break", "continue" => "for i in -2..3 { // -2 to 2. With 3 it is -2..=3, and 6..=0 by -2 goes down. An empty range runs no times\n    if i == 0 { continue } // or break, also in while\n    print(i, \" \")\n}\n",
+    "match" => "// `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`.\nlet size = match len(name) {\n    0 => \"none\",\n    1, 2 => \"short\",\n    _ => \"long\"\n}\n",
+    "let" => "let fixed = 7 // immutable\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nif let n = half(\"8\") {\n    println(n)\n}\n",
+    "var" => "var count i32 = 0 // mutable, the type follows the name\nvar grid [4]int = [0; 4] // fixed array, copied on assignment\n",
+    "const" => "// Functions cannot see top-level variables, only `const`, also an array.\nconst masks [2]byte = [0x0f, 0xf0] // file level, cannot call a function\n",
+    "fn" => "// `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.\n// A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.\nfn half(s str) -> ?int {\n    let n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\n    return n / 2\n}\n",
+    "return" => "// A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.\n// `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it.\n",
+    "struct" => "// Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero.\nstruct Counter {\n    count int\n}\n",
+    "enum" => "// `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`.\n// A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`.\nenum Shape {\n    Empty, // a zeroed Shape is the first case\n    Circle(radius float),\n    Box(width float, height float)\n}\n",
+    "import" => "// `import \"helpers\"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it.\nimport \"std/io\"\n",
+    "test" => "// pylos test FILE           # run the test blocks, also those in imports. A leak fails\ntest \"half\" {\n    assert(half(\"8\") == 4 and half(\"x\") == none)\n}\n",
+    "defer" => "// `defer call(...)` runs at the end of the block, the last one first and in turn with `own`. It evaluates its arguments then, after the return value.\ndefer free(port.message)\n",
+    "as" => "// Convert with `x as float`.\n// `as` also turns a `bool` or an enum without fields into an integer, but nothing into an enum.\n// `as` binds tighter than `*`.\n",
+    "none" => "// `?T` is a `T` or `none`. A `T` converts to `?T` by itself.\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nvar port = \"x\".to_int() else 0 // a default value. In a header, put it in ( )\nif let n = half(\"8\") {\n    println(n)\n}\n",
+    "null" => "// A missing pointer is `null`, not `none`. `p as *int` casts it.\n",
+    "extern" => "// `extern fn exit(code i32)` declares a C function. It ends the program at once, writes held output and skips `defer`. libc, libm and pthreads are linked. C `int` is `i32` and `char *` is `*byte`.\n",
+    "arena" => arena_doc,
+    _ => match scalar_name(word) {
+        true => "// Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal. A `str` holds any bytes, also zeros and invalid UTF-8.\n// Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`.\n// Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.\n",
+        false => ""
+    }
+}
 
 struct DocItem {
     name str
@@ -261,6 +293,34 @@ fn doc_overview(mem *Arena) {
     stdout(content(&out))
 }
 
+// What a name from another language is here, in the words of the compiler's errors, or "".
+fn doc_habit(mem *Arena, name str) -> str {
+    let dot = method_dot(name)
+    if dot > 0 {
+        let instead = method_habit(name[..dot], name[dot + 1..])
+        return match instead {
+            "" => "",
+            _ => cat(mem, ". ", instead)
+        }
+    }
+    var out = ""
+    if type_habit(name) != "" {
+        out = cat(mem, ". The type is ", type_habit(name))
+    }
+    if advice(name) != "" {
+        out = cat3(mem, out, ". ", advice(name))
+    }
+    for owner in ["str", "List", "Map", "Builder"] {
+        if method_habit(owner, name) != "" {
+            out = cat5(mem, out, ". On a ", owner, ": ", method_habit(owner, name))
+        }
+    }
+    if out == "" and foreign(name) != "" {
+        out = cat(mem, ", ", foreign(name))
+    }
+    return out
+}
+
 fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
     var g = guess(name)
     if file == "" {
@@ -288,7 +348,13 @@ fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
         where = cat(mem, " in ", file)
         place = cat(mem, file, " ")
     }
-    var hint = did_you_mean(mem, &g)
+    var hint = ""
+    if file == "" {
+        hint = doc_habit(mem, name)
+    }
+    if hint == "" {
+        hint = did_you_mean(mem, &g)
+    }
     if hint == "" and owner != "" {
         hint = cat4(mem, ". List the methods with pylos doc ", place, owner, "")
     } else if hint == "" {
@@ -381,13 +447,8 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
             if file == "" and doc_is_file(mem, asked) {
                 return doc_show(mem, asked, "")
             }
-            // Keywords and most types have no entry of their own.
-            if file == "" and name == "arena" {
-                stdout(arena_doc)
-                return 0
-            }
-            if file == "" and (parse_keyword(name) or scalar_name(name)) {
-                stdout(cat(mem, name, " is part of the language, not the library. Run pylos guide.\n"))
+            if file == "" and doc_language(name) != "" {
+                stdout(doc_language(name))
                 return 0
             }
             return doc_unknown(mem, first, name, file)

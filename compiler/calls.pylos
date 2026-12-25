@@ -75,6 +75,7 @@ fn takes_owner(n *Node, owner str) -> bool {
 
 // What to write for a name that programs expect to find, or "".
 fn advice(name str) -> str => match name {
+    "exit" => "Return a status from fn main() -> int, stop with die(\"reason\") for status 1, or declare extern fn exit(status i32)",
     "add_int" => "Write b.add(n)",
     "add_float" => "Write b.add(fixed(x, places))",
     "format_int" => "Write concat(n), which returns an owned str",
@@ -99,7 +100,7 @@ fn unknown_function(b *Body, n *Node) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
     if n.name == "exit" {
-        reject(b.src, n.at, cat(m, prefix, ". Return a status from fn main() -> int, or declare extern fn exit(status i32)"))
+        reject(b.src, n.at, cat3(m, prefix, ". ", advice(n.name)))
     }
     var method = b.p.first
     while method != null {

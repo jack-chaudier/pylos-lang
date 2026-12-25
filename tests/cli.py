@@ -4132,6 +4132,10 @@ println(stale(&xs))
         (self.root / "Map").write_text("fn get() {}\n")
         self.assertEqual(self.doc("Map", "get"), "Map:1\nfn get()\n")
 
+    def test_doc_puts_the_commonest_module_first(self):
+        for name, owners in (("to_int", ["str", "Json"]), ("get", ["Map", "Json"]), ("add", ["Builder", "JsonWriter"])):
+            self.assertEqual(re.findall(r"^fn (\w+)\.", self.doc(name), re.M), owners)
+
     def test_io_env_takes_only_names(self):
         self.source.write_text('import "std/io"\nfor name in ["SETV", "SETV=a", "SETV=", "=", ""] {\n'
                                '    println(io_env(name) else "none")\n}\n')
@@ -4140,8 +4144,11 @@ println(stale(&xs))
     def test_doc_reports_unknown_names_and_bad_input(self):
         self.source.write_text("struct Point { x int }\nfn Point.norm(p Point) {}\n")
         self.assertRegex(self.doc("own"), r"\Abuilt in\n(// .+\n)+own x = value\n\Z")
-        for name in ("match", "defer", "let", "i32", "none"):
-            self.assertEqual(self.doc(name), f"{name} is part of the language, not the library. Run pylos guide.\n")
+        # A word of the language gets the guide's lines on it.
+        self.assertRegex(self.doc("and"), r"\A// Logic is .* stop at the side that decides, .*\nif .* and not .*\{\n    println\(\"yes\"\)\n\}\n\Z")
+        self.assertIn("} else if ", self.doc("else"))
+        self.assertIn("{ continue }", self.doc("break"))
+        self.assertIn("Widths never mix", self.doc("i32"))
         self.assertRegex(self.doc("arena"), r"^// Release everything .*\n(// .*\n)+arena \{ \.\.\. \}\n$")
         for alias, name in (("u8", "byte"), ("f64", "float")):
             self.assertEqual(self.doc(alias), self.doc(name))
@@ -4159,7 +4166,15 @@ println(stale(&xs))
             (["trimm"], b"unknown name 'trimm', did you mean 'trim'?"),
             (["io.read"], b"did you mean 'io_read'?"),
             (["std/txt"], b"did you mean 'std/text'?"),
-            (["List.append"], b"unknown name 'List.append'. List the methods with pylos doc List"),
+            (["List.sizes"], b"unknown name 'List.sizes'. List the methods with pylos doc List"),
+            # Names of other languages get the answer that the compiler gives in a program.
+            (["List.append"], b"unknown name 'List.append'. Use push"),
+            (["append"], b"unknown name 'append'. On a List: Use push. On a Builder: Use add"),
+            (["exit"], b"unknown name 'exit'. Return a status from fn main() -> int, stop with die(\"reason\") for status 1, or declare extern"),
+            (["char"], b"unknown name 'char'. The type is byte"),
+            (["format"], b"unknown name 'format'. Write concat("),
+            (["lambda"], b"unknown name 'lambda', functions are not values"),
+            (["yield"], b"unknown name 'yield', there are no generators"),
             (["zzzzzz"], b"Run pylos doc for the modules and built-ins"),
             (["fopen"], b"unknown name 'fopen'"),
             (["main.pylos", "nrom"], b"unknown name 'nrom' in main.pylos, did you mean 'norm'?"),
