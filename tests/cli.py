@@ -5917,7 +5917,7 @@ println(roll(die), g.die, g.die())
                 self.assertEqual(self.invoke("main.pylos", "missing", status=2).stderr, b"cannot read missing\n")
             if 'test "' in code:
                 self.invoke("test", "main.pylos")
-        self.assertEqual(outputs[1:], [b"yes\n6 4 2 0 0 9 0 0 0:9 1:0 true 5\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n",
+        self.assertEqual(outputs[1:], [b"yes\n-2 -1 1 2 0 9 0 0 0:go 1:on true 5\nPylos\nlong\n", b"3 9\n", b"4\n5\n", b"no port: cannot read /none/port\n", b"4\n",
                                        b'{"name":"Ada","points":[3,4]}\n'])
         for folder in ("bench", "examples", "std"):
             for file in (ROOT / folder).glob("*.pylos"):

@@ -10,7 +10,7 @@ pylos check --json FILE   # types only
 pylos FILE ARGS...        # run with memory checks, cached when unchanged
 pylos run --leaks FILE    # also fail on memory never freed
 pylos test FILE           # run the test blocks, also those in imports. A leak fails
-pylos fmt FILE            # format in place. A block of one statement written on one line stays there, but `{ ... }` and `arena { ... }` as statements are always spread
+pylos fmt FILE            # format in place
 pylos build FILE -o PATH  # optimized executable, without memory checks
 ```
 
@@ -54,11 +54,13 @@ fn main() -> int {
 }
 ```
 
-A file has either top-level statements or `fn main`, which returns nothing or an `int` status from 0 to 255. Functions cannot see top-level variables, only `const`.
+A file has either top-level statements or `fn main`, which returns nothing or an `int` status from 0 to 255. Functions cannot see top-level variables, only `const`, also an array.
 
 ## Syntax
 
 ```pylos
+import "std/text"
+
 const masks [2]byte = [0x0f, 0xf0] // file level, cannot call a function
 let fixed = 7 // immutable
 var count i32 = 0 // mutable, the type follows the name
@@ -68,39 +70,49 @@ let part = grid[1..3] // []int slice, shares storage, also [1..] and [..3]
 part[0] = 9
 if fixed > 5 and not (count == 0) {
     println("yes")
-} else {
+} else if fixed == 5 {
     println("no")
+} else {
+    println("maybe")
 }
-for i in 6..=0 by -2 {
+for i in -2..3 { // -2 to 2. With 3 it is -2..=3, and 6..=0 by -2 goes down. An empty range runs no times
+    if i == 0 { continue } // or break, also in while
     print(i, " ")
 }
-while count < 10 { // also while let x = f() { }, which stops at none
+while count < 10 { // also while true, and while let x = f() { }, which stops at none
     count += 4
 }
 for item in grid { // also a slice, List, Map or iterator, or a str byte by byte
     print(item, " ")
 }
-for i, item in grid[1..3] { // i counts from 0. On a Map, for key, value in m
-    print(i, ":", item, " ")
+for i, word in "go on".words() { // i counts from 0, with all of those but a Map: for key, value in m
+    print(i, ":", word, " ")
 }
 let name = "pylos"
 println(name[1..3] == "yl" and name[0] < 'z', " ", len(name))
-let size = match len(name) { 0 => "none", 1, 2 => "short", _ => "long" }
+if name[0].is_letter() or name[0].is_digit() or name[0].is_space() {
+    println(pad("", 1, name[0].to_upper()), name[1..]) // Pylos. A byte prints only through pad or as int
+}
+let size = match len(name) {
+    0 => "none",
+    1, 2 => "short",
+    _ => "long"
+}
 println(size)
 ```
 
-- Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal.
+- Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal. A `str` holds any bytes, also zeros and invalid UTF-8.
 - Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`. An index is an `int`. `as` also turns a `bool` or an enum without fields into an integer, but nothing into an enum.
 - Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.
 - `'a'` is a `byte`, like `s[0]`. A byte wraps at 256, so write `(c - 'a') as int * 26`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
-- Logic is written `and`, `or` and `not`. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes, and `==` compares records field by field if each field has `==`.
-- `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`. `if` has no value. A function needs `return`.
+- Logic is written `and`, `or` and `not`. `and` and `or` stop at the side that decides, so `i < len(s) and s[i] == '-'` is safe. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes, and `==` compares records field by field if each field has `==`.
+- `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`. `if` has no value. A function needs `return`, but not after `panic`, `die` or a `while true` without `break`.
 - `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.
-- `panic(...)` and `die(...)` can stand for any value after `else` and in an arm of a `match`, as in `_ => die("bad ", n)`.
+- `panic(...)` and `die(...)` stand for any value after `else` and in an arm, as in `_ => die("bad ", n)`.
 - `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`. The float `4.0` prints as `4`.
 - A parameter `[]T` also accepts an array literal, as in `total([1, 2, 3])`. `[]` is an empty slice where the type is known. An array variable is passed as `xs[..]` and must be a `var`, even if it is only read.
-- Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero. In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`. `p.x` also works through a pointer.
-- A statement ends at the line break, except inside `(` or `[` and after an operator.
+- Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero. In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`. `p.x`, methods, `xs[i]`, `len` and `for` also work through a pointer, such as a `*List[T]` or `*Map[K, V]`.
+- A statement ends at the line break, except inside `(` or `[` and after an operator. Short blocks belong on one line: `if not ok { return false }`.
 - Everything runs from left to right, except that an assignment runs its value before its target.
 - `own x = f()` declares a mutable variable that cannot be assigned again and is freed at the end of the block, also after `return`, `break` or an `else` that leaves. See [Memory](#memory). A fallback must be owned too, as in `else concat("none")`, or empty, as in `else ""`. To own an item of a collection, take it out with `xs.pop()`, `xs.remove(i)` or `m.remove(k)`, since `xs[i]` and `m.get(k)` only borrow it. `if own x = f() { }` and `while own x = f() { }` are `if let` and `while let` that free `x`. A statement `{ ... }` is a block of its own, which ends them early.
 - `defer call(...)` runs at the end of the block, the last one first and in turn with `own`. It evaluates its arguments then, after the return value.
@@ -195,12 +207,12 @@ To pass a failure on as another `Result`, write `return Result.Error(port.messag
 
 ## Memory
 
-- Free each result marked **owned** below, and each `List`, `Map` and `Builder`, once. Declare it with `own` and the block does that, with `free(x)` or `x.free()`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
+- Free each result marked **owned** below, and each `List`, `Map` and `Builder`, once. Declare it with `own` and the block does that, with `free(x)` or `x.free()`. `own` is for variables, not fields. For a record that owns its fields, declare `fn P.free(p *P)`, which frees them, and write `own p = load()`. Everything else borrows: slicing, `text`, `trim`, `split`, `lines` and `view` never copy. `concat(s, "")` does.
 - `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it. Never free or assign it yourself. Do not store it, or a record or slice of it, in something that lasts longer, such as a list that you return, and join a thread that uses it before the block ends. For that, use `let` and free it with the collection. Freeing a list does not free its items: write `defer free_all(xs[..])` after `own xs`, and `defer m.free_values()` after `own m` for a `Map`.
 - An owned result that has no name is not freed: `println("total ", money(512))` leaks what `money` returns. Write `own m = money(512)` first. `pylos run --leaks` and `pylos test` report such a leak, `check` does not.
 - A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. Only a `Map` lets its loop remove keys, and `m.at(k)` lasts while others are removed. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
 - A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
-- A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. To add or remove, take a `*List[T]`, where `xs[i]` works too.
+- A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. To add or remove, take a `*List[T]`.
 - `arena { ... }` releases everything that is allocated while the block runs, on every way out. Nothing in it needs a `free` or an `own`, except what `take()` gives you from a `Builder` or `JsonWriter` made before the block. A `List`, `Map` or `Builder` has its storage where it is itself: in a variable with the arena that runs at the declaration, in an item or a field with the memory that holds it. So collect results in one from before the block, as plain values. Do not return, or store outside, a `str`, slice or pointer made inside. In a loop, put the arena in the loop.
 - `data(alloc(Node, 1))` is a `*Node` to one zeroed `Node`. `free(p)` releases it. Null is checked, the bounds of `p[i]` are not. Write `&p[i]`, not `p + i`.
 
@@ -212,12 +224,12 @@ Structs, enums and functions take types, as in `struct Pair[A, B] { left A, righ
 
 | Call | Result |
 | --- | --- |
-| `print(...)`, `println(...)` | Write strings, numbers, bools and enums in order, with no separators |
+| `print(...)`, `println(...)` | Write strings, numbers, bools and enums in order, with no separators. For a `byte`, write `c as int` or `pad("", 1, c)`. |
 | `eprint(...)`, `eprintln(...)` | The same on stderr, unbuffered |
 | `concat(...)` | The same as an **owned** `str`. `b.add(...)` appends to a `Builder`. |
-| `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. `pad(7, 2, '0')` writes `07`. |
+| `fixed(x, 2)`, `pad(value, width)` | Only inside the calls above, with nothing to free. `fixed` writes a float with 2 decimal places. `pad` puts spaces before any value, even `fixed(x, 2)`, or after it for a negative width. The width counts characters, not bytes. `pad(7, 2, '0')` writes `07`. |
 | `len(x)`, `argc()`, `arg(i)`, `stdin()` | Length, argument count, argument without the program name, and all of standard input as an **owned** `str` |
-| `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`. A zeroed `List`, `Map` or `Builder` is an empty one. `free` takes the original slice, `str` or pointer, never a part of it. |
+| `alloc(T, n)`, `free(x)` | An **owned** zeroed `[]T`, empty for `alloc(T, 0)`. A zeroed `List`, `Map` or `Builder` is an empty one. `free` takes the original slice, `str` or pointer, never a part of it. |
 | `text(bytes)`, `data(slice)`, `view(p, n)`, `sizeof(T)` | Borrow `[]byte` as `str`, a slice or `str` as pointer, a pointer as slice. Size in bytes. |
 | `hash_of(x)` | A `uint` hash of a string, integer, bool or enum without fields |
 | `assert(cond)`, `assert(cond, ...)`, `panic(msg)` | Stop with status 1 and a source line on stderr. A failed `assert(a == b)` shows both values, also of records. `assert(ok, "row ", i)` adds a note. |
@@ -250,16 +262,16 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 
 | Import | Adds |
 | --- | --- |
-| `std/text` | On `str`: `s.trim()` of ASCII whitespace, `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.replace(from, to) -> str` and `s.to_lower() -> str`, for ASCII (both **owned**). `s.split(","), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `s.split(",").to_list()`, also after the other two, is an **owned** `List[str]` of borrowed pieces, to index and count. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. On `byte`, for ASCII: `is_digit is_letter is_space to_lower to_upper`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
+| `std/text` | On `str`: `s.trim()` of whitespace, which is space, `\t \n \r`, vertical tab and form feed, as for `words` and `is_space`. `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.replace(from, to) -> str` and `s.to_lower() -> str`, for ASCII (both **owned**). `s.split(","), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `s.split(",").to_list()`, also after the other two, is an **owned** `List[str]` of borrowed pieces, to index and count. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. A lone `\r` stays. On `byte`, for ASCII: `is_digit is_letter is_space to_lower to_upper`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
 | `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.truncate(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. For any slice, `fill(xs, x)` sets every item, `clone(xs) -> []T` is an **owned** copy, and `count(xs, x)` says how many items equal `x`. `free_all(xs)` frees each item as `own` would, but not `xs`. |
-| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.clear(), m.free()`, `m.remove(k) -> ?V`, `m.at(k) -> *V` (adds a zero), `for key, value in m` with copies, or `for e in m` with `e.key` and `e.value`. The loop may remove keys and change values with `set`, but not add a key. `var it = m.view()`, a `MapView[K, V]`, then `it.next()` gives the oldest entry. `m.entries()` is an **owned** `[]MapEntry[K, V]` to sort. `m.entries_by_key()` is sorted by key, and `m.entries_by_value()` has the largest value first, with equal ones by key and NaN last, both **owned**. They order `false` before `true` and enum cases as declared. `m.free_values()` frees each value as `own` would, but not the map or its keys. String keys are borrowed. Not for keys chosen by an attacker. |
+| `std/map` | `Map[K, V]` in insertion order: `Map.new(), m.set(k, v), m.get(k) -> ?V, m.has(k), len(m), m.clear(), m.free()`, `m.remove(k) -> ?V`, `m.at(k) -> *V` (adds a zero), `for key, value in m` with copies, or `for e in m` with `e.key` and `e.value`. The loop may remove keys and change values with `set`, but not add a key. `var it = m.view()`, a `MapView[K, V]`, then `it.next()` gives the oldest entry. `m.entries()` is an **owned** `[]MapEntry[K, V]` to sort. `m.entries_by_key()` is sorted by key, and `m.entries_by_value()` has the largest value first, with equal ones by ascending key and NaN last, both **owned**. They order `false` before `true` and enum cases as declared. `m.free_values()` frees each value as `own` would, but not the map or its keys. String keys are borrowed. Not for keys chosen by an attacker. |
 | `std/sort` | `sort(slice)` ascending, for numbers and `str`. `sort_by(slice, before)` takes the name of a function that says whether its first argument comes first, as `more` does above. It is false for equal items. Both are stable. `reverse(slice)`. |
 | `std/io` | `io_read(path) -> ?str` (**owned**, `none` for a directory), `io_read_line() -> ?str` (a line of input, **owned**), `io_write(path, s), io_append(path, s), io_rename(from, to), io_remove(path), io_exists(path), io_make_dir(path)` give a `bool`, `io_list(path) -> ?[]str` the sorted names in a folder (one **owned** slice), `io_env(name) -> ?str` (borrowed), `io_flush() -> bool`. A server must flush, because output to a pipe is held back. To replace a file safely, `io_write` another beside it, then `io_rename`. |
-| `std/json` | `json_parse(s) -> JsonDoc` copies `s` and gives `JsonDoc.Ok` with `doc.root`, or `JsonDoc.Error` with `doc.line`, `doc.column` and `doc.message`. A `Json` is `Json.Null`, `Json.Bool`, `Json.Number`, `Json.String`, `Json.Array` or `Json.Object`, for `==` and `match`. `v.get("key")` and `v.at(0)` chain, because they give `Json.Null` when nothing is there. `v.has("key")` tells that from `null`. `v.to_int(), v.to_float(), v.to_bool(), v.to_str() -> ?str, v.to_array() -> ?[]Json, v.to_object() -> ?[]JsonEntry` with `e.key` and `e.value` are `none` for another kind, and `to_int` also for `1.0`. `JsonWriter.new()` or `JsonWriter.pretty()` writes your own data: `w.object()` or `w.array()` until `w.end()`, `w.key("id").add(7)`, `w.add(x)` for a string, number, bool or `Json`, `w.view() -> str`, `w.take() -> str` (**owned**), `w.free()`. `w.sort_keys()` before the first value puts the keys of every object in byte order. |
+| `std/json` | `json_parse(s) -> JsonDoc` takes strict JSON, copies `s` and gives `JsonDoc.Ok` with `doc.root`, or `JsonDoc.Error` with `doc.line`, `doc.column` and `doc.message`. A `Json` is `Json.Null`, `Json.Bool`, `Json.Number`, `Json.String`, `Json.Array` or `Json.Object`, for `==` and `match`. `v.get("key")` and `v.at(0)` chain, because they give `Json.Null` when nothing is there. `v.has("key")` tells that from `null`. `v.to_int(), v.to_float(), v.to_bool(), v.to_str() -> ?str, v.to_array() -> ?[]Json, v.to_object() -> ?[]JsonEntry` with `e.key` and `e.value` are `none` for another kind. `to_int` is also `none` for a number with a point or exponent, such as `1.0`. A number keeps its text, so `w.add(v)` writes a parsed `1.50` back as `1.50`. `JsonWriter.new()` or `JsonWriter.pretty()` writes your own data: `w.object()` or `w.array()` until `w.end()`, `w.key("id").add(7)`, `w.add(x)` for a string, number, bool or `Json`, `w.view() -> str`, `w.take() -> str` (**owned**), `w.free()`. `w.sort_keys()` before the first value puts the keys of every object in byte order. |
 | `std/time` | `unix_time() -> int` seconds since 1970, `Date.today()` in UTC, `Date` with `year`, `month` and `day`, `d.days() -> int` since 1970, `Date.from_days(n)`, `s.to_date() -> ?Date` for a real date, exactly `YYYY-MM-DD`, `b.add_date(d)` on a `Builder` |
 | `std/math` | `min(a, b), max(a, b), sum(slice)` of any number type, `clamp(x, low, high), gcd(a, b)`. On `float`: `x.sqrt() x.abs() x.floor() x.ceil() x.round() x.sin() x.cos() x.exp() x.log() x.pow(y)`. On `int`: `n.abs()`. |
 
-`to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. Both accept `+5` and `007`, not `0xff` or `1_000`. `to_float` also accepts `.5` and `1e3`, not `inf`.
+`to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. Both accept `-5`, `+5` and `007`, not `0xff` or `1_000`. `to_float` also accepts `.5` and `1e3`, not `inf`.
 
 ```pylos
 import "std/json"
