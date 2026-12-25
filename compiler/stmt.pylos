@@ -9,6 +9,7 @@ import "expr"
 import "items"
 import "methods"
 import "program"
+import "threads"
 import "trace"
 import "types"
 
@@ -28,14 +29,6 @@ fn defer_call(b *Body, n *Node) {
     line(b, "{")
     mark(b, n.at)
     run_call(b, n.a, true)
-    var x = n.a.a
-    while x != null {
-        let item = named_in(b, x)
-        if item != null {
-            item.deferred = true
-        }
-        x = x.next
-    }
     line(b, "}")
     add_cleanup(b, content(&b.out))
     b.out = saved
@@ -520,6 +513,7 @@ fn bind_unwrapped(b *Body, n *Node, v Value) {
         bind_kept(b, n.name, item, found_advice(b, n.a), n.a)
     }
     local(b.scope, n.name).held = held
+    link_name(b, n.name, n.a, false)
 }
 
 // Bind a name that cannot change. If its value refers to an owned one, remember which.
@@ -580,11 +574,7 @@ fn binding(b *Body, n *Node) {
         place.origin = v.origin
     }
     place.exact = none
-    let thread = thread_in(b, n.b)
     if n.name == "_" {
-        if thread != null {
-            hold_thread(b, null, thread)
-        }
         return
     }
     if n.kind == K.Var {
@@ -608,10 +598,8 @@ fn binding(b *Body, n *Node) {
     }
     let kept = local(b.scope, n.name)
     kept.held = held
-    if thread != null {
-        hold_thread(b, kept, thread)
-        return
-    }
+    kept.made = n
+    link_name(b, n.name, n.b, false)
     let other = stored(b, n.b)
     if other != null and kept.keeper == null and not n.flag {
         hold_value(b, kept, other, false)
@@ -735,6 +723,9 @@ fn assign(b *Body, n *Node) {
         true => null,
         false => n.b
     })
+    if n.name == "=" {
+        link_place(b, n.a, n.b, false, null)
+    }
 }
 
 // A caller sees only eight bits of a status, so 256 would look like success.
@@ -818,6 +809,7 @@ fn return_each(b *Body, n *Node) {
 }
 
 fn return_value(b *Body, n *Node) {
+    note_return(b, n)
     let paths = n.a != null and (n.a.kind == K.Match or (n.a.kind == K.Default and not is_die(b, n.a.b)))
     if paths and may_hand_over(b, n.a) {
         return_each(b, n)
@@ -850,13 +842,6 @@ fn return_value(b *Body, n *Node) {
         }
         code = cat3(b.mem, "return ", result.code, ";")
     }
-    if n.a != null {
-        let thread = thread_in(b, n.a)
-        if thread != null {
-            hold_thread(b, null, thread)
-        }
-    }
-    check_threads(b, null, n.at)
     if n.a != null {
         hand_over(b, n.a, true)
         let found = stored(b, n.a)
@@ -1096,6 +1081,10 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     item.storage = Storage.Immutable
     bind_fixed(b, n.name, item, fixed)
     mark_pair(b, n, pair)
+    link_name(b, n.name, n.a, true)
+    if n.c != null and n.c.name != "_" {
+        link_name(b, n.c.name, n.a, true)
+    }
     statements(b, n.b)
     mark(b, n.at)
     leave(b)
@@ -1246,6 +1235,10 @@ fn each_loop(b *Body, n *Node) {
         bind_fixed(b, n.name, v, fixed)
     }
     mark_pair(b, n, pair)
+    link_name(b, n.name, n.a, true)
+    if n.c != null and n.c.name != "_" {
+        link_name(b, n.c.name, n.a, true)
+    }
     statements(b, n.b)
     mark(b, n.at)
     leave(b)
@@ -1357,6 +1350,7 @@ fn add_changes(all **Change, more *Change) {
 // True means every path leaves this block.
 fn statements(b *Body, first *Node) -> bool {
     let changes = b.changes
+    let since = b.threads
     var n = first
     var exits = false
     // Code after an endless loop is allowed, but a result is not required.
@@ -1367,6 +1361,7 @@ fn statements(b *Body, first *Node) -> bool {
         }
         let k = n.kind
         mark(b, n.at)
+        b.statement = n
         let start = b.out.size
         let outer = b.storage
         b.storage = buffer(b.mem)
@@ -1395,10 +1390,6 @@ fn statements(b *Body, first *Node) -> bool {
             }
             run_call(b, n.a, false)
             check_arena(b, n)
-            let thread = thread_in(b, n.a)
-            if thread != null {
-                hold_thread(b, null, thread)
-            }
             exits = never(b, n.a)
         } else if k == K.Defer {
             defer_call(b, n)
@@ -1445,7 +1436,6 @@ fn statements(b *Body, first *Node) -> bool {
             if s == null {
                 reject(b.src, n.at, "loop control outside a loop")
             }
-            check_threads(b, s.prev, n.at)
             cleanup(b, s.prev)
             mark(b, n.at)
             if k == K.Break {
@@ -1462,10 +1452,10 @@ fn statements(b *Body, first *Node) -> bool {
         b.storage = outer
         n = n.next
     }
+    if b.threads != since {
+        check_threads(b, first, since)
+    }
     if not exits {
-        if not endless {
-            check_threads(b, b.scope.prev, -1)
-        }
         cleanup(b, b.scope.prev)
     }
     if exits or endless {

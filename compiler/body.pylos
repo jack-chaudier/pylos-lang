@@ -7,6 +7,7 @@ import "expr"
 import "library"
 import "parse"
 import "program"
+import "threads"
 import "types"
 
 enum Storage {
@@ -57,13 +58,17 @@ struct Binding {
     watched bool
     // The arena around the element, or -1. See arena_around.
     around int
-    // Whether a defer calls a function of the program with it, which may join its threads.
-    deferred bool
     // The arena that holds its memory, or 0, and whether it keeps one value in the arena
     // block that was looked through last. See arena.pylos.
     held int
     settled bool
     settled_in *Node
+    // What its value may refer to, the statement that declared it, and the last searches
+    // that came here, for the variable itself and for what it holds. See threads.pylos.
+    links *Link
+    made *Node
+    direct int
+    inner int
     next *Binding
 }
 
@@ -71,8 +76,6 @@ struct Hold {
     of *Binding
     // Whether it is a key of a Map, which stays when the value of that key changes.
     keyed bool
-    // The spawn whose thread uses the value, if the variable holds that thread instead.
-    started *Node
 }
 
 // What a variable held before and after a statement, the latest change first.
@@ -163,6 +166,11 @@ struct Body {
     changes *Change
     // The statements of the outermost arena block around this one.
     arena *Node
+    // The statement being lowered, and what threads.pylos notes on the way.
+    statement *Node
+    threads *Thread
+    handed *Handed
+    search int
 }
 
 fn enter(b *Body, loop bool) {
@@ -302,7 +310,7 @@ fn forget(b *Body, item *Binding) {
     var change = b.changes
     while change != null {
         let other = change.item
-        if other.holds != null and other.holds.of == lost.of and other.holds.started == lost.started {
+        if other.holds != null and other.holds.of == lost.of {
             set_hold(b, other, null)
         }
         change = change.next

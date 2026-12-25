@@ -11,6 +11,7 @@ import "methods"
 import "parse"
 import "program"
 import "stmt"
+import "threads"
 import "types"
 
 extern fn strtod(s *byte, end **byte) -> float
@@ -866,9 +867,16 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         }
         var started = *call
         started.kind = K.Spawn
-        return expr_call(b, &started, hint)
+        let v = expr_call(b, &started, hint)
+        note_thread(b, n)
+        return v
     }
-    if k == K.Call or k == K.Spawn {
+    if k == K.Spawn {
+        let v = expr_call(b, n, hint)
+        note_thread(b, n)
+        return v
+    }
+    if k == K.Call {
         return expr_call(b, n, hint)
     }
     if k == K.Unary {

@@ -14,6 +14,7 @@ import "methods"
 import "parse"
 import "program"
 import "stmt"
+import "threads"
 import "trace"
 import "types"
 
@@ -528,7 +529,7 @@ fn stored(b *Body, n *Node) -> *Binding {
         if item.keeper != null and not item.keeper.release.skip {
             return item.keeper
         }
-        if item.holds != null and item.holds.started == null and not item.holds.of.release.skip {
+        if item.holds != null and not item.holds.of.release.skip {
             return item.holds.of
         }
         return null
@@ -619,144 +620,6 @@ fn stored(b *Body, n *Node) -> *Binding {
     return null
 }
 
-// The thread in an expression that uses an owned value or memory of an arena, or null.
-fn thread_in(b *Body, n *Node) -> *Hold {
-    if n.kind == K.Name {
-        let item = find_binding(b, n.name)
-        if item != null and item.holds != null and item.holds.started != null {
-            return item.holds
-        }
-        return null
-    }
-    if n.kind == K.Spawn {
-        var call = n
-        if n.flag {
-            call = method_call(b, n.a)
-        }
-        var x = call.a
-        var used *Binding = null
-        while x != null {
-            used = sooner(used, lent(b, x))
-            x = x.next
-        }
-        if used == null {
-            return null
-        }
-        let now = take(b.mem, sizeof(Hold)) as *Hold
-        now.of = used
-        now.started = n
-        return now
-    }
-    var part = first_part(b, n)
-    while part != null {
-        let found = thread_in(b, part_value(n, part))
-        if found != null {
-            return found
-        }
-        part = part.next
-    }
-    return null
-}
-
-// Remember which variable holds a thread that uses an owned value. root is null when
-// none does.
-fn hold_thread(b *Body, root *Binding, thread *Hold) {
-    var item = root
-    if item == null {
-        item = take(b.mem, sizeof(Binding)) as *Binding
-    }
-    if not item.deferred {
-        set_hold(b, item, thread)
-    }
-}
-
-// The variable that an argument names, also through its parts, or null.
-fn named_in(b *Body, n *Node) -> *Binding {
-    var x = n
-    while x.kind == K.Field or x.kind == K.Index or x.kind == K.Slice or x.kind == K.Unary or x.kind == K.Cast {
-        x = x.a
-    }
-    if x.kind != K.Name {
-        return null
-    }
-    return find_binding(b, x.name)
-}
-
-// The thread of a loop variable or of a call can be any one that a variable holds, as in
-// for t in [a, b]. Such a join is most likely one of a loop over them all.
-fn join_threads(b *Body, n *Node) {
-    let item = named_in(b, n)
-    if item != null and item.holds != null and item.holds.started != null {
-        forget(b, item)
-        return
-    }
-    var change = b.changes
-    while change != null {
-        let other = change.item
-        if other.holds != null and other.holds.started != null and other.name != "" {
-            set_hold(b, other, null)
-        }
-        change = change.next
-    }
-}
-
-// A function of the program may join the threads that it is given.
-fn pass_threads(b *Body, n *Node, d *Decl) {
-    if standard(d.src) or constructed(d.n) != null {
-        return
-    }
-    var x = n.a
-    while x != null {
-        let item = named_in(b, x)
-        if item != null and item.holds != null and item.holds.started != null {
-            forget(b, item)
-        }
-        x = x.next
-    }
-}
-
-// Reject leaving a block that frees what a thread may still use. at is where the
-// block is left, or -1 for its end.
-fn check_threads(b *Body, stop *Scope, at int) {
-    let m = b.mem
-    var change = b.changes
-    while change != null {
-        let hold = change.item.holds
-        // A pointer to the variable that has the thread could join it.
-        if hold != null and hold.started != null and not change.item.exposed and frees(b, stop, hold.of.release) {
-            let name = hold.of.name
-            if name == "" and at < 0 {
-                reject(b.src, hold.started.at, "nothing joins this thread before the arena block ends, which releases memory that it uses. Join it inside the block, or allocate what it uses before the arena")
-            }
-            if name == "" {
-                reject(b.src, at, "this leaves the arena block, which releases memory, and the thread that uses it may still run. Join the thread first, or allocate what it uses before the arena")
-            }
-            let repair = cat5(m, ", or declare ", name, " with let and free it after the join", "", "")
-            if at < 0 {
-                reject(b.src, hold.started.at, cat5(m, "'", name, "' is freed at the end of its block, and this thread may still use it then. Join the thread before that", repair, ""))
-            }
-            reject(b.src, at, cat5(m, "'", name, "' is freed here, and the thread that uses it may still run. Join the thread first", repair, ""))
-        }
-        change = change.next
-    }
-}
-
-// Whether leaving the scopes up to stop runs a cleanup.
-fn frees(b *Body, stop *Scope, release *Cleanup) -> bool {
-    var s = b.scope
-    while s != stop {
-        var item = s.defers
-        while item != null {
-            if item == release {
-                return true
-            }
-            item = item.next
-        }
-        s = s.prev
-    }
-    return false
-}
-
 // Reject keeping an owned value in a place that lasts longer.
 fn reject_store(b *Body, n *Node, item *Binding, place *Node, root *Binding) {
     let m = b.mem
@@ -826,11 +689,6 @@ fn check_store(b *Body, n *Node, d *Decl) {
     var found = false
     var x = n.a.next
     while x != null {
-        let thread = thread_in(b, x)
-        if thread != null {
-            hold_thread(b, root, thread)
-            return
-        }
         let item = stored(b, x)
         if item != null {
             if outlives(root, item) {
@@ -859,13 +717,6 @@ fn hold_value(b *Body, root *Binding, item *Binding, keyed bool) {
 // Record what an assignment stores. from is null for a value that cannot be told.
 fn store(b *Body, place *Node, ty *Type, from *Node) {
     let root = store_root(b, place)
-    if root != null and from != null {
-        let thread = thread_in(b, from)
-        if thread != null {
-            hold_thread(b, root, thread)
-            return
-        }
-    }
     if root == null or not refers(ty) {
         return
     }
@@ -992,7 +843,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         declared = declared.next
     }
     check_store(b, n, d)
-    pass_threads(b, n, d)
+    link_call(b, n, d)
     if n.kind == K.Spawn {
         if d.params != null {
             put(&out, ", ")
@@ -1423,9 +1274,6 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     var ret = p.void_ty
     var code = ""
-    if name == "join" {
-        join_threads(b, n.a)
-    }
     if name == "char" {
         ret = p.str_ty
         origin = Origin.View

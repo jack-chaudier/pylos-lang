@@ -101,6 +101,13 @@ fn type_kind(b *Body, n *Node) -> T {
     return ty.kind
 }
 
+// Whether the result of this library function is memory that it allocated.
+fn allocates(d *Decl) -> bool => match d.n.name {
+    "io_read", "io_read_line", "io_list", "json_parse", "clone", "List.from", "str.replace", "str.to_lower", "str.to_upper", "join", "Map.entries" => true,
+    "Map.entries_by_key", "Map.entries_by_value", "_Split.to_list", "_Lines.to_list", "_Words.to_list" => true,
+    _ => false
+}
+
 // The arena that holds what a value refers to, counted from the outermost in the function,
 // or 0 if that is not certain. An item or field that is read can refer to anything.
 fn arena_of(b *Body, n *Node) -> int {
@@ -161,10 +168,10 @@ fn arena_of(b *Body, n *Node) -> int {
     if d == null or d.n.kind != K.Fn or not standard(d.src) {
         return 0
     }
+    if allocates(d) {
+        return b.scope.arena
+    }
     return match d.n.name {
-        // The functions whose result the reference calls owned.
-        "io_read", "io_read_line", "io_list", "json_parse", "clone", "List.from", "str.replace", "str.to_lower", "str.to_upper", "join", "Map.entries" => b.scope.arena,
-        "Map.entries_by_key", "Map.entries_by_value", "_Split.to_list", "_Lines.to_list", "_Words.to_list" => b.scope.arena,
         // These give storage that lies where the collection does.
         "List.view", "Builder.view", "Builder.take", "JsonWriter.view", "JsonWriter.take", "str.trim" => arena_of(b, taken(call.a)),
         _ => 0
@@ -324,26 +331,6 @@ fn check_arena(b *Body, n *Node) {
             item = item.next
         }
     }
-}
-
-// What a thread that is given a value uses and that is freed first: an owned variable,
-// the arena that holds the memory, or null.
-fn lent(b *Body, n *Node) -> *Binding {
-    let used = stored(b, n)
-    var given = n
-    if n.kind == K.Unary and n.name == "&" {
-        given = n.a
-    }
-    let part = arena_part(b, given)
-    if part == null {
-        return used
-    }
-    let held = arena_of(b, part)
-    var s = b.scope
-    while s.owner == null or s.arena != held {
-        s = s.prev
-    }
-    return sooner(used, s.owner)
 }
 
 // Of two that free what they hold, the one that does so first. Either can be null.

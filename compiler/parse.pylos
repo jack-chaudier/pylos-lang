@@ -1366,6 +1366,7 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         expect(p, "{")
         n.b = parse_list(p, "}", K.Arm)
     } else if eat(p, "spawn") {
+        p.src.spawns = true
         // The call itself is kept in a until its method is known.
         let call = pratt(p, 12, false)
         if call.kind != K.Call and call.kind != K.Method {

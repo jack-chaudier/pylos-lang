@@ -2325,6 +2325,7 @@ fn keep[T](x T) { own y = make(x) }
         row = "var rows List[Text] = List.new()\n"
         kept = 'own kept List[str] = List.new()\n'
         names = "fn f() -> List[str] { " + make + "var out List[str] = List.new()\nout.push(s)\n"
+        used = "this thread uses 's', which is freed at the end of its block. "
         cases = [
             # Freed a second time.
             (make + "free(s)", "own already frees 's' at the end of its block. Remove this call, or declare s with let", 2),
@@ -2461,19 +2462,18 @@ fn keep[T](x T) { own y = make(x) }
             ("fn f() -> Text { " + make + "let t = Text { s }\nreturn t }", "this refers to 's', which is freed here", 3),
             ("struct Both { all [2]str }\nfn f() -> Both { " + make + 'return Both { all: ["", s[1..]] } }', "this refers to 's', which is freed here", 3),
             # A thread may use it until it is joined.
-            (show + "fn f() { " + make + "let t = spawn show(s)\nif len(s) > 0 { return }\njoin(t) }", "'s' is freed here, and the thread that uses it may still run. "
-             "Join the thread first, or declare s with let and free it after the join", 4),
-            (show + "fn f() -> thread { " + make + "return spawn show(s) }", "'s' is freed here, and the thread", 3),
-            (show + "fn f() -> thread { " + make + "let t = spawn show(s[1..])\nreturn t }", "'s' is freed here, and the thread", 4),
-            (show + "fn f() { " + make + "spawn show(s) }", "'s' is freed at the end of its block, and this thread may still use it then. "
-             "Join the thread before that, or declare s with let and free it after the join", 3),
-            (show + "fn f() { " + make + "let _ = spawn show(s) }", "'s' is freed at the end of its block, and this thread", 3),
-            (show + "fn Text.show(t *Text) {}\nfn f() { own t = data(alloc(Text, 1))\nlet u = spawn t.show() }", "'t' is freed at the end of its block, and this thread", 4),
-            (show + "for i in 0..3 { own s = concat(i)\nlet t = spawn show(s)\nif i == 1 { continue }\njoin(t) }", "'s' is freed here, and the thread", 4),
+            (show + "fn f() { " + make + "let t = spawn show(s)\nif len(s) > 0 { return }\njoin(t) }", "this thread uses 's', which is freed at the end of its block. The way out on line 22 has no join before it. "
+             "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts. Or declare s with let and free it after the join", 3),
+            (show + "fn f() -> thread { " + make + "return spawn show(s) }", used + "Keep it, as in let t = spawn f(x), and write join(t) before that. No other", 3),
+            (show + "fn f() -> thread { " + make + "let t = spawn show(s[1..])\nreturn t }", used + "The way out on line 22 has no join", 3),
+            (show + "fn f() { " + make + "spawn show(s) }", used + "Keep it", 3),
+            (show + "fn f() { " + make + "let _ = spawn show(s) }", used + "Keep it", 3),
+            (show + "fn Text.show(t *Text) {}\nfn f() { own t = data(alloc(Text, 1))\nlet u = spawn t.show() }", "this thread uses 't', which is freed", 4),
+            (show + "for i in 0..3 { own s = concat(i)\nlet t = spawn show(s)\nif i == 1 { continue }\njoin(t) }", used + "The way out on line 22", 3),
             (show + "var ts List[thread] = List.new()\nfor i in 0..3 { own s = concat(i)\nts.push(spawn show(s)) }\nfor t in ts { join(t) }",
-             "'s' is freed at the end of its block, and this thread", 4),
-            (show + make + "let t = spawn show(s)\nlet u = spawn show(s)\njoin(t)", "'s' is freed at the end of its block, and this thread", 4),
-            (show + make + "own ts = alloc(thread, 2)\nts[0] = spawn show(s)\nif argc() > 0 { return }\njoin(ts[0])", "'s' is freed here, and the thread", 5),
+             used + "After the last spawn, write for t in ts { join(t) } before that on every way", 4),
+            (show + make + "let t = spawn show(s)\nlet u = spawn show(s)\njoin(t)", used + "Write join(u)", 4),
+            (show + make + "own ts = alloc(thread, 2)\nts[0] = spawn show(s)\nif argc() > 0 { return }\njoin(ts[0])", used + "The way out on line 23 has no join before it. After the last spawn, write for t in ts", 4),
             # A collection that has stored an owned value refers to it.
             (names + "return out }", "this refers to 's', which is freed here. Store a copy of s instead, or declare s with let", 4),
             (names + "let more = out\nreturn more }", "this refers to 's'", 5),
@@ -2510,18 +2510,206 @@ fn keep[T](x T) { own y = make(x) }
         found = self.check('import "std/io"\nown home = io_env("HOME") else return', "borrowed. Write let home")
         self.assertNotIn("concat", found["message"])
 
-    def test_a_thread_may_use_an_owned_value_that_is_never_freed(self):
-        head = "fn show(s str) {}\nown s = concat(1)\n"
-        for code in ("spawn show(s)\nwhile true { sleep(0.1) }",
-                     "if argc() > 0 { spawn show(s); while true { sleep(0.1) } }\nprintln(s)",
-                     "var t = spawn show(s)\nlet p = &t\njoin(*p)",
-                     "let t = spawn show(s)\nlet u = spawn show(s)\nfor x in [t, u] { join(x) }",
-                     "let t = spawn show(s)\nlet u = spawn show(s)\nlet both = [t, u]\nfor x in both { join(x) }"):
+    # What a thread is given, and which joins count for it. An owned value and an arena have the
+    # same rule, so each case runs with both.
+    THREADS = """import "std/list"
+import "std/map"
+import "std/text"
+struct Row { s str, n int, next *Row, all List[str] }
+struct Pool { ts List[thread] }
+enum Part { Text(s str), None }
+fn show(s str) {}
+fn use(xs []int) {}
+fn one(p *int) {}
+fn row(r Row) {}
+fn Row.go(r *Row) {}
+fn list(xs *List[str]) {}
+fn many(xs []str) {}
+fn some(p Part) {}
+fn count(m Map[str, int]) {}
+fn idle() {}
+fn same(s str) -> str => s
+fn maybe(s str) -> ?str => s
+fn keep(r *Row, s str) { r.s = s }
+fn wait(ts []thread) { for t in ts { join(t) } }
+fn start(s str) -> thread => spawn show(s)
+fn Pool.wait(p *Pool) { for t in p.ts { join(t) } }
+fn go(n int, other str) {
+"""
+    BLOCKS = (("own", "{ own s = concat(1); own xs = alloc(int, 4); own rows = alloc(Row, 2); rows[0].s = s\n"),
+              ("arena", "arena { let s = concat(1); let xs = alloc(int, 4); let rows = alloc(Row, 2); rows[0].s = s\n"))
+
+    def threads(self, cases, messages):
+        for kind, block in self.BLOCKS:
+            for code in cases:
+                with self.subTest(kind=kind, code=code):
+                    self.check(self.THREADS + block + code + "\n} }", messages and messages[kind])
+
+    def test_a_join_of_a_thread_counts_in_two_forms(self):
+        self.threads((
+            "let t = spawn show(s); join(t)",
+            "var t = spawn show(s); println(1); join(t)",
+            "join(spawn show(s))",
+            "let t = spawn show(s); defer join(t); if n > 0 { return }",
+            "let a = spawn show(s); let b = spawn show(s); join(a); join(b)",
+            "let t = spawn show(s); if n > 0 { join(t); return }; join(t)",
+            "let t = spawn show(s); if n > 0 { join(t) } else { join(t) }",
+            "let t = spawn show(s); match n { 0 => join(t), _ => { println(1); join(t) } }",
+            "for i in 0..3 { let t = spawn show(s); if i == n { join(t); continue }; join(t) }",
+            "for i in 0..3 { let t = spawn show(s); join(t); if i == n { break } }",
+            "let t = spawn show(s); let k = maybe(other) else { join(t); return }; join(t); println(k)",
+            "let t = spawn show(s); if n > 9 { panic(\"no\") }; join(t)",
+            "let t = spawn show(s); for t in 0..2 { println(t) }; join(t)",
+            "if n > 0 { let t = spawn show(s); join(t) }",
+            "let ts = alloc(thread, 4); for i in 0..4 { ts[i] = spawn show(s) }; for t in ts { join(t) }; free(ts)",
+            "own ts = alloc(thread, 4); for i in 0..4 { ts[i] = spawn show(s) }; for i in 0..len(ts) { join(ts[i]) }",
+            "let ts = alloc(thread, 4); for i in 0..2 { for j in 0..2 { ts[i * 2 + j] = spawn show(s) } }; for i, t in ts { println(i); join(t) }",
+            "let ts = alloc(thread, 4); var i = 0; while i < 4 { ts[i] = spawn show(s); i += 1 }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 4); for i in 0..4 { if i == n { ts[i] = spawn show(s) } else { ts[i] = spawn idle() } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 4); for i in 0..2 { ts[i] = spawn show(s) }; for i in 2..4 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); ts[0] = spawn show(s); ts[1] = spawn show(s); for t in ts { join(t) }",
+            "var ts [4]thread = [spawn show(s); 4]; for i in 1..4 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = [spawn show(s), spawn show(s[1..])]; for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); defer ts.free(); for _ in 0..4 { ts.push(spawn show(s)) }; for t in ts { join(t) }; if n > 0 { return }",
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); for t in ts { if n > 0 { join(t); continue }; join(t) }; ts.push(spawn show(s)); for t in ts { join(t) }",
+            # Nothing is freed after a loop that does not end.
+            "spawn show(s); while true { sleep(0.1) }",
+            "if n > 0 { spawn show(s); while true { sleep(0.1) } }; println(s)",
+            "while true { spawn show(s); sleep(0.1) }",
+        ), None)
+
+    def test_a_thread_without_a_join_in_one_of_the_two_forms_is_rejected(self):
+        messages = {"own": "this thread uses 's', which is freed at the end of its block. ",
+                    "arena": "this thread uses memory of the arena, which is released when the block ends. "}
+        self.threads((
+            "spawn show(s)",
+            "let _ = spawn show(s)",
+            "let t = spawn show(s)",
+            # A join of something else.
+            "let t = spawn show(s); let u = spawn idle(); join(u)",
+            "let t = spawn show(s); join(spawn idle())",
+            "let t = spawn show(s); join(start(other))",
+            "let t = spawn show(s); let u = spawn idle(); defer join(u)",
+            "let t = spawn show(s); let u = [spawn idle()]; for x in u { join(x) }",
+            "let t = spawn show(s); { let t = spawn idle(); join(t) }",
+            # One way without it.
+            "let t = spawn show(s); if n > 0 { join(t) }",
+            "let t = spawn show(s); if n > 0 { return }; join(t)",
+            "let t = spawn show(s); match n { 0 => join(t), _ => {} }",
+            "let t = spawn show(s); let k = maybe(other) else { return }; join(t); println(k)",
+            "let t = spawn show(s); let k = maybe(other) else return; join(t); println(k)",
+            "let t = spawn show(s); for _ in 0..n { join(t) }",
+            "for i in 0..3 { let t = spawn show(s); if i == n { continue }; join(t) }",
+            "for i in 0..3 { if i == n { spawn show(s); break } }",
+            "for i in 0..3 { if i == n { spawn show(s); continue } }",
+            "for i in 0..3 { let t = spawn show(s); if i == n { break }; join(t) }",
+            "spawn show(s); while true { break }",
+            "spawn show(s); while true { if n > 0 { return } }",
+            "spawn show(s); while true { let k = maybe(other) else break; println(k) }",
+            "if n > 0 { let t = spawn show(s); defer println(1) }",
+            # Another value in the variable.
+            "var t = spawn show(s); t = spawn idle(); join(t)",
+            "var t = spawn idle(); join(t); t = spawn show(s); join(t)",
+            "var t = spawn show(s); defer join(t); t = spawn idle()",
+            "var t = spawn show(s); let p = &t; *p = spawn idle(); join(t)",
+            # Forms that would need proof.
+            "var t = spawn show(s); let p = &t; join(*p)",
+            "let t = spawn show(s); let u = t; join(u)",
+            "let t = spawn show(s); let u = spawn show(s); for x in [t, u] { join(x) }",
+            "let t = spawn show(s); let u = [t]; join(u[0])",
+            "var t ?thread = none; t = spawn show(s); if let x = t { join(x) }",
+            "var p = Pool { ts: List.new() }; p.ts.push(spawn show(s)); p.wait()",
+            "var p = Pool { ts: List.new() }; p.ts.push(spawn show(s)); for t in p.ts { join(t) }",
+            "let t = match n { 0 => spawn show(s), _ => spawn idle() }; join(t)",
+            "var m Map[int, thread] = Map.new(); m.set(1, spawn show(s)); for _, t in m { join(t) }",
+        ), messages)
+        self.threads((
+            # One item, some items, or only some of the time.
+            "let ts = alloc(thread, 1); ts[0] = spawn show(s); join(ts[0])",
+            "let ts = alloc(thread, 2); ts[1] = spawn show(s); for t in ts[1..] { join(t) }",
+            "let ts = alloc(thread, 2); ts[1] = spawn show(s); for i in 0..2 { join(ts[i]) }",
+            "let ts = alloc(thread, 2); ts[1] = spawn show(s); for i in 1..len(ts) { join(ts[i]) }",
+            "let ts = alloc(thread, 2); ts[1] = spawn show(s); wait(ts)",
+            "let ts = alloc(thread, 2); ts[1] = spawn show(s); let us = ts; for t in us { join(t) }",
+            "let ts = [spawn show(s), spawn idle()]; for t in ts { if n > 0 { break }; join(t) }",
+            "let ts = [spawn show(s), spawn idle()]; for t in ts { if n > 0 { join(t) } }",
+            "let ts = [spawn show(s), spawn idle()]; for t in ts { { let t = spawn idle(); join(t) } }",
+            "let ts = [spawn show(s), spawn idle()]; for i in 0..len(ts) { join(ts[0]); println(i) }",
+            "let ts = [spawn show(s), spawn idle()]; if n > 0 { for t in ts { join(t) } }",
+            "let ts = [spawn show(s), spawn idle()]; if n > 0 { return }; for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); while let t = ts.pop() { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); let _ = ts.pop(); for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); ts.clear(); for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); ts = List.new(); for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); for t in ts { join(t) }; ts.push(spawn show(s))",
+            # Another thread in the same place.
+            "var ts = [spawn show(s), spawn idle()]; ts[0] = spawn idle(); for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); for _ in 0..4 { ts[n] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); for i in 0..4 { ts[i % 2] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); for _ in 0..2 { for i in 0..2 { ts[i] = spawn show(s) } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); for i in 0..2 { ts[i] = spawn show(s) }; for i in 0..2 { ts[i] = spawn idle() }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); for i in 0..2 { ts[i] = spawn show(s); ts[i] = spawn idle() }; for t in ts { join(t) }",
+        ), messages)
+        # The list outlives what the threads use.
+        self.check(self.THREADS + "var ts List[thread] = List.new()\nfor i in 0..3 { own s = concat(i); ts.push(spawn show(s)) }\nfor t in ts { join(t) } }",
+                   messages["own"] + "After the last spawn, write for t in ts { join(t) } before that on every way")
+        self.check(self.THREADS + "var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))) }\nfor t in ts { join(t) } }", messages["arena"])
+
+    def test_every_way_to_give_memory_to_a_thread_is_seen(self):
+        self.threads((
+            "spawn show(s[1..])", "spawn show(s.trim())", "spawn show(same(s))", "spawn show(maybe(s) else \"\")",
+            "spawn show(match n { 0 => s, _ => \"\" })", "for part in s.split(\",\") { spawn show(part) }",
+            "spawn one(&xs[0])", "spawn one(data(xs))", "spawn use(xs[1..])", "spawn one(&xs[1..][0])", "spawn one(&rows[0].n)",
+            "spawn rows[0].go()", "spawn row(rows[0])", "spawn show(rows[0].s)", "let r = &rows[0]; spawn r.go()", "let r = &rows[0]; let q = r; spawn one(&q.n)",
+            "spawn row(Row { s: s, .. })", "spawn some(Part.Text(s))", "let p = Part.Text(s); spawn some(p)", "let two = [other, s]; for x in two { spawn show(x) }",
+            "for x in [other, s] { spawn show(x) }", "var a = \"\"; a = s; spawn show(a)", "var a = \"\"; for _ in 0..2 { spawn show(a); a = s }",
+            "var r = Row { s: \"\", .. }; r.s = s; spawn row(r)", "var r = Row { s: \"\", .. }; keep(&r, s); spawn row(r)", "var r = Row { s: \"\", .. }; let p = &r; p.s = s; spawn row(r)",
+            "var r = Row { s: \"\", next: &rows[0], .. }; spawn r.go()", "rows[1].all.push(s); spawn many(rows[1].all[..])",
+            "var all List[str] = List.new(); all.push(s); spawn list(&all)", "var all List[str] = List.new(); all.push(s); spawn show(all[0])",
+            "var all List[str] = List.new(); all.push(s); for x in all { spawn show(x) }", "var all List[str] = List.new(); all.push(s); while let x = all.pop() { spawn show(x) }",
+            "var m Map[str, int] = Map.new(); m.set(s, 1); spawn count(m)", "var m Map[str, int] = Map.new(); *m.at(s) += 1; for k, _ in m { spawn show(k) }",
+            "if let x = maybe(s) { spawn show(x) }", "let x = maybe(s) else return; spawn show(x)",
+            "var two = [other, s]; let p = two[..]; spawn show(p[0])", "var r = Row { s: s, .. }; let p = &r; let x = p.s; spawn show(x)",
+            "var two = [other, s]; let p = two[..]; own all = clone(p); spawn show(all[0])", "spawn show(clone([s])[0])",
+            "for r in rows { spawn one(&r.n) }", "let some = rows[..]; for r in some { let p = &r; spawn one(&p.n) }", "for x in xs { spawn one(&x) }",
+            "for r in rows { r.s = s }; spawn show(rows[0].s)", "for r in rows { spawn r.go(); r.s = s }", "spawn show(if n == 0 { s } else { \"\" })",
+            "for r in rows { let p = &r; p.s = s }; spawn row(rows[1])", "var a = [Row { s: \"\", .. }]; for r in a { r.s = s }; spawn row(a[0])",
+            "spawn show(arg(0, s))", "own all = List.from([s]); spawn show(all[0])", "own all = List.from([other, s]); spawn show(all.last() else \"\")",
+            "var h Heap[str] = Heap.new(); h.push(s); spawn show(h.peek() else \"\")", "var h Heap[str] = Heap.new(); h.push(s); while let x = h.pop() { spawn show(x) }",
+        ), {"own": "this thread uses '", "arena": "this thread uses memory of the arena"})
+        for code in ("var all List[str] = List.new(); spawn list(&all)", "var v = Row { s: \"\", .. }; spawn v.go()", "var i = 0; spawn one(&i)",
+                     "spawn show(concat(1))", "spawn show(join([other], \"\"))", "spawn show(other.to_upper())", "spawn use(List.from([1])[..])", "spawn use(alloc(int, 1))", "var b = Builder.new(); b.add(1); spawn show(b.view())"):
             with self.subTest(code=code):
-                self.check(head + code)
-        for code in ("spawn show(s)\nwhile true { break }", "spawn show(s)\nwhile true { if argc() > 0 { return } }"):
+                self.check(self.THREADS + "arena { " + code + " } }", "this thread uses memory of the arena")
+        # Numbers, and memory that nothing here frees.
+        self.threads(("spawn show(other)", "spawn show(other[n..])", "let o = other; spawn show(o)", "spawn show(\"a\")", "spawn idle()",
+                      "let k = xs[0]; let r = Row { s: other, n: k, .. }; spawn show(other)"), None)
+        for code in ("own s = concat(1); let copy = concat(s); spawn show(copy)", "own all List[str] = List.new(); all.push(other); for x in all { spawn show(x) }",
+                     "own names = alloc(str, 1); names[0] = other; spawn show(names[0])",
+                     "own names = alloc(str, 1); names[0] = other; own all = List.from(names); spawn show(all[0])",
+                     "var nums = [1, 2]; arena { for x in nums { x += 1; spawn one(&x) } }", "let t = spawn show(other); own s = concat(1); println(s, n); join(t)"):
             with self.subTest(code=code):
-                self.check(head + code, "Join the thread")
+                self.check(self.THREADS + code + " }")
+
+    def test_a_thread_that_uses_two_things_has_one_message(self):
+        head = "fn both(a []int, b []int) {}\n"
+        released = "this thread uses memory of the arena"
+        for code, message in (
+            ("arena { own xs = alloc(int, 1); let t = spawn both(xs, alloc(int, 1)) }", "this thread uses 'xs'"),
+            ("own xs = alloc(int, 1)\narena { let t = spawn both(xs, alloc(int, 1)) }", released),
+            ("own xs = alloc(int, 1)\narena { let t = spawn both(alloc(int, 1), xs) }", released),
+            ("own xs = alloc(int, 1)\narena { let t = spawn both(alloc(int, 1), xs); return }", released),
+            ("own xs = alloc(int, 1)\nown ys = alloc(int, 1)\nlet t = spawn both(xs, ys)", "this thread uses 'ys'"),
+        ):
+            with self.subTest(code=code):
+                self.source.write_text(head + code)
+                result = self.invoke("check", "--json", "main.pylos", status=1)
+                found = [d["message"] for d in json.loads(result.stdout)["diagnostics"]]
+                self.assertEqual(len(found), 1)
+                self.assertIn(message, found[0])
+        # A return can give what the thread uses to the caller.
+        self.check("fn f(xs []int) {}\nfn made(n int) -> []int { own xs = alloc(int, 1)\nspawn f(xs)\nreturn match n { 0 => xs, _ => xs } }")
+        self.check("fn f(xs []int) {}\nfn made(n int) -> []int { own xs = alloc(int, 1)\nspawn f(xs)\nreturn match n { 0 => xs, _ => [] } }", "this thread uses 'xs'")
 
     def test_own_accepts_what_may_be_right(self):
         self.script("""import "std/list"
@@ -2808,26 +2996,20 @@ fn b() {
     var more List[thread] = List.new()
     defer more.free()
     for i in 0..3 { more.push(spawn show(msg)) }
-    while let h = more.pop() { join(h) }
-    var ws [2]Worker = [Worker { t: spawn show(msg[1..]), n: 1 }, Worker { t: spawn show(msg), n: 1 }]
-    for w in ws { join(w.t) }
+    for i in 0..len(more) { join(more[i]) }
 }
 fn c() {
     own msg = concat("job ", 1)
-    var pool = Pool { threads: List.new() }
-    defer pool.wait()
-    pool.threads.push(spawn show(msg))
     var hs [2]thread = [spawn show(msg), spawn show("x")]
-    wait(hs[..])
+    for h in hs { join(h) }
     for i in 0..3 {
         own s = concat(i)
         let t = spawn show(s)
-        let same = t
         if i == 1 {
-            join(same)
+            join(t)
             continue
         }
-        join(same)
+        join(t)
     }
 }
 a()
@@ -3806,8 +3988,6 @@ fn reset(xs *[]int) { *xs = [] }
         def stored(place):
             return kept(place).replace("keep", "store")
         text = "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena"
-        threads = "nothing joins this thread before the arena block ends, which releases memory that it uses. Join it inside the block, or allocate what it uses before the arena"
-        leaves = "this leaves the arena block, which releases memory, and the thread that uses it may still run. Join the thread first, or allocate"
         rejected = [
             # Every way to make memory, and every view of it.
             ("fn f() -> []int { arena { return alloc(int, 1) } }", returned),
@@ -3875,27 +4055,6 @@ fn reset(xs *[]int) { *xs = [] }
             ("fn f(xs *List[str]) { arena { xs.push(concat(1)) } }", stored("xs")),
             ("fn f(n *Node) { arena { n.names.push(concat(1)) } }", stored("n.names")),
             ("var m Map[int, List[str]] = Map.new()\narena { m.at(1).push(concat(1)) }", stored("m.at(1)")),
-            # A thread that goes on.
-            ("var t [1]thread = [spawn use([]); 1]\narena { t[0] = spawn use(alloc(int, 1)) }", threads),
-            ("fn f() -> thread { arena { let xs = alloc(int, 1); return spawn use(xs) } }", leaves),
-            ("arena { spawn use(alloc(int, 1)) }", threads),
-            ("arena { let xs = alloc(int, 1); let _ = spawn use(xs) }", threads),
-            ("arena { let xs = alloc(int, 1); let t = spawn use(xs) }", threads),
-            ("arena { let xs = alloc(int, 1); for _ in 0..2 { var t = spawn use(xs) } }", threads),
-            ("arena { let xs = alloc(int, 1); let t = [spawn use([]), spawn use(xs)] }", threads),
-            ("arena { let xs = alloc(int, 1); let t = [spawn use(xs); 2] }", threads),
-            ("arena { let s = concat(1); let t = spawn look(Node { name: s, .. }) }", threads),
-            ("arena { let n = Node { value: 1, .. }; spawn n.show(concat(1)) }", threads),
-            ("var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))) }\nfor t in ts { join(t) }", threads),
-            ("arena { let t = spawn use(alloc(int, 1)); let u = spawn use(alloc(int, 1)); join(t) }", threads),
-            ("fn f(n int) { arena { let t = spawn use(alloc(int, 1)); if n > 0 { return }; join(t) } }", leaves),
-            ("for i in 0..2 { arena { let t = spawn use(alloc(int, 1)); if i > 0 { continue }; join(t) } }", leaves),
-            ("fn f() -> List[thread] { var ts List[thread] = List.new(); arena { ts.push(spawn use(alloc(int, 1))); return ts } }", leaves),
-            # What is released first decides about the message, and there is one.
-            ("arena { own xs = alloc(int, 1); let t = spawn use(xs) }", "'xs' is freed at the end of its block, and this thread may still use it"),
-            ("own xs = alloc(int, 1)\narena { let t = spawn both(xs, alloc(int, 1)) }", threads),
-            ("own xs = alloc(int, 1)\narena { let t = spawn both(alloc(int, 1), xs) }", threads),
-            ("arena { let xs = alloc(int, 1); arena { let t = spawn both(xs, alloc(int, 1)) } }", threads),
         ]
         for code, message in rejected:
             with self.subTest(code=code):
@@ -3948,26 +4107,6 @@ fn reset(xs *[]int) { *xs = [] }
             "var m Map[str, int] = Map.new()\nm.set(\"1\", 1)\narena { m.set(concat(1), 2) }",
             # Another block says nothing about this one.
             "fn f(a *Node) { var p = a; arena { println(p.value) }; arena { p = node(); p.next = data(alloc(Node, 1)) } }",
-            # Threads that are joined, or that use other memory.
-            "arena { let t = spawn use(alloc(int, 1)); join(t) }",
-            "var t [1]thread = [spawn use([]); 1]\njoin(t[0])\narena { t[0] = spawn use(alloc(int, 1)); join(t[0]) }",
-            "var t [1]thread = [spawn use([]); 1]\njoin(t[0])\narena { t[0] = spawn use([]) }\njoin(t[0])",
-            "fn f() -> thread { arena { return spawn use([]) } }",
-            "arena { let xs = alloc(int, 1); spawn use([]); let _ = spawn use([]); let t = spawn use([]) }",
-            "arena { let xs = alloc(int, 1); let t = spawn use(xs); if len(xs) > 0 { join(t) } }",
-            "arena { let t = spawn use(alloc(int, 1)); defer join(t) }",
-            "arena { spawn use(alloc(int, 1)); while true { sleep(0.1) } }",
-            "fn f(n int) { arena { let xs = alloc(int, 1); if n > 0 { spawn use(xs); while true { sleep(0.1) } }; println(xs[0]) } }",
-            "arena { let xs = alloc(int, 1); let inner = 1; arena { let t = spawn use(xs); join(t) } }",
-            "own xs = alloc(int, 1)\nlet t = spawn use(xs)\narena { println(1) }\njoin(t)",
-            "arena { var t = spawn use(alloc(int, 1)); let p = &t; join(*p) }",
-            "arena { let t = spawn use(alloc(int, 1)); let u = spawn use(alloc(int, 1)); for x in [t, u] { join(x) } }",
-            "arena { let t = spawn use(alloc(int, 1)); let u = [t]; join(u[0]) }",
-            "arena { let ts = [spawn use(alloc(int, 1)); 2]; for t in ts { join(t) } }",
-            "arena { let t = alloc(thread, 1); t[0] = spawn use(alloc(int, 1)); join(t[0]) }",
-            "var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))); for t in ts { join(t) } }",
-            "var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))); wait(&ts) }",
-            "var ts List[thread] = List.new()\nlet p = &ts\narena { ts.push(spawn use(alloc(int, 1))); for t in p { join(t) } }",
         ]
         for code in accepted:
             with self.subTest(code=code):
@@ -3980,9 +4119,9 @@ fn made() -> ?str => concat(1)
 """
         returned = "cannot return memory of the arena"
         for code, message in (
-            ("fn f() { arena { own s = concat(1); let t = spawn show(s) } }", "'s' is freed at the end of its block, and this thread"),
-            ("fn f() { arena { own s = concat(1); let t = spawn show(s); return } }", "'s' is freed here, and the thread"),
-            ("fn f() { arena { if own s = made() { spawn show(s) } } }", "'s' is freed at the end of its block, and this thread"),
+            ("fn f() { arena { own s = concat(1); let t = spawn show(s) } }", "this thread uses 's'"),
+            ("fn f() { arena { own s = concat(1); let t = spawn show(s); return } }", "this thread uses 's'"),
+            ("fn f() { arena { if own s = made() { spawn show(s) } } }", "this thread uses 's'"),
             ("fn f() -> str { arena { if own s = io_read(\"x\") { return s } }; return \"\" }", returned),
             ("fn f() -> str { arena { own s = concat(1); return s } }", returned),
             ("fn f(n int) -> str { arena { own s = concat(1); return match n { 0 => \"\", _ => s } } }", returned),
@@ -4027,7 +4166,7 @@ fn main() {
                 if re.search(r"owned, so free|[Rr]elease it with free|free\(\) on the result", " ".join(comment.split("\n// "))):
                     owned.add(name)
         self.assertGreaterEqual(owned, {"clone", "io_read", "List.new", "json_parse", "Builder.take"})
-        known = (root / "compiler/arena.pylos").read_text().split("return match d.n.name {")[1]
+        known = (root / "compiler/arena.pylos").read_text().split("fn allocates(")[1]
         self.assertLessEqual(owned, set(re.findall(r'"([\w.]+)"', known)))
 
     def test_owned_values_and_arenas_end_in_order(self):
@@ -5337,7 +5476,7 @@ println(stale(&xs))
             ("for r in rs { println(len(r)) }", 31, "'r' is a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"),
             # What own frees, a list cannot keep.
             ('var ss = [concat("a")]; for s in ss { own t = s; s = "" }', 51, "own frees a value at the end of its block, and this one is borrowed"),
-            ("own ys List[int] = List.new(); for y in ys { let t = spawn bump(&y) }", 58, "this thread may still use it then"),
+            ("own ys List[int] = List.new(); for y in ys { let t = spawn bump(&y) }", 58, "this thread uses 'ys', which is freed at the end of its block. Write join(t) before that"),
             ("var ys List[str] = List.new(); for y in ys { arena { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
             ("var ys List[str] = List.new(); arena { for y in ys { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
         )])

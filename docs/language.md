@@ -483,10 +483,10 @@ assert(sum(5) == 10)
 - A `List`, `Map` or `Builder` has its storage where it is itself: in a variable with the arena that runs at the declaration, in an item or a field with the memory that holds it. So a collection that was made outside the block can collect results in it and outlive it, also in a value of a `Map` or an item of `alloc(List[int], n)`. One made inside goes with the arena. Storage outside every arena is ordinary memory, and still needs its `free`.
 - A collection gets its place when it first needs storage, and keeps it from then on, also after `free` and `take`. A list that grew in a variable of the block is still in the arena when it is then stored outside. What `b.take()` gives lies where the builder does, and outside every arena it needs its `free`. A type of your own that grows with `alloc` gets memory of the arena that runs.
 - A collection that grows after its arena ended, or on a thread other than the one that runs its arena, stops the program, also an optimized one.
-- A thread started inside the block does not share it, and what the thread allocates is ordinary memory. The thread may use memory of the arena if it is joined before the block ends. It cannot free or resize it.
+- A thread started inside the block does not share it, and what the thread allocates is ordinary memory. The thread cannot free or resize memory of the arena. It may use it if it is joined before the block ends, in one of the two forms that an [owned value](#owned-bindings) needs, and the compiler rejects any other. This also counts what a function of your own returns in the block, an item or field that is read out of memory of the arena, and `&` of a variable of the block.
 - Using the memory after the block ended is a mistake like any use of freed memory. A script or `pylos test` reports it. Memory that a C function allocates, also with `realloc` of null, is not part of the arena.
 - `own` works in the block and is not needed for memory. Owned values and each `defer` of the block run in reverse order, and the arena is released after them. An `own` from outside keeps its value and its place, so an owned collection can be filled in the block. Memory of the arena cannot be handed over: `return x` of an owned `x` from the block is rejected.
-- The compiler rejects memory that clearly leaves the block: the direct result of `alloc`, `concat`, `stdin` or a library function whose result is owned, or a collection that a variable of the block was declared with, also through a variable, a slice or `&` of an item, that is returned, also in a record or a case of an enum written in the `return`, assigned to a place from outside, or stored with `push`, `insert` or as the value of `set` in a collection from outside. So is such memory passed to `spawn` when the block can end, also by a `return` or `break`, before a `join`. This goes by the same rules as for an [owned value](#owned-bindings). It accepts what is not certain, such as memory in a struct that a variable holds or from a function of your own, and leaves that to a checked run.
+- The compiler rejects memory that clearly leaves the block: the direct result of `alloc`, `concat`, `stdin` or a library function whose result is owned, or a collection that a variable of the block was declared with, also through a variable, a slice or `&` of an item, that is returned, also in a record or a case of an enum written in the `return`, assigned to a place from outside, or stored with `push`, `insert` or as the value of `set` in a collection from outside. It accepts what is not certain, such as memory in a struct that a variable holds or from a function of your own, and leaves that to a checked run.
 - An optimized program reserves a range of addresses when the first arena takes memory. That uses no memory, but a limit such as `ulimit -v` counts it, so the range takes at most an eighth of the limit. Blocks that do not fit in it come from ordinary memory, and are released with the arena like the others.
 - `arena` is a name everywhere else. It starts a block only as the first word of a statement with `{` after it.
 
@@ -552,7 +552,34 @@ The same goes for what contains `x` or is a view of it: a `let` name for it, `x[
 
 The compiler goes by where the names are declared. It also rejects a collection that is emptied in time, or that ends in the same block as `x` but was declared before it, and `m.at(x)` where the map has an equal key already. There, store a copy, or declare `x` with `let` and free it yourself.
 
-A thread that is given `x` or a view of it, as in `let t = spawn show(x)`, must be joined before `x` is freed. The compiler rejects a `return`, `break` or end of the block with no `join` before it. Join the thread first, or declare `x` with `let` and free it after the join. A `join` of a loop variable counts for every variable that has threads, a call of your own function for each variable that it is given, and a `join` in one branch as if it always ran.
+A thread that is given `x`, or anything that refers to it, must be joined before `x` is freed. That includes `x` in a record or collection, a slice or view of it, `&` of anything in it, and `x` as the receiver of a method. The compiler accepts two forms:
+
+- `let t = spawn show(x)` or `var t = spawn show(x)`, and `join(t)` of the same variable on every way to the end of the block, with no other value for `t` between them. `defer join(t)` after the `spawn` covers every way at once.
+- Threads kept in one array, slice or `List` variable, by `ts[i] = spawn show(x)`, `ts.push(spawn show(x))` or an array literal, and after the last of them a loop over that whole variable that joins each item: `for t in ts { join(t) }`, or `for i in 0..len(ts) { join(ts[i]) }`.
+
+```pylos
+import "std/list"
+
+fn show(s str) {
+    assert(s == "job 1")
+}
+
+own x = concat("job ", 1)
+let t = spawn show(x)
+var ts List[thread] = List.new()
+defer ts.free()
+for _ in 0..3 {
+    ts.push(spawn show(x))
+}
+join(t)
+for each in ts {
+    join(each)
+}
+```
+
+`join(spawn show(x))` is fine as well, and so is a thread before a `while true` that nothing leaves, because `x` is then never freed. The compiler rejects every other form at the `spawn`, also where it would be right: a `join` in one branch only, a `return`, `break` or `continue` before it, or one through a copy, a pointer, a field or a function of your own. Write one of the two forms, or declare `x` with `let` and free it after the join. Threads that write `ts[i]` with an index that comes twice are rejected too, because the first thread would be lost.
+
+A thread that is started in a function that the block calls, as in `let t = start(x)`, cannot be seen, and neither can `x` in the result of your own function, as in `spawn work(new_job(x))`. A checked run reports it when such a thread uses `x` too late.
 
 It does not see what your own functions store, as in `keep(&xs, x)`, a store through a pointer or slice in a local variable, or the second of two owned values in one variable. A script or `pylos test` finds those mistakes when the code runs. For a value that several places share or that is freed early, use `let` and `free`.
 

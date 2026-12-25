@@ -136,6 +136,8 @@ struct Source {
     imports *Import
     // Whether it has an arena block.
     arenas bool
+    // Whether it starts a thread.
+    spawns bool
     // Set once lowering begins, when an error no longer ends the check.
     program *byte
     next *Source
