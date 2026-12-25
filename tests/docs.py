@@ -227,6 +227,11 @@ class Docs(unittest.TestCase):
                     if re.search(r"\) -> .*(str|\[\]|\*|List|Map|Builder|Split|Words|Lines)", row[0]):
                         self.assertRegex(" ".join(comment), r"(?i)\b(own|borrow|free)", "say whether the result is owned or borrowed")
 
+    def test_each_library_name_is_in_one_module(self):
+        # A program uses it without an import, so it has to say which module it means.
+        names = [name for file in (ROOT / "std").glob("*.pylos") for name, _ in declarations(file)]
+        self.assertEqual(sorted(names), sorted(set(names)))
+
     def test_the_guide_lists_each_standard_module(self):
         guide = (ROOT / "docs/guide.md").read_text()
         for file in (ROOT / "std").glob("*.pylos"):

@@ -157,11 +157,9 @@ The checker follows imports, and `test` runs imported tests too. An imported fil
 
 ## Use a standard module
 
-The standard modules are built into the compiler. Import what you need. `std/time` handles calendar dates.
+The standard modules are built into the compiler, and their names need no import. `std/time` handles calendar dates.
 
 ```pylos
-import "std/time"
-
 let due = "2026-03-01".to_date() else {
     panic("not a date")
 }

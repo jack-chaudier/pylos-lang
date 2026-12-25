@@ -5,7 +5,9 @@ import "ast"
 import "core"
 import "decl"
 import "enums"
+import "library"
 import "load"
+import "main"
 import "methods"
 import "parse"
 import "program"
@@ -191,6 +193,10 @@ struct Program {
     body_id int
     site *Source
     site_at int
+    // What this run of the compiler is for, to start again with one more import.
+    task *Task
+    // The public names of the library by their hash, once one is looked up. See library_name.
+    library []*LibraryName
 }
 
 struct Report {
@@ -248,6 +254,24 @@ fn in_view(src *Source, d *Decl) -> bool {
     return not private(d.src, d.n) and (item != null or (d.owner != null and d.owner.src == d.src))
 }
 
+// Whether a file sees a declaration only because it uses the module without an import.
+fn implied(src *Source, d *Decl) -> bool {
+    var item = src.imports
+    while item != null and item.file != d.src {
+        item = item.next
+    }
+    return item != null and item.implied
+}
+
+// Which of two imported declarations of one name a file means. What it gets without an
+// import comes last, then what a module gained after 1.0.
+fn claim(src *Source, d *Decl) -> int {
+    if implied(src, d) {
+        return 0
+    }
+    return 2 - added_later(d) as int
+}
+
 // Whether a hint in a file may name a declaration.
 fn visible(src *Source, d *Decl) -> bool => d.src == src or (in_view(src, d) and (d.owner == null or visible(src, d.owner)))
 
@@ -255,6 +279,7 @@ fn visible(src *Source, d *Decl) -> bool => d.src == src or (in_view(src, d) and
 // is an error when there are two.
 fn find(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
     var found *Decl = null
+    var held *Decl = null
     var d = p.names[bucket(name, len(p.names))]
     while d != null {
         if d.n.name == name and d.owner == owner {
@@ -263,9 +288,10 @@ fn find(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
             }
             if in_view(src, d) {
                 let first = first_declared(d)
-                if found == null or added_later(found) {
+                if found == null or claim(src, held) < claim(src, d) or (claim(src, held) < 2 and claim(src, held) == claim(src, d)) {
                     found = first
-                } else if found != first and not added_later(d) and at >= 0 {
+                    held = d
+                } else if found != first and claim(src, held) == claim(src, d) and at >= 0 {
                     let files = cat3(p.mem, file_name(p, found.src), " and ", file_name(p, d.src))
                     reject(src, at, cat5(p.mem, "'", name, "' is in both ", files, ". Rename one"))
                 }
@@ -282,12 +308,14 @@ fn first_declared(d *Decl) -> *Decl => match d.declared == null {
 }
 
 // Find a name for a use. When only an import is missing, say so once and go on
-// as if it were there, so that one check reports every missing import.
-fn use(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
+// as if it were there, so that one check reports every missing import. A name of a
+// standard module needs none. A value is a name that is not called.
+fn use(p *Program, src *Source, name str, owner *Decl, at int, value bool) -> *Decl {
     let found = find(p, src, name, owner, at)
     var d = p.names[bucket(name, len(p.names))]
     while found == null and d != null {
-        if d.n.name == name and d.owner == owner and d.src.id != "" and (underscored(name) or not private(d.src, d.n)) {
+        let library = standard(d.src) and not standard(src) and not underscored(name)
+        if d.n.name == name and d.owner == owner and d.src.id != "" and not library and (underscored(name) or not private(d.src, d.n)) {
             let place = cat4(p.mem, "'", name, "' is in ", file_name(p, d.src))
             if underscored(name) {
                 reject(src, at, cat(p.mem, place, " and stays there, because it starts with _"))
@@ -295,11 +323,18 @@ fn use(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
             if d.src == p.files and p.script != null {
                 reject(src, at, cat(p.mem, place, ", which has top-level statements, so no file can import it"))
             }
-            report(src, at, cat4(p.mem, place, ". Add import \"", import_name(p, src, d.src), "\""))
-            add_import(src, d.src)
+            var instead = ""
+            if not underscored(name) and owner == null and library_name(p, name, value) != null {
+                instead = cat3(p.mem, ", or import \"", library_name(p, name, value).module, "\" for the one of the library")
+            }
+            report(src, at, cat5(p.mem, place, ". Add import \"", import_name(p, src, d.src), "\"", instead))
+            add_import(src, d.src, false)
             return first_declared(d)
         }
         d = d.chain
+    }
+    if found == null {
+        library_find(p, src, name, owner, at, value)
     }
     return found
 }
@@ -315,7 +350,7 @@ fn global(p *Program, n *Node) -> *Decl {
     if bound != null {
         return find(p, n.src, n.name, null, n.at)
     }
-    let d = use(p, n.src, n.name, null, n.at)
+    let d = use(p, n.src, n.name, null, n.at, n.kind == K.Name)
     n.target = d as *byte
     return d
 }

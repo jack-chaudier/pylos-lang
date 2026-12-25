@@ -187,9 +187,24 @@ fn standard_source(name str) -> str {
     }
 }
 
+// A standard module that a file uses without an import.
+struct Need {
+    file str
+    module str
+    next *Need
+}
+
 struct Loader {
     first *Source,
-    last *Source
+    last *Source,
+    needs *Need,
+    // The files as they were read before, when the program is loaded again.
+    before *Source
+}
+
+fn file_id(src *Source) -> str => match src.id {
+    "" => src.path,
+    _ => src.id
 }
 
 fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
@@ -234,7 +249,14 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
         seen = seen.next
     }
     if not builtin {
-        code = load_read(mem, path, id, src.json, src, item.at)
+        var before = loader.before
+        while before != null and before.id != id {
+            before = before.next
+        }
+        code = match before == null {
+            true => load_read(mem, path, id, src.json, src, item.at),
+            false => before.text
+        }
     }
     let child = source(mem, path, code, src.json)
     child.id = id
@@ -263,18 +285,33 @@ fn load_visit(loader *Loader, src *Source, depth int) {
     var item = src.root
     while item != null {
         if item.kind == K.Import {
-            add_import(src, load_import(loader, src, item, depth))
+            add_import(src, load_import(loader, src, item, depth), false)
         }
         item = item.next
     }
+    for module in standard_modules {
+        var need = loader.needs
+        while need != null and (need.module != module or need.file != file_id(src)) {
+            need = need.next
+        }
+        if need != null {
+            let line = node(src, K.Import, 0)
+            line.name = module
+            add_import(src, load_import(loader, src, line, depth), true)
+        }
+    }
 }
 
-fn load(mem *Arena, path str, json bool) -> *Source {
-    let root = source(mem, path, read_source(mem, path, json), json)
+fn load(mem *Arena, path str, json bool, needs *Need, before *Source) -> *Source {
+    let code = match before == null {
+        true => read_source(mem, path, json),
+        false => before.text
+    }
+    let root = source(mem, path, code, json)
     if path != "-" {
         root.id = canonical(mem, path)
     }
-    var loader = Loader { first: root, last: root }
+    var loader = Loader { first: root, last: root, needs: needs, before: before }
     load_visit(&loader, root, 1)
     return root
 }

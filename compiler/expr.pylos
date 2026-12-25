@@ -260,7 +260,7 @@ fn check_numbers(b *Body, n *Node, want *Type) {
         expr_unsupported(b, n.at, n.name, b.p.str_ty)
     }
     if n.name == "*" and n.b.kind == K.Unary and n.b.name == "*" and b.src.text[n.b.at - 1] == '*' and numeric(probe(b, n.b.a).ty) {
-        reject(b.src, n.b.at - 1, "there is no **. Multiply in a loop, or write x.pow(y) for a float, with import \"std/math\"")
+        reject(b.src, n.b.at - 1, "there is no **. Multiply in a loop, or write x.pow(y) for a float")
     }
     // A literal keeps its kind, but a generic call can still become either.
     if not (x.firm or only_literals(n.a)) or not (y.firm or only_literals(n.b)) {
@@ -837,10 +837,6 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         }
         let v = lookup(b, n)
         if v.ty == null {
-            let module = module_with_type(p, n.name)
-            if module != "" {
-                reject(b.src, n.at, cat5(m, "unknown name '", n.name, "'. Add import \"", module, "\""))
-            }
             unknown_name(b, n)
         }
         return v
@@ -1100,7 +1096,7 @@ fn expr_cast(b *Body, n *Node) -> Value {
                 T.Float => "float",
                 _ => "int"
             }
-            reject(b.src, n.at, cat5(m, msg, ". Write ", written(b, n.a), ".to_", cat5(m, kind, "(), which gives a ?", kind, ", with import \"std/text\"", "")))
+            reject(b.src, n.at, cat5(m, msg, ". Write ", written(b, n.a), ".to_", cat5(m, kind, "(), which gives a ?", kind, "", "")))
         }
         if t.kind == T.Str and (numeric(s) or s.kind == T.Enum) and s != b.p.byte_ty {
             reject(b.src, n.at, cat4(m, msg, ". Write concat(", written(b, n.a), "), which returns an owned str"))

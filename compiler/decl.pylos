@@ -31,7 +31,7 @@ fn method_owner(p *Program, d *Decl) {
     }
     let owner = d.n.name[..dot]
     if builtin_type(p, owner) == null {
-        d.owner = use(p, d.src, owner, null, d.n.at)
+        d.owner = use(p, d.src, owner, null, d.n.at, true)
     }
     if owner == "void" or builtin_type(p, owner) == null and (d.owner == null or (d.owner.n.kind != K.Struct and d.owner.n.kind != K.Enum)) {
         reject(d.src, d.n.at, cat3(p.mem, "unknown type '", owner, "'"))
@@ -43,7 +43,7 @@ fn method_owner(p *Program, d *Decl) {
 fn only_one(p *Program, d *Decl) {
     var other = p.names[bucket(d.n.name, len(p.names))]
     while other != null and not standard(d.src) and not private(d.src, d.n) {
-        if other.src != d.src and other.n.name == d.n.name and other.owner == d.owner and in_view(d.src, other) and not added_later(other) and first_declared(other) != first_declared(d) {
+        if other.src != d.src and other.n.name == d.n.name and other.owner == d.owner and in_view(d.src, other) and not implied(d.src, other) and not added_later(other) and first_declared(other) != first_declared(d) {
             duplicate(p, d, other)
         }
         other = other.chain

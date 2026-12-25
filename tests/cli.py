@@ -219,8 +219,7 @@ fn odd(n int) -> bool {
         report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
         self.assertCountEqual([(x["file"], x["message"]) for x in report], [
             ("sub/deep.pylos", "'Leaf' is in leaf.pylos. Add import \"../leaf\""),
-            ("sub/deep.pylos", "'only_in_main' is in main.pylos. Add import \"../main\""),
-            ("main.pylos", "'str.trim' is in std/text. Add import \"std/text\"")])
+            ("sub/deep.pylos", "'only_in_main' is in main.pylos. Add import \"../main\"")])
         # Advice is right however a file was reached, and following it once is enough.
         (self.root / "sub/more").mkdir()
         self.files(**{"base": "fn base() -> int => deepest() + 1", "v1.2": "fn dotted() -> int => 5",
@@ -247,6 +246,69 @@ fn odd(n int) -> bool {
         # pad is only known inside print, unless the file itself declares it.
         self.files(mid="fn pad(n int, w int) -> int => 9\nfn mid() -> int => pad(1, 2)", leaf="fn leaf() { println(pad(1, 3)) }")
         self.script('import "leaf"\nimport "mid"\nleaf()\nprintln(mid())', b"  1\n9\n")
+
+    def test_a_standard_name_needs_no_import(self):
+        # Each kind of name brings its module: a type, a function, a method of a built-in type
+        # or of a library type, a case, a record, a constructor and a declared method.
+        uses = """fn List.second[T](xs List[T]) -> T => xs[1]
+fn day_of(d Date) -> int => d.day
+struct Row { names List[str] }
+fn older(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.value > b.value
+own xs List[int] = List.new()
+for word in " 3 1 2 ".trim().split(" ") { xs.push(word.to_int() else 0) }
+sort(xs[..])
+own b = Builder.new()
+b.add_date(Date { year: 2024, month: 5, day: 6 })
+println(xs.second(), " ", max(1, 2), " ", (2.25).sqrt(), " ", 'a'.is_letter(), " ", b.view(), " ", (-4).abs())
+println(io_exists("none"), " ", Json.Null == Json.Null, " ", day_of(Date.from_days(3)))
+own m Map[str, int] = Map.new()
+m.set("k", 2)
+own entries = m.entries()
+sort_by(entries, older)
+let row = Row { names: List.new() }
+println(entries[0].key, len(row.names))
+"""
+        self.script(uses, b"2 2 1.5 true 2024-05-06 4\nfalse true 4\nk0\n")
+        self.assertEqual(self.invoke("-", data=uses.encode()).stdout, b"2 2 1.5 true 2024-05-06 4\nfalse true 4\nk0\n")
+        # The C code is that of the same program with its imports.
+        found = self.invoke("emit-c", "main.pylos").stdout
+        modules = ("text", "list", "map", "sort", "io", "json", "time", "math")
+        self.source.write_text("; ".join(f'import "std/{name}"' for name in modules) + "; " + uses)
+        self.assertEqual(self.invoke("emit-c", "main.pylos").stdout, found)
+        # One that is written means the same, and a module that no name needs is not read.
+        self.source.write_text('println("a b".words().to_list()[1])')
+        self.assertNotIn(b"#define PY_FOLDERS 1\n", self.invoke("emit-c", "main.pylos").stdout)
+        self.script('import "std/list"\nown xs List[int] = List.new()\nxs.push(min(4, 5))\nprintln(xs[0])', b"4\n")
+
+    def test_names_of_the_program_come_before_the_library(self):
+        # The file that uses text for trim keeps its own names of that module, and of others.
+        self.files(shapes="struct Date { x int }\nfn count(n int) -> int => n + 100\nfn trimmed(s str) -> str => s.trim()\n"
+                          'fn str.words(s str) -> int => 7\ntest "list" {\n    own xs List[int] = List.new()\n    xs.push(1)\n    assert(len(xs) == 1)\n}')
+        self.script('import "shapes"\nstruct Builder { x int }\nfn sum(x int) -> int => x * 2\nlet d = Date { x: 1 }\nlet b = Builder { x: 5 }\n'
+                    'println(d.x, " ", count(1), " ", trimmed(" a "), " ", "a b".words(), " ", sum(4), " ", b.x, " ", " c".trim(), " ", max(1, 2))',
+                    b"1 101 a 7 8 5 c 2\n")
+        self.assertTrue(self.invoke("test", "main.pylos").stdout.endswith(b"1 passed\n"))
+        self.script("fn clone(xs []int) -> int => 3\nvar xs = [1]\nfill(xs[..], 6)\nprintln(clone(xs[..]), xs[0])", b"36\n")
+        self.script("fn id[Date](x Date) -> Date => x\nlet sum = 1\nprintln(id(sum))", b"1\n")
+        # A method of a type of the program is not looked for in the library, and a type of
+        # another file is named as before.
+        self.check("struct Builder { x int }\nvar b = Builder { x: 1 }\nb.add_date(3)", "Builder has no method 'add_date'")
+        self.files(a="fn a() { own m Map[str, int] = Map.new() }", b="struct Map { x int }")
+        self.check('import "a"\nimport "b"\na()', "'Map' is in b.pylos. Add import \"b\", or import \"std/map\" for the one of the library")
+        # A variable that does not exist is not a function of the library.
+        self.assertEqual(self.check("fn f() { println(count) }", "unknown name")["message"], "unknown name 'count'")
+        self.assertIn("unknown name 'sum'", self.check("fn f() { sum += 1 }", "unknown name")["message"])
+
+    def test_errors_are_those_of_the_program_with_its_imports(self):
+        # The first error comes before anything needs the library. It is reported once.
+        code = 'fn f() -> int {\n    return "a"\n}\nfn g() {\n    own xs List[int] = List.new()\n    xs.psh(1)\n}\nfn h() {\n    println(qq, "1".to_int() else 0)\n}\n'
+        self.source.write_text(code)
+        plain = self.invoke("check", "main.pylos", status=1).stderr
+        report = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)
+        self.assertEqual([(x["line"], x["message"]) for x in report["diagnostics"]], [
+            (2, "expected int, found str"), (6, "List[int] has no method 'psh', did you mean 'push'?"), (9, "unknown name 'qq'")])
+        self.source.write_text('import "std/list"; import "std/text"; ' + code)
+        self.assertEqual(self.invoke("check", "main.pylos", status=1).stderr.replace(b'import "std/list"; import "std/text"; ', b""), plain)
 
     def test_the_library_and_a_program_share_names(self):
         self.script("""import "std/map"
@@ -4243,16 +4305,11 @@ println(stale(&xs))
             ("fn f() -> int { 3 }", "return before"),
             ("let x = if true { 1 } else { 2 }", "match cond"),
             ("let x = 1\nx.push(2)", "int has no method 'push'"),
-            ('println("a".trim())', 'Add import "std/text"'),
             ("let xs = [1]\nprintln(xs.len())", "as len(xs)"),
             ('println("a".len())', "as len(value)"),
             ('println("a".sizes())', "str has no method 'sizes'"),
-            ("println(min(1, 2))", 'Add import "std/math"'),
-            ("println((2.0).sqrt())", 'Add import "std/math"'),
-            ("var xs List[int] = List.new()", 'Add import "std/list"'),
-            ("let b = Builder.new()", 'Add import "std/text"'),
-            ("fn f(d *JsonDoc) {}", 'Add import "std/json"'),
-            ("let v = Json.Null", 'Add import "std/json"'),
+            ('println("a".trimm())', "str has no method 'trimm', did you mean 'trim'?"),
+            ("println(clmp(1, 2, 3))", "unknown function 'clmp', did you mean 'clamp'?"),
             ("import \"std/list\"\nvar x List[int] = new()", "Call it as List.new(...)"),
             ("struct P { x int }\nprintln(P { x: 1 })", "Print its parts"),
             ("struct P { x int }\nfn P.shift(p *P) {}\nvar p = P { x: 1 }\np.shfit()", "did you mean 'shift'"),
@@ -4553,11 +4610,11 @@ println(stale(&xs))
         owned = ", which returns an owned str"
         cases = [
             # What does not exist, the message, the advice followed and what that prints.
-            ('write_file("f", "hi")', unknown("write_file", 'if not io_write(path, s) { ... } with import "std/io"'),
+            ('write_file("f", "hi")', unknown("write_file", 'if not io_write(path, s) { ... }'),
              'if not io_write("f", "hi") { panic("no") }', ""),
-            ('print(read_file("f"))', unknown("read_file", 'let s = io_read(path) else { ... } with import "std/io"'),
+            ('print(read_file("f"))', unknown("read_file", 'let s = io_read(path) else { ... }'),
              'let s = io_read("f") else { panic("no") }\nprint(s)', "hi"),
-            ('print(parse_int("+07"))', unknown("parse_int", 'let n = s.to_int() else { ... } with import "std/text"'),
+            ('print(parse_int("+07"))', unknown("parse_int", 'let n = s.to_int() else { ... }'),
              'let n = "+07".to_int() else { panic("no") }\nprint(n)', "7"),
             ("print(format_int(-5))", unknown("format_int", "concat(n)" + owned), "print(concat(-5))", "-5"),
             ("print(format_float(0.5, 2))", unknown("format_float", "concat(fixed(x, places))" + owned),
@@ -4659,8 +4716,8 @@ println(stale(&xs))
             ("struct Q[A, B] { a A, b B }\nlet q ?Q[int] = none", 2, 8, "'Q' takes 2 type arguments, found 1"),
             ("for i in 5 {}", 1, 10, "cannot iterate over int. Write for i in 0..5"),
             ("for i in 2.5 {}", 1, 10, "cannot iterate over float"),
-            ('let s = "5"\nlet n = s as int', 2, 9, 'cannot cast str to int. Write s.to_int(), which gives a ?int, with import "std/text"'),
-            ('let s = "5"\nlet n = s as f32', 2, 9, 'cannot cast str to f32. Write s.to_float(), which gives a ?float, with import "std/text"'),
+            ('let s = "5"\nlet n = s as int', 2, 9, 'cannot cast str to int. Write s.to_int(), which gives a ?int'),
+            ('let s = "5"\nlet n = s as f32', 2, 9, 'cannot cast str to f32. Write s.to_float(), which gives a ?float'),
             ("let n = 5\nlet s = n as str", 2, 9, "cannot cast int to str. Write concat(n), which returns an owned str"),
             ("struct P { x int }\nlet p = P { x: 1 }\nlet b = p < p", 3, 9, "operator '<' is not defined for P. Compare its fields"),
             ("struct P { x int, y []int }\nstruct Q { p P }\nlet q = Q { .. }\nlet b = q == q", 4, 9,
@@ -4715,7 +4772,7 @@ println(stale(&xs))
             ("fn f(x int => x", 1, 5, "this '(' is never closed"),
             ("match v { Value.Text(text str) => 1 }", 1, 27, "expected ',' or ')'"),
             ("x => 3", 1, 3, "expected a newline or ';'"),
-            ("let x = 2 ** 8", 1, 11, 'there is no **. Multiply in a loop, or write x.pow(y) for a float, with import "std/math"'),
+            ("let x = 2 ** 8", 1, 11, 'there is no **. Multiply in a loop, or write x.pow(y) for a float'),
             ("let n = 3\nlet x = n**n", 2, 10, "there is no **"),
             ("var x = 1\n++x", 2, 1, "there is no ++. Write x += 1"),
             ("var x = 1\n--x", 2, 1, "there is no --. Write x -= 1"),
@@ -4731,9 +4788,9 @@ println(stale(&xs))
             ("let b = 1 !== 1", 1, 13, "write != to compare"),
             ("let x ?int = 1\nif x is none {}", 2, 6, "write == to compare"),
             ("var xs []int = []int{1, 2}", 1, 18, "write only the items of an array, as in [1, 2]"),
-            ("let s = input()", 1, 9, "unknown function 'input'. Write let line = io_read_line() else { ... } with import \"std/io\""),
-            ('let n = parseInt("1")', 1, 9, "unknown function 'parseInt'. Write let n = s.to_int() else { ... } with import \"std/text\""),
-            ('let n = parseFloat("1")', 1, 9, "unknown function 'parseFloat'. Write let x = s.to_float() else { ... } with import \"std/text\""),
+            ("let s = input()", 1, 9, "unknown function 'input'. Write let line = io_read_line() else { ... }"),
+            ('let n = parseInt("1")', 1, 9, "unknown function 'parseInt'. Write let n = s.to_int() else { ... }"),
+            ('let n = parseFloat("1")', 1, 9, "unknown function 'parseFloat'. Write let x = s.to_float() else { ... }"),
             ("let x = float64(1)", 1, 9, "unknown function 'float64'. Write x as int or x as float"),
             ("let s = String(1)", 1, 9, "unknown function 'String'. print and concat take numbers as they are"),
             ('let s = "a".strip()', 1, 9, text + "'strip'. Use trim"),
@@ -5962,7 +6019,7 @@ println(roll(die), g.die, g.die())
         outputs = []
         for code in re.findall(r"```pylos\n(.*?)```", guide.decode(), re.S):
             self.source.write_text(code)
-            words = "import \"std/io\"\nimport \"std/map\"" in code
+            words = "fn count_words(" in code
             (self.root / "words.txt").write_text("b a\nc b\n")
             args = ["words.txt"] if words else []
             outputs.append(self.invoke("run", "--sanitize", "main.pylos", *args).stdout)

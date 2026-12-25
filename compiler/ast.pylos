@@ -120,6 +120,8 @@ struct Node {
 // A file that another one imports.
 struct Import {
     file *Source
+    // Whether no line says so, because the file only uses a name of a standard module.
+    implied bool
     next *Import
 }
 
@@ -149,9 +151,10 @@ fn node(src *Source, kind K, at int) -> *Node {
     return n
 }
 
-fn add_import(src *Source, file *Source) {
+fn add_import(src *Source, file *Source, implied bool) {
     let item = take(src.mem, sizeof(Import)) as *Import
     item.file = file
+    item.implied = implied
     item.next = src.imports
     src.imports = item
 }

@@ -182,6 +182,71 @@ fn has_tests(files *Source) -> bool {
     return false
 }
 
+// What to compile a program for, and what is known when it is loaded again.
+struct Task {
+    mem *Arena
+    cmd str
+    input str
+    json bool
+    release bool
+    sanitize bool
+    leaks bool
+    publish bool
+    output str
+    filter str
+    timeout str
+    // Where the arguments of a script start.
+    rest int
+    needs *Need
+    files *Source
+    reported *Report
+    reports Buf
+    errors int
+}
+
+fn compile(task *Task) -> int {
+    let mem = task.mem
+    let cmd = task.cmd
+    let json = task.json
+    let native = cmd == "run" or cmd == "test" or cmd == "build"
+    let checked = native and cmd != "build" and not task.release and not task.sanitize
+    let files = load(mem, task.input, json, task.needs, task.files)
+    // A cached script has no symbols, so naming lines would only slow it down.
+    let symbols = task.sanitize or (cmd == "build" and not task.release)
+    // Code without optimization can name its lines in an error at no cost.
+    let extras = Extras { lines: symbols, traced: native and not task.release, checked: checked, leaks: task.leaks or cmd == "test", task: task }
+    let code = lower(mem, files, cmd == "test", cmd == "check", extras)
+    if cmd == "check" {
+        if json {
+            stdout("{\"ok\":true,\"diagnostics\":[]}\n")
+        }
+        return 0
+    }
+    if cmd == "emit-c" and not task.publish {
+        stdout(code)
+        return 0
+    }
+    if cmd == "build" and not task.publish {
+        task.output = driver_default(mem, task.input)
+        task.publish = true
+    }
+    if cmd == "test" {
+        if not has_tests(files) {
+            fatal(json, cat(mem, task.input, " has no tests. Add one, as in test \"adds\" { assert(1 + 1 == 2) }"))
+        }
+        var format = "text"
+        if json {
+            format = "json"
+        }
+        return native_stage(mem, files, code, false, task.release, task.sanitize, false, "", [task.filter, task.timeout, format], json)
+    }
+    let args = view(take(mem, (argc() - task.rest + 1) * sizeof(str)) as *str, argc() - task.rest)
+    for j in 0..len(args) {
+        args[j] = arg(task.rest + j)
+    }
+    return native_stage(mem, files, code, cmd == "emit-c", task.release, task.sanitize, task.publish, task.output, args, false)
+}
+
 fn driver(mem *Arena) -> int {
     if argc() == 0 {
         stdout(cat(mem, driver_help, "\n"))
@@ -305,41 +370,26 @@ fn driver(mem *Arena) -> int {
     if leaks and not checked {
         return driver_error("--leaks needs an ordinary run, without --release or --sanitize", usage)
     }
-    let files = load(mem, input, json)
-    // A cached script has no symbols, so naming lines would only slow it down.
-    let symbols = sanitize or (cmd == "build" and not release)
-    // Code without optimization can name its lines in an error at no cost.
-    let extras = Extras { lines: symbols, traced: native and not release, checked: checked, leaks: leaks or cmd == "test" }
-    let code = lower(mem, files, cmd == "test", cmd == "check", extras)
-    if cmd == "check" {
-        if json {
-            stdout("{\"ok\":true,\"diagnostics\":[]}\n")
-        }
-        return 0
+    var task = Task {
+        mem: mem,
+        cmd: cmd,
+        input: input,
+        json: json,
+        release: release,
+        sanitize: sanitize,
+        leaks: leaks,
+        publish: publish,
+        output: output,
+        filter: filter,
+        timeout: timeout,
+        rest: i,
+        needs: null,
+        files: null,
+        reported: null,
+        reports: buffer(mem),
+        errors: 0
     }
-    if cmd == "emit-c" and not publish {
-        stdout(code)
-        return 0
-    }
-    if cmd == "build" and not publish {
-        output = driver_default(mem, input)
-        publish = true
-    }
-    if cmd == "test" {
-        if not has_tests(files) {
-            fatal(json, cat(mem, input, " has no tests. Add one, as in test \"adds\" { assert(1 + 1 == 2) }"))
-        }
-        var format = "text"
-        if json {
-            format = "json"
-        }
-        return native_stage(mem, files, code, false, release, sanitize, false, "", [filter, timeout, format], json)
-    }
-    let args = view(take(mem, (argc() - i + 1) * sizeof(str)) as *str, argc() - i)
-    for j in 0..len(args) {
-        args[j] = arg(i + j)
-    }
-    return native_stage(mem, files, code, cmd == "emit-c", release, sanitize, publish, output, args, false)
+    return compile(&task)
 }
 
 fn main() -> int {

@@ -133,10 +133,6 @@ println(count)
 A block of work often makes many small things and needs none of them afterwards. An arena block owns all of them.
 
 ```pylos
-import "std/list"
-import "std/map"
-import "std/text"
-
 // Add the longest word of each line to lengths, as a number.
 fn measure(text str, lengths *List[int]) {
     for line in text.lines() {

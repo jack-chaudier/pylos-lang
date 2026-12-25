@@ -29,7 +29,7 @@ pylos doc examples/words.pylos    # the declarations in a file, with line number
 pylos doc examples/words.pylos words
 ```
 
-A full entry is the import it needs, the comment with its edge cases and who owns the result, and the declaration as written, without a function's body. A list shows the first line of each. A file only has to parse, so this works while it still fails `check`. In your own file, the comment directly above a declaration is its entry, and the first line is the summary in the list. An unknown name is searched for in the names and first lines of the library, without regard to case, and a name from another language, such as `append` or `strlen`, gets what to write instead. At most 12 entries follow, one line each. The exit status is 1 when nothing was found. The output is plain text in a stable layout, so there is no `--json`.
+A full entry is its module, as the import that a program may write or leave out, the comment with its edge cases and who owns the result, and the declaration as written, without a function's body. A list shows the first line of each. A file only has to parse, so this works while it still fails `check`. In your own file, the comment directly above a declaration is its entry, and the first line is the summary in the list. An unknown name is searched for in the names and first lines of the library, without regard to case, and a name from another language, such as `append` or `strlen`, gets what to write instead. At most 12 entries follow, one line each. The exit status is 1 when nothing was found. The output is plain text in a stable layout, so there is no `--json`.
 
 ## Install, update and remove
 

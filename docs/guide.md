@@ -19,11 +19,6 @@ pylos build FILE -o PATH  # optimized executable, without memory checks
 ## A complete program
 
 ```pylos
-import "std/io"
-import "std/map"
-import "std/sort"
-import "std/text"
-
 fn count_words(s str, counts *Map[str, int]) {
     for row in s.lines() {
         for word in row.words() {
@@ -59,8 +54,6 @@ A file has either top-level statements or `fn main`, which returns nothing or an
 ## Syntax
 
 ```pylos
-import "std/text"
-
 const masks [2]byte = [0x0f, 0xf0] // file level, cannot call a function
 let fixed = 7 // immutable
 var count i32 = 0 // mutable, the type follows the name
@@ -146,8 +139,6 @@ A pattern is the name of a case and binds nothing. Read the fields on the value,
 `?T` is a `T` or `none`. A `T` converts to `?T` by itself.
 
 ```pylos
-import "std/text"
-
 fn half(s str) -> ?int {
     let n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }
     return n / 2
@@ -170,9 +161,6 @@ test "half" {
 `none` and `false` give no reason. When the caller needs one, return an enum, or an **owned** `?str` if there is no value to return.
 
 ```pylos
-import "std/io"
-import "std/text"
-
 enum Result[T] {
     Ok(value T),
     Error(message str) // owned, so whoever handles it frees it
@@ -260,7 +248,9 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 
 ## Standard modules
 
-| Import | Adds |
+Names of the library need no import, though a line such as `import "std/text"` is allowed. A name of your program comes before one of the library.
+
+| Module | Has |
 | --- | --- |
 | `std/text` | On `str`: `s.trim()` of whitespace, which is space, `\t \n \r`, vertical tab and form feed, as for `words` and `is_space`. `s.starts_with(p), s.ends_with(p), s.contains(p), s.find(p) -> ?int, s.to_int() -> ?int, s.to_float() -> ?float`. `s.replace(from, to) -> str` and `s.to_lower() -> str`, for ASCII (both **owned**). `s.split(","), s.lines(), s.words()` go in a loop, as in `for line in s.lines()`, or in a `var` to call `it.next() -> ?str`. `s.split(",").to_list()`, also after the other two, is an **owned** `List[str]` of borrowed pieces, to index and count. `split` keeps empty pieces. Lines end at `\n` or `\r\n`, and a final one adds no empty line. A lone `\r` stays. On `byte`, for ASCII: `is_digit is_letter is_space to_lower to_upper`. `Builder` makes strings: `Builder.new()`, `b.add(...)`, `b.add_byte(c)` for a character, `b.view() -> str`, `b.clear()` to reuse it, `b.take() -> str` (**owned**, leaves it empty), `b.free()`. |
 | `std/list` | `List[T]`: `List.new(), xs.push(x), xs[i], xs[i] = v, xs[i].field += 1, &xs[i], xs[a..b], len(xs), for x in xs, xs.pop() -> ?T, xs.insert(at, x), xs.remove(at) -> T, xs.reserve(n), xs.truncate(n), xs.clear(), xs.free()`. `xs[..]` or `xs.view()` is a `[]T`. For any slice, `fill(xs, x)` sets every item, `clone(xs) -> []T` is an **owned** copy, and `count(xs, x)` says how many items equal `x`. `free_all(xs)` frees each item as `own` would, but not `xs`. |
@@ -274,8 +264,6 @@ A type whose `view` method returns a slice or `str` works with `x[i]`, `x[a..b]`
 `to_int` and `to_float` return `none` unless the entire string is a number in range, so trim it first. Both accept `-5`, `+5` and `007`, not `0xff` or `1_000`. `to_float` also accepts `.5` and `1e3`, not `inf`.
 
 ```pylos
-import "std/json"
-
 own doc = json_parse("{\"user\": {\"name\": \"Ada\"}, \"scores\": [3, 4]}")
 if doc == JsonDoc.Error {
     eprintln(doc.line, ":", doc.column, ": ", doc.message)

@@ -7,8 +7,6 @@ A buffer from `alloc` has a fixed length. `List` grows as you add to it. `Map` l
 The type in brackets says what the list holds. `List.new()` takes it from the declared type.
 
 ```pylos
-import "std/list"
-
 own best List[int] = List.new()
 for n in [3200, 5400, 2800, 7300] {
     if n >= 5000 {
@@ -43,11 +41,6 @@ A list passed to a function by value shares its items. The function can read and
 `counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for word, count in counts` visits them in that order. With one name, `for entry in counts` gives `entry.key` and `entry.value`. `counts.remove(word)` leaves the others in order. The loop may remove keys but not add any.
 
 ```pylos
-import "std/io"
-import "std/map"
-import "std/sort"
-import "std/text"
-
 fn count_words(s str, counts *Map[str, int]) {
     for word in s.words() {
         *counts.at(word) += 1
@@ -104,8 +97,6 @@ The keys are views into `input`. The map does not copy them, so `input` must liv
 `concat` allocates a new string every time. A `Builder` appends to one buffer. Both take the same values as `print`. `clear` empties a builder and keeps the storage for the next text.
 
 ```pylos
-import "std/text"
-
 own line = Builder.new()
 for word in ["blue", "green", "red"] {
     if len(line) > 0 {

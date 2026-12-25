@@ -6,6 +6,7 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "library"
 import "load"
 import "program"
 import "types"
@@ -76,7 +77,7 @@ fn find_method(b *Body, n *Node) -> *Node {
         ty = ty.inner
     }
     call.name = cat3(b.src.mem, owner_name(ty), ".", n.name)
-    let d = use(b.p, n.src, call.name, type_decl(ty), n.at)
+    let d = use(b.p, n.src, call.name, type_decl(ty), n.at, false)
     if d == null {
         return null
     }
@@ -97,25 +98,6 @@ fn find_method(b *Body, n *Node) -> *Node {
         }
     }
     return call
-}
-
-// Find the standard module that declares a name for programs, unless some file
-// already imports it.
-fn module_with(p *Program, kind str, name str) -> str {
-    for module in standard_modules {
-        if not underscored(name) and declares(standard_source(module), cat(p.mem, kind, name)) and not imported(p, module) {
-            return module
-        }
-    }
-    return ""
-}
-
-fn module_with_type(p *Program, name str) -> str {
-    let module = module_with(p, "\nstruct ", name)
-    return match module {
-        "" => module_with(p, "\nenum ", name),
-        _ => module
-    }
 }
 
 fn imported(p *Program, module str) -> bool {
@@ -158,10 +140,6 @@ fn unknown_type(p *Program, src *Source, n *Node, at int) {
     let known = type_habit(n.name)
     if known != "" {
         reject(src, at, cat3(p.mem, msg, ". Write ", known))
-    }
-    let module = module_with_type(p, n.name)
-    if module != "" {
-        reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
     }
     reject(src, at, msg)
 }
@@ -227,10 +205,6 @@ fn unknown_method(b *Body, n *Node) {
     }
     let msg = cat4(m, label, " has no method '", n.name, "'")
     let home = type_decl(ty)
-    let module = module_with(b.p, "fn ", cat3(m, owner, ".", n.name))
-    if module != "" and (home == null or standard(home.src)) {
-        reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
-    }
     let other = method_habit(owner, n.name)
     if other != "" {
         reject(b.src, n.at, cat3(m, msg, ". ", other))
@@ -240,7 +214,7 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat3(m, msg, ". ", instead))
     }
     if (n.name == "append" or n.name == "push") and ty.kind == T.Array {
-        reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List, with import \"std/list\""))
+        reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List"))
     }
     let free_fn = find(b.p, b.src, n.name, null, -1)
     if n.name == "join" and owner != "thread" and free_fn == null {
@@ -284,6 +258,9 @@ fn unknown_method(b *Body, n *Node) {
             consider(&g, d.n.name[dot + 1..])
         }
         d = d.next
+    }
+    if home == null or standard(home.src) {
+        library_consider(b.p, &g, owner)
     }
     reject(b.src, n.at, cat(m, msg, did_you_mean(m, &g)))
 }

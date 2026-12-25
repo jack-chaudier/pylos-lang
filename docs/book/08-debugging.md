@@ -48,7 +48,7 @@ Messages say `int`, `uint`, `byte` and `float`, even where a program writes `i64
 | `cannot print ?int, which may be none. Unwrap it first, as in if let x = value { ... }` | Do what it says. |
 | `cannot print Point. Print its parts` | Print a record's fields one by one. |
 | `unknown name 'cont', did you mean 'count'?` | Check the spelling and the scope. |
-| `unknown name 'Map'. Add import "std/map"` | Add the import. |
+| `'Goal' is in goals.pylos. Add import "goals"` | Add the import. |
 | `unknown name 'total', a top-level variable is only visible to top-level statements. Pass it as an argument or declare a const` | Do what it says. |
 | `assignment requires a mutable place. Declare it with var` | Change `let` to `var`. |
 | `expected []int, found [2]int. Slice it with xs[..]` | Pass `xs[..]`. |
@@ -64,8 +64,6 @@ A misspelt `extern` function passes `check`, because Pylos cannot see the C libr
 Put a `test` block beside the code it checks. A test passes when it reaches its end.
 
 ```pylos
-import "std/text"
-
 fn initials(name str) -> str {
     var b = Builder.new()
     for word in name.words() {
@@ -92,7 +90,7 @@ gh
 
 ```text
 failed: takes the first letter of each word
-  try.pylos:15: assertion failed: for the name ada lovelace: got == "AL" ("al" == "AL")
+  try.pylos:12: assertion failed: for the name ada lovelace: got == "AL" ("al" == "AL")
 0 passed, 1 failed
 ```
 

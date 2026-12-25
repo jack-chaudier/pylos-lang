@@ -1,10 +1,8 @@
 # 3. Text and bad input
 
-A `str` is a view of bytes. The string `"π"` has one Unicode character and two UTF-8 bytes. `len` and indexing count bytes. Methods such as `trim` and `split` come from `std/text`.
+A `str` is a view of bytes. The string `"π"` has one Unicode character and two UTF-8 bytes. `len` and indexing count bytes. Methods such as `trim` and `split` come from the standard module `std/text`, and need no import.
 
 ```pylos
-import "std/text"
-
 let clean = "  blue green  ".trim()
 println(clean)
 println(clean.starts_with("blue"))
@@ -26,8 +24,6 @@ blue true
 `to_int` returns an optional, written `?int`. It holds a number, or `none` when the text is not one. You cannot use it as an `int` until you say what happens for `none`.
 
 ```pylos
-import "std/text"
-
 var total = 0
 for field in "12, 30, x, 8".split(",") {
     let n = field.trim().to_int() else {
@@ -63,9 +59,6 @@ green starts at byte 5
 `words()` yields the runs of bytes between spaces, so counting them takes one loop. `io_read` returns `?str`, which makes a missing file your decision. The text it returns is yours to release. `own` instead of `let` does that when the function ends.
 
 ```pylos
-import "std/io"
-import "std/text"
-
 fn count_words(s str) -> int {
     var count = 0
     for word in s.words() {

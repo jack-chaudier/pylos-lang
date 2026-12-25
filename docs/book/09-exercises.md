@@ -10,8 +10,6 @@ Keep a value between 0 and 10 using only `min` and `max` from `std/math`. Predic
 <summary>Show one solution</summary>
 
 ```pylos
-import "std/math"
-
 fn bounded(n int) -> int => min(10, max(0, n))
 
 for n in [-4, 6, 14] {
@@ -77,8 +75,6 @@ Add the comma-separated integers in a string. Return `none` if any field is not 
 <summary>Show one solution</summary>
 
 ```pylos
-import "std/text"
-
 fn sum_line(line str) -> ?int {
     var total = 0
     for field in line.split(",") {
@@ -112,9 +108,6 @@ Return the first word that appears a second time. Use a `Map`.
 <summary>Show one solution</summary>
 
 ```pylos
-import "std/map"
-import "std/text"
-
 fn first_repeat(s str) -> ?str {
     own seen Map[str, bool] = Map.new()
     for word in s.words() {
@@ -149,8 +142,6 @@ Write numbers into a `Builder` separated by semicolons. The caller owns the buil
 <summary>Show one solution</summary>
 
 ```pylos
-import "std/text"
-
 fn join_numbers(out *Builder, values []int) {
     out.clear()
     for i in 0..len(values) {

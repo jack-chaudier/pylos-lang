@@ -8,6 +8,8 @@ import "core"
 import "decl"
 import "enums"
 import "expr"
+import "load"
+import "main"
 import "methods"
 import "parse"
 import "stmt"
@@ -180,7 +182,8 @@ fn report(source *Source, position int, msg str) {
         at = user.site_at
     }
     var seen = p.reported
-    while seen != null and (seen.src != src or seen.at != at) {
+    // A program that is loaded again repeats its errors too.
+    while seen != null and ((seen.src != src and file_id(seen.src) != file_id(src)) or seen.at != at) {
         seen = seen.next
     }
     // Every instance of a generic function repeats its errors.
@@ -292,6 +295,7 @@ struct Extras {
     checked bool
     // Look for leaks at the end of a checked run.
     leaks bool
+    task *Task
 }
 
 fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) -> str {
@@ -315,7 +319,10 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     p.functions = buffer(mem)
     p.checked = extras.checked
     p.leaks = extras.leaks
-    p.reports = buffer(mem)
+    p.task = extras.task
+    p.reports = p.task.reports
+    p.reported = p.task.reported
+    p.errors = p.task.errors
     src = files
     while src != null {
         src.program = p as *byte
