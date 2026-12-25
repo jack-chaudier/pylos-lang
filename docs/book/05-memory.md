@@ -189,6 +189,6 @@ try.pylos:3: runtime error: use of freed memory
 
 It also catches a second `free` and a view of a list, map or builder that has changed since. A test that leaves memory behind fails. For a script, use `pylos run --leaks try.pylos`.
 
-Only code that runs is checked, and never in an optimized build. Some mistakes get through, such as a buffer that your own code fills again. The [tooling guide](../tooling.md#memory-checks) lists them.
+Only code that runs is checked. An optimized build has the checks only with `pylos build --checked`, which makes it slower. Some mistakes get through, such as a buffer that your own code fills again. The [tooling guide](../tooling.md#memory-checks) lists them.
 
 [← Organization](04-organization.md) · [Book](README.md) · [Next · Lists, maps and generics →](06-collections.md)

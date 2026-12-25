@@ -7,6 +7,7 @@ pylos check try.pylos           # types and imports, no C compiler
 pylos test try.pylos            # run the test blocks and look for leaks
 pylos try.pylos                 # run it
 pylos build try.pylos           # optimized executable, without memory checks
+pylos build --checked try.pylos # optimized executable that keeps them
 ```
 
 ## Read a diagnostic
@@ -129,17 +130,17 @@ Remove the length test and the first call stops with `runtime error: index 0 is 
 | `runtime error: index 3 is out of bounds for length 3` | The last index is one less than the length. A slice range has a similar message. |
 | `runtime error: Workout.Rest has no field 'laps'` | You read a field of another case. Test with `==` or `match` first. |
 | `runtime error: null pointer` | You followed a `null` pointer. |
-| `runtime error: 9223372036854775807 + 1 overflows int. ...` | The result does not fit. The rest of the message shows how to wrap on purpose. An optimized program wraps silently. |
+| `runtime error: 9223372036854775807 + 1 overflows int. ...` | The result does not fit. The rest of the message shows how to wrap on purpose. An optimized program wraps silently, unless you build it with `--checked`. |
 | `runtime error: division by zero` | Integer division or remainder by zero. |
 | `runtime error: assertion failed: n == 3 (2 == 3)` | An `assert` was false. The values are in parentheses. |
 | `runtime error: assertion failed: at < len(xs) (9 < 1), in List.remove (<std/list>:...)` | The library checked an argument. The error starts with your line that called it. |
 | `panic: ...` | Your own `panic`. |
 | `runtime error: stack overflow. ...` | A function kept calling itself, or holds a large array. |
-| `runtime error: invalid memory access at 0x10. ...` | You followed a pointer that is not null but wrong, often to freed memory. See below. An optimized program ends without a message. |
+| `runtime error: invalid memory access at 0x10. ...` | You followed a pointer that is not null but wrong, often to freed memory. See below. An optimized program ends without a message, unless you build it with `--checked`. |
 
 ## Memory errors
 
-A run or a test stops at the first one it finds and names the lines. An optimized build may crash or print wrong values instead. [Chapter 5](05-memory.md#what-the-compiler-cannot-see) lists what gets through.
+A run or a test stops at the first one it finds and names the lines. So does a program from `pylos build --checked`. Any other optimized build may crash or print wrong values instead. [Chapter 5](05-memory.md#what-the-compiler-cannot-see) lists what gets through.
 
 - `use of freed memory`: free later, or keep a copy from `concat(s, "")`.
 - `stale view`: take the view again after the change, or keep an index.

@@ -73,7 +73,7 @@ fn doc_language(word str) -> str => match word {
     "extern" => "// `extern fn exit(code i32)` declares a C function. It ends the program at once, writes held output and skips `defer`. libc, libm and pthreads are linked. C `int` is `i32` and `char *` is `*byte`.\n",
     "arena" => arena_doc,
     _ => match scalar_name(word) {
-        true => "// Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal. A `str` holds any bytes, also zeros and invalid UTF-8.\n// Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`.\n// Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.\n",
+        true => "// Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal. A `str` holds any bytes, also zeros and invalid UTF-8.\n// Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`.\n// Signed `+ - *` stop on overflow, or wrap in an optimized program without `--checked`. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.\n",
         false => ""
     }
 }

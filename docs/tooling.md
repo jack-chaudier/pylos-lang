@@ -172,7 +172,8 @@ timed out: waits for the reply
 - The output of a failing test, stdout and stderr together, is cut to its last 20 lines and 2,000 bytes. If AddressSanitizer reports a mistake, the start of its report is shown instead. After ten failures only the size is shown. The output of a passing test is not shown.
 - Output goes through memory and never to a file. A test that prints more than 64 MB is stopped. A file it writes can reach 256 MB, and it leaves no core dump. Memory is not limited.
 - A process that a test starts through C is not stopped with it.
-- `--release` tests the optimized program, where signed integers wrap. Errors then name only the line that failed, and a crash or timeout only the test.
+- `--checked` tests the optimized program and keeps every check, also for leaks. Errors name the line, but not the calls that led there. A timeout names only the test.
+- `--release` tests the optimized program without these checks, so signed integers wrap. Errors then name only the line that failed, and a crash or timeout only the test.
 - `--sanitize` replaces the checks of an ordinary run with those of the C compiler's sanitizers. A wrong use of memory still fails the test, but a test that leaks passes. On Linux, `ASAN_OPTIONS=detect_leaks=1` in the environment makes a leak fail the test, with the status `failed`. Apple's sanitizer cannot look for leaks.
 
 `--json` writes one object to stdout, after the last test.
@@ -207,7 +208,7 @@ Later versions can add fields and values of `status`. If the C compiler fails, `
 - Upgrading the C compiler under the same command does not rebuild existing entries. Clear the cache when you want that.
 - `build`, `emit-c` and `--sanitize` never use the cache.
 
-On Linux, scripts and tests that are not optimized are compiled by `clang` if there is one, because it takes about a quarter less work, and by `cc` otherwise. `build`, `--release` and `--sanitize` use `cc`. If `clang` does not work, `cc` takes over and the cache remembers that. Set `CC` to choose the C compiler for everything. It can include a wrapper or options, as in `CC="ccache gcc"`. On macOS, leave it unset unless you need it. With `CC` and `SDKROOT` unset, the driver uses the compiler and SDK of Apple's command line tools. It asks `xcrun` for them when those tools are not installed or `DEVELOPER_DIR` is set.
+On Linux, scripts and tests that are not optimized are compiled by `clang` if there is one, because it takes about a quarter less work, and by `cc` otherwise. `build`, `--checked`, `--release` and `--sanitize` use `cc`. If `clang` does not work, `cc` takes over and the cache remembers that. Set `CC` to choose the C compiler for everything. It can include a wrapper or options, as in `CC="ccache gcc"`. On macOS, leave it unset unless you need it. With `CC` and `SDKROOT` unset, the driver uses the compiler and SDK of Apple's command line tools. It asks `xcrun` for them when those tools are not installed or `DEVELOPER_DIR` is set.
 
 A cached script replaces the `pylos` process. Signals reach it directly, so a timeout that stops `pylos` also stops the script. With the cache off or with `--sanitize`, the script is a child process. `pylos` passes SIGINT, SIGTERM and SIGHUP on to it and removes the build when it ends. SIGKILL cannot be passed on, so send that to the process group.
 
@@ -215,12 +216,33 @@ A cached script replaces the `pylos` process. Signals reach it directly, so a ti
 
 `pylos FILE` and `pylos test FILE` check how the program uses memory, and stop at the first mistake they find. `build`, `emit-c`, `--release` and `--sanitize` leave these checks out.
 
+`--checked` optimizes and keeps them, for a service that should stop at a mistake instead of continuing with wrong data, or for a test that is slow without optimization:
+
+```sh
+pylos build --checked server.pylos
+pylos test --checked server.pylos
+pylos run --checked --leaks server.pylos
+```
+
+Such a program finds what an ordinary run finds, also signed overflow, and reports it with the same text, file and line. It does not say `called from`, because an optimizer puts functions into their callers. A stack overflow and a test that ran too long have no line. `--checked` cannot be combined with `--release`, `--debug` or `--sanitize`.
+
 - **Found:** use of freed memory, also of memory from an arena that ended, a free or resize of arena memory by another thread, growth of a collection whose arena ended or runs on another thread, a second or partial `free`, a view of a `List`, `Map` or `Builder` that changed since, a pointer to an entry that a `Map` removed, an access through a pointer outside allocated memory, and a write of up to 15 bytes past a block, at the latest when it is freed, when a test ends or with `--leaks`.
 - **Not found:** a read, or a write of zeros, of up to 7 bytes past a block whose size is not a multiple of 8, a write past a block of 16, 32 or another multiple of 16 bytes when no block of that size lies right after it, a pointer that lands in another block, a local used after its function returned, also through a pointer in a record as in `return R { p: &x }` (use `--sanitize`), a buffer that your own code fills again, storage from `reserve`, a list after `pop` or `clear` until its next change, a removed map entry of less than 8 bytes, some changes to very large lists, anything two threads do to the same memory at once, and what C does.
 - In an arena, storage that a `List`, `Map` or `Builder` outgrew is reported as elsewhere. An optimized program stops when a `List`, `Map` or `Builder` needs more storage, or C's `realloc` resizes a block, and the arena that holds it ended or runs on another thread. It does not stop at any other mistake, so a `push` into storage of an arena that ended goes unnoticed when it still fits. There, `free` in an arena does nothing, and only storage that a collection outgrew is used again before the block ends. Put a long loop outside the arena. No run points out an arena that keeps too much.
 - After 64 MB of later frees, an old pointer can reach new data without a report.
 - The memory of an arena block is never a leak. A test that leaks fails with the status `leaked`. A script may leave memory to the exit, so only `pylos run --leaks` reports it, when `main` returns, with any status, and no thread runs.
-- A checked run takes about 1.5 times the instructions and keeps 64 MB of freed memory. C cannot free or resize memory from `alloc`, as `getline` does, and stops the run.
+- Four programs of the [scorecard](../bench/scorecard) and a loop took these multiples of the instructions of `build`:
+
+  | Program | `pylos FILE` | `build --checked` |
+  | --- | --- | --- |
+  | logs | 8.7 | 2.9 |
+  | graph | 12.4 | 2.7 |
+  | json | 9.6 | 2.6 |
+  | parallel | 12.1 | 3.1 |
+  | `for t in xs { t.cash += k }` over a million records | 24.6 | 3.2 |
+
+  Compared with a program that is not optimized either, an ordinary run takes about 1.5 times the instructions. In time, `--checked` took 1.2 to 1.6 times as long as `build`, and 4.7 times for graph, which reads memory in no order. It takes about twice as long to compile.
+- A checked program keeps 64 MB of freed memory. C cannot free or resize memory from `alloc`, as `getline` does, and stops the run.
 
 ## Debuggers and sanitizer reports
 

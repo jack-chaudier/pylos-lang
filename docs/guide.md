@@ -12,7 +12,7 @@ pylos -e CODE ARGS...     # run the code itself
 pylos run --leaks FILE    # also fail on memory never freed
 pylos test FILE           # run the test blocks, also those in imports. A leak fails
 pylos fmt FILE            # format in place
-pylos build FILE -o PATH  # optimized executable, without memory checks
+pylos build FILE -o PATH  # optimized executable, without memory checks. --checked keeps them
 ```
 
 `check` reports up to three errors per function and 20 in all. Fix all of them, then check again. `pylos check --strict FILE` also fails on code that is legal and probably wrong, such as a result that is never used. Each test runs in a process of its own for up to 10 seconds. `test` also takes `--filter TEXT` to pick tests by name, `--timeout SECONDS` and `--json`.
@@ -97,7 +97,7 @@ println(size)
 
 - Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal. A `str` holds any bytes, also zeros and invalid UTF-8.
 - Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`. An index is an `int`. `as` also turns a `bool` or an enum without fields into an integer, but nothing into an enum.
-- Signed `+ - *` stop on overflow, or wrap in an optimized program. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.
+- Signed `+ - *` stop on overflow, or wrap in an optimized program without `--checked`. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.
 - `'a'` is a `byte`, like `s[0]`. A byte wraps at 256, so write `(c - 'a') as int * 26`. Escapes are `\n \r \t \0 \\ \" \' \xNN`.
 - Logic is written `and`, `or` and `not`. `and` and `or` stop at the side that decides, so `i < len(s) and s[i] == '-'` is safe. Other operators and precedence follow C, so write `(x & 4) != 0`. `as` binds tighter than `*`. `==` and `<` compare strings by bytes, and `==` compares records, slices, lists, maps, optionals and enums by what is in them, so `xs == [1, 2]` works for a `List` too.
 - `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`.
@@ -202,7 +202,7 @@ To pass a failure on as another `Result`, write `return Result.Error(port.messag
 - `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it. Never free or assign it yourself. Do not store it, or a record or slice of it, in something that lasts longer, such as a list that you return. For that, use `let` and free it with the collection. Freeing a list does not free its items: write `defer free_all(xs[..])` after `own xs`, and `defer m.free_values()` after `own m` for a `Map`.
 - An owned result that has no name is not freed: `println("total ", money(512))` leaks what `money` returns. Write `own m = money(512)` first. `pylos run --leaks` and `pylos test` report such a leak, `check` does not.
 - A borrowed value, such as `xs[a..b]` or `&xs[i]`, lasts until its owner is freed or, for a collection, until something is added or removed, also inside a `for` over it. Only a `Map` lets its loop remove keys, and `m.at(k)` lasts while others are removed. The usual mistake is a `Map` with string keys sliced from a line buffer or `Builder` that is then cleared. Link items by index, not by pointer.
-- A run stops at most of these mistakes and names the lines. `check` and optimized builds do not, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
+- A run stops at most of these mistakes and names the lines. `check` does not, nor does an optimized build without `--checked`, so test first. Races and a buffer that your own code fills again always get through. A view of a local array after its function returned needs `--sanitize`.
 - A `List` passed by value shares its items, like a slice, so `xs[i] = v` changes the caller's list. To add or remove, take a `*List[T]`.
 - A thread that uses an `own` value or memory of an `arena` must be joined before the block ends, on every way out, in one of two forms: `let t = spawn f(x)` and `join(t)` (or `defer join(t)`), or `ts[i] = spawn f(x)` or `ts.push(spawn f(x))` and then `for t in ts { join(t) }`. Any other `join` is an error at the `spawn`.
 - `arena { ... }` releases everything that is allocated while the block runs, on every way out. Nothing in it needs a `free` or an `own`, except what `take()` gives you from a `Builder` or `JsonWriter` made before the block. That includes text that your own functions return in it, also without a name, as in `println(money(512))`. Do not return, or store outside, a `str`, slice or pointer made inside. In a loop, put the arena in the loop. A function whose arena ends in a `while true` without a `break` needs no `return` after it.
