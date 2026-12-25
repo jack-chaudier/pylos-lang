@@ -1964,16 +1964,24 @@ fn note_change(b *Body, n *Node) {
         item.key = call.a.next
         return
     }
-    let s = b.scope
+    // The statements of a block that always runs belong to the body of the loop around it.
+    var s = b.scope
+    while s.plain {
+        if goes_astray(b, s) {
+            return
+        }
+        s = s.prev
+    }
     if not s.loop or s.prev.now.kind != K.Each or s.prev.now.a.kind != K.Name {
         return
     }
     // The loop reads its view for the next item before the body runs again.
     let loop = s.prev.now
+    let inner = b.scope
     b.scope = s.prev
     let source = find_binding(b, loop.a.name)
-    b.scope = s
-    if source == root and not leaves(s.now.next) and not may_stop(b.p, s.now.next) and not does(b, Deed.Set, root.name, loop.at, ever) and not shared(b, root) {
+    b.scope = inner
+    if source == root and not goes_astray(b, s) and not does(b, Deed.Set, root.name, loop.at, ever) and not shared(b, root) {
         if is_free(d.n.name) {
             reject(b.src, call.at, cat4(b.mem, d.n.name, " frees '", root.name, "' while this loop reads it. Free it after the loop, or leave the loop right after the free"))
         }
@@ -1981,6 +1989,9 @@ fn note_change(b *Body, n *Node) {
         reject(b.src, call.at, cat4(b.mem, d.n.name, " changes '", root.name, way))
     }
 }
+
+// Whether what follows the current statement of a block may leave a loop around it or stop.
+fn goes_astray(b *Body, s *Scope) -> bool => leaves(s.now.next) or may_stop(b.p, s.now.next)
 
 // Whether statements may end a loop around them early.
 fn leaves(first *Node) -> bool {

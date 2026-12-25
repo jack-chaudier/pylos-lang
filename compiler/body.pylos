@@ -183,6 +183,8 @@ struct Scope {
     // The statement of this block that is being lowered, and the marks to forget at its end.
     now *Node
     marks *Mark
+    // Whether it is a block of its own or an arena block, which always runs.
+    plain bool
     // How the statements after the current one go on, and up to where that is known.
     rest Rest
     rest_until int

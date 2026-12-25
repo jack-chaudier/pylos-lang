@@ -3765,6 +3765,23 @@ let c = argc() > 9
                 self.check(self.source.read_text())
                 self.invoke("run", "--leaks", "main.pylos")
 
+    def test_a_block_in_a_loop_belongs_to_the_body_of_the_loop(self):
+        pre = 'import "std/list"\nown xs List[int] = List.new()\nxs.push(1)\nxs.push(2)\n'
+        way = "List.push changes 'xs' while this loop reads it, and a loop needs its collection unchanged"
+        self.rejects(pre, [
+            ("for x in xs {\n{ xs.push(x) } }", way, 2),
+            ("for x in xs {\n{ {\nxs.push(x) } } }", way, 3),
+            ("for x in xs {\narena { xs.push(x) } }", way, 2),
+        ])
+        for code in ["for x in xs { if x > 5 { xs.push(x) } }", "for x in xs { { if x > 5 { xs.push(x) } } }",
+                     "for x in xs { if x > 5 { { xs.push(x) } } }", "for x in xs { { xs.push(x) }; break }",
+                     "for x in xs { { xs.push(x); break } }", "for x in xs { { xs.push(x) }; if x > 0 { break } }",
+                     "for x in xs { { own xs List[int] = List.new(); xs.push(x) } }"]:
+            with self.subTest(code=code):
+                self.source.write_text(pre + code + "\nprintln(len(xs))\n")
+                self.check(self.source.read_text())
+                self.invoke("run", "--leaks", "main.pylos")
+
     def test_a_certain_second_free_is_rejected(self):
         pre = """extern fn exit(code i32)
 fn stop() { println("bye"); exit(1) }

@@ -1477,6 +1477,7 @@ fn statements(b *Body, first *Node) -> bool {
         } else if k == K.Block or k == K.Arena {
             line(b, "{")
             enter(b, false)
+            b.scope.plain = true
             if k == K.Arena {
                 begin_arena(b, n)
             }
