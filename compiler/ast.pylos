@@ -11,6 +11,8 @@ enum TK {
     Newline,
     LineComment,
     BlockComment,
+    // The unread body of a library function.
+    Body,
     Eof
 }
 
@@ -77,7 +79,9 @@ enum K {
     Spawn,
     Default,
     Held,
-    Block
+    Block,
+    // The body of a library function that nothing has used, from at to end. See body_of.
+    Unread
 }
 
 // One arena node per construct. Linked siblings keep lists in source order.

@@ -8,6 +8,7 @@ import "core"
 import "enums"
 import "lex"
 import "methods"
+import "parse"
 import "program"
 import "stmt"
 import "types"
@@ -1632,7 +1633,7 @@ fn call_accessor(b *Body, n *Node, found Accessor, v Value) -> Value {
     // index lists, and an unoptimized call is slow.
     var items *Member = null
     var count *Member = null
-    let body = d.n.c
+    let body = body_of(d.n)
     if param.a.kind != K.Ptr and body != null and body.kind == K.Return and body.a.kind == K.Slice and body.a.b == null {
         items = parameter_field(pointee(v.ty), param, body.a.a)
         count = parameter_field(pointee(v.ty), param, body.a.c)

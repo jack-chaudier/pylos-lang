@@ -4,6 +4,7 @@
 import "ast"
 import "core"
 import "expr"
+import "parse"
 import "types"
 
 struct Statement {
@@ -76,7 +77,7 @@ fn traced(p *Program, d *Decl, index uint, name str, collection bool) -> bool {
     if (d.traced & bit) == 0 {
         // A recursive call finds no answer here yet, which counts as no.
         d.traced |= bit
-        var t = Trace { p: p, d: d, first: all_statements(p.mem, d.n.c), name: name, collection: collection, indexed: false, fuel: 1000 }
+        var t = Trace { p: p, d: d, first: all_statements(p.mem, body_of(d.n)), name: name, collection: collection, indexed: false, fuel: 1000 }
         if trace_results(&t) {
             d.returned |= bit
         }

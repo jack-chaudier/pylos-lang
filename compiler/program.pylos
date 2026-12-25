@@ -9,6 +9,7 @@ import "decl"
 import "enums"
 import "expr"
 import "methods"
+import "parse"
 import "stmt"
 import "types"
 import "../target/bootstrap/embedded"
@@ -94,7 +95,7 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
         bind_fixed(b, f.name, v, advice)
         f = f.next
     }
-    let exits = statements(b, n.c)
+    let exits = statements(b, body_of(n))
     if not exits and d.ty != p.void_ty {
         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
     }
@@ -109,10 +110,12 @@ fn lower_from(p *Program, first *Decl) {
         while d != null {
             p.current = d
             let k = d.n.kind
+            // The library is tested, so a check only needs what depends on types of the program.
+            let tested = p.checking and standard(d.src) and d.args == null
             if k == K.Test {
                 p.test_id += 1
                 function_body(p, d, p.bodies, p.entry, p.test_id - 1)
-            } else if k == K.Fn and not d.n.flag and constructed(d.n) == null and (d.n.d == null or d.args != null) {
+            } else if k == K.Fn and not d.n.flag and not tested and constructed(d.n) == null and (d.n.d == null or d.args != null) {
                 function_body(p, d, p.bodies, p.entry, 0)
             }
             d = d.next

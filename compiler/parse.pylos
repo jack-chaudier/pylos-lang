@@ -31,8 +31,7 @@ fn append_node(xs *NodeList, item *Node) {
 
 // Compact in place. Only the innermost delimiter controls layout, so a match
 // inside a parenthesized argument list still has newline-separated arms.
-fn parse_layout(src *Source) -> []Token {
-    let ts = lex(src)
+fn parse_layout(src *Source, ts []Token) -> []Token {
     let opens = view(take(src.mem, len(ts)), len(ts))
     var depth = 0
     var count = 0
@@ -748,7 +747,10 @@ fn parse_binding(p *Parser, n *Node) {
 }
 
 fn parse(src *Source) -> *Node {
-    var parser = Parser { src: src, tokens: parse_layout(src), i: 0, depth: 0, height: 0, body: 0 }
+    // A program uses few functions of a library module, and reading them all would take
+    // longer than the rest of a small one.
+    let ts = lex_from(src, 0, len(src.text), src.id != "" and src.id[0] == '<')
+    var parser = Parser { src: src, tokens: parse_layout(src, ts), i: 0, depth: 0, height: 0, body: 0 }
     let p = &parser
     var xs = NodeList { first: null, last: null }
     parse_separators(p)
@@ -827,15 +829,37 @@ fn parse_function(p *Parser) -> *Node {
         let expr = parse_expr(p)
         n.c = node(p.src, K.Return, expr.at)
         n.c.a = expr
+    } else if parse_word(p) == "{" and p.tokens[p.i + 1].kind == TK.Body {
+        let unread = p.tokens[p.i + 1]
+        n.c = node(p.src, K.Unread, unread.start)
+        n.c.end = unread.end
+        p.i += 2
+        expect(p, "}")
     } else {
         n.c = parse_block(p)
     }
     return n
 }
 
+// The first statement of a function, whose body may not have been read yet.
+fn body_of(n *Node) -> *Node {
+    let unread = n.c
+    if unread != null and unread.kind == K.Unread {
+        let src = n.src
+        let ts = lex_from(src, unread.at, unread.end + 1, false)
+        var parser = Parser { src: src, tokens: parse_layout(src, ts), i: 0, depth: 0, height: 0, body: 0 }
+        n.c = parse_statements(&parser)
+    }
+    return n.c
+}
+
 fn parse_block(p *Parser) -> *Node {
     parse_lines(p)
     expect(p, "{")
+    return parse_statements(p)
+}
+
+fn parse_statements(p *Parser) -> *Node {
     var xs = NodeList { first: null, last: null }
     parse_separators(p)
     while not eat(p, "}") {
@@ -1372,4 +1396,21 @@ test "parser decodes literals and keeps operator precedence" {
     let expr = body.next.next.next.a
     assert(expr.name == "||" and expr.a.name == "!" and expr.b.name == "&&")
     assert(expr.b.b.name == "==" and expr.b.b.b.name == "+" and expr.b.b.b.b.name == "*")
+}
+
+test "a library function keeps its body unread until something needs it" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    let code = "fn f(x int) -> int {\n    if x > 0 {\n        return 1\n    }\n    return 2\n}\n\nfn g(x int) -> int => match x {\n    1 => 2,\n    _ => 3\n}\n\nfn h() {\n}\n"
+    let src = source(&mem, "<std/x>", code, false)
+    let own = parse(src)
+    assert(own.c.kind == K.If)
+    src.id = "<std/x>"
+    let f = parse(src)
+    let g = f.next
+    let h = g.next
+    assert(f.c.kind == K.Unread and g.c.kind == K.Return and h.c.kind == K.Unread and h.next == null)
+    let first = body_of(f)
+    assert(first.kind == K.If and first.next.kind == K.Return and first.next.next == null)
+    assert(f.c == first and first.at == own.c.at and body_of(h) == null and body_of(g) == g.c)
 }

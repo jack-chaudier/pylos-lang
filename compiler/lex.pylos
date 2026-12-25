@@ -9,16 +9,18 @@ struct Lexer {
     i int
 }
 
-fn lex(src *Source) -> []Token {
-    var l = Lexer { src: src, s: src.text, i: 0 }
+fn lex(src *Source) -> []Token => lex_from(src, 0, len(src.text), false)
+
+// The tokens between two places. With skip, the body of each function that starts at
+// the left edge and has lines of its own becomes one token, without a look inside.
+fn lex_from(src *Source, start int, end int, skip bool) -> []Token {
+    var l = Lexer { src: src, s: src.text[..end], i: start }
+    var function = false
     var tokens = alloc(Token, 128)
     var count = 0
     while true {
         if count == len(tokens) {
-            let more = alloc(Token, count * 2)
-            memcpy(data(more) as *byte, data(tokens) as *byte, (count * sizeof(Token)) as uint)
-            free(tokens)
-            tokens = more
+            tokens = more_tokens(tokens)
         }
         let t = lex_next(&l)
         tokens[count] = t
@@ -26,12 +28,38 @@ fn lex(src *Source) -> []Token {
         if t.kind == TK.Eof {
             break
         }
+        if skip and t.kind == TK.Ident and t.value == "fn" and (t.start == 0 or l.s[t.start - 1] == '\n') {
+            function = true
+        } else if function and (t.kind == TK.Newline or t.value == "=>") {
+            function = false
+        } else if function and t.kind == TK.Symbol and t.value == "{" and lex_peek(&l, 0) == '\n' {
+            // The source is formatted, so only the brace that ends it stands at the left edge.
+            let from = l.i
+            while l.s[l.i] != '\n' or lex_peek(&l, 1) != '}' {
+                l.i += 1
+            }
+            l.i += 1
+            if count == len(tokens) {
+                tokens = more_tokens(tokens)
+            }
+            tokens[count] = Token { kind: TK.Body, start: from, end: l.i, value: "", number: 0 }
+            count += 1
+            function = false
+        }
     }
     let size = count * sizeof(Token)
     let result = take(src.mem, size)
     memcpy(result, data(tokens) as *byte, size as uint)
     free(tokens)
     return view(result as *Token, count)
+}
+
+fn more_tokens(tokens []Token) -> []Token {
+    let count = len(tokens)
+    let more = alloc(Token, count * 2)
+    memcpy(data(more) as *byte, data(tokens) as *byte, (count * sizeof(Token)) as uint)
+    free(tokens)
+    return more
 }
 
 fn lex_peek(l *Lexer, offset int) -> byte {
