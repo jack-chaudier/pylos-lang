@@ -4415,6 +4415,22 @@ rows.free()
             with self.subTest(mode=mode):
                 self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"12\n")
 
+    def test_a_list_without_memory_in_an_arena_names_the_library(self):
+        # The first storage of a list takes another way than a larger one.
+        for code in ("xs.reserve(4000000000000)", "xs.push(1); xs.reserve(4000000000000)"):
+            self.source.write_text("""import "std/list"
+arena {
+    var xs List[int] = List.new()
+    """ + code + """
+    println(len(xs))
+}
+""")
+            for mode in ((), ("--release",)):
+                with self.subTest(code=code, mode=mode):
+                    result = self.invoke("run", *mode, "main.pylos", status=1)
+                    self.assertRegex(result.stderr, rb"runtime error: out of memory")
+                    self.assertRegex(result.stderr, rb"<std/list>:[1-9]")
+
     def test_an_arena_block_always_expands(self):
         for line, expected in (
             ("arena { println(1) }", "arena {\n    println(1)\n}\n"),

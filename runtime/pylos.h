@@ -596,13 +596,14 @@ static inline void py_home_from(int64_t *home, const int64_t *from) {
 static inline int64_t py_home_kept(int64_t old) { return old < 0 ? old : 0; }
 #endif
 /* List.reserve calls this to grow its storage in place. Null means that it has to
- * move the items itself: always in a checked run, which has to notice old views. */
+ * move the items itself: always in a checked run, which has to notice old views, and when
+ * there is no memory, so that the program ends at the alloc of List.reserve. */
 void *py_grow(int64_t old, int64_t count, int64_t size) {
 #ifndef PY_CHECKED
 #ifdef PY_ARENAS
     if (py_now) {
         if (!size || count > INT64_MAX / size) return NULL;
-        if (!old) return py_arena_take((size_t)(count * size), false, "<std/list>", 0);
+        if (!old) return py_arena_take((size_t)(count * size), false, NULL, 0);
         return py_arena_extend(py_now, (void *)old, (size_t)(count * size)) ? (void *)old : NULL;
     }
 #endif

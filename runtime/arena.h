@@ -278,7 +278,8 @@ static void py_run_give(uint8_t *p, size_t count) {
     else py_run_mark(at, count, false);
 }
 
-/* A chunk of this size, or one that is kept and has room for the block. */
+/* A chunk of this size, or one that is kept and has room for the block. Without memory for it
+ * the program ends, or the result is null if there is no file to name. */
 static py_chunk *py_chunk_take(size_t room, size_t size, const char *file, int line) {
     py_chunk *c, **from = &py_idle;
     size_t least = (room + sizeof(*c) + PY_GRAIN - 1) & -PY_GRAIN;
@@ -295,6 +296,7 @@ static py_chunk *py_chunk_take(size_t room, size_t size, const char *file, int l
     if (!c && size > least && (c = (py_chunk *)py_run_take(least / PY_GRAIN))) size = least;
     if (!c && !(c = py_other_take(size))) c = py_other_take(size = least);
     py_range_unlock();
+    if (!c && !file) return NULL;
     if (!c) py_fail(file, line, "out of memory");
     PY_HIDE(c, size);
     PY_SHOW(c, sizeof(*c));
@@ -358,9 +360,11 @@ static inline uint8_t *py_chunk_end(py_chunk *c) { return (uint8_t *)c + c->size
  * gets a chunk of its own, and the current one stays. */
 __attribute__((noinline)) static uint8_t *py_arena_more(py_arena *a, size_t room, bool *used, const char *file, int line) {
     size_t step = a->step ? a->step : PY_GRAIN;
+    if (room > SIZE_MAX / 2 && !file) return NULL;
     if (room > SIZE_MAX / 2) py_fail(file, line, "out of memory");
     bool apart = room > step / 4 || room > PY_GRAIN * 4;
     py_chunk *c = py_chunk_take(room, apart ? 0 : step, file, line);
+    if (!c) return NULL;
     uint8_t *p = (uint8_t *)(c + 1);
     if (!apart && step < (size_t)1 << 26) a->step = 2 * step;
     c->next = a->chunks;
@@ -410,6 +414,7 @@ static void *py_arena_take(size_t bytes, bool clear, const char *file, int line)
         used = p < a->fresh;
     } else {
         p = py_arena_more(a, room, &used, file, line);
+        if (!p) return NULL;
     }
     p = py_block_show(p, bytes);
     return clear && used ? memset(p, 0, bytes) : p;
