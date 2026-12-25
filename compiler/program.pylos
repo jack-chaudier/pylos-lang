@@ -217,6 +217,11 @@ fn reported_name(log *Log, msg str) -> bool {
     return false
 }
 
+// Whether a certain memory mistake is an error also where a run may never get to it, as in
+// the block of an if, the condition of an else if or the right side of and. Pylos 1.0
+// accepted such programs. With false, check warns about them with the code skipped-path.
+const skipped_path_is_error = true
+
 fn report(source *Source, position int, msg str) {
     var src = source
     var at = position
@@ -389,6 +394,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     p.errors = p.log.count
     // Later rounds check what is left of the program without its errors.
     p.warns = p.task.cmd == "check" and p.log.restarts == 0
+    p.skipped_fails = skipped_path_is_error
     src = files
     while src != null {
         src.program = p as *byte

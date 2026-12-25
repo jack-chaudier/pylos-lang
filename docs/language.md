@@ -503,7 +503,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 
 ### Mistakes that check finds
 
-`check`, and so every build and run, rejects a mistake with memory when the text of one function shows that it happens each time the line runs:
+`check`, and so every build and run, rejects a mistake with memory when the text of one function shows that it happens each time that place runs:
 
 - `free` of borrowed storage, such as `free("literal")`, `free(arg(0))`, `free(a[1..])`, `free(&a[2])`, `free(s.trim())`, the address of a local variable, or a view of a `List`, `Map` or `Builder` variable. In a name that keeps its first value, a slice from `0` or from an index that is not written out counts only with `let`, since it may be all of the memory.
 - `return` of an address or view of local storage, such as `return &x` or `return a[..]` for a fixed array `a`. This includes a variable that never had another value, and a field of a returned record or enum case.
@@ -512,7 +512,9 @@ The compiler rejects the mistakes in the next section. A script or `pylos test` 
 - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
 - A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. This includes a use through a name that refers to the same memory, and `return` of `x` or of a part of it, such as `return x[1..]`.
 - A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first. A name that is declared as `null`, `[]` or `""` and never changed has no memory, so it may be freed and used again.
-- A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, in a statement after a change to it in the same block or in one around it. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
+- A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, after a change to it in the same block or in one around it. The change can also stand earlier in the same line, as in `println(xs.remove(0), v[0])`. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
+- A deferred call that uses what is freed or changed by the time it runs, such as `defer println(s)` before or after `free(s)`, or before `defer free(s)`, which runs first. Write `defer free(s)` above the other `defer`.
+- A `List`, `Map` or `Heap` that is passed by value to a call when a later argument of the same call removes something from it, as in `println(m, m.remove("a") else 0)`. The call gets the collection as it was before. This counts for `remove` of a `Map` and `pop` of a `Heap`, and for `remove` of a list where it ends views. If a later argument lends the collection to a function of the program that may change it, as in `ids.get(intern(&ids, name))`, `check` only [warns](#warnings).
 - One of these changes to `xs` in the body of `for x in xs`, also in a block of its own or an arena block there, unless a statement after it may leave the loop. A change in an `if`, a `match` or an inner loop is accepted, since it may not run, but `check` [warns](#warnings) about one of a list. A `Map` may remove keys.
 - Reading `xs[i]` after `free_all(xs[..])` in the same block, or calling `free_all` or `m.free_values()` twice, when nothing between the two could give the collection other items. The same goes for a value that was taken before the call, as in `let x = xs[i]` or `let v = *m.at(k)`. The items have to be ones that `own` frees with `free(x)`.
 - The misuse of an [owned binding](#owned-bindings).
@@ -530,11 +532,12 @@ A use reads or writes the memory. These are uses:
 
 Copying the value is not a use, and neither is `len(x)`, a slice of `x`, `==` between slices, which reads the items only when the lengths are equal, comparing or printing a pointer, storing it or passing it to a function of the program. A copy still refers to the freed memory, so reading through the copy is a use.
 
-What counts is that the `free` or the change ran before the line, whenever the line runs. The line itself may be in an `if`, a loop, an arm or an `else` block, or after a `return` that may leave the function:
+One rule holds for every place where a use can stand, a whole line or a part of one. A use counts if the `free` or the change surely ran before it whenever the use is evaluated. A run may skip the use: it can stand in an `if`, a loop, an arm or an `else` block, after a `return` that may leave the function, in the condition of an `else if`, on the right side of `and` or `or`, after the `else` that gives a default, in a value or a later pattern of a `match`, or after the condition of an `assert`. Then the message says that the mistake happens whenever that place runs. A `free` or a change that may not have run never counts, and neither does one in a part of a line that may be skipped:
 
 ```text
 free(s)
 if verbose { println(s) }       // rejected: s is freed whenever this line runs
+assert(ok, "bad ", s)           // rejected: s is freed whenever the assert fails
 
 if done { free(s) }
 println(s)                      // accepted: s may not be freed
@@ -542,15 +545,7 @@ println(s)                      // accepted: s may not be freed
 
 A block that stands alone and an [arena block](#arena-blocks) always run, so a `free`, a change or a `defer` in one counts for the code after it too. In an arena block the same rules apply: `free(x)` ends `x` there as well. A run stops at a later use, and so does an optimized program built with `--checked`. Without it, an optimized program keeps the memory until the block ends.
 
-A part of a line that the line may not evaluate never counts. These are the values after the condition of an `assert`, the right side of `and` and `or`, the value after `else`, an arm of a `match` that gives a value, and the patterns of an arm:
-
-```text
-free(s)
-assert(ok, "bad ", s)           // accepted: s is read only when ok is false
-let n = count() else die(s)     // accepted: s is read only when count() has no value
-```
-
-Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list after a change, a change of a list or map with one item in its own loop, such as `push` or `clear`, a second `free` of an `x` that happens to be `null`, `free_all` twice on a list without items, using `x` after `free(x)`, or an item after `free_all`, when it happens to be `""`, printing a slice after its `free` when it has no items, `free(s.trim())` when there is nothing to trim, storing an empty slice of a local array, and storing the address of a local variable in scratch storage of the caller, such as `slots[0] = &x`, that only the function itself reads. They break the same rules and are errors too. For the last one, clear the place before the return, or keep the scratch storage in a local variable.
+Pylos 1.0 accepted all of these but the first two in their direct forms, and left them to checked runs. A few do no harm when there is no data: a view of an empty list or `Builder` after a change, `free(&xs[0])` or `free(b.view())` when nothing else frees the collection, a change of a list or map with one item in its own loop, such as `push` or `clear`, a second `free` of an `x` that happens to be `null` or an empty literal, `free_all` twice on a list without items, using `x` after `free(x)`, or an item after `free_all`, when it happens to be `""`, printing a slice after its `free` when it has no items, a `free` of a view that happens to start where its allocation starts, such as `free(s.trim())` when `s` starts with no space, storing an empty slice of a local array, and storing the address of a local variable in scratch storage of the caller, such as `slots[0] = &x`, that only the function itself reads. They break the same rules and are errors too. For the last one, clear the place before the return, or keep the scratch storage in a local variable.
 
 ### Owned bindings
 
@@ -870,6 +865,8 @@ Every part is evaluated once. Strings are quoted, and long ones are cut around t
 - `const-overflow`: a sum or product of constants that wraps in its unsigned type, as in `let b byte = 200 + 100`.
 - `byte-widen`: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type, as in `(a + b) as int`. If it has to wrap, `(a + b) as byte as int` says so. A letter that changes case, as in `(c + ('a' - 'A')) as int`, gets none, because no ASCII letter wraps there.
 - `loop-change`: a change of a list in the loop over that list, under a condition or where the list may have room for it, when nothing after it leaves the loop.
+- `stale-argument`: a `List`, `Map` or `Heap` that is passed by value, although a later argument of the call lends it to a function of the program that may change it, as in `ids.get(intern(&ids, name))`.
+- `skipped-path`: a [mistake with memory](#mistakes-that-check-finds) in a place that a run may skip. This version makes it an error, so the code does not appear.
 
 ## Limits
 

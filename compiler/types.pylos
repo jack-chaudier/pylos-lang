@@ -141,6 +141,8 @@ struct Decl {
     // every result is a view of. See returns_parameter.
     traced uint
     returned uint
+    // Whether a result may also be an argument of the program, as from arg(1, x).
+    loose bool
     // What warn.pylos found out about its effects.
     effects int
     // Whether a call may end the program. See may_end.
@@ -205,6 +207,9 @@ struct Program {
     // Whether to look for legal code that is probably a mistake, and what was found.
     warns bool
     warnings *Warning
+    last_warning *Warning
+    // Whether a memory mistake in code that a run may skip is an error. See lifetime.pylos.
+    skipped_fails bool
     attempts int
     making *Decl
     // The methods that the program declares, by name. See lifetime.pylos.

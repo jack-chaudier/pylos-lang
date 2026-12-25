@@ -125,7 +125,7 @@ fn family(mem *Arena, full str, syntax bool) -> str {
     if has_part(msg, " arena") {
         return "arena"
     }
-    if begins(msg, "own ") or has_any(msg, [" freed ", " frees ", " refers to ", " changed on line ", "while this loop reads it", "stores a reference to ", "already frees", "is freed", "this refers to ", "local storage", "cannot free", "borrowed", "keeps its first value", "frees with", "outlive", "nothing to free", "nothing to do, because"]) {
+    if begins(msg, "own ") or has_any(msg, [" freed ", " frees ", " refers to ", " changed on line ", "while this loop reads it", "stores a reference to ", "already frees", "is freed", "this refers to ", "local storage", "cannot free", "borrowed", "keeps its first value", "frees with", " after it was taken, in ", "the deferred call on line ", "outlive", "nothing to free", "nothing to do, because"]) {
         return "ownership"
     }
     if has_any(msg, ["literal out of range", "literal is out of range", "out of range for", "array length must", "exit status", "a constant "]) or begins(msg, "a range step") and has_part(msg, " 0") {

@@ -43,6 +43,9 @@ fn returns_parameter(p *Program, d *Decl, index int) -> bool {
     return follows_parameter(p, d, index)
 }
 
+// Whether every result surely is one.
+fn gives_parameter(p *Program, d *Decl, index int) -> bool => returns_parameter(p, d, index) and not d.loose
+
 // What following the results of a library function finds, without reading its body: the
 // parameter that it returns a part of, or -1. The test below compares the two.
 fn library_part(name str) -> int => match name {
@@ -266,7 +269,12 @@ fn trace_call(t *Trace, at *Statement, n *Node) -> bool {
         return n.a != null and trace_value(t, at, n.a)
     }
     if n.name == "arg" {
-        return t.name == "" or (expr_count(n.a) > 1 and trace_value(t, at, n.a.next))
+        // With a default, the result may be either of the two.
+        if expr_count(n.a) < 2 {
+            return t.name == ""
+        }
+        t.d.loose = t.d.loose or t.name != ""
+        return trace_value(t, at, n.a.next)
     }
     let d = global(t.p, n)
     if d == null or d.n.kind != K.Fn {
@@ -281,6 +289,7 @@ fn trace_call(t *Trace, at *Statement, n *Node) -> bool {
             break
         }
         if returns_parameter(t.p, d, i) and trace_value(t, at, item) {
+            t.d.loose = t.d.loose or d.loose
             return true
         }
         item = item.next

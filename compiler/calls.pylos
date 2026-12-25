@@ -868,6 +868,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
                 take_shared(b, v, &taken)
             }
         }
+        if arg_node.kind == K.Name and param.ty.kind == T.Record and arg_node.next != null {
+            check_passed(b, arg_node, arg_node, declared)
+        }
         b.brief = false
         if arg_node.kind == K.Unary and arg_node.name == "&" {
             // A function rarely keeps the address of an argument, but it may change it.
@@ -1096,6 +1099,9 @@ fn pieces(b *Body, first *Node) -> []Piece {
             item.v = freeze(b, value(b, n, null))
         }
         let ty = item.v.ty
+        if n.kind == K.Name and ty.kind == T.Record and x.next != null {
+            check_passed(b, n, x, null)
+        }
         if whole(b, ty) {
             let reason = unshown(b, ty)
             if reason != "" {
@@ -1419,17 +1425,22 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         lend(b, a)
     }
     if name == "free" and input.origin != Origin.Unknown {
+        // Pylos 1.0 rejected these too, wherever they stand.
+        let fails = b.p.skipped_fails
+        b.p.skipped_fails = true
+        check_borrowed(b, n.a)
+        b.p.skipped_fails = fails
         var repair = "free the original allocation"
+        if n.a.kind == K.Str or (n.a.kind == K.Call and n.a.name == "arg") {
+            repair = "it was never allocated. Remove this free"
+        }
         if n.a.kind == K.Call and n.a.name == "view" and n.a.a.kind == K.Name {
             repair = cat3(m, "write free(", n.a.a.name, ")")
         }
         reject(b.src, n.a.at, cat(m, "cannot free borrowed storage, ", repair))
     }
     if name == "free" {
-        let reason = borrowed(b, n.a)
-        if reason != "" {
-            reject(b.src, n.a.at, cat(m, "cannot free borrowed storage, ", reason))
-        }
+        check_borrowed(b, n.a)
     }
     var ret = p.void_ty
     var code = ""
@@ -1441,7 +1452,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         if name == "arg" {
             ret = p.str_ty
         }
-        if name == "arg" and origin != Origin.Local {
+        if name == "arg" and origin != Origin.Local and (second == null or origin != Origin.Unknown) {
             origin = Origin.View
         }
         code = cat5(m, "py_", name, "(", a, cat3(m, ", ", where, ")"))

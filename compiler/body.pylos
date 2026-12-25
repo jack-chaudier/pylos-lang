@@ -96,8 +96,10 @@ struct Binding {
     // What freed all its items, and the item of another variable that its first value is.
     spent *Mark
     picked *Mark
-    // How many deferred calls will free the memory that it refers to.
+    // How many deferred calls will free the memory that it refers to, and the other
+    // deferred calls that name it or a view of it, latest first.
     cleanups int
+    users *User
     // The local variable that every value so far refers to, the one that a thread in it
     // was given, and its declaration.
     framed *Binding
@@ -164,6 +166,23 @@ struct Cleanup {
     next *Cleanup
 }
 
+// A deferred call that names a variable, and the block at whose end it runs.
+struct User {
+    item *Cleanup
+    scope *Scope
+    next *User
+}
+
+// A call of a library function that could change a collection, and whether it surely ends
+// all views of it.
+struct Turn {
+    call *Node
+    name str
+    root *Binding
+    sure bool
+    next *Turn
+}
+
 struct Scope {
     prev *Scope
     bindings []*Binding
@@ -192,6 +211,13 @@ struct Scope {
     // How the statements after the current one go on, and up to where that is known.
     rest Rest
     rest_until int
+    // Whether one of them may leave a loop or stop, and up to where that is known.
+    astray bool
+    astray_until int
+    // The first statement of the block, and where the last one is that may have left it, as
+    // long as deferred calls have users.
+    first *Node
+    left int
 }
 
 // A slice that does not change in a loop, and the C variable that says since when all of it
@@ -276,6 +302,23 @@ struct Body {
     stirs int
     // How many marks there are.
     marked int
+    // Whether some variable is a view of a collection, and how many loops around this go
+    // through a collection.
+    viewed bool
+    watched int
+    // What the statement changes, the last change first.
+    turns *Turn
+    // Whether the part of a statement that is looked at may be skipped by a run of it.
+    apart bool
+    // Whether the uses of a deferred call are looked at. If that is because of what a later
+    // statement ends, the call and the block with the statement.
+    deferring bool
+    // Whether a deferred call has been remembered with a variable that it uses.
+    deferred bool
+    against *Cleanup
+    ending *Scope
+    // One more than the place of the cause of the last warning about a skipped path.
+    blamed int
 }
 
 fn enter(b *Body, loop bool) {

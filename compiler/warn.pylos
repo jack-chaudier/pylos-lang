@@ -33,6 +33,15 @@ struct Warning {
 // expression more than once, also in each instance of a generic function.
 fn warn_at(p *Program, src *Source, at int, end int, code str, msg str, suggest *Edit) {
     var place = &p.warnings
+    let last = p.last_warning
+    if last != null and last.src == src and last.at < at {
+        // Most come in the order of the lines.
+        place = &last.next
+        if last.next == null or last.next.src != src {
+            add_warning(p, place, src, at, end, code, msg, suggest)
+            return
+        }
+    }
     while *place != null and ((*place).src != src or (*place).at <= at) {
         let other = *place
         if other.src == src and other.at == at and other.code == code {
@@ -45,10 +54,15 @@ fn warn_at(p *Program, src *Source, at int, end int, code str, msg str, suggest 
         }
         place = &other.next
     }
+    add_warning(p, place, src, at, end, code, msg, suggest)
+}
+
+fn add_warning(p *Program, place **Warning, src *Source, at int, end int, code str, msg str, suggest *Edit) {
     let item = take(p.mem, sizeof(Warning)) as *Warning
     // The message was made in the memory of a function.
     *item = Warning { src: src, at: at, end: end, code: code, msg: cat(p.mem, msg, ""), suggest: suggest, next: *place }
     *place = item
+    p.last_warning = item
 }
 
 // Whether to look for mistakes here. The library is not the program's to change, and code
@@ -259,6 +273,16 @@ fn warn(b *Body, n *Node, code str, msg str) {
     warn_at(b.p, b.src, n.at, n.end, code, msg, null)
 }
 
+// A mistake with memory that happens only if a run gets there. See blame.
+fn warn_skipped(b *Body, n *Node, msg str) {
+    warn_at(b.p, b.src, n.at, token_end(b.src.text, n.at), "skipped-path", msg, null)
+}
+
+// A collection passed by value that a later argument may change. See check_passed.
+fn warn_passed(b *Body, item *Node, msg str) {
+    warn(b, item, "stale-argument", msg)
+}
+
 // The repair for a warning, if it is one text. It changes what the program does, so
 // check --fix leaves it alone.
 fn repair_of(b *Body, from int, to int, text str) -> *Edit {
@@ -278,6 +302,8 @@ fn warning_doc(code str) -> str => match code {
     "const-overflow" => "// A warning of pylos check: a calculation with constants whose result does not fit its unsigned type, so it wraps.\nlet b byte = 200 + 100              // 44\nlet n int = 200 + 100\nlet c byte = (200 + 100) as byte    // wraps, and says so\n",
     "byte-widen" => "// A warning of pylos check: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type.\n(a + b) as int            // at most 255\na as int + b as int       // the whole sum\n(a + b) as byte as int    // wraps, and says so\n",
     "loop-change" => "// A warning of pylos check: a change of a list under a condition, in the loop over that list. A loop reads the list as it was when it started. Without a condition this is an error.\nfor x in xs {\n    if x > 9 { xs.push(x - 9) }   // the next pass can read freed memory\n}\nfor i in 0..len(xs) {\n    if xs[i] > 9 { xs.push(xs[i] - 9) }\n}\n",
+    "skipped-path" => "// A warning of pylos check: a mistake with memory in a place that a run may skip. It happens whenever the place runs. This version makes it an error instead.\nfree(s)\nif c { println(s) }       // reads freed memory whenever c is true\n",
+    "stale-argument" => "// A warning of pylos check: a List, Map or Heap that is passed by value, although a later argument calls a function that can change it. The first argument was read before that.\nids.get(intern(&ids, name))   // looks in ids as it was before intern\nlet key = intern(&ids, name)\nids.get(key)                  // looks in ids as it is now\n",
     _ => ""
 }
 
