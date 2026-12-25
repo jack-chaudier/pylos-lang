@@ -238,6 +238,10 @@ fn cat5(mem *Arena, a str, b str, c str, d str, e str) -> str {
 
 fn cat4(mem *Arena, a str, b str, c str, d str) -> str => cat5(mem, a, b, c, d, "")
 
+// Whether this is an optimized program that checks its use of memory. It has no table of
+// its lines, so it says beforehand where it is. See PY_SITES in runtime/trace.h.
+fn sited(p *Program) -> bool => p.checked and not p.traced
+
 fn bucket(name str, slots int) -> int {
     return (hash_of(name) & ((slots - 1) as uint)) as int
 }

@@ -21,6 +21,13 @@ typedef struct { const char *function, *file; int line; } py_place;
 #endif
 /* The program's latest call into the library, for reports of what it did there. */
 extern PY_OWN const py_place *py_here;
+/* Where it last called C or reached for memory outside of the heap, for reports of a signal.
+ * Only optimized programs keep it. See PY_SITES in trace.h. */
+extern PY_OWN const py_place *py_site;
+/* The C compiler sees no use of it, so tell that there is one before what follows. */
+#define py_note_site(file, line) \
+    do { static const py_place site = {NULL, file, line}; py_site = &site; PY_BARRIER; } while (0)
+#define PY_BARRIER __asm__ volatile("" ::: "memory")
 
 bool py_usable(const void *p);
 void py_live(const void *p, const char *file, int line);

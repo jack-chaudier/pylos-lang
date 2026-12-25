@@ -29,9 +29,9 @@ class Commands(unittest.TestCase):
         self.source = self.root / "main.pylos"
         self.cache = self.root / "a/b/cache/programs"
 
-    def invoke(self, *args, data=b"", status=0, exe=PYLOS, **env):
+    def invoke(self, *args, data=b"", status=0, exe=PYLOS, timeout=45, **env):
         result = subprocess.run([exe, *args], input=data, cwd=self.root, capture_output=True,
-                                env={**os.environ, "PYLOS_CACHE": str(self.cache.parent), **env}, timeout=45)
+                                env={**os.environ, "PYLOS_CACHE": str(self.cache.parent), **env}, timeout=timeout)
         allowed = status if isinstance(status, dict) else [status]
         self.assertIn(result.returncode, allowed, (args, result.stdout, result.stderr))
         return result
@@ -1435,8 +1435,10 @@ exit(7)
             return [line.split()[0] for line in log.read_text().splitlines()], result.stderr
         for command in (["run"], ["run", "--debug"], ["run", "--leaks"], ["test"]):
             self.assertEqual(used(*command), (["clang"], b""))
-        for command in (["run", "--release"], ["build"], ["run", "--sanitize"], ["test", "--release"]):
+        for command in (["run", "--release"], ["build"], ["run", "--sanitize"], ["test", "--release"], ["run", "--checked"], ["test", "--checked"]):
             self.assertEqual(used(*command), (["cc"], b""))
+        # Its heap comes from the compiler that links it, as the program is for others.
+        self.assertEqual(used("build", "--checked"), (["cc", "cc"], b""))
         # CC always wins. It compiles a heap once.
         self.assertEqual(used("run", CC=str(cc)), (["cc", "cc"], b""))
         self.assertEqual(used("run", CC=str(cc)), (["cc"], b""))
@@ -3698,7 +3700,21 @@ var many List[Row] = List.new(); many.push(*rows.at("a"))
 println("before")
 """
         first = head.count("\n") + 1
-        self.source.write_text(head + "\n".join(f'if op == "{i}" {{ {case[0]} }}' for i, case in enumerate(cases)))
+        tests = [f'if op == "{i}" {{ {case[0]} }}' for i, case in enumerate(cases)]
+        # An optimized program that keeps the checks says the same, without the callers. It
+        # notes its line before it calls C, so it always has that.
+        self.source.write_text(head + "\n".join(tests))
+        self.invoke("build", "--checked", "main.pylos", timeout=200)
+        for i, (code, message, detail, *other) in enumerate(cases):
+            with self.subTest(code=code, build="--checked"):
+                result = self.invoke(str(i), exe=self.root / "build/main", status=message if message is FOREIGN else 1)
+                self.assertEqual(result.stdout.splitlines()[0], b"before")
+                if message is FOREIGN:
+                    message = FOREIGN[result.returncode]
+                line = other[0] if other else first + i
+                self.assertIn(f"main.pylos:{line}: runtime error: {message}", result.stderr.decode())
+                self.assertIn(detail.replace("LINE", str(first + i)), result.stderr.decode())
+                self.assertNotIn(b"called from", result.stderr)
         for i, (code, message, detail, *other) in enumerate(cases):
             with self.subTest(code=code):
                 result = self.invoke("main.pylos", str(i), status=message if message is FOREIGN else 1)
@@ -3714,6 +3730,41 @@ println("before")
         code = self.invoke("emit-c", "main.pylos").stdout
         for name in (b"py_live", b"py_lend", b"py_renew", b"py_here", b"mprotect", b"py_arena_begin"):
             self.assertNotIn(name, code)
+
+    def test_checked_builds(self):
+        for command in ("run", "build", "test"):
+            for other in ("--release", "--debug", "--sanitize"):
+                for flags in ((other, "--checked"), ("--checked", other)):
+                    error = self.invoke(command, *flags, "main.pylos", status=1).stderr
+                    self.assertIn(f"choose --checked or {other}\n".encode(), error)
+        self.assertIn(b"unknown option '--checked'", self.invoke("check", "--checked", "main.pylos", status=1).stderr)
+        self.source.write_text("""fn main() {
+    let a = alloc(int, 3)
+    println(a[0])
+}
+test "leaky" {
+    let a = alloc(int, 3)
+    a[0] = 1
+}
+test "stale" {
+    let a = alloc(int, 3)
+    free(a)
+    a[0] = 1
+}
+""")
+        leak = b"main.pylos:2: leak: 24 bytes in 1 block, never freed\n"
+        self.assertEqual(self.invoke("run", "--checked", "main.pylos").stderr, b"")
+        self.assertEqual(self.invoke("run", "--checked", "--leaks", "main.pylos", status=1).stderr, leak)
+        # Each kind of program has its own place in the cache.
+        self.assertEqual(self.invoke("run", "--release", "main.pylos").stderr, b"")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr, leak)
+        self.assertEqual(self.invoke("test", "--checked", "main.pylos", status=1).stdout, b"""leaked: leaky
+  main.pylos:6: leak: 24 bytes in 1 block, never freed
+failed: stale
+  main.pylos:12: use of freed memory
+  24 bytes allocated at main.pylos:10, freed at main.pylos:11
+0 passed, 1 failed, 1 leaked
+""")
 
     def test_checked_runs_accept_correct_programs(self):
         self.source.write_text("""import "std/io"

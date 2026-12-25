@@ -71,6 +71,8 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
             put(out, cat3(m, "PY_FUNCTION(\"", symbol, "\", "))
             push_byte(out, part_index)
             put(out, ");\n")
+        }
+        if p.traced or p.checked {
             part(&p.functions, symbol)
             put(&p.functions, cat5(m, "{", label, ", ", loc(b, at), "},\n"))
         }
@@ -390,8 +392,11 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     if lines {
         put(&out, "#line 1 \"pylos.h\"\n")
     }
-    if traced {
+    if traced or p.checked {
         put(&out, "#define PY_TRACED 1\n")
+    }
+    if sited(p) {
+        put(&out, "#define PY_SITES 1\n")
     }
     if tests {
         put(&out, "#define PY_TESTS 1\n")
@@ -409,7 +414,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         put(&out, arena_header)
     }
     push_byte(&out, '\n')
-    if traced {
+    if traced or p.checked {
         put(&out, trace_header)
     }
     if lines {
@@ -442,11 +447,11 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     if lines {
         put(&made, generated)
     }
-    if traced {
+    if traced or p.checked {
         put(&made, "const py_function py_functions[] = {{0},\n")
         put(&made, content(&p.functions))
         part(&made, "")
-        put(&made, "};\n")
+        put(&made, "{0}};\n")
     }
     if tests {
         // Each test starts in a process of its own, so that is where the

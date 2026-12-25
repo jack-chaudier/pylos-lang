@@ -160,7 +160,8 @@ typedef struct { uintptr_t top; uint64_t size; _Alignas(16) char stack[1 << 15];
 
 /* A failure, as it is written on stderr or handed to the test runner. Code
  * without optimization also knows the calls that led to it, from
- * runtime/trace.h. When the library stops, the error names the program's line
+ * runtime/trace.h. An optimized program that checks its use of memory (PY_SITES)
+ * knows only the call into the library. When the library stops, the error names the program's line
  * that called it. */
 #ifdef PY_TRACED
 // GCC without optimization compiles unused static functions, but not inline ones.
@@ -321,7 +322,11 @@ static void py_fault(int number, siginfo_t *info, void *context) {
         // Nothing else faults in the stack or just below it. A function with
         // large arrays can skip over the guard page.
         overflow = memory && at < spare->top && spare->size && spare->top - at < spare->size + (1 << 23);
-#ifdef PY_TRACED
+#ifdef PY_SITES
+        // Neither tells where the program was: a stack that is used up, and a signal from
+        // another process, which has the code 0.
+        if (!overflow && info->si_code) own = py_trace_signal(&f, context, at, spare->top);
+#elif defined(PY_TRACED)
         own = py_trace_signal(&f, context, memory ? at : 0, spare->top);
 #endif
     }

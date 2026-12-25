@@ -906,7 +906,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         d.spawned = true
         return temp(b, b.p.thread_ty, content(&out))
     }
+    let here = leave_library(b, d, n.at)
     var value = call_invoke(b, d.ty, content(&out))
+    return_library(b, here)
     if not brief {
         lend_result(b, d, value)
     }

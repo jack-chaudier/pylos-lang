@@ -3,6 +3,7 @@
 import "ast"
 import "body"
 import "core"
+import "decl"
 import "enums"
 import "expr"
 import "types"
@@ -271,6 +272,33 @@ fn enter_library(b *Body, n *Node, d *Decl) {
         return
     }
     line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", loc(b, n.at), "}; py_here = &site; }"))
+}
+
+// The library calls a function of the program, such as the order of a sort, or C. The
+// function can call the library itself, so keep the call that the program is in now. The
+// result is the name of a variable for return_library. A program with a table of its lines
+// finds that call by its frames instead.
+fn leave_library(b *Body, d *Decl, at int) -> str {
+    let m = b.mem
+    if not sited(b.p) {
+        return ""
+    }
+    if d.n.flag and not math_builtin(b.p, d) {
+        // C can stop at what it gets. Such a signal does not say where the program was.
+        line(b, cat3(m, "py_note_site(", loc(b, at), ");"))
+    }
+    if not standard(b.src) or (standard(d.src) and not replaced(b.p, d)) {
+        return ""
+    }
+    let here = fresh(b)
+    line(b, cat3(m, "const py_place *", here, " = py_here;"))
+    return here
+}
+
+fn return_library(b *Body, here str) {
+    if here != "" {
+        line(b, cat3(b.mem, "py_here = ", here, ";"))
+    }
 }
 
 // A pointer, view or iterator from the library reaches into what it was called on.

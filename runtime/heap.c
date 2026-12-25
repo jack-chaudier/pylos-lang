@@ -79,7 +79,7 @@ static struct {
     bool full;
     char lock;
 } py_heap = {.base = (uint8_t *)((uintptr_t)1 << 63), .cursor = 1};
-PY_OWN const py_place *py_here;
+PY_OWN const py_place *py_here, *py_site;
 /* The innermost arena of this thread, whose address also tells threads apart, and the
  * one that new memory belongs to. */
 static PY_OWN py_region *py_inner, *py_now;
@@ -523,7 +523,11 @@ void py_free(void *p, const char *file, int line) {
     if (!PY_INSIDE(p)) {
         py_not_static(p, file, line);
         py_disown_other(p, "free", file, line);
+        const py_place *was = py_site, at = {NULL, file, line};
+        py_site = &at;
+        PY_BARRIER;
         free(p);
+        py_site = was;
         return;
     }
     py_block *block = (py_block *)p - 1;
@@ -642,7 +646,11 @@ void *py_resize(void *old, size_t size, const char *file, int line) {
     if (old && !PY_INSIDE(old)) {
         py_not_static(old, file, line);
         py_region *now = py_now, *owner = py_disown_other(old, "resize", file, line);
+        const py_place *was = py_site, at = {NULL, file, line};
+        py_site = &at;
+        PY_BARRIER;
         old = realloc(old, size + !size);
+        py_site = was;
         if (!old) py_misused(file, line, "out of memory");
         py_now = owner;
         py_own_other(old, file, line);
