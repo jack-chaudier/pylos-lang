@@ -259,7 +259,9 @@ Later versions can add fields and values of `status`. If the C compiler fails, `
 `pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. `pylos run --leaks FILE` starts the same program as `pylos FILE` and only asks it to look for leaks at its end, so it does not compile again. The driver compares the complete key and the program's size on each use.
 
 - Entries live in `$XDG_CACHE_HOME/pylos` or `~/.cache/pylos`. Set `PYLOS_CACHE` to another directory or to `off`. The driver keeps programs in a private `programs` subdirectory. A location you cannot write or do not own disables the cache.
-- Once a day, compiling a script or its tests into the cache also removes entries unused for a week. Delete the directory whenever no script is starting.
+- The cache takes up to 512 MB, which is room for thousands of scripts. Set `PYLOS_CACHE_MB` to another whole number of megabytes. Each new entry is counted, and one that would pass the limit first makes the run drop what was used longest ago, down to three quarters of the limit. So the cache is larger only while programs are compiled, by what those builds need, and when a single program is larger than the limit, since the last one always stays. A build that was killed leaves its files until the next look an hour later.
+- Once a day, compiling a script or its tests into the cache also removes entries unused for a week and counts again, for what an older Pylos added. Delete the directory whenever no script is starting.
+- An entry has the program and its key, which is the generated C without the runtime. The text of the runtime, about 130 KB, is one file that all entries link to. A small script takes about 60 KB.
 - Upgrading the C compiler under the same command does not rebuild existing entries. Clear the cache when you want that.
 - `build`, `emit-c` and `--sanitize` never use the cache.
 

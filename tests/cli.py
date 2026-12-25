@@ -1249,6 +1249,119 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
         self.assertTrue(other.is_dir())
         self.assertEqual(len(list(self.cache.parent.glob("pylos-pruned-*"))), 1)
 
+    def test_programs_share_the_runtime_in_their_keys(self):
+        def run(n, *flags):
+            self.source.write_text(f"println({n})")
+            self.assertEqual(self.invoke("run", *flags, "main.pylos").stdout, f"{n}\n".encode())
+        run(1)
+        common, = self.cache.glob("runtime-*")
+        whole = common.read_bytes()
+        run(2)
+        first, second = self.cache.glob("run-*")
+        for entry in (first, second):
+            self.assertTrue((entry / "runtime").samefile(common))
+            self.assertLess((entry / "key").stat().st_size, 4096)
+        self.assertGreater(len(whole), 100_000)
+        # An optimized program has less of it. A build with other text in it is another program.
+        run(1, "--release")
+        self.assertEqual(len(list(self.cache.glob("runtime-*"))), 2)
+        # Each entry is compared with all of the runtime, so damage costs a build and no more.
+        for damage in (b"", whole[:-1], b"/" + whole[1:], whole + b"\n"):
+            common.write_bytes(damage)
+            for n in (1, 2, 3):
+                run(n)
+            for entry in self.cache.glob("run-*"):
+                self.assertIn((entry / "runtime").read_bytes()[:100], [path.read_bytes()[:100] for path in self.cache.glob("runtime-*")])
+            self.assertEqual(common.read_bytes(), whole)
+        common.unlink()
+        run(4)
+        self.assertEqual(common.read_bytes(), whole)
+
+    def cached(self):
+        """The kilobytes of the entries, with each file counted once."""
+        files = {}
+        for path in [self.cache, *self.cache.rglob("*")]:
+            at = path.lstat()
+            files[at.st_ino] = at.st_blocks // 2
+        return sum(files.values())
+
+    def test_the_cache_keeps_what_was_used_last(self):
+        def run(n, **env):
+            self.source.write_text(f"println({n})")
+            self.assertEqual(self.invoke("main.pylos", **env).stdout, f"{n}\n".encode())
+            return max(self.cache.glob("run-*"), key=lambda path: path.stat().st_mtime_ns)
+        counted = self.cache.parent / "pylos-size"
+        first = run(0)
+        self.assertEqual(int(counted.read_text()), self.cached() - self.cache.stat().st_blocks // 2)
+        for n in range(1, 40):
+            entry = run(n, PYLOS_CACHE_MB="1")
+            self.assertTrue(entry.exists())
+            self.assertLessEqual(self.cached(), 1024 + 16)
+            self.assertLessEqual(int(counted.read_text()), 1024)
+            # A run that starts an entry uses it.
+            self.assertEqual(run(0), first)
+        self.assertGreater(len(list(self.cache.glob("run-*"))), 4)
+        # Without a count, or with one that makes no sense, the next build looks.
+        for again, text in enumerate((None, "", "-5", "9" * 30, "x"), 100):
+            counted.unlink()
+            if text is not None:
+                counted.write_text(text)
+            run(again)
+            self.assertAlmostEqual(int(counted.read_text()), self.cached(), delta=16)
+        # The entry that a run needs stays, however small the limit.
+        last = run(1000, PYLOS_CACHE_MB="0")
+        self.assertEqual(list(self.cache.glob("run-*")), [last])
+        self.assertEqual(len(list(self.cache.glob("runtime-*"))), 1)
+        # Anything but a number means the default.
+        for n, limit in enumerate(("", "many", "-1", "1.5")):
+            run(2000 + n, PYLOS_CACHE_MB=limit)
+        self.assertEqual(len(list(self.cache.glob("run-*"))), 5)
+
+    def test_a_full_cache_does_not_stop_a_script(self):
+        self.source.write_text("println(7)")
+        script = """mount -t tmpfs -o size=6m tmpfs cache && mount -t tmpfs -o size=100k tmpfs small || exit 77
+for free in 0 50 100 140 400 1000 3000 5000; do
+    rm -rf cache/*
+    mkdir cache/programs
+    head -c $((6144 - free))k /dev/zero > cache/fill
+    PYLOS_CACHE=cache "$0" main.pylos || exit 1
+done
+ls cache/programs | grep -c run-
+rm -rf cache/*
+head -c 6144k /dev/zero > cache/fill
+PYLOS_CACHE=cache TMPDIR="$PWD/small" "$0" main.pylos
+"""
+        for name in ("cache", "small"):
+            (self.root / name).mkdir(exist_ok=True)
+        if not shutil.which("unshare"):
+            self.skipTest("needs a disk of its own")
+        result = subprocess.run(["unshare", "-rm", "/bin/sh", "-c", script, PYLOS], cwd=self.root, capture_output=True, text=True, timeout=120)
+        if "7" not in result.stdout:
+            self.skipTest("needs a disk of its own: " + result.stderr)
+        tail = result.stderr
+        self.assertEqual((result.returncode, result.stdout), (1, "7\n" * 8 + "1\n"), tail)
+        self.assertIn("there is no room to build the program in", tail)
+        self.assertIn("or PYLOS_CACHE to", tail)
+
+    def test_parallel_runs_keep_a_small_cache_within_its_limit(self):
+        random = Random(5)
+        for i in range(40):
+            body = "" if i % 3 else f"let xs = alloc(int, {i + 1})\nxs[{i}] = 1\nfree(xs)\n"
+            (self.root / f"p{i}.pylos").write_text(f"{body}println({i}, arg(0))\ntest \"t\" {{ assert({i} >= 0) }}\n")
+        def run(turn):
+            i = random.randrange(40) if turn % 4 else turn % 3
+            if turn % 10 == 9:
+                return i, self.invoke("test", f"p{i}.pylos", PYLOS_CACHE_MB="1").stdout, b"1 passed\n"
+            flags = ["--release"] if turn % 7 == 6 else []
+            result = self.invoke("run", *flags, f"p{i}.pylos", str(turn), PYLOS_CACHE_MB="1")
+            self.assertEqual(result.stderr, b"")
+            return i, result.stdout, f"{i}{turn}\n".encode()
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            for i, printed, wanted in pool.map(run, range(200)):
+                self.assertEqual(printed, wanted, i)
+        self.assertLessEqual(self.cached(), 1024 + 16)
+        self.assertFalse(list(self.cache.glob(".pylos-*")))
+
     def test_missing_foreign_functions_are_link_errors(self):
         self.source.write_text("extern fn pylos_missing() -> i32\nprintln(pylos_missing())")
         for command in ("run", "build"):
@@ -1370,11 +1483,11 @@ exit(7)
             for i, run in enumerate(runs):
                 self.assertEqual((*run.communicate(timeout=45), run.returncode), (f"{i}\n".encode(), b"", 0))
             self.assertEqual(len(list(self.cache.glob("run-*"))), 1)
-            # Beside it there is only a heap, where Pylos did not bring that.
-            self.assertIn(sorted(path.name.split("-")[0] for path in self.cache.iterdir()), (["run"], ["heap", "run"]))
+            # Beside it there is only the runtime, and a heap where Pylos did not bring that.
+            self.assertIn(sorted(path.name.split("-")[0] for path in self.cache.iterdir()), (["run", "runtime"], ["heap", "run", "runtime"]))
         finish()
         # Repairing a damaged entry must not disturb a run that just started it.
-        for name in ("key", "program", "key"):
+        for name in ("key", "program", "runtime", "key"):
             entry, = self.cache.glob("run-*")
             (entry / name).unlink()
             runs = [subprocess.Popen([PYLOS, "main.pylos", str(i)], cwd=self.root, env=env,

@@ -6,6 +6,7 @@ import "core"
 import "lex"
 import "load"
 import "types"
+import "../target/bootstrap/embedded"
 
 extern fn getenv(name *byte) -> *byte
 extern fn uname(info *byte) -> i32
@@ -61,6 +62,25 @@ fn native_write(mem *Arena, path str, contents str) -> bool {
         return false
     }
     return ok
+}
+
+// Whether a folder has room to build this code. A C compiler that runs out of it says so at
+// length, so find out before. This takes much less time than any build.
+fn native_room(mem *Arena, dir str, code str) -> bool {
+    let name = cstr(mem, join_path(mem, dir, "room"))
+    let file = fopen(name, cstr(mem, "wb"))
+    if file == null {
+        return false
+    }
+    let zeros = take(mem, 1 << 16)
+    let wanted = (2 << 20) + 4 * len(code)
+    var size = 0
+    while size < wanted and fwrite(zeros, 1, 1 << 16, file) == 1 << 16 {
+        size += 1 << 16
+    }
+    let closed = fclose(file) == 0
+    unlink(name)
+    return closed and size >= wanted
 }
 
 // GCC writes the path of its source beside inline assembly without escaping it,
@@ -366,6 +386,14 @@ fn native_error(mem *Arena, json bool, why str) -> int {
     return 1
 }
 
+// Report a failed build. To run a program, any disk with room will do.
+fn native_failed(mem *Arena, json bool, why str, dir str, code str, publish bool) -> int {
+    if publish or native_interrupted(mem) or native_room(mem, dir, code) {
+        return native_error(mem, json, why)
+    }
+    return native_error(mem, json, cat3(mem, "there is no room to build the program in '", parent_dir(dir), "'. Set TMPDIR to a folder on another disk, or PYLOS_CACHE to one where the programs also stay"))
+}
+
 // The result is empty, or the reason why there is no executable.
 fn native_compile(mem *Arena, compiler Job, source_path str, exe str) -> str {
     var job = compiler
@@ -482,10 +510,32 @@ fn native_which(mem *Arena, name str) -> str {
     return ""
 }
 
+// Everything that a cached build comes from. Shared is the text of the runtime in it, which
+// is the same for most programs, and own is the rest. The two and the program that they
+// lead to never belong to anything else, because own says where the shared text goes.
+struct Key { own str, shared str }
+
+fn native_starts(s str, at int, part str) -> bool => at + len(part) <= len(s) and s[at..at + len(part)] == part
+
 // The generated C already contains every import and the runtime.
-fn native_key(mem *Arena, compiler *Job, code str) -> str {
+fn native_key(mem *Arena, compiler *Job, code str, heap str) -> Key {
+    // The headers of the runtime follow each other near the start of the C code.
+    var first = 0
+    while first < len(code) and first < 512 and not native_starts(code, first, runtime_header) {
+        first += 1
+    }
+    var last = first
+    for part in [runtime_header, checked_header, arena_header, "\n", trace_header] {
+        if native_starts(code, last, part) {
+            last += len(part)
+        }
+    }
+    if last < first + len(runtime_header) {
+        first = 0
+        last = 0
+    }
     var key = buffer(mem)
-    reserve(&key, len(code) + 1024)
+    reserve(&key, len(code) - (last - first) + 1024)
     // Hosts can share a home directory. Fields have a fixed width per system.
     let info = take(mem, 4096)
     if uname(info) == 0 {
@@ -513,8 +563,13 @@ fn native_key(mem *Arena, compiler *Job, code str) -> str {
         }
         push_byte(&key, 0)
     }
-    put(&key, code)
-    return content(&key)
+    put(&key, cat5(mem, number(mem, first), " ", number(mem, last), " ", code[..first]))
+    put(&key, code[last..])
+    return Key { own: content(&key), shared: cat(mem, code[first..last], heap) }
+}
+
+fn native_entry(mem *Arena, root str, prefix str, key Key) -> str {
+    return join_path(mem, root, native_hash(mem, prefix, cat(mem, key.own, key.shared)))
 }
 
 fn native_hash(mem *Arena, prefix str, s str) -> str {
@@ -545,55 +600,166 @@ fn native_record(mem *Arena, dir str, key str) -> str {
     return cat3(mem, number(mem, size), "\n", key)
 }
 
-// The hash only names a directory. Comparing the whole key means a collision
-// can cost a rebuild but cannot run the wrong program.
-fn native_cached(mem *Arena, entry str, key str) -> bool {
-    let record = native_record(mem, entry, key)
-    if record == "" {
-        return false
-    }
-    let file = fopen(cstr(mem, join_path(mem, entry, "key")), cstr(mem, "rb"))
+// Whether a file has exactly these contents.
+fn native_holds(mem *Arena, path str, contents str) -> bool {
+    let file = fopen(cstr(mem, path), cstr(mem, "rb"))
     if file == null {
         return false
     }
-    let size = len(record) + 1
+    let size = len(contents) + 1
     let saved = view(take(mem, size), size)
     let count = fread(data(saved), 1, size as uint, file) as int
     fclose(file)
-    return text(saved[..count]) == record
+    return text(saved[..count]) == contents
 }
 
-// Forget entries unused for a week and the stages of interrupted builds. An
-// entry has a hexadecimal name and a key, which keeps a mistyped cache
-// directory safe. Looking takes longer than checking a program, so do it once
-// a day. An empty directory beside theirs carries the date.
-fn native_prune(mem *Arena, root str) {
-    let stamp = join_path(mem, parent_dir(root), cat(mem, "pylos-pruned-", number(mem, int.time(null) / 86400)))
-    if access(cstr(mem, stamp), 0) == 0 {
-        return
+// The hash only names a directory. Comparing the whole key means a collision
+// can cost a rebuild but cannot run the wrong program. An entry has all of its key,
+// although its file with the runtime can be a link to the one of others.
+fn native_cached(mem *Arena, entry str, key Key) -> bool {
+    let record = native_record(mem, entry, key.own)
+    return record != "" and native_holds(mem, join_path(mem, entry, "key"), record) and
+    (key.shared == "" or native_holds(mem, join_path(mem, entry, "runtime"), key.shared))
+}
+
+// Write the key beside a finished build. The result says about how many kilobytes the
+// entry adds to the cache, or 0 if it could not be written.
+fn native_sign(mem *Arena, root str, stage str, key Key) -> int {
+    let record = native_record(mem, stage, key.own)
+    if record == "" or not native_write(mem, join_path(mem, stage, "key"), record) {
+        return 0
     }
-    native_shell(mem, "{ rmdir \"${1%-*}\"-*; mkdir \"$1\"; find \"$0\" -mindepth 1 -maxdepth 1 -type d \\( -name 'run-*' -o -name 'heap-*' \\) -name '*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; find \"$0\" -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mtime +7 -exec rm -rf {} +; } 2>/dev/null", root, stamp)
+    var size = 0
+    while record[size] != '\n' {
+        size += 1
+    }
+    var program = 0
+    for c in record[..size] {
+        program = program * 10 + (c - '0') as int
+    }
+    let used = 4 + native_blocks(program) + native_blocks(len(record))
+    if key.shared == "" {
+        return used
+    }
+    let mine = cstr(mem, join_path(mem, stage, "runtime"))
+    let common = join_path(mem, root, native_hash(mem, "runtime-", key.shared))
+    if link(cstr(mem, common), mine) == 0 {
+        if native_holds(mem, from_c(mine), key.shared) {
+            return used
+        }
+        unlink(mine)
+    }
+    // The first one, or one that is damaged or has all the links that a file can have.
+    if not native_write(mem, from_c(mine), key.shared) {
+        return 0
+    }
+    unlink(cstr(mem, common))
+    link(mine, cstr(mem, common))
+    return used + native_blocks(len(key.shared))
 }
 
-// Move a finished build into place. Hold a lock on the cache directory so
-// no run removes an entry that another has just repaired and started.
-fn native_publish(mem *Arena, root str, stage str, entry str, key str, broken bool) {
-    let lock = open(cstr(mem, root), 0)
+// The kilobytes that a file of so many bytes takes on most disks.
+fn native_blocks(bytes int) -> int => (bytes + 4095) / 4096 * 4
+
+// How many kilobytes the cache may have.
+fn native_limit(mem *Arena) -> int {
+    let setting = from_c(getenv(cstr(mem, "PYLOS_CACHE_MB")))
+    var limit = 0
+    for c in setting {
+        if c < '0' or c > '9' or limit > 1 << 40 {
+            limit = -1
+            break
+        }
+        limit = limit * 10 + (c - '0') as int
+    }
+    if setting == "" or limit < 0 {
+        limit = 512
+    }
+    return limit * 1024
+}
+
+// Forget entries unused for a week and what interrupted builds left more than an hour
+// ago. If the rest is larger than the limit, keep the entries used last, up to three
+// quarters of it, so that this is rare. Then write the size of the cache down. An
+// entry has a hexadecimal name and a key, which keeps a mistyped cache directory safe.
+// A file with the runtime goes after the last entry that has a link to it.
+fn native_prune(mem *Arena, root str, stamp str, counted str, limit int, entry str) {
+    let sixteen = "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
+    var script = buffer(mem)
+    put(&script, "{ cd \"$0\" || exit; rmdir \"${1%-*}\"-*; mkdir \"$1\"; ")
+    put(&script, cat3(mem, "find . -mindepth 1 -maxdepth 1 -type d \\( -name 'run-*' -o -name 'heap-*' \\) -name '*-", sixteen, "' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; "))
+    put(&script, "find . -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mmin +60 -exec rm -rf {} +; ")
+    // Newest first. A file is counted once by each du, so name those with the runtime first.
+    put(&script, cat3(mem, "ls -t | grep -E '^(run|heap)-[0-9a-f]{16}$' | while read -r n; do [ -f \"$n/key\" ] && echo \"$n\"; done | xargs du -sk runtime-", sixteen, " | "))
+    put(&script, "awk -v limit=\"$3\" -v kept=\"$4\" -v counted=\"$2\" '{ if ($2 ~ /^runtime/) { if (!seen[$2]++) total += $1 } else { size[++n] = $1; name[n] = $2; total += $1; if ($2 == kept) mine = $1 } } ")
+    put(&script, "END { if (total > limit) { room = limit * 3 / 4 - (total - sum()) - mine; for (i = 1; i <= n; ++i) if (name[i] != kept) { room -= size[i]; if (room < 0) { print name[i]; total -= size[i] } } } printf \"%d\", total > counted } ")
+    put(&script, "function sum(i, all) { for (i = 1; i <= n; ++i) all += size[i]; return all }' | xargs rm -rf; ")
+    put(&script, cat3(mem, "find . -mindepth 1 -maxdepth 1 -type f -name 'runtime-", sixteen, "' -links 1 -exec rm -f {} +; } 2>/dev/null"))
+    var job = native_job(mem, 8)
+    for word in ["/bin/sh", "-c", content(&script), root, stamp, counted, number(mem, limit), entry[len(root) + 1..]] {
+        native_arg(&job, word)
+    }
+    native_launch(&job, "")
+}
+
+// Move a finished build into place, and keep the cache within its limit. A file beside the
+// entries has their size, because a look at all of them takes longer than checking a
+// program. So look only when the limit is passed, and once a day, for what other versions
+// added. An empty directory carries the date. The result is a lock on the cache
+// directory, or -1. Under it no run removes an entry that another has just made. The
+// lock ends with close, and also when the caller starts the entry in its own place.
+fn native_publish(mem *Arena, root str, stage str, entry str, key Key, broken bool) -> int {
+    var flags = 0x80000
+    if native_darwin(mem) {
+        flags = 0x1000000
+    }
+    let lock = open(cstr(mem, root), flags as i32)
     if lock < 0 {
-        return
+        return -1
     }
-    defer close(lock)
     if flock(lock, 2) != 0 {
-        return
+        close(lock)
+        return -1
     }
-    native_prune(mem, root)
     if native_cached(mem, entry, key) and not broken {
-        return
+        return lock as int
+    }
+    let added = native_sign(mem, root, stage, key)
+    if added == 0 {
+        return lock as int
+    }
+    let beside = parent_dir(root)
+    let stamp = join_path(mem, beside, cat(mem, "pylos-pruned-", number(mem, int.time(null) / 86400)))
+    let counted = join_path(mem, beside, "pylos-size")
+    let limit = native_limit(mem)
+    var total = 0
+    let before = native_bytes(mem, cstr(mem, counted), 0, -1)
+    var known = before != ""
+    for c in before {
+        known = known and c >= '0' and c <= '9' and total < 1 << 50
+        total = total * 10 + (c as int) - ('0' as int)
+        if not known {
+            break
+        }
+    }
+    total += added
+    let look = not known or total > limit or access(cstr(mem, stamp), 0) != 0
+    // Count before the entry is there, and forget the count before a look, so that a run that
+    // is stopped here leaves no entry that is not counted.
+    if look {
+        unlink(cstr(mem, counted))
+    } else if not native_write(mem, counted, number(mem, total)) {
+        unlink(cstr(mem, counted))
+        return lock as int
     }
     if rename(cstr(mem, stage), cstr(mem, entry)) != 0 {
         native_remove(mem, entry)
         rename(cstr(mem, stage), cstr(mem, entry))
     }
+    if look {
+        native_prune(mem, root, stamp, counted, limit, entry)
+    }
+    return lock as int
 }
 
 // Apple's linker spends most of its time reading the list of symbols in the C
@@ -744,11 +910,11 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str, packed *bo
     // A report follows the frames through the heap to the program's callers.
     native_arg(&job, "-fno-omit-frame-pointer")
     native_arg(&job, "-c")
-    var key = ""
+    var key = Key { own: "", shared: "" }
     var entry = ""
     if root != "" {
-        key = native_key(mem, &job, code)
-        entry = join_path(mem, root, native_hash(mem, "heap-", key))
+        key = native_key(mem, &job, code, "")
+        entry = native_entry(mem, root, "heap-", key)
         if native_cached(mem, entry, key) and link(cstr(mem, join_path(mem, entry, "heap.o")), cstr(mem, object)) == 0 {
             utimes(cstr(mem, entry), null)
             *packed = false
@@ -776,8 +942,8 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str, packed *bo
         return ""
     }
     let made = from_c(stage)
-    if link(cstr(mem, object), cstr(mem, join_path(mem, made, "heap.o"))) == 0 and native_write(mem, join_path(mem, made, "key"), native_record(mem, made, key)) {
-        native_publish(mem, root, made, entry, key, false)
+    if link(cstr(mem, object), cstr(mem, join_path(mem, made, "heap.o"))) == 0 {
+        close(native_publish(mem, root, made, entry, key, false) as i32)
     }
     if access(stage, 0) == 0 {
         native_remove(mem, made)
@@ -848,8 +1014,8 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
         compiler.argv[0] = cstr(mem, "clang")
     }
     let heap = heap_code(mem, code)
-    let key = native_key(mem, &compiler, cat(mem, code, heap))
-    let entry = join_path(mem, root, native_hash(mem, "run-", key))
+    let key = native_key(mem, &compiler, code, heap)
+    let entry = native_entry(mem, root, "run-", key)
     var job = native_program(mem, join_path(mem, entry, "program"), args)
     let found = native_cached(mem, entry, key)
     if found {
@@ -866,7 +1032,7 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
     let dir = from_c(stage)
     let c = join_path(mem, dir, "program.c")
     let exe = join_path(mem, dir, "program")
-    if not native_write_code(mem, c, code) {
+    if not native_room(mem, dir, code) or not native_write_code(mem, c, code) {
         native_cleanup(mem, dir, c, exe)
         return -1
     }
@@ -875,15 +1041,18 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
     }
     let why = native_build(mem, root, dir, compiler, heap, true)
     if why != "" {
+        // Others can have filled the disk since. Then it is worth another build elsewhere.
+        let full = not native_interrupted(mem) and not native_room(mem, dir, code)
         native_cleanup(mem, dir, c, exe)
+        if full {
+            return -1
+        }
         return native_error(mem, json, why)
     }
     unlink(cstr(mem, c))
     unlink(cstr(mem, join_path(mem, dir, "system.tbd")))
     unlink(cstr(mem, join_path(mem, dir, "heap.o")))
-    if native_write(mem, join_path(mem, dir, "key"), native_record(mem, dir, key)) {
-        native_publish(mem, root, dir, entry, key, found)
-    }
+    let lock = native_publish(mem, root, dir, entry, key, found)
     if access(stage, 0) == 0 {
         native_remove(mem, dir)
     }
@@ -891,6 +1060,7 @@ fn native_script(mem *Arena, files *Source, code str, release bool, args []str, 
         native_release(mem, held)
         execv(job.argv[0], data(job.argv))
     }
+    close(lock as i32)
     return -1
 }
 
@@ -973,14 +1143,14 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
         }
     } else {
         if not native_write_code(mem, c, code) {
-            return native_error(mem, json, native_said)
+            return native_failed(mem, json, native_said, dir, code, publish)
         }
         var compiler = native_compiler(mem, release, sanitize, true)
         compiler.held = held
         let heap = heap_code(mem, code)
         let why = native_build(mem, "", dir, compiler, heap, not publish)
         if why != "" {
-            return native_error(mem, json, why)
+            return native_failed(mem, json, why, dir, code, publish)
         }
     }
     if publish {
