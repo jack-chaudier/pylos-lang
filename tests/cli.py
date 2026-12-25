@@ -3987,6 +3987,9 @@ fn reset(xs *[]int) { *xs = [] }
             return f"cannot keep memory of the arena in {place}, which outlives it. It is released when the block ends. "
         def stored(place):
             return kept(place).replace("keep", "store")
+        def key(place):
+            return (f"cannot store memory of the arena as a key of {place}, which outlives it. It is released when the block ends, "
+                    f"and a new key stays in the map. Make the key before the arena, or make {place} in the arena")
         text = "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena"
         rejected = [
             # Every way to make memory, and every view of it.
@@ -4017,6 +4020,33 @@ fn reset(xs *[]int) { *xs = [] }
             ("fn f() -> str { arena { if let s = io_read(\"x\") { return s }; return \"\" } }", returned),
             ("fn f() -> str { arena { let s = concat(1); arena { return s } } }", returned),
             ("fn f(xs []int) -> []int { arena { return clone(xs) } }", returned),
+            # Each value that a match or an else can give.
+            ("fn f(n int) -> str { arena { let s = concat(n); return match n { 1 => s, _ => \"\" } } }", returned),
+            ("fn f(s str) -> str { arena { return match len(s) { 0 => s, _ => concat(1) } } }", returned),
+            ("fn f(s str) -> str { arena { return match len(s) { 0 => s, _ => match s[0] { 'a' => \"\", _ => concat(s) } } } }", returned),
+            ("fn f() -> str { arena { return io_read(\"x\") else \"\" } }", returned),
+            ("fn f(s ?str) -> str { arena { return s else concat(1) } }", returned),
+            ("fn f(s ?str) -> Node { arena { return Node { name: s else concat(1), .. } } }", returned),
+            ("var s = \"\"\narena { s = io_read(\"x\") else \"\" }", kept("s") + text),
+            ("var s = \"\"\narena { s = match argc() { 1 => \"\", _ => concat(1) } }", kept("s") + text),
+            ("var xs List[str] = List.new()\narena { xs.push(io_read(\"x\") else \"\") }", stored("xs") + text),
+            # What a literal takes along.
+            ("var xs List[Node] = List.new()\narena { xs.push(Node { name: concat(1), .. }) }", stored("xs") + text),
+            ("fn Node.before(a Node, b Node) -> bool => a.name < b.name\nvar h Heap[Node] = Heap.new()\narena { h.push(Node { name: concat(1), .. }) }", stored("h") + text),
+            ("var h Heap[str] = Heap.new()\narena { h.push(match argc() { 1 => \"\", _ => concat(1) }) }", stored("h") + text),
+            ("var xs List[Node] = List.new()\narena { let s = concat(1); xs.insert(0, Node { name: s[1..], .. }) }", stored("xs") + text),
+            ("var n = Node { .. }\narena { n = Node { name: concat(1), .. } }", kept("n") + text),
+            ("fn f(n *Node) { arena { *n = Node { name: concat(1), .. } } }", kept("*n") + text),
+            ("var p = Part.Number(1)\narena { p = Part.Text(1, concat(1)) }", kept("p") + text),
+            ("var m Map[int, Node] = Map.new()\narena { m.set(1, Node { name: concat(1), .. }) }", stored("m") + text),
+            ("var xs List[[2]str] = List.new()\narena { xs.push([\"\", concat(1)]) }", stored("xs") + text),
+            # The keys of a map.
+            ("var m Map[str, int] = Map.new()\narena { m.set(concat(1), 2) }", key("m")),
+            ("var m Map[str, int] = Map.new()\narena { *m.at(concat(1)) += 1 }", key("m")),
+            ("var m Map[str, List[int]] = Map.new()\narena { m.at(concat(1)).push(1) }", key("m")),
+            ("var m Map[str, int] = Map.new()\narena { let s = concat(1); for w in [s, \"b\"] { println(w) }; let p = m.at(s[..1]); *p = 1 }", key("m")),
+            ("fn f(m *Map[str, int], s ?str) { arena { *m.at(s else concat(1)) = 1 } }", key("m")),
+            ("arena { var m Map[str, int] = Map.new(); arena { m.set(concat(1), 2) } }", key("m")),
             # An owned value is handed to the caller, and so is what a record or a case takes.
             ("fn f() -> str { arena { own s = concat(1); return s } }", returned),
             ("fn f() -> str { arena { own s = concat(1); return s[1..] } }", returned),
@@ -4086,12 +4116,10 @@ fn reset(xs *[]int) { *xs = [] }
             "fn f() -> str { var b = Builder.new(); arena { b.add(1); return b.take() } }",
             "fn f() -> str { var b = Builder.new(); arena { b.add(1) }; return b.take() }",
             "fn f() -> List[int] { var xs List[int] = List.new(); arena { xs.push(1); return xs } }",
-            "var s = \"\"\narena { s = io_read(\"x\") else \"\" }",
             # A variable that may have another value by then.
             "fn f(s str) -> str { arena { var t = concat(1); t = s; return t } }",
             "fn f(xs []int) -> []int { arena { var ys = alloc(int, 1); if len(xs) > 0 { ys = xs }; return ys } }",
             "fn f(xs []int) -> []int { arena { var ys = alloc(int, 1); reset(&ys); return ys } }",
-            "fn f(s str) -> str { arena { return match len(s) { 0 => s, _ => concat(1) } } }",
             "fn f(a *Node) { var p = a; arena { p = node(); p.next = data(alloc(Node, 1)) } }",
             "fn f(a *Node) { var p = a; arena { point(&p, node()); p.next = data(alloc(Node, 1)) } }",
             "fn f(a *Node) { arena { a.next.next = data(alloc(Node, 1)) } }",
@@ -4103,8 +4131,12 @@ fn reset(xs *[]int) { *xs = [] }
             "var s = \"\"\narena { let t = concat(1); s = \"a\"; println(s, t) }",
             "var xs List[int] = List.new()\narena { let ys = alloc(int, 1); xs.push(ys[0]) }",
             "let n = node()\narena { let s = concat(1); n.value = len(s) }",
-            # A map keeps an equal key that it has.
-            "var m Map[str, int] = Map.new()\nm.set(\"1\", 1)\narena { m.set(concat(1), 2) }",
+            # A key that is only looked up, or that is not known to be new memory.
+            "var m Map[str, int] = Map.new()\narena { println(m.get(concat(1)) else 0, m.has(concat(1))); m.remove(concat(1)) }",
+            "var m Map[str, int] = Map.new()\narena { let s = concat(1); *m.at(\"a\") += len(s); m.set(\"b\", len(s)) }",
+            "arena { var m Map[str, int] = Map.new(); m.set(concat(1), 2); *m.at(concat(1)) += 1 }",
+            "fn f(s str) -> str { arena { let t = concat(1); return match len(t) { 0 => s, _ => \"\" } } }",
+            "fn f(n Node) -> Node { arena { return Node { name: n.name, names: List.new(), .. } } }",
             # Another block says nothing about this one.
             "fn f(a *Node) { var p = a; arena { println(p.value) }; arena { p = node(); p.next = data(alloc(Node, 1)) } }",
         ]
@@ -4332,9 +4364,9 @@ for _ in 0..2 {
         code = """import "std/list"
 import "std/map"
 struct R { n int, xs List[int] }
+fn R.before(a R, b R) -> bool => a.n < b.n
 struct O { n int, maybe ?List[int] }
 enum E { A(xs List[int]), B }
-fn R.before(a R, b R) -> bool => a.n < b.n
 fn add(xs List[int], x int) -> List[int] { var c = xs; c.push(x); return c }
 fn twice(xs List[int], x int) -> List[int] => add(xs, x)
 fn into(r R, x int) -> R { var c = r; c.xs.push(x); return c }

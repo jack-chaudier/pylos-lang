@@ -267,15 +267,33 @@ fn reject_kept(b *Body, value *Node, place *Node, verb str) {
     reject(b.src, value.at, cat(m, msg, "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena to where nothing needs this later"))
 }
 
-// The part of a returned value that is memory of an arena, or null. This looks
-// into a record, an enum case and an array.
-fn arena_part(b *Body, n *Node) -> *Node {
-    if arena_of(b, n) > 0 {
+// The part of a value that is memory of an arena further in than this one, or null. It looks
+// into a record, an enum case, an array and at each value that a match or an else can give.
+fn arena_part(b *Body, n *Node, around int) -> *Node {
+    if n.kind == K.Default {
+        let first = arena_part(b, n.a, around)
+        if first != null {
+            return first
+        }
+        return arena_part(b, n.b, around)
+    }
+    if n.kind == K.Match {
+        var arm = n.b
+        while arm != null {
+            let found = arena_part(b, arm.b, around)
+            if found != null {
+                return found
+            }
+            arm = arm.next
+        }
+        return null
+    }
+    if arena_of(b, n) > around {
         return n
     }
     var part = first_part(b, n)
     while part != null {
-        let found = arena_part(b, part_value(n, part))
+        let found = arena_part(b, part_value(n, part), around)
         if found != null {
             return found
         }
@@ -289,47 +307,45 @@ fn check_arena(b *Body, n *Node) {
     if b.scope.arena == 0 {
         return
     }
-    let k = n.kind
-    if k == K.Return and n.a != null {
-        let part = arena_part(b, n.a)
+    if n.kind == K.Return and n.a != null {
+        let part = arena_part(b, n.a, 0)
         if part != null {
             reject(b.src, part.at, "cannot return memory of the arena, which is released when the block ends. Put the arena in the caller, around everything that uses the result, or fill a List, Map or Builder that is made before it")
         }
     }
-    if k == K.Assign and n.name == "=" {
-        let held = arena_of(b, n.b)
-        if held > 0 {
-            let around = arena_around(b, n.a, false)
-            if around >= 0 and around < held {
-                reject_kept(b, n.b, n.a, "keep")
+    if n.kind == K.Assign and n.name == "=" {
+        let around = arena_around(b, n.a, false)
+        if around >= 0 {
+            let part = arena_part(b, n.b, around)
+            if part != null {
+                reject_kept(b, part, n.a, "keep")
             }
         }
     }
-    if k == K.Expr and n.a.kind == K.Method {
-        let call = method_call(b, n.a)
-        if call == null {
-            return
+}
+
+// Look at what a method of the library stores in its collection.
+fn check_kept(b *Body, n *Node, d *Decl) {
+    let name = d.n.name
+    if b.scope.arena == 0 or not standard(d.src) or (name != "List.push" and name != "Heap.push" and name != "List.insert" and name != "Map.set" and name != "Map.at") {
+        return
+    }
+    let place = argument_place(n.a)
+    let around = arena_around(b, place, type_kind(b, place) == T.Ptr)
+    if around < 0 {
+        return
+    }
+    var item = n.a.next
+    while item != null {
+        let part = arena_part(b, item, around)
+        if part != null and item == n.a.next and (name == "Map.set" or name == "Map.at") {
+            let from = source_of(b, place)
+            reject(b.src, part.at, cat5(b.mem, "cannot store memory of the arena as a key of ", from, ", which outlives it. It is released when the block ends, and a new key stays in the map. Make the key before the arena, or make ", from, " in the arena"))
         }
-        let d = global(b.p, call)
-        let name = d.n.name
-        if not standard(d.src) or (name != "List.push" and name != "Heap.push" and name != "List.insert" and name != "Map.set") {
-            return
+        if part != null {
+            reject_kept(b, part, place, "store")
         }
-        var item = n.a.a.next
-        if name == "Map.set" {
-            // The map keeps an equal key that it has.
-            item = item.next
-        }
-        while item != null {
-            let held = arena_of(b, item)
-            if held > 0 {
-                let around = arena_around(b, n.a.a, type_kind(b, n.a.a) == T.Ptr)
-                if around >= 0 and around < held {
-                    reject_kept(b, item, n.a.a, "store")
-                }
-            }
-            item = item.next
-        }
+        item = item.next
     }
 }
 

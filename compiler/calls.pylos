@@ -843,6 +843,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         declared = declared.next
     }
     check_store(b, n, d)
+    check_kept(b, n, d)
     link_call(b, n, d)
     if n.kind == K.Spawn {
         if d.params != null {
