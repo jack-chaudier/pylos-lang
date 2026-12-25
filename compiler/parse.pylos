@@ -842,7 +842,12 @@ fn parse_function(p *Parser) -> *Node {
         p.i += 2
         expect(p, "}")
     } else {
+        let others = p.src.arenas
+        p.src.arenas = false
         n.c = parse_block(p)
+        // A number of 1 stands for an arena block in the body.
+        n.number = p.src.arenas as uint
+        p.src.arenas = p.src.arenas or others
     }
     return n
 }

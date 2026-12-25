@@ -600,6 +600,10 @@ int64_t py_home_out(int count) {
     while (r && count--) r = r->outer;
     return r ? r->id : 1;
 }
+int64_t py_home_at(const int64_t *home) {
+    py_region *r = PY_INSIDE(home) && py_usable(home) ? py_find(home)->region : NULL;
+    return r ? r->id : 1;
+}
 int64_t py_home_enter(int64_t *home, const char *file, int line) {
     int64_t was = (int64_t)py_now;
     py_region *r = py_inner, *around = PY_INSIDE(home) && py_usable(home) ? py_find(home)->region : NULL;

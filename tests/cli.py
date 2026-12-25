@@ -4308,6 +4308,81 @@ for _ in 0..2 {
         result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited, timeout=45)
         self.assertEqual((result.returncode, result.stdout), (0, b"1999999000000\n20000000\n499999\n" * 2), result.stderr)
 
+    def test_a_copy_of_an_empty_collection_stays_where_the_first_one_is(self):
+        # Declare one, read it, store the copy, free it.
+        places = (
+            ("var s List[int] = List.new()", "s", "s = t", "s.free()"),
+            ("let base List[int] = List.new(); var s = base", "base", "s = t", "s.free()"),
+            ("var r = R { .. }; let p = &r", "p.xs", "p.xs = t", "r.xs.free()"),
+            ("let rs = alloc(R, 2)", "rs[1].xs", "rs[1].xs = t", "rs[1].xs.free(); free(rs)"),
+            ("var a [2]List[int] = [List.new(); 2]", "a[1]", "a[1] = t", "a[1].free()"),
+            ("let e = alloc(E, 1)", "e[0].xs", "e[0] = E.A(t)", "e[0].xs.free(); free(e)"),
+            ("let o = alloc(O, 1); o[0].maybe = List.new()", "(o[0].maybe else panic(\"no\"))", "o[0].maybe = t",
+             "var l = o[0].maybe else return; l.free(); free(o)"),
+            ("var m Map[int, List[int]] = Map.new(); m.set(1, List.new())", "(m.get(1) else panic(\"no\"))", "m.set(1, t)", "m.at(1).free(); m.free()"),
+            ("var ls List[List[int]] = List.new(); ls.push(List.new())", "ls.remove(0)", "ls.push(t)", "ls[0].free(); ls.free()"),
+            ("let rs = alloc(R, 1)", "rs[0].xs", "for r in rs { r.xs = t }", "rs[0].xs.free(); free(rs)"),
+            ("var a = [R { .. }]", "a[0].xs", "for r in a { r.xs = t }", "a[0].xs.free()"),
+            ("let k List[int] = List.new(); var ls = List.from([k])", "(ls.last() else panic(\"no\"))", "ls[0] = t", "ls[0].free(); ls.free()"),
+            ("var h Heap[R] = Heap.new(); h.push(R { .. })", "(h.peek() else panic(\"no\")).xs", "h.pop(); h.push(R { n: 1, xs: t })",
+             "var l = h.pop() else return; l.xs.free(); h.free()"),
+        )
+        ways = ("let k = #; let t = twice(k, v)", "var w = R { xs: #, .. }; w.xs.push(v); let t = w.xs", "let t = into(R { xs: #, .. }, v).xs", "var t = match v { 5 => #, _ => List.new() }; t.push(v)", "let t = nested(#, v)", "var t = if v == 5 { # } else { List.new() }; t.push(v)",
+                "var t List[int] = List.new(); for k in [#] { t = add(k, v) }")
+        code = """import "std/list"
+import "std/map"
+struct R { n int, xs List[int] }
+struct O { n int, maybe ?List[int] }
+enum E { A(xs List[int]), B }
+fn R.before(a R, b R) -> bool => a.n < b.n
+fn add(xs List[int], x int) -> List[int] { var c = xs; c.push(x); return c }
+fn twice(xs List[int], x int) -> List[int] => add(xs, x)
+fn into(r R, x int) -> R { var c = r; c.xs.push(x); return c }
+fn nested(xs List[int], x int) -> List[int] { var out = xs; arena { var c = xs; let t = alloc(int, 2); t[0] = x; c.push(t[0]); out = c }; return out }
+fn scribble() { arena { let z = alloc(int, 4000); for i in 0..4000 { z[i] = -7 } } }
+"""
+        # Optimizing them all takes the C compiler long, so that is a seventh of them, with
+        # every place and every way.
+        for mode, step in ((("run", "--leaks"), 1), (("run", "--release"), 7)):
+            body = calls = ""
+            for i, (make, read, store, free) in enumerate(places):
+                for j, way in enumerate(ways):
+                    if (i + j) % step:
+                        continue
+                    use = "let v = 5; " + way.replace("#", read) + "; " + store
+                    check = f"var t = {read if i != 1 else 's'}; t.push(6); assert(len(t) == 2 and t[0] == 5 and t[1] == 6); {store}"
+                    # Around the arena, where it needs a free, and in one around another.
+                    body += f"fn out{i}_{j}() {{ {make}; arena {{ {use} }}; scribble(); {check}; {free} }}\n"
+                    body += f"fn in{i}_{j}() {{ arena {{ {make}; arena {{ {use} }}; scribble(); {check} }} }}\n"
+                    calls += f"out{i}_{j}(); in{i}_{j}()\n"
+            self.source.write_text(code + body + "fn main() {\n" + calls + "println(1) }")
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"1\n")
+
+    def test_an_empty_collection_from_an_arena_does_not_tie_another_to_it(self):
+        # Without storage, the place that lasts longer decides.
+        self.source.write_text("""import "std/list"
+struct R { n int, xs List[int] }
+var out List[int] = List.new()
+var rows List[R] = List.new()
+arena {
+    var none_yet R = R { .. }
+    out = none_yet.xs
+    rows.push(none_yet)
+}
+arena {
+    out.push(1)
+    rows[0].xs.push(2)
+}
+println(out[0], rows[0].xs[0])
+out.free()
+rows[0].xs.free()
+rows.free()
+""")
+        for mode in (("run", "--leaks"), ("run", "--release"), ("run", "--sanitize")):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(*mode, "main.pylos").stdout, b"12\n")
+
     def test_an_arena_block_always_expands(self):
         for line, expected in (
             ("arena { println(1) }", "arena {\n    println(1)\n}\n"),

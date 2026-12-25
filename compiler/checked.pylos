@@ -146,9 +146,24 @@ fn collects(b *Body, ty *Type) -> bool {
     return field != null
 }
 
+// A collection that is read out of memory without storage does not say where its storage
+// belongs. This copies one, or a value that has some in it, and writes that down.
+fn carried(b *Body, v Value) -> Value {
+    if v.storage != Storage.Indirect or not collects(b, v.ty) {
+        return v
+    }
+    var copy = temp(b, v.ty, v.code)
+    copy.origin = v.origin
+    give_home(b, v.ty, copy.code, read_from, v.code)
+    return copy
+}
+
+const read_from = "from"
+
 // The storage of a collection belongs where the collection is. After a value was stored in
 // a place, this gives each collection in it the home of the place, or that which was there
-// before if old names a copy of the previous value.
+// before if old names a copy of the previous value. With read_from as the home, old
+// names the memory that the value was read from, and that then decides.
 fn give_home(b *Body, ty *Type, place str, home str, old str) {
     if not collects(b, ty) {
         return
@@ -163,6 +178,10 @@ fn give_home(b *Body, ty *Type, place str, home str, old str) {
     }
     if ty.kind == T.Record and member(ty, "_home") != null and standard(type_decl(ty).src) {
         var where = home
+        if home == read_from {
+            line(b, cat5(m, "py_home_from(&", place, ".f__home, &", old, ".f__home);"))
+            return
+        }
         if old != "" {
             where = cat3(m, "py_home_kept(", old, ".f__home)")
         }
@@ -187,10 +206,13 @@ fn give_home(b *Body, ty *Type, place str, home str, old str) {
                 variant = variant.next
             }
             var given = home
-            if old != "" {
+            var other = ""
+            if home == read_from {
+                other = cat(m, old, name)
+            } else if old != "" {
                 given = "0"
             }
-            give_home(b, field.ty, cat(m, place, name), given, "")
+            give_home(b, field.ty, cat(m, place, name), given, other)
             line(b, "}")
         }
         field = field.next

@@ -168,6 +168,8 @@ struct Body {
     arena *Node
     // The statement being lowered, and what threads.pylos notes on the way.
     statement *Node
+    // Whether an arena can start after a variable was declared.
+    nests bool
     threads *Thread
     handed *Handed
     search int
@@ -195,6 +197,7 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     b.out = buffer(mem)
     b.storage = buffer(mem)
     b.emit = not p.checking
+    b.nests = src.arenas
     enter(b, false)
     return b
 }

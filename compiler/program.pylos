@@ -82,6 +82,7 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     if d.viewer != null {
         b.viewer = d.viewer
     }
+    b.nests = b.nests and (n.kind == K.Test or n.number == 1)
     var symbol = cat(&mem, "pyf_", d.symbol)
     var label = c_quote(&mem, n.name)
     if n.kind == K.Test {
@@ -102,6 +103,9 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
             advice = cat3(&mem, "a parameter. Take a *", f.ty.name, " to change the caller's value, or copy it into a var")
         }
         bind_fixed(b, f.name, v, advice)
+        if b.nests {
+            give_home(b, f.ty, v.code, "-py_home_out(0)", "")
+        }
         f = f.next
     }
     let exits = statements(b, body_of(n))

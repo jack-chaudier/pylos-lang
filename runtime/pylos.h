@@ -571,14 +571,30 @@ static inline void *py_alloc_packet(size_t size, const char *file, int line) {
 }
 #endif
 /* The home of a collection that was stored in a place says where its storage belongs. One
- * with storage keeps its home. Any other takes that of the place: the id of an arena with
- * a minus sign for a variable, and 0 for memory, where the first growth decides. The
- * minus sign tells later that this is a variable. */
+ * with storage keeps its home. One without a home takes that of the place: the id of an
+ * arena with a minus sign for a variable, and 0 for memory, where the first growth decides.
+ * The minus sign tells later that this is a variable. An empty one that has a home was
+ * copied from another place, and gets the home that lasts longer, which has the lower id. */
+#if defined(PY_ARENAS) || defined(PY_CHECKED)
+#ifdef PY_CHECKED
+__attribute__((pure)) int64_t py_home_at(const int64_t *home);
+#else
+static inline int64_t py_home_at(const int64_t *home);
+#endif
 static inline void py_home_set(int64_t *home, int64_t room, int64_t place) {
     int64_t id = *home < 0 ? -*home : *home;
-    *home = !room || !id ? place : place < 0 ? -id : id;
+    if (id > 1 && !room) {
+        int64_t other = place < 0 ? -place : py_home_at(home);
+        if (id >= other) id = 0;
+    }
+    *home = !id ? place : place < 0 ? -id : id;
+}
+/* The same for the copy of one that lies in memory. */
+static inline void py_home_from(int64_t *home, const int64_t *from) {
+    if (!*home) *home = -py_home_at(from);
 }
 static inline int64_t py_home_kept(int64_t old) { return old < 0 ? old : 0; }
+#endif
 /* List.reserve calls this to grow its storage in place. Null means that it has to
  * move the items itself: always in a checked run, which has to notice old views. */
 void *py_grow(int64_t old, int64_t count, int64_t size) {

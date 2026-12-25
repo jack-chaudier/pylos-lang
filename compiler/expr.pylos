@@ -42,7 +42,8 @@ fn optional_value(b *Body, n *Node, hint *Type) -> Value {
     return some(b, hint, v)
 }
 
-fn some(b *Body, ty *Type, v Value) -> Value {
+fn some(b *Body, ty *Type, given Value) -> Value {
+    let v = carried(b, given)
     var result = temp(b, ty, cat5(b.mem, "(", ty.c, "){.f_value = ", v.code, ", .f_some = true}"))
     result.origin = v.origin
     return result
@@ -768,7 +769,7 @@ fn expr_default(b *Body, n *Node, hint *Type) -> Value {
         line(b, "}")
         return result
     }
-    let other = value(b, n.b, v.ty.inner)
+    let other = carried(b, value(b, n.b, v.ty.inner))
     line(b, cat4(m, result.code, " = ", other.code, ";"))
     line(b, "}")
     if other.origin != result.origin {
@@ -787,9 +788,13 @@ fn optional(b *Body, n *Node, hint *Type) -> Value {
     if hint != null and hint.kind != T.Option and probe(b, n).ty == null {
         want = option_type(b.p, hint)
     }
-    let v = freeze(b, value(b, n, want))
+    let read = value(b, n, want)
+    let v = freeze(b, read)
     if v.ty.kind != T.Option {
         reject(b.src, n.at, cat3(b.mem, "expected an optional value, found ", v.ty.name, ". Only optionals need unwrapping"))
+    }
+    if read.storage == Storage.Indirect {
+        give_home(b, v.ty.inner, cat3(b.mem, "(", v.code, ").f_value"), read_from, cat3(b.mem, "(", read.code, ").f_value"))
     }
     return v
 }
@@ -2024,7 +2029,7 @@ fn hold(b *Body, n *Node, hint *Type) -> *Node {
         return null
     }
     let v = take(b.mem, sizeof(Value)) as *Value
-    *v = freeze(b, value(b, n, hint))
+    *v = freeze(b, carried(b, value(b, n, hint)))
     let held = node(b.src, K.Held, n.at)
     held.next = n.next
     held.call = v as *Node
@@ -2190,7 +2195,11 @@ fn unchanged(b *Body, call *Node, n *Node) -> bool {
 // slice takes one, so xs.push([1]) cannot quietly keep a view of it.
 fn argument(b *Body, call *Node, n *Node, declared *Node, ty *Type) -> Value {
     if declared.kind != K.SliceType or not array_literal(n) or n.a == null or constructed(global(b.p, call).n) != null {
-        let v = value(b, n, ty)
+        var v = value(b, n, ty)
+        // A method of a collection only reads it.
+        if n != call.a or not standard(global(b.p, call).src) {
+            v = carried(b, v)
+        }
         // C copies these for the call, so one that stays as it is until then needs no snapshot.
         if (ty.kind == T.Record or ty.kind == T.Tagged or ty.kind == T.Array) and unchanged(b, call, n) {
             return v
@@ -2237,7 +2246,7 @@ fn expr_array(b *Body, n *Node, hint *Type) -> Value {
             x = x.next
         }
     }
-    let first = value(b, n.a, want)
+    let first = carried(b, value(b, n.a, want))
     var count = n.number
     if n.kind == K.Array {
         count = expr_count(n.a) as uint
@@ -2257,7 +2266,7 @@ fn expr_array(b *Body, n *Node, hint *Type) -> Value {
         var x = n.a.next
         var i = 1
         while x != null {
-            let v = value(b, x, first.ty)
+            let v = carried(b, value(b, x, first.ty))
             let start = cat3(m, name, ".data[", number(m, i))
             line(b, cat4(m, start, "] = ", v.code, ";"))
             i += 1
@@ -2323,7 +2332,7 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
             reject(b.src, item.at, cat3(m, "duplicate field '", item.name, "'"))
         }
         seen[field.index] = 1
-        let v = value(b, item.a, field.ty)
+        let v = carried(b, value(b, item.a, field.ty))
         let place = cat3(m, result.code, ".f_", item.name)
         line(b, cat4(m, place, " = ", v.code, ";"))
         item = item.next
@@ -2574,7 +2583,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
             continue
         }
         gives = true
-        let v = value(b, arm.b, ty)
+        let v = carried(b, value(b, arm.b, ty))
         if v.origin == Origin.Local {
             origin = Origin.Local
         }

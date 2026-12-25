@@ -553,10 +553,13 @@ fn binding(b *Body, n *Node) {
         hint = resolve(b.p, b.src, n.a)
     }
     var v = plain(null, "")
+    var settled = false
     if n.flag {
         v = unwrap_or_leave(b, n, hint)
     } else {
-        v = value(b, n.b, hint)
+        let read = value(b, n.b, hint)
+        v = carried(b, read)
+        settled = v.storage != read.storage
     }
     if owning(n) {
         check_owned(b, n, n.b, v)
@@ -577,7 +580,7 @@ fn binding(b *Body, n *Node) {
     if n.name == "_" {
         return
     }
-    if n.kind == K.Var {
+    if not settled and (n.kind == K.Var or b.nests) {
         give_home(b, place.ty, place.code, "-py_home_out(0)", "")
     }
     var held = arena_of(b, n.b)
@@ -679,6 +682,7 @@ fn assign(b *Body, n *Node) {
         need_mutable(b, n.a.at, n.a, "assignment")
     }
     var rhs = plain(null, "")
+    var moves = false
     if n.flag {
         var hint = place.ty
         if hint.kind == T.Option {
@@ -700,6 +704,11 @@ fn assign(b *Body, n *Node) {
             want = null
         }
         rhs = value(b, n.b, want)
+        // When the library moves an item, it stays in the collection.
+        moves = standard(b.src) and rhs.storage == Storage.Indirect
+        if not moves {
+            rhs = carried(b, rhs)
+        }
     }
     if not inert(b, n.a) {
         rhs = freeze(b, rhs)
@@ -710,14 +719,17 @@ fn assign(b *Body, n *Node) {
     }
     var home = ""
     var old = ""
-    if collects(b, place.ty) {
+    let gathers = not moves and collects(b, place.ty)
+    if gathers {
         home = home_of(b, n.a)
         if home == "" {
             old = temp(b, place.ty, place.code).code
         }
     }
     line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
-    give_home(b, place.ty, place.code, home, old)
+    if gathers {
+        give_home(b, place.ty, place.code, home, old)
+    }
     let stays = n.flag or n.name != "="
     store(b, n.a, place.ty, match stays {
         true => null,
@@ -827,7 +839,7 @@ fn return_value(b *Body, n *Node) {
         if n.a == null {
             reject(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
         }
-        let v = value(b, n.a, b.ret)
+        let v = carried(b, value(b, n.a, b.ret))
         check_arena(b, n)
         if v.origin == Origin.Local and owned(b, n.a) == null {
             let keeper = refers_to(b, n.a)
@@ -1230,7 +1242,12 @@ fn each_loop(b *Body, n *Node) {
         item.around = around
         item.watched = items == Storage.Indirect
     } else {
-        var v = temp(b, elem, own)
+        var read = plain(elem, own)
+        read.storage = Storage.Indirect
+        var v = carried(b, read)
+        if v.storage == Storage.Indirect {
+            v = temp(b, elem, own)
+        }
         v.storage = Storage.Immutable
         bind_fixed(b, n.name, v, fixed)
     }

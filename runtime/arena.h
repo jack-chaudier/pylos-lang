@@ -511,6 +511,13 @@ static inline int64_t py_home_out(int count) {
     while (a && count--) a = a->outer;
     return a ? a->id : 1;
 }
+/* The home that a collection without storage has through the memory around it. */
+__attribute__((noinline, pure)) static int64_t py_home_near(const int64_t *home) {
+    py_chunk *in;
+    py_arena *a = py_arena_around((const uint8_t *)home, &in);
+    return a ? a->id : 1;
+}
+static inline int64_t py_home_at(const int64_t *home) { return py_in_arena(home) ? py_home_near(home) : 1; }
 PY_COLD _Noreturn void py_strayed(const char *file, int line) {
     const char *type = "Builder", *growth = "Builder.add or add_byte, or a call on a JsonWriter";
     char text[512], where[160] = "";
