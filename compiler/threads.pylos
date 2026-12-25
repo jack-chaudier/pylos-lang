@@ -88,6 +88,16 @@ fn collection(ty *Type) -> bool {
 // Whether a copy of a value shares the items of a collection in it. Then it is no advice
 // to change a copy, because that can change the original or leave it with freed memory.
 fn shares_items(ty *Type) -> bool {
+    if ty.kind != T.Record or ty.fields == null {
+        return find_shared(ty)
+    }
+    if ty.shares == 0 {
+        ty.shares = 1 + find_shared(ty) as int
+    }
+    return ty.shares == 2
+}
+
+fn find_shared(ty *Type) -> bool {
     if ty.kind == T.Option or ty.kind == T.Array {
         return shares_items(ty.inner)
     }

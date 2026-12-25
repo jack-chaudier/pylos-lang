@@ -60,6 +60,8 @@ struct Type {
     size int
     align int
     height int
+    // 1 or 2 once shares_items knows the answer, which is no or yes.
+    shares int
     visiting bool
     // Twice the number of the look for endless types that came here last, and one more
     // after it saw everything in this one.

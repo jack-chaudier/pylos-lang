@@ -1820,6 +1820,11 @@ fn point(p *[]byte, to []byte) { *p = to }
                 self.assertEqual((status, errors), (1, count))
                 self.assertLess(broken, clean + (24 << 20))
 
+    def test_types_that_double_at_every_level_check_at_once(self):
+        records = "".join(f"struct S{i} {{ a S{i - 1}, b S{i - 1} }}\n" for i in range(1, 45))
+        self.source.write_text("struct S0 { a int }\n" + records + "fn f(x S44) {}\nprintln(1)\n")
+        self.invoke("check", "main.pylos")
+
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing
 fn b[T](x T) -> T => other
