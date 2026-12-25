@@ -171,6 +171,13 @@ fn bytes_and_text(b *Body, n *Node, want *Type, got *Type) {
     let m = b.mem
     let msg = cat4(m, "expected ", want.name, ", found ", got.name)
     let given = source_of(b, n)
+    let before = n.at - 6
+    if got.kind == T.Str and want.kind == T.Slice and want.inner == b.p.str_ty and before >= 0 and b.src.text[before..n.at] == "count(" {
+        let d = find(b.p, b.src, "count", null, -1)
+        if d != null and standard(d.src) {
+            reject(b.src, n.at, cat4(m, msg, ". For how often a text is in it, write ", given, ".count(text)"))
+        }
+    }
     if want.kind == T.Str and got.kind == T.Slice and got.inner == b.p.byte_ty {
         reject(b.src, n.at, cat4(m, msg, ". Write ", rewrite(b, n, cat3(m, "text(", given, ")")), ", which borrows the bytes"))
     }

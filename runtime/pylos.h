@@ -477,9 +477,9 @@ static _Noreturn void py_panic(py_str msg, const char *file, int line) {
     py_failure f = {.kind = "panic: ", .message = msg};
     py_stop(&f, file, line);
 }
-PY_COLD _Noreturn void py_bad_status(int64_t status, const char *file, int line) {
+PY_COLD _Noreturn void py_bad_status(int64_t status, bool called, const char *file, int line) {
     char text[96];
-    snprintf(text, sizeof(text), "exit status %lld is outside 0..=255. Return 1 for a failure", (long long)status);
+    snprintf(text, sizeof(text), "exit status %lld is outside 0..=255. %s for a failure", (long long)status, called ? "Write exit(1)" : "Return 1");
     py_fail(file, line, text);
 }
 PY_COLD _Noreturn void py_bad_index(const char *what, int64_t i, int64_t len, const char *file, int line) {
@@ -937,6 +937,23 @@ PY_COLD void py_claim_value(py_out *out, const char *before, py_str name) {
  * enough to hold the other text, its start or end, all up to where it found the other, or
  * all places where the other could start. */
 enum { PY_READ_NAME, PY_READ_START, PY_READ_END, PY_READ_FOUND, PY_READ_SEARCHED };
+/* The end of the first part in s, which is there. A comparison at each place could take minutes
+ * in a repetitive text, so compare a remainder that takes each byte once, and then the bytes. */
+PY_COLD int64_t py_found_end(py_str s, py_str part) {
+    const uint64_t prime = 2147483629;
+    uint64_t wanted = 0, seen = 0, first = 1;
+    for (int64_t i = 0; i < part.len; ++i) {
+        wanted = (wanted * 256 + part.data[i]) % prime;
+        seen = (seen * 256 + s.data[i]) % prime;
+        if (i) first = first * 256 % prime;
+    }
+    int64_t end = part.len;
+    while (part.len && end < s.len && (seen != wanted || memcmp(s.data + end - part.len, part.data, (size_t)part.len) != 0)) {
+        seen = ((seen + (prime - first) * s.data[end - part.len]) % prime * 256 + s.data[end]) % prime;
+        ++end;
+    }
+    return end;
+}
 /* Write the name of s and what was read of it. If nothing was, the lengths gave the answer. */
 PY_COLD void py_claim_read(py_out *out, const char *before, py_str name, py_str s, py_str part, py_str part_name, int read) {
     int64_t start = 0, end = s.len;
@@ -962,9 +979,7 @@ PY_COLD void py_claim_read(py_out *out, const char *before, py_str name, py_str 
     } else if (read == PY_READ_SEARCHED) {
         end = s.len - part.len + 1;
     } else {
-        int64_t at = 0;
-        while (part.len && at + part.len < s.len && memcmp(s.data + at, part.data, (size_t)part.len) != 0) ++at;
-        end = at + part.len;
+        end = py_found_end(s, part);
     }
     // The end of what a search read or of a suffix matters most, otherwise the start.
     if (end - start > PY_SHOWN) {
@@ -1036,8 +1051,8 @@ static inline int py_finish(int status) {
     }
     return status;
 }
-static inline void py_status(int64_t status, const char *file, int line) {
-    if ((uint64_t)status > 255) py_bad_status(status, file, line);
+static inline void py_status(int64_t status, bool called, const char *file, int line) {
+    if ((uint64_t)status > 255) py_bad_status(status, called, file, line);
 }
 static inline py_str py_arg_or(int64_t i, py_str other) {
     if (i < 0 || i >= py_argc - 1) return other;

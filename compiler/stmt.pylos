@@ -820,11 +820,15 @@ fn assign(b *Body, n *Node) {
 fn check_status(b *Body, n *Node, v Value) {
     let m = b.mem
     let status = v.exact else {
-        line(b, cat5(m, "py_status(", v.code, ", ", loc(b, n.at), ");"))
+        line(b, cat5(m, "py_status(", v.code, cat3(m, ", ", number(m, (n.kind == K.Call) as int), ", "), loc(b, n.at), ");"))
         return
     }
     if status < 0 or status > 255 {
-        reject(b.src, n.a.at, cat3(m, "exit status ", number(m, status), " is outside 0..=255. Return 1 for a failure"))
+        let failure = match n.kind {
+            K.Call => ". Write exit(1) for a failure",
+            _ => ". Return 1 for a failure"
+        }
+        reject(b.src, n.a.at, cat4(m, "exit status ", number(m, status), " is outside 0..=255", failure))
     }
 }
 

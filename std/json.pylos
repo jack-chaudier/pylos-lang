@@ -236,11 +236,16 @@ fn _Reader._value(r *_Reader) -> Json {
     var first = 0
     var close byte = 0
     var key = ""
+    // How many arrays and objects are around the value. The outermost has nothing to keep.
+    var depth = 0
     while true {
         let c = r._next()
         if c == '{' or c == '[' {
             r.at += 1
-            r.around.push(_Around { first, close, key })
+            if depth > 0 {
+                r.around.push(_Around { first, close, key })
+            }
+            depth += 1
             first = len(r.open)
             close = c + 2 // ASCII has the closing bracket there
             if r._next() != close {
@@ -249,7 +254,7 @@ fn _Reader._value(r *_Reader) -> Json {
             }
         } else {
             let value = r._scalar(c)
-            if len(r.around) == 0 {
+            if depth == 0 {
                 return value
             }
             r.open.push(JsonEntry { key, value })
@@ -267,10 +272,8 @@ fn _Reader._value(r *_Reader) -> Json {
             }
             r.at += 1
             let value = r._collect(first, close)
-            let outer = r.around.pop() else return Json.Null
-            if len(r.around) == 0 {
-                return value
-            }
+            depth -= 1
+            let outer = r.around.pop() else return value
             first = outer.first
             close = outer.close
             r.open.push(JsonEntry { key: outer.key, value })
@@ -483,6 +486,7 @@ struct JsonWriter {
     _pretty bool
     _sorted bool
     _members List[_Member] // with _sorted, those of the objects that are still open
+    _around List[_Rest] // for a Json value, what is left of the arrays and objects around it
 }
 
 // A key and its value in the text of a writer that sorts keys.
@@ -499,7 +503,7 @@ struct _Member {
 // A writer for the shortest form, without spaces and line breaks, as {"a":[1,2],"b":{}}.
 // Release it with free. pylos doc JsonWriter says how strings are written.
 fn JsonWriter.new() -> JsonWriter {
-    return JsonWriter { _out: Builder.new(), _open: List.new(), _pretty: false, _sorted: false, _members: List.new() }
+    return JsonWriter { .. }
 }
 
 // A writer that puts each item and key on a line, indented by two spaces for each level.
@@ -603,6 +607,7 @@ fn JsonWriter.free(w *JsonWriter) {
     w._out.free()
     w._open.free()
     w._members.free()
+    w._around.free()
 }
 
 // Write a key and note where it is.
@@ -768,9 +773,10 @@ fn str._write(s str, w *JsonWriter) {
 }
 
 fn Json._write(v Json, w *JsonWriter) {
-    // What is left of the arrays and objects around the current value.
-    own around List[_Rest] = List.new()
+    // What is left of the array or object that the current value is in, and how many are around
+    // it. Those further out wait in the writer, which keeps the room for them.
     var rest = _Rest { items: [], entries: [] }
+    var depth = 0
     var value = v
     while true {
         match value {
@@ -780,20 +786,27 @@ fn Json._write(v Json, w *JsonWriter) {
             Json.String => w.add(value._text)
             Json.Array => {
                 w.array()
-                around.push(rest)
+                if depth > 0 {
+                    w._around.push(rest)
+                }
+                depth += 1
                 rest = _Rest { items: value._items, entries: [] }
             }
             Json.Object => {
                 w.object()
-                around.push(rest)
+                if depth > 0 {
+                    w._around.push(rest)
+                }
+                depth += 1
                 rest = _Rest { items: [], entries: value._entries }
             }
         }
-        while len(around) > 0 and len(rest.items) + len(rest.entries) == 0 {
+        while depth > 0 and len(rest.items) + len(rest.entries) == 0 {
             w.end()
-            rest = around.pop() else return
+            depth -= 1
+            rest = w._around.pop() else return
         }
-        if len(around) == 0 {
+        if depth == 0 {
             return
         }
         if len(rest.items) > 0 {

@@ -1999,39 +1999,78 @@ fn list_method(p *Program, d *Decl, name str) {
 }
 
 // Whether a function of the program gives no result and never returns, because each way
-// through it comes to panic, die, exit or another such function. A function that calls
-// itself on the way there does not count.
+// through it comes to panic, die, exit or another such function. One that only calls itself
+// does not count.
 fn is_final(p *Program, d *Decl) -> bool {
-    if standard(d.src) or d.n.flag or d.n.b != null or constructed(d.n) != null {
-        return false
-    }
-    if d.finality == Finality.Unknown {
-        d.finality = Finality.Returns
-        // An error can have taken the call out of the body.
-        let broken = p.log.restarts > 0 and has_error(p.log, d.src, d.n.at)
-        if broken or comes_to_end(p, d.n.c) {
-            d.finality = Finality.Final
+    if can_be_final(d) and d.finality == Finality.Unknown {
+        // Functions can call each other in a circle. So begin with none of them and look again
+        // until nothing is added, which gives the same answer in any order.
+        var more = true
+        while more {
+            p.final_turn += 1
+            p.final_found = false
+            look_final(p, d)
+            more = p.final_found and d.finality == Finality.Unknown
+        }
+        // If it returns, the last turn went through all that it depends on and found nothing,
+        // so that is settled too. Otherwise the rest can still depend on what was found.
+        if d.finality == Finality.Unknown {
+            var link = &p.final_open
+            while *link != null {
+                let open = *link
+                if open.finality == Finality.Unknown and open.final_turn == p.final_turn {
+                    open.finality = Finality.Returns
+                }
+                if open.finality == Finality.Unknown {
+                    link = &open.final_next
+                } else {
+                    *link = open.final_next
+                }
+            }
         }
     }
     return d.finality == Finality.Final
 }
 
-fn comes_to_end(p *Program, first *Node) -> bool {
+fn can_be_final(d *Decl) -> bool => not standard(d.src) and d.n.kind == K.Fn and not d.n.flag and d.n.b == null and constructed(d.n) == null
+
+// Look at a function once in each turn. What is not known yet counts as returning.
+fn look_final(p *Program, d *Decl) -> bool {
+    if not can_be_final(d) {
+        return false
+    }
+    if d.finality == Finality.Unknown and d.final_turn != p.final_turn {
+        if d.final_turn == 0 {
+            d.final_next = p.final_open
+            p.final_open = d
+        }
+        d.final_turn = p.final_turn
+        // An error can have taken the call out of the body.
+        let broken = p.log.restarts > 0 and has_error(p.log, d.src, d.n.at)
+        if broken or comes_to_end(p, d, d.n.c) {
+            d.finality = Finality.Final
+            p.final_found = true
+        }
+    }
+    return d.finality == Finality.Final
+}
+
+fn comes_to_end(p *Program, d *Decl, first *Node) -> bool {
     var n = first
     while n != null {
         let k = n.kind
-        if (k == K.Expr or (k == K.Return and n.a != null)) and calls_final(p, n.a) {
+        if (k == K.Expr or (k == K.Return and n.a != null)) and calls_final(p, d, n.a) {
             return true
         }
-        if k == K.If and n.c != null and comes_to_end(p, n.b) and comes_to_end(p, n.c) {
+        if k == K.If and n.c != null and comes_to_end(p, d, n.b) and comes_to_end(p, d, n.c) {
             return true
         }
-        if (k == K.Block or k == K.Arena) and comes_to_end(p, n.b) {
+        if (k == K.Block or k == K.Arena) and comes_to_end(p, d, n.b) {
             return true
         }
         if k == K.Switch {
             var arm = n.b
-            while arm != null and comes_to_end(p, arm.b) {
+            while arm != null and comes_to_end(p, d, arm.b) {
                 arm = arm.next
             }
             if arm == null {
@@ -2057,9 +2096,14 @@ fn has_return(first *Node) -> bool {
     return false
 }
 
-fn calls_final(p *Program, n *Node) -> bool {
+// Whether an expression in the function outer is a call of one that never returns.
+fn calls_final(p *Program, outer *Decl, n *Node) -> bool {
     if n.kind == K.Method {
-        return may_be_final(p, n.name) and all_final(p, n.name)
+        if methods_named(p, n.name) == null {
+            return false
+        }
+        let method = spelled_method(p, outer, n, 0)
+        return method != null and look_final(p, method)
     }
     if n.kind != K.Call {
         return false
@@ -2068,7 +2112,138 @@ fn calls_final(p *Program, n *Node) -> bool {
     if d == null or standard(d.src) {
         return n.name == "panic" or n.name == "die" or n.name == "exit"
     }
-    return d.n.kind == K.Fn and is_final(p, d)
+    return look_final(p, d)
+}
+
+// The method that a call means, or null where the type of the receiver takes more than
+// the declarations to know. No other method of that name may change the answer.
+fn spelled_method(p *Program, outer *Decl, n *Node, depth int) -> *Decl {
+    let ty = spelled_type(p, outer, n.a, depth)
+    if ty == null {
+        return null
+    }
+    let owner = find(p, ty.src, ty.name, null, -1)
+    if owner == null and builtin_type(p, ty.name) == null {
+        return null
+    }
+    let d = find(p, n.src, cat3(p.mem, ty.name, ".", n.name), owner, -1)
+    if d == null or d.n.kind != K.Fn {
+        return null
+    }
+    return d
+}
+
+// The named type of an expression, or of what it points to, as a declaration spells it.
+fn spelled_type(p *Program, outer *Decl, n *Node, depth int) -> *Node {
+    if n == null or depth > 20 {
+        return null
+    }
+    let k = n.kind
+    if k == K.Record {
+        return named_node(p, null, n)
+    }
+    if k == K.Unary and (n.name == "&" or n.name == "*") {
+        return spelled_type(p, outer, n.a, depth + 1)
+    }
+    if k == K.Name {
+        var bound *Node = null
+        var count = 0
+        var param = outer.n.a
+        while param != null {
+            if param.name == n.name {
+                bound = param
+                count += 1
+            }
+            param = param.next
+        }
+        count_bound(outer.n.c, n.name, &count, &bound)
+        if count > 1 {
+            return null
+        }
+        if count == 0 {
+            // The type itself, as in Log.fail().
+            return named_node(p, outer, n)
+        }
+        if bound.kind == K.Param or (bound.kind == K.Let or bound.kind == K.Var) and bound.a != null {
+            return named_node(p, outer, bound.a)
+        }
+        if (bound.kind == K.Let or bound.kind == K.Var) and not bound.flag {
+            return spelled_type(p, outer, bound.b, depth + 1)
+        }
+        return null
+    }
+    if k == K.Field {
+        let ty = spelled_type(p, outer, n.a, depth + 1)
+        if ty == null {
+            return null
+        }
+        let owner = find(p, ty.src, ty.name, null, -1)
+        if owner == null or owner.n.kind != K.Struct {
+            return null
+        }
+        var field = owner.n.a
+        while field != null and field.name != n.name {
+            field = field.next
+        }
+        if field == null {
+            return null
+        }
+        return named_node(p, owner, field.a)
+    }
+    var called *Decl = null
+    if k == K.Call {
+        called = find(p, n.src, n.name, null, -1)
+    } else if k == K.Method {
+        called = spelled_method(p, outer, n, depth + 1)
+    }
+    if called == null or called.n.kind != K.Fn or called.n.b == null {
+        return null
+    }
+    return named_node(p, called, called.n.b)
+}
+
+// A type as spelled in a declaration, without its pointer, if it is the plain name of one.
+fn named_node(p *Program, within *Decl, given *Node) -> *Node {
+    var n = given
+    if n != null and n.kind == K.Ptr {
+        n = n.a
+    }
+    if n == null or (n.kind != K.Named and n.kind != K.Name and n.kind != K.Record) {
+        return null
+    }
+    // A name that the declaration takes as a parameter stands for any type.
+    if within != null {
+        var param = within.n.d
+        while param != null {
+            if param.name == n.name {
+                return null
+            }
+            param = param.next
+        }
+    }
+    let d = find(p, n.src, n.name, null, -1)
+    if d != null and ((d.n.kind != K.Struct and d.n.kind != K.Enum) or d.n.d != null) {
+        return null
+    }
+    return n
+}
+
+// Count the places in a body that give a name to something, and keep the last.
+fn count_bound(first *Node, name str, count *int, bound **Node) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.Let or k == K.Var or k == K.If or k == K.While or k == K.Range or k == K.Each {
+            if n.name == name or (k == K.Each and n.c != null and n.c.name == name) {
+                *count += 1
+                *bound = n
+            }
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            count_bound(part, name, count, bound)
+        }
+        n = n.next
+    }
 }
 
 // Whether some method of the program with this name never returns.
@@ -2082,19 +2257,6 @@ fn may_be_final(p *Program, name str) -> bool {
         item = item.next
     }
     return item != null
-}
-
-// Whether every method with this name never returns, whatever type it is called on.
-fn all_final(p *Program, name str) -> bool {
-    var d = p.first
-    while d != null {
-        let dot = method_dot(d.n.name)
-        if d.n.kind == K.Fn and dot >= 0 and d.n.name[dot + 1..] == name and not is_final(p, d) {
-            return false
-        }
-        d = d.next
-    }
-    return true
 }
 
 // Whether some method of the program with this name may end the program.

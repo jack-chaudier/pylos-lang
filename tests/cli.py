@@ -1141,6 +1141,9 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
 
     def test_a_status_that_does_not_fit_is_an_error(self):
         message = "exit status {} is outside 0..=255. Return 1 for a failure".format
+        self.check("exit(300)", "exit status 300 is outside 0..=255. Write exit(1) for a failure")
+        self.source.write_text("exit(argc() - 1)")
+        self.assertEqual(self.invoke("main.pylos", status=1).stderr, b"main.pylos:1: runtime error: exit status -1 is outside 0..=255. Write exit(1) for a failure\n")
         for ty in ("int", "i32"):
             self.source.write_text(f"fn status(n {ty}) -> {ty} => n * 256\nfn main() -> {ty} {{\n    println(1)\n    return status(argc() as {ty} - 1)\n}}")
             for mode in ("--debug", "--release", "--sanitize"):
@@ -2167,6 +2170,41 @@ assert(next(&n) == 4)
 fn maybe(n int) -> ?int => n
 let none_yet ?int = none
 println(n, maybe(3) == 3, 3 == maybe(4), maybe(3) != 3, none_yet == 0, none_yet != 0)""", b"4truefalsefalsefalsetrue\n")
+
+    def test_a_failed_search_is_shown_as_fast_as_it_was_made(self):
+        # Every place in this text looks like the start of the needle for long.
+        self.source.write_text("""own b = Builder.new()
+for i in 0..2_000_000 { b.add_byte('a') }
+b.add("bc")
+let s = b.view()
+let needle = s[1_900_000..len(s) - 1]
+println(s.contains(needle))
+assert(not s.contains(needle), "found")
+""")
+        for mode in ([], ["run", "--release"]):
+            start = time.monotonic()
+            result = self.invoke(*mode, "main.pylos", status=1)
+            self.assertLess(time.monotonic() - start, 20)
+            self.assertEqual(result.stdout, b"true\n")
+            self.assertTrue(result.stderr.endswith(b' = ..."' + b"a" * 119 + b'b"...)\n'), result.stderr)
+
+    def test_writing_json_in_an_arena_needs_no_room_for_each_value(self):
+        if sys.platform != "linux":
+            return
+        self.source.write_text("""own doc = json_parse("[1, [2, {\\"a\\": [3]}]]")
+if doc == JsonDoc.Error { return 1 }
+arena {
+    own w = JsonWriter.new()
+    w.array()
+    for i in 0..500_000 { w.add(doc.root) }
+    w.end()
+    println(len(w.view()))
+}
+""")
+        self.invoke("build", "main.pylos", "-o", "build/main")
+        limit = lambda: resource.setrlimit(resource.RLIMIT_AS, (60 << 20, 60 << 20))
+        result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limit)
+        self.assertEqual((result.returncode, result.stdout), (0, b"9000001\n"), result.stderr)
 
     def test_an_assertion_shows_only_text_that_the_call_read(self):
         self.source.write_text("""fn drop(s str) { free(s) }
@@ -7596,6 +7634,7 @@ println(stale(&xs))
         self.check(head + "println(size(view(data(m.body), len(m.body))))")
         self.check(head + 'println(size("ab"))', 'write let s = "ab" and then view(data(s), len(s))')
         self.check(head + "fn f(b []int) {}\nf(m.body)", "expected []int, found str")
+        self.check('let s = "aa"\nprintln(count(s, "a"))', "expected []str, found str. For how often a text is in it, write s.count(text)")
         code = head + "fn f(b []byte) { show(b[1..]) }"
         item = self.check(code, "expected str, found []byte. Write text(b[1..]), which borrows the bytes")
         self.assertEqual(self.edited(code, item["suggest"]), head + "fn f(b []byte) { show(text(b[1..])) }")
@@ -11091,6 +11130,30 @@ match arg(0) {
         self.check("struct A {}\nstruct B {}\nfn A.fail(a A) { exit(1) }\nfn B.fail(b B) {}\nfn h() -> int {\n    A {}.fail()\n}")
         self.check("struct A {}\nstruct B {}\nfn A.fail(a A) { exit(1) }\nfn B.fail(b B) {}\nfn h() -> int {\n    B {}.fail()\n}", "'h' must return int")
         self.check("fn f() -> int { exit(1) }\nfn h() -> int {\n    let _ = f()\n}", "'h' must return int")
+        # So it does inside such a function, whatever else has a method of that name, also in the library.
+        types = "struct L { n int }\nstruct Log { l L, p *L }\nfn L.add(l *L) { exit(3) }\nfn L.new() -> L => L { n: 1 }\nfn L.stop(code int) { exit(code) }\n"
+        user = "\nfn h(x int) -> int {\n    if x > 0 { return x }\n    var log Log = Log { l: L.new(), .. }\n    f(&log)\n}\n"
+        others = "struct M { n int }\nfn M.add(m M) { println(m.n) }\nfn M.stop(code int) {}\nvar b = Builder.new()\nb.add(\"x\")\nb.free()\nlet xs List[int] = List.new()\n"
+        for body, ends in (("log.l.add()", True), ("log.p.add()", True), ("var l = L.new()\nl.add()", True), ("var l = L { n: 2 }\nl.add()", True),
+                           ("L.stop(2)", True), ("let p = &log.l\np.add()", True), ("var l L = L { n: 2 }\n{ l.add() }", True),
+                           # Which of the two it is takes more than the declarations.
+                           ("{\nlet log = M { n: 1 }\nlog.add()\n}", False), ("for log in [M { n: 1 }] { }\nlog.l.add()", False)):
+            source = f"{types}fn f(log *Log) {{\n{body}\n}}{user}"
+            if "M {" in body:
+                source += "struct M { n int }\nfn M.add(m M) {}\n"
+            for extra in ("", others.replace("struct M { n int }\nfn M.add(m M) { println(m.n) }\n", "") if "M {" in body else others):
+                with self.subTest(body=body, extra=extra):
+                    if ends:
+                        self.check(source + extra)
+                    else:
+                        self.check(source + extra, "'h' must return int")
+        # Functions that call each other end or not in any order. Without a way to the end, they do not.
+        circle = ["fn f(x int) -> int {\n    if x > 0 { return x }\n    a(0)\n}", "fn g(x int) -> int {\n    if x > 0 { return x }\n    b(0)\n}",
+                  "fn a(n int) {\n    if n > 0 { b(n - 1) } else { die(\"a\") }\n    die(\"end\")\n}", "fn b(n int) { c(n) }", "fn c(n int) { a(n) }"]
+        for order in itertools.permutations(circle):
+            self.check("\n".join(order))
+        for order in itertools.permutations(circle[:1] + ["fn a(n int) { b(n) }", "fn b(n int) { if n > 0 { a(n) } else { b(n + 1) } }"]):
+            self.check("\n".join(order), "must return int on every path")
         # An error in the function that never returns does not make its calls wrong.
         self.check('fn fail(m str) { die(m, oops) }\nfn g() -> int { fail("a") }\nlet x = "1".to_int() else fail("b")\nprintln(x)', "unknown name 'oops'")
         # What it does before it ends still counts, as in 1.0.

@@ -207,6 +207,8 @@ struct Decl {
     ending Ending
     // Whether a call never returns. See is_final.
     finality Finality
+    final_turn int
+    final_next *Decl
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl
@@ -275,6 +277,10 @@ struct Program {
     making *Decl
     // The methods that the program declares, by name. See lifetime.pylos.
     methods []*Methods
+    // For is_final: the turn, whether it found a function, and the functions without an answer.
+    final_turn int
+    final_found bool
+    final_open *Decl
     body_id int
     site *Source
     site_at int

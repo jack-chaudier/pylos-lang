@@ -321,7 +321,11 @@ let count = "12".to_int() else fail(1, "not a number")
 println(count + digit(1, '7'))
 ```
 
-A call of a method counts when the method of that type never returns. A loop does not count, not even `while true`, and neither does a function that calls itself on the way. Unlike after `die`, other statements may follow the call, and the checks of [memory](#mistakes-that-check-finds) take them as if it returned.
+A call of a method counts when the method of that type never returns, whatever other types have a method of that name. Inside a function whose own end is in question, the type of the receiver has to be plain from the declarations: a parameter, a variable of one type in the whole function, a field, a record or the result of a call, without type arguments. Elsewhere the call counts as one that returns. A loop does not count, not even `while true`.
+
+Functions can call each other in a circle, in any order. A call back into the circle does not count by itself, so each way needs an end outside of it: `fn f(n int) { f(n + 1) }` counts as a function that returns, and so does one that ends on one way and calls itself on another. It counts once a `die` comes after both.
+
+Unlike after `die`, other statements may follow the call, and the checks of [memory](#mistakes-that-check-finds) take them as if it returned.
 
 ## Generic declarations
 
