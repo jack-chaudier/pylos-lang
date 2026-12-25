@@ -42,7 +42,7 @@ fn Map.new[K, V]() -> Map[K, V] {
 // The slot holding this key, or the empty slot where it belongs. A slot
 // stores an entry's index plus one. Zero means empty.
 fn Map._slot[K, V](m Map[K, V], key K) -> int {
-    let mask = (2 * len(m._entries) - 1) as uint
+    let mask = 2 * len(m._entries) as uint - 1
     var slot = hash_of(key) & mask
     while true {
         let index = m._slots[slot as int]
@@ -97,7 +97,8 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
         m._grow()
     }
     var slot = m._slot(key)
-    if m._slots[slot] == 0 {
+    var number = m._slots[slot]
+    if number == 0 {
         // Grow only for a new key, so an update never moves the entries.
         if m._end == len(m._entries) {
             m._grow()
@@ -108,11 +109,12 @@ fn Map.at[K, V](m *Map[K, V], key K) -> *V {
         m._end += 1
         m._count += 1
         _changed(m._changes)
-        m._slots[slot] = m._end
+        number = m._end
+        m._slots[slot] = number
         _note_count(m._entries, m._changes)
         _note_count(m._slots, m._changes - (m._end - m._count))
     }
-    return &m._entries[m._slots[slot] - 1].value
+    return &m._entries[number - 1].value
 }
 
 // Set the value for a key, adding the key if it is new.
@@ -149,7 +151,7 @@ fn Map.remove[K, V](m *Map[K, V], key K) -> ?V {
     if m._count == 0 {
         return none
     }
-    let mask = (2 * len(m._entries) - 1) as uint
+    let mask = 2 * len(m._entries) as uint - 1
     var gap = m._slot(key) as uint
     let index = m._slots[gap as int] - 1
     if index < 0 {

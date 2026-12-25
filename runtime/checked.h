@@ -165,9 +165,13 @@ static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int6
     if (!PY_INSIDE(old) || (PY_NOTED(old) && !(PY_NOTE_OF(old) & 1))) ++py_changes;
     else (py_renew)(slot, bytes, site->file, site->line);
 }
+static __attribute__((noinline, cold)) void py_slow_count(const void *p, int64_t count, const py_place *site) {
+    // The heap knows whether storage that is gone was just taken for a call.
+    if (!PY_NOTED(p) || PY_COUNT_OF(p)) (py_check_count)(p, count, site->file, site->line);
+}
 static inline __attribute__((always_inline)) void py_fast_check_count(const void *p, int64_t count, const py_place *site) {
-    // The slow one knows whether storage that is gone was just taken for a call.
-    if (PY_INSIDE(p) && !(PY_NOTED(p) && (!PY_COUNT_OF(p) || PY_COUNT_OF(p) == PY_COUNTED(count)))) (py_check_count)(p, count, site->file, site->line);
+    // The storage of a collection starts where its block does.
+    if (PY_INSIDE(p) && !(PY_MARK(p) & PY_FIRST && PY_COUNT_OF(p) == PY_COUNTED(count))) py_slow_count(p, count, site);
 }
 #define PY_AT(call, file, line) \
     do { static const py_place site = {NULL, file, line}; call; } while (0)
