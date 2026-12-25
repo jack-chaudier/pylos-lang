@@ -1802,6 +1802,24 @@ fn point(p *[]byte, to []byte) { *p = to }
                 result = self.invoke("run", "--sanitize", "main.pylos", size, "x", status=1, CC=str(apple), PYLOS_CACHE="off")
                 self.assertIn(b"use-after-poison", result.stderr)
 
+    def test_many_errors_take_the_memory_of_one(self):
+        def peak(line):
+            self.source.write_text("".join(f"struct S{i} {{\n    {line.format(i)}\n}}\n" for i in range(8000)))
+            log = os.open(self.root / "errors", os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+            pid = os.posix_spawn(PYLOS, [PYLOS, "check", str(self.source)], os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, log, 2)])
+            os.close(log)
+            _, status, usage = os.wait4(pid, 0)
+            errors = (self.root / "errors").read_text().count(": error: ")
+            return os.waitstatus_to_exitcode(status), errors, usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+        *_, clean = peak("a int")
+        # The program is loaded again after an error, and once kept what each load had read.
+        for line, count in (("a = 1 2", 20), ("a Missing{}", 20)):
+            with self.subTest(line=line):
+                status, errors, broken = peak(line)
+                self.assertEqual((status, errors), (1, count))
+                self.assertLess(broken, clean + (24 << 20))
+
     def test_check_reports_every_broken_declaration(self):
         self.source.write_text("""fn a() -> int => missing
 fn b[T](x T) -> T => other

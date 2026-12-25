@@ -23,6 +23,8 @@ struct Lost {
 
 // A function, a test or the statements of a script, in which a statement was wrong.
 struct Unit {
+    path str
+    // Null if the last load did not come to its file.
     src *Source
     // Where it starts, or -1 for a script.
     at int
@@ -218,7 +220,7 @@ fn reserve_word(log *Log, msg str) {
     let start = "expected an identifier, found keyword '"
     if begins(msg, start) {
         let item = take(log.mem, sizeof(Lost)) as *Lost
-        item.name = right_of(msg, len(start))
+        item.name = text_copy(log.mem, right_of(msg, len(start)))
         item.next = log.reserved
         log.reserved = item
     }
@@ -237,7 +239,7 @@ fn lose(log *Log, name str) {
         return
     }
     let item = take(log.mem, sizeof(Lost)) as *Lost
-    item.name = name
+    item.name = text_copy(log.mem, name)
     item.next = log.lost
     log.lost = item
 }
@@ -392,21 +394,56 @@ fn ends_well(s str, from int, to int) -> bool {
     return false
 }
 
-// The text with spaces for a part, so that every position stays. A function keeps its
+// Put spaces in the text for a part, so that every position stays. A function keeps its
 // header and gets an empty body.
-fn without(mem *Arena, s str, from int, to int, body bool) -> str {
-    let out = view(take(mem, len(s)), len(s))
-    for i in 0..len(s) {
-        out[i] = s[i]
-        if i >= from and i < to and not line_break(s[i]) {
+fn leave_empty(src *Source, from int, to int, body bool) {
+    if data(src.text) == data(src.given) {
+        src.text = text_copy(src.log.mem, src.text)
+    }
+    let out = view(data(src.text), len(src.text))
+    for i in from..to {
+        if not line_break(out[i]) {
             out[i] = ' '
         }
     }
     if body {
         out[from] = '{'
-        out[after_break(s, from + 1)] = '}'
+        out[after_break(src.text, from + 1)] = '}'
     }
-    return text(out)
+}
+
+// Load the program again as it is now. Only what the log and its files keep outlives the
+// memory of the load before, so many errors take no more memory than one.
+fn start_again(log *Log) {
+    let task = log.task
+    task.files = null
+    var part = log.parts
+    while part != null {
+        part.src = null
+        part = part.next
+    }
+    var last = &task.files
+    var src = log.files
+    while src != null {
+        let kept = source(log.mem, src.path, src.text, src.json)
+        keep_broken(kept, src)
+        kept.id = src.id
+        part = log.parts
+        while part != null {
+            if part.path == src.path {
+                part.src = kept
+            }
+            part = part.next
+        }
+        *last = kept
+        last = &kept.next
+        src = src.next
+    }
+    log.files = null
+    log.refused = null
+    log.restarts += 1
+    drop_arena(task.work)
+    exit(compile(task) as i32)
 }
 
 // Take the broken part around an error out of its file and start again. Return only when
@@ -465,7 +502,7 @@ fn recover(src *Source, at int, whole bool) {
     }
     lose_lines(src, from, to)
     if not whole and body >= 0 and after_break(s, body + 1) < to and at <= to and at > after_space(s, body + 1 + (s[body] == '=') as int) {
-        let item = take(src.mem, sizeof(Skipped)) as *Skipped
+        let item = take(src.log.mem, sizeof(Skipped)) as *Skipped
         item.at = from
         item.next = src.skipped
         src.skipped = item
@@ -473,15 +510,12 @@ fn recover(src *Source, at int, whole bool) {
         if s[body] == '=' and not has_part(s[from..body], "->") {
             lose_names(src, from, to)
         }
-        src.text = without(src.mem, s, body, to, true)
+        leave_empty(src, body, to, true)
     } else {
         lose_names(src, from, to)
-        src.text = without(src.mem, s, from, to, false)
+        leave_empty(src, from, to, false)
     }
-    log.refused = null
-    log.restarts += 1
-    log.task.files = log.files
-    exit(compile(log.task) as i32)
+    start_again(log)
 }
 
 // The declaration around a statement, or -1 in a script.
@@ -495,7 +529,7 @@ fn unit_around(s str, at int) -> int {
 
 fn find_part(log *Log, path str, at int) -> *Unit {
     var part = log.parts
-    while part != null and (part.src.path != path or part.at != at) {
+    while part != null and (part.path != path or part.at != at) {
         part = part.next
     }
     return part
@@ -594,15 +628,13 @@ fn go_on(log *Log) {
     }
     var part = log.parts
     while part != null {
-        if part.errors < most_in_part {
+        if part.src != null and part.errors < most_in_part {
             spread_lost(log, part)
         }
         part = part.next
     }
     log.rounds += 1
-    log.restarts += 1
-    log.task.files = log.files
-    exit(compile(log.task) as i32)
+    start_again(log)
 }
 
 fn leave_out(log *Log, item *Refused) {
@@ -612,7 +644,7 @@ fn leave_out(log *Log, item *Refused) {
     if start >= 0 and right_of(s, start) != "fn" and right_of(s, start) != "test" {
         let to = find_unit(s, start, true)
         lose_names(src, start, to)
-        src.text = without(src.mem, s, start, to, false)
+        leave_empty(src, start, to, false)
         return
     }
     var part = find_part(log, src.path, start)
@@ -622,6 +654,7 @@ fn leave_out(log *Log, item *Refused) {
         part.next = log.parts
         log.parts = part
     }
+    part.path = src.path
     part.src = src
     part.errors += 1
     let from = body_start(s, start)
@@ -630,7 +663,7 @@ fn leave_out(log *Log, item *Refused) {
     if first < 0 or part.errors >= most_in_part or (start >= 0 and s[from - 1] != '{') {
         part.errors = most_in_part
         if start >= 0 {
-            let done = take(src.mem, sizeof(Skipped)) as *Skipped
+            let done = take(src.log.mem, sizeof(Skipped)) as *Skipped
             done.at = start
             done.next = src.skipped
             src.skipped = done
@@ -639,7 +672,7 @@ fn leave_out(log *Log, item *Refused) {
     }
     let end = find_statement(s, from, to, first, true)
     lose_statement(log, part, s, first, end, item)
-    src.text = without(src.mem, s, first, end, false)
+    leave_empty(src, first, end, false)
 }
 
 fn body_start(s str, start int) -> int {

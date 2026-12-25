@@ -86,7 +86,7 @@ fn keep_warnings(p *Program) {
     if not p.warns {
         return
     }
-    var all = buffer(p.mem)
+    var all = buffer(p.log.mem)
     var item = p.warnings
     var count = 0
     while item != null {

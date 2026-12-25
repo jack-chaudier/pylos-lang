@@ -199,7 +199,7 @@ fn record(log *Log, src *Source, at int, msg str) {
     entry.msg = text_copy(log.mem, msg)
     entry.path = src.path
     entry.at = at
-    entry.text = diagnostic(src, at, msg)
+    entry.text = text_copy(log.mem, diagnostic(src, at, msg))
     src.fix = null
     var place = &log.entries
     while *place != null and (*place).path != entry.path {

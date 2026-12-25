@@ -229,7 +229,7 @@ struct Helper {
 }
 
 struct Report {
-    src *Source
+    file str
     at int
     next *Report
 }

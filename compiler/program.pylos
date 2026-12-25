@@ -245,15 +245,15 @@ fn report(source *Source, position int, msg str) {
     }
     var seen = p.reported
     // A program that is loaded again repeats its errors too.
-    while seen != null and ((seen.src != src and file_id(seen.src) != file_id(src)) or seen.at != at) {
+    while seen != null and (seen.at != at or seen.file != file_id(src)) {
         seen = seen.next
     }
     // Every instance of a generic function repeats its errors.
     if seen == null and reported_name(p.log, msg) {
         source.fix = null
     } else if seen == null {
-        let item = take(p.mem, sizeof(Report)) as *Report
-        item.src = src
+        let item = take(p.log.mem, sizeof(Report)) as *Report
+        item.file = file_id(src)
         item.at = at
         item.next = p.reported
         p.reported = item

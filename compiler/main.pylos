@@ -268,6 +268,8 @@ fn has_tests(files *Source) -> bool {
 // What to compile a program for, and what is known when it is loaded again.
 struct Task {
     mem *Arena
+    // What one load of the program needs. The next one frees it first.
+    work *Arena
     cmd str
     input str
     // The code from the command line, if input is '-e'.
@@ -294,7 +296,7 @@ struct Task {
 }
 
 fn compile(task *Task) -> int {
-    let mem = task.mem
+    let mem = task.work
     let cmd = task.cmd
     let json = task.json
     let native = cmd == "run" or cmd == "test" or cmd == "build"
@@ -565,8 +567,11 @@ fn driver(mem *Arena) -> int {
     if fix and (input == "-" or input == "-e") {
         return driver_error("--fix changes a file, so it cannot take standard input or -e", usage)
     }
+    var work = arena()
+    defer drop_arena(&work)
     var task = Task {
         mem: mem,
+        work: &work,
         cmd: cmd,
         input: input,
         code: content(&given),

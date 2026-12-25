@@ -9,6 +9,7 @@ import "expr"
 import "load"
 import "main"
 import "program"
+import "repair"
 import "types"
 
 struct LibraryName {
@@ -163,9 +164,9 @@ fn needs(first *Need, src *Source, module str) -> bool {
 
 fn library_need(p *Program, src *Source, module str) {
     if not needs(p.task.needs, src, module) {
-        let item = take(p.mem, sizeof(Need)) as *Need
+        let item = take(p.log.mem, sizeof(Need)) as *Need
         item.file = file_id(src)
-        item.module = module
+        item.module = text_copy(p.log.mem, module)
         item.next = p.task.needs
         p.task.needs = item
     }

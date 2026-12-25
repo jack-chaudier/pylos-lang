@@ -155,7 +155,7 @@ fn stem(path str) -> str {
 }
 
 fn load_path(src *Source, item *Node) -> str {
-    let mem = src.mem
+    let mem = saved(src)
     var name = item.name
     while len(name) > 2 and name[len(name) - 2..] == "/." {
         name = name[..len(name) - 2]
@@ -226,8 +226,16 @@ fn file_id(src *Source) -> str => match src.id {
     _ => src.id
 }
 
+// The memory for the names and texts of files, which another load of the program keeps.
+fn saved(src *Source) -> *Arena {
+    if src.log == null {
+        return src.mem
+    }
+    return src.log.mem
+}
+
 fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
-    let mem = src.mem
+    let mem = saved(src)
     if depth >= 128 {
         fail(src, item.at, "import nesting exceeds 128 files")
     }
@@ -281,7 +289,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
             earlier = before
         }
     }
-    let child = source(mem, path, code, src.json)
+    let child = source(src.mem, path, code, src.json)
     child.log = src.log
     keep_broken(child, earlier)
     child.id = id
@@ -340,13 +348,17 @@ fn load_visit(loader *Loader, src *Source, depth int) {
 // The path '-e' stands for the code that the command line holds, and check --fix has the
 // text already.
 fn load(mem *Arena, path str, given str, json bool, needs *Need, before *Source, log *Log) -> *Source {
+    var keep = mem
+    if log != null {
+        keep = log.mem
+    }
     var code = given
     if before != null {
         code = before.text
     } else if path == "-e" {
-        load_valid(mem, path, code, json, null, 0)
+        load_valid(keep, path, code, json, null, 0)
     } else if log == null or not log.fixing {
-        code = read_source(mem, path, json)
+        code = read_source(keep, path, json)
     }
     let root = source(mem, path, code, json)
     root.log = log
@@ -355,7 +367,7 @@ fn load(mem *Arena, path str, given str, json bool, needs *Need, before *Source,
         log.files = root
     }
     if path != "-" and path != "-e" {
-        root.id = canonical(mem, path)
+        root.id = canonical(keep, path)
     }
     var loader = Loader { first: root, last: root, needs: needs, before: before }
     load_visit(&loader, root, 1)
