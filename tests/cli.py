@@ -6093,7 +6093,7 @@ for i in 0..9 by s { print(i, " ") }
         # The generated C is also clean for someone who compiles it separately.
         code = self.invoke("emit-c", "main.pylos").stdout
         self.source.with_suffix(".c").write_bytes(code)
-        flags = ["-std=c11", "-pthread", "-Werror=overflow", "-Werror=pointer-to-int-cast", "-c", "-o", os.devnull]
+        flags = ["-std=c11", "-pthread", "-Werror=overflow", "-Werror=pointer-to-int-cast", "-c", "-o", "main.o"]
         subprocess.run(["cc", *flags, "main.c"], cwd=self.root, check=True)
 
     def test_writes_are_called_where_they_run_once(self):
