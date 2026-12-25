@@ -553,6 +553,19 @@ println(s, n)
                                  "Take a copy with m.entries(), and sort it with sort_by and a function of your own")
                 self.assertEqual((error["line"], error["column"]), (6, 9))
 
+    def test_two_free_methods_are_an_error_in_every_order(self):
+        method = 'import "r"\nfn R.free(r R) {\n    println("%s ", r.s)\n    free(r.s)\n}'
+        self.files(r="struct R { s str }\nfn mk(s str) -> R => R { s: concat(s) }", e1=method % "e1", e2=method % "e2",
+                   a='import "r"\nimport "e1"\nfn use_a() {\n    own xs List[R] = List.new()\n    xs.push(mk("a"))\n    defer free_all(xs[..])\n}')
+        fill = 'own xs List[R] = List.new()\nxs.push(mk("m"))\ndefer free_all(xs[..])\n'
+        values = 'own m Map[int, R] = Map.new()\nm.set(1, mk("m"))\ndefer m.free_values()\n'
+        for order in ("e2 e1 a", "e1 e2 a", "a e2 e1", "a e1 e2", "e1 a e2"):
+            head = "".join(f'import "{name}"\n' for name in order.split()) + 'import "r"\n'
+            for code in (fill + "use_a()", "use_a()\n" + fill, values, 'own x = mk("m")'):
+                with self.subTest(order=order, code=code):
+                    self.assertRegex(self.check(head + code, "'R.free' is in both")["message"], r"is in both e[12]\.pylos and e[12]\.pylos\. Rename one")
+        self.script('import "a"\nimport "e1"\nimport "r"\n' + fill + "use_a()", b"e1 a\ne1 m\n")
+
     def test_own_calls_the_free_method_of_a_built_in_type(self):
         for ty, value, shown in (("int", "3", "3"), ("bool", "true", "true"), ("float", "2.5", "2.5"), ("f32", "1.5", "1.5"),
                                  ("u16", "9", "9"), ("byte", "7", None)):

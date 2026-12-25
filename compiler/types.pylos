@@ -637,6 +637,23 @@ fn runaway(d *Decl, within *Decl, args *TypeArg) -> bool {
     return false
 }
 
+// What is wrong when a file sees two methods of one name for a type, or "". find takes one
+// of them when it has no place for the error.
+fn two_methods(p *Program, src *Source, ty *Type, name str) -> str {
+    let found = method_in(p, src, ty, name)
+    if found == null or found.src == src {
+        return ""
+    }
+    var d = p.names[bucket(found.n.name, len(p.names))]
+    while d != null {
+        if d.n.name == found.n.name and d.owner == found.owner and first_declared(d) != found and in_view(src, d) and not standard(d.src) {
+            return cat5(p.mem, "'", d.n.name, "' is in both ", file_name(p, found.src), cat4(p.mem, " and ", file_name(p, d.src), ". Rename one", ""))
+        }
+        d = d.chain
+    }
+    return ""
+}
+
 // What a file sees as the free method of a type, or of the one that it holds or points
 // to, or null.
 fn free_in(p *Program, src *Source, ty *Type) -> *Decl => method_in(p, src, ty, "free")
@@ -657,8 +674,11 @@ fn method_in(p *Program, src *Source, ty *Type, name str) -> *Decl {
 fn seen_alike(p *Program, args *TypeArg, a *Source, b *Source) -> bool {
     var item = args
     while a != b and item != null {
-        if free_in(p, a, item.ty) != free_in(p, b, item.ty) or method_in(p, a, item.ty, "before") != method_in(p, b, item.ty, "before") {
-            return false
+        for name in ["free", "before"] {
+            // Of two methods, the file gets an error and never an instance of another file.
+            if method_in(p, a, item.ty, name) != method_in(p, b, item.ty, name) or two_methods(p, a, item.ty, name) != "" or two_methods(p, b, item.ty, name) != "" {
+                return false
+            }
         }
         item = item.next
     }

@@ -273,6 +273,10 @@ fn check_order(b *Body, n *Node, d *Decl) {
         // Name the import when another file declares it.
         f = use(b.p, b.src, title, type_decl(pointee(owner)), n.at, false)
     }
+    let twice = two_methods(b.p, b.viewer, owner, "before")
+    if twice != "" {
+        reject(b.src, n.at, twice)
+    }
     if f == null {
         shape = cat3(m, "Declare fn ", shape, ", which says whether a comes before b")
         if sorts {
