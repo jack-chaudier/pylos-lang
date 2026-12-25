@@ -8,17 +8,19 @@ typedef struct {
     int line;
 } py_showing;
 /* The slices and pointers around the value being written, to notice one that leads
- * back to itself. */
+ * back to itself. A slice that starts where one around it does can be another part of
+ * the same storage, so the length counts too. It is 0 for a pointer. */
 typedef struct py_seen {
     const struct py_seen *up;
     const void *at;
+    int64_t len;
     int type;
     py_showing *all;
 } py_seen;
 enum { PY_FOLLOWED = 100, PY_SHOWN_ITEMS = 20 };
-static bool py_shown_around(const py_seen *up, const void *at, int type) {
+static bool py_shown_around(const py_seen *up, const void *at, int64_t len, int type) {
     for (; up; up = up->up)
-        if (up->at == at && up->type == type) return true;
+        if (up->at == at && up->len == len && up->type == type) return true;
     return false;
 }
 static void py_show_more(py_out *out) { py_out_str(out, py_text_of("...")); }

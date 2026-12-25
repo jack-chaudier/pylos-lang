@@ -269,10 +269,10 @@ fn shower(b *Body, ty *Type, object bool) -> str {
         show_items(h, v, found.number, object or is_map(ty))
     } else if ty.kind == T.Ptr {
         line(h, "if (!v || up->all->brief) {\npy_show_address(out, v);\nreturn;\n}")
-        line(h, cat3(m, "if (py_shown_around(up, v, ", found.number, ") || !up->all->left) {\npy_show_more(out);\nreturn;\n}"))
+        line(h, cat3(m, "if (py_shown_around(up, v, 0, ", found.number, ") || !up->all->left) {\npy_show_more(out);\nreturn;\n}"))
         check_live(h, "v", 0)
         line(h, "--up->all->left;")
-        line(h, cat3(m, "py_seen now = {up, v, ", found.number, ", up->all};"))
+        line(h, cat3(m, "py_seen now = {up, v, 0, ", found.number, ", up->all};"))
         show(h, "out", plain(ty.inner, "(*v)"), "&now", false)
     } else if has_elements(h, ty) {
         show(h, "out", viewed(h, v), "up", false)
@@ -313,8 +313,8 @@ fn show_items(h *Body, v Value, id str, braces bool) {
     let cells = cat(m, items, ".data")
     follow(h, v.ty, "this value is nested too deeply to print")
     line(h, cat3(m, "py_showing *all = up->all;\nint64_t i = 0, end = ", size, ", count = 0;"))
-    line(h, cat5(m, "if (end > 0 && py_shown_around(up, ", cells, ", ", id, ")) {\npy_show_more(out);\nreturn;\n}"))
-    line(h, cat5(m, "py_seen now = {up, ", cells, ", ", id, ", all};"))
+    line(h, cat5(m, "if (end > 0 && py_shown_around(up, ", cells, ", end, ", id, ")) {\npy_show_more(out);\nreturn;\n}"))
+    line(h, cat5(m, "py_seen now = {up, ", cells, ", end, ", id, ", all};"))
     if braces {
         line(h, "py_out_byte(out, '{');")
     } else {

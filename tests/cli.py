@@ -7876,6 +7876,10 @@ var floats = [0.0 / 0.0]
 println(floats == floats, chain(1000) == chain(1000), chain(1000) == chain(1001))
 """
         self.script(code, b"[N { v: 1, kids: ... }]truetruefalsefalse\n{1: M { v: 1, kids: ... }}true\n[E.Pair(..., 3)]true\ntruefalse\nfalsetruefalse\n")
+        # A slice of the same storage is another value if it has another length.
+        self.script("struct N { v int, seen []N }\nvar all = alloc(N, 2)\nall[0].v = 10\nall[1] = N { v: 11, seen: all[..1] }\nprintln(all[..])\n"
+                    "all[0].seen = all[..1]\nprintln(all[1])\nfree(all)\n",
+                    b"[N { v: 10, seen: [] }, N { v: 11, seen: [N { v: 10, seen: [] }] }]\nN { v: 11, seen: [N { v: 10, seen: ... }] }\n")
         compare, show = "these values are nested too deeply to compare", "this value is nested too deeply to print"
         for name, use, reason in (("==", "println(cyclic(1) == cyclic(1))", compare), ("assert", "assert(cyclic(1) == cyclic(1))", compare),
                                   ("thread", "fn f() { println(cyclic(1)[0] == cyclic(1)[0]) }\nlet t = spawn f(); join(t)", compare),
