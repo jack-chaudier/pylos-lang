@@ -846,6 +846,10 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         if v.ty == null {
             unknown_name(b, n)
         }
+        let item = find_binding(b, n.name)
+        if item != null and item.watched {
+            check_live(b, cat(m, "&", v.code), n.at)
+        }
         return v
     }
     if k == K.Method {

@@ -136,9 +136,37 @@ println(size, " ", grade(85))
 A statement that starts with `{` is a block with its own scope. Its names, its `own` variables and its `defer` calls end with it, and `return`, `break` and `continue` pass through it. Use one to free a large value before the function goes on.
 
 - `for i in lo..hi` excludes hi. `lo..=hi` includes it when reached. Bounds and step evaluate once, left to right. The bounds have the same integer type, and the step can have any. The default step is one. A negative `by` step descends. A step pointing away from the endpoint produces an empty range. Zero fails at runtime.
-- `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element.
-- `for i, item in items` also counts the items from 0 in `i`, an `int`. Over a [`Map`](#imports-and-the-standard-library) or its `view()` the two names are the key and the value, as in `for word, count in counts`. A `continue` counts too. A range takes one name. Name what you do not need `_`. Neither name can be assigned to.
+- `for item in items` iterates over a fixed array by value, a slice by its captured view, a string by byte, the elements of a [collection](#collections-and-iterators) or the values of an iterator. Each iteration binds a copy of the element, unless the body [changes it](#changing-the-items-of-a-loop).
+- `for i, item in items` also counts the items from 0 in `i`, an `int`. Over a [`Map`](#imports-and-the-standard-library) or its `view()` the two names are the key and the value, as in `for word, count in counts`. A `continue` counts too. A range takes one name. Name what you do not need `_`. The position and the key cannot be changed.
 - `defer call(...)` runs at the end of the enclosing block in reverse registration order. Names resolve where defer appears. Arguments are evaluated at exit, after capturing a return value. Break and continue clean up the blocks they leave. Fatal errors and panics do not unwind. To free one value, [`own`](#owned-bindings) is shorter.
+
+### Changing the items of a loop
+
+A loop that changes its item changes the element itself.
+
+```pylos
+struct Trader {
+    cash int,
+    history List[int]
+}
+
+var traders = [Trader { cash: 5, .. }, Trader { cash: 7, .. }]
+for t in traders {
+    t.cash += 10
+    t.history.push(t.cash)
+}
+own stock Map[str, int] = Map.new()
+stock.set("bolt", 4)
+for name, count in stock { count *= 2 }
+println(traders[1].history[0], " ", stock.get("bolt") else 0)
+for t in traders { t.history.free() }
+```
+
+- The body changes the item if it assigns to it or a part of it, takes the address or a slice of one, or calls a method on one that takes a pointer. A nested loop that changes the items of an array in the item does too. What a pointer or slice in the item refers to is not a part of it.
+- This goes for an array, a slice, a `List` or another type whose `view()` is a slice, a pointer to one, and for the value of a `Map` entry, as in `for e in m { e.value += 1 }`. In every other loop the item is a copy. A range, a string, an iterator, the position and the key give nothing to change.
+- In a loop that changes its item, reading the item after the element was changed in another way, as in `xs[0] = 1`, gives the new value. A copy keeps the old one.
+- The list must not grow or shrink before the loop ends, as with a kept `&xs[i]`. `check` rejects a call such as `xs.push(x)` on it in the body, unless a `return` or `break` follows in the same or an outer block. A checked run stops when the item is used after any other such change.
+- The items must have a place that lasts: an array is a `var`, and the result of a call or a literal goes into a variable first. The item can still not be given to `own`, because the list keeps it.
 
 ## Enums with fields
 

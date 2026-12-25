@@ -49,6 +49,13 @@ struct Binding {
     exposed bool
     // Whether it is one of two names that a loop over a Map gives.
     pair bool
+    // Whether it is the element of a loop that changes its item, and the variable that the
+    // loop is over, or null. A checked run looks at the memory before each use.
+    element bool
+    source *Binding
+    watched bool
+    // The arena around the element, or -1. See arena_around.
+    around int
     // Whether a defer calls a function of the program with it, which may join its threads.
     deferred bool
     // The arena that holds its memory, or 0, and whether it keeps one value in the arena

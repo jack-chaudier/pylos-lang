@@ -1,0 +1,188 @@
+// Whether a loop changes its item. The item is then the element itself. Each of these
+// changes is an error for a copy, so a loop that has none keeps its copy.
+import "ast"
+import "body"
+import "enums"
+import "expr"
+import "types"
+
+struct Items {
+    b *Body
+    // The name of the item and the type of an element.
+    name str
+    ty *Type
+    // Whether an element is an entry of a Map, of which only the value can change.
+    entry bool
+    // The list of the library that the loop is over, or null, and its variable.
+    list *Node
+    owner str
+    changed bool
+    // The first change of another part of an entry.
+    key *Node
+    // The first call that changes how many items the list has before the next pass.
+    grows *Node
+}
+
+fn changes_of(b *Body, n *Node, ty *Type, entry bool, list bool) -> Items {
+    var t = Items { b: b, name: n.name, ty: ty, entry: entry, list: null, owner: "", changed: false, key: null, grows: null }
+    let from = path_root(n.a)
+    if list and from != null {
+        t.list = n.a
+        t.owner = from.name
+    }
+    look(&t, n.b, 0, false)
+    return t
+}
+
+// The type of a place inside the item, or null for one elsewhere, also behind a pointer
+// or slice in the item.
+fn inside(t *Items, n *Node) -> *Type {
+    if n.kind == K.Name {
+        return match n.name == t.name {
+            true => t.ty,
+            false => null
+        }
+    }
+    if n.kind != K.Field and n.kind != K.Index {
+        return null
+    }
+    let base = inside(t, n.a)
+    if base == null {
+        return null
+    }
+    if n.kind == K.Index {
+        return match base.kind == T.Array {
+            true => base.inner,
+            false => null
+        }
+    }
+    let field = member(base, n.name)
+    if field == null or (base.kind != T.Record and base.kind != T.Tagged) {
+        return null
+    }
+    return field.ty
+}
+
+fn touch(t *Items, place *Node) {
+    if inside(t, place) == null {
+        return
+    }
+    var first = place
+    while first.kind != K.Name and first.a.kind != K.Name {
+        first = first.a
+    }
+    if t.entry and (first.kind != K.Field or first.name != "value") {
+        if t.key == null {
+            t.key = place
+        }
+        return
+    }
+    t.changed = true
+}
+
+// Look through statements or expressions. loops counts the loops inside this one, and
+// leaves says that a return or break ends this pass anyway.
+fn look(t *Items, first *Node, loops int, leaves bool) {
+    var last = first
+    while last != null and last.next != null {
+        last = last.next
+    }
+    let ends = leaves or (last != null and (last.kind == K.Return or (last.kind == K.Break and loops == 0)))
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.Assign or (k == K.Unary and n.name == "&") {
+            touch(t, n.a)
+        } else if k == K.Slice {
+            let ty = inside(t, n.a)
+            if ty != null and ty.kind == T.Array {
+                touch(t, n.a)
+            }
+        } else if k == K.Method {
+            let ty = inside(t, n.a)
+            if ty != null and ty.kind != T.Ptr and takes_pointer(t.b, ty, n.name) {
+                touch(t, n.a)
+            }
+            if not ends and t.grows == null and t.list != null and same_path(t.list, n.a) and resizes(n.name) {
+                t.grows = n
+            }
+        }
+        let loop = k == K.Each or k == K.Range
+        if loop or k == K.While {
+            var again = t.name == n.name
+            if k == K.Each {
+                again = again or (n.c != null and n.c.name == t.name)
+                // The items of an array are parts of it.
+                let ty = inside(t, n.a)
+                if ty != null and ty.kind == T.Array and changes_of(t.b, n, ty.inner, false, false).changed {
+                    touch(t, n.a)
+                }
+            }
+            look(t, n.a, loops, ends)
+            if k == K.Range {
+                look(t, n.b, loops, ends)
+                look(t, n.c, loops, ends)
+            }
+            let body = match k == K.Range {
+                true => n.d,
+                false => n.b
+            }
+            if not again {
+                hide(t, n.name)
+                look(t, body, loops + 1, ends)
+            }
+        } else {
+            look(t, n.a, loops, ends)
+            if k == K.If {
+                hide(t, n.name)
+            }
+            if k != K.If or n.name != t.name {
+                look(t, n.b, loops, ends)
+            }
+            look(t, n.c, loops, ends)
+            look(t, n.d, loops, ends)
+        }
+        if k == K.Let or k == K.Var {
+            hide(t, n.name)
+            if n.name == t.name {
+                // It means another variable from here on.
+                return
+            }
+        }
+        n = n.next
+    }
+}
+
+// A new variable with the name of the list hides it.
+fn hide(t *Items, name str) {
+    if name == t.owner {
+        t.list = null
+    }
+}
+
+fn takes_pointer(b *Body, ty *Type, name str) -> bool {
+    let d = method(b, ty, name)
+    return d != null and d.n.a != null and d.n.a.a.kind == K.Ptr
+}
+
+fn resizes(name str) -> bool => match name {
+    "push", "insert", "pop", "remove", "truncate", "clear", "reserve", "free" => true,
+    _ => false
+}
+
+// Whether a loop can change the items of this expression. Those of a call's result or a
+// literal are gone after the loop, or belong to a place that the loop does not show.
+fn lasting(b *Body, n *Node) -> bool {
+    var x = n
+    while true {
+        let ty = probe(b, x).ty
+        if x.kind == K.Name or (ty != null and ty.kind == T.Ptr) or (x.kind == K.Unary and x.name == "*") {
+            return true
+        }
+        if x.kind != K.Field and x.kind != K.Index and x.kind != K.Slice {
+            return false
+        }
+        x = x.a
+    }
+    return false
+}

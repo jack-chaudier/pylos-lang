@@ -392,7 +392,11 @@ fn root_of(b *Body, place *Node) -> *Binding {
     if x.kind != K.Name {
         return null
     }
-    return find_binding(b, x.name)
+    let item = find_binding(b, x.name)
+    if item != null and item.element {
+        return item.source
+    }
+    return item
 }
 
 // The C names of parameters start with an a and all others with a v.

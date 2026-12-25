@@ -4609,8 +4609,7 @@ println(stale(&xs))
             ("struct P { x int }\nfn f() -> ?P => none\nprintln(f().x)", "may be none"),
             ('import "std/map"\nfn f(m Map[str, int]) { m.set("a", 1) }', "Take a *Map[str, int]"),
             ("fn f(n int) { n += 1 }", "'n' is a parameter"),
-            ("struct P { x int }\nfn f(ps []P) { for p in ps { p.x = 1 } }", "a copy of the element"),
-            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.value = 1 } }', "a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for e in m { e.key = 1 } }', "a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"),
             ("for i in 0..3 { i = 4 }", "a loop variable"),
             ("fn f(o ?int) {\n    var x = 0\n    x = o else { println(1) }\n}", "must return, break, continue, panic or die"),
             ("fn f(o ?int) -> int {\n    let x = o else {\n        0\n    }\n    return x\n}", "write value else other on one line"),
@@ -4624,22 +4623,20 @@ println(stale(&xs))
             ("for i, in [1] {}", "found keyword 'in'"),
             ("let xs = [1]\nfor i, x in enumerate(xs) {}", "Write for i, x in xs"),
             ("for i, x in [1] { i = 2 }", "'i' is a loop variable. Copy it into a var"),
-            ("var xs = [1]\nfor i, x in xs { x = 2 }", "'x' is a copy of the element. Change xs[i]"),
             ('let s = "ab"\nfor i, c in s { c = 0 }', "'c' is a copy of a byte, and a str is read-only. Copy it into bytes from alloc"),
             ('for c in "ab" { c = 0 }', "a str is read-only"),
-            ("var xs = [1]\nfor _, x in xs { x = 2 }", "Loop over the indexes with for i in 0..len(xs) and change xs[i]"),
             ("for i, x in [1] { let i = 2 }", "duplicate local 'i'"),
             ("for _, x in [1] { println(_) }", "_ drops a value"),
-            ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value) or through the pointer at(k)"),
-            ('import "std/map"\nfn f(m Map[int, int]) { for _, v in m { v = 1 } }',
-             "'v' is a copy of the value. Name its key, as in for key, v in m. Then change it with set(key, value) or through the pointer at(key)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m.view() { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value) or through the pointer at(k)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for _, v in m.view() { v = 1 } }',
+             "'v' is a copy of the value. Name its key, as in for key, v in m.view(). Then change it with set(key, value) or through the pointer at(key)"),
             ('import "std/map"\nfn f(m Map[int, int]) { for k, v in m.view() { v = 1 } }', "'v' is a copy of the value. Change it with set(k, value)"),
             ('import "std/map"\nfn f(m Map[int, int]) { for i, e in m.view() { println(i, e.key) } }',
              "int has no field 'key'. The two names of a loop over a Map are already the key and the value"),
             ('import "std/map"\nstruct It { vale int }\nfn f(m Map[str, It]) { for _, item in m { println(item.value) } }', "It has no field 'value', did you mean 'vale'?"),
             ('import "std/map"\nstruct It { x int }\nfn f(m Map[str, It]) { for _, item in m { println(item.value) } }', "It has no field 'value'. The two names of a loop"),
             ('import "std/map"\nstruct P { x int }\nfn f(m Map[str, P]) { for i, e in m { println(i.value) } }', "str has no field 'value'. The two names of a loop over a Map"),
-            ('import "std/map"\nfn f(m Map[int, int]) { for _, key in m { key = 1 } }', "as in for k, key in m. Then change it with set(k, value)"),
+            ('import "std/map"\nfn f(m Map[int, int]) { for _, key in m.view() { key = 1 } }', "as in for k, key in m.view(). Then change it with set(k, value)"),
             ("for i := 0; i < 3; i += 1 {}", "write for i in 0..n"),
             ("for (int i = 0; i < 3; i++) {}", "write for i in 0..n"),
             ("for true {}", "or while for a loop with a condition"),
@@ -5112,6 +5109,67 @@ println(stale(&xs))
         ))
         # A map that finds no key by its hash can have any.
         self.check(start + "let m Map[Point, int] = Map.new()\nfor e in m { println(e.key.x) }\nprintln(len(m))")
+
+    def test_a_loop_that_changes_its_items(self):
+        start = ('import "std/list"\nimport "std/map"\nstruct R { a []int, n int }\n'
+                 "fn R.view(r *R) -> []int { r.n += 1; return r.a }\nfn bump(n *int) { *n += 1 }\n"
+                 "fn made() -> List[int] => List.new()\nconst C = [1, 2]\n"
+                 "fn f(xs *List[int], m Map[int, int], a [2]int, rs []R) {\n    ")
+        place = "changing the items of this loop requires a mutable place. "
+        kept = "this loop changes its items, and nothing keeps them after it. Put them in a variable first, as in var xs = ..., and loop over xs. To change only a copy, write var y = x in the loop"
+        grows = " changes the list while the loop changes its items in place. Do that after the loop, or loop over the indexes with for i in 0..len(xs)"
+        entry = "'e' is a copy of the entry. Change its value with set(e.key, value) or through the pointer at(e.key)"
+        self.check_places([(start + line + "\n}", 9, column, message) for line, column, message in (
+            ("for x in made() { x += 1 }", 14, kept),
+            ("for x in xs.view() { x += 1 }", 14, kept),
+            ("for x in [1, 2] { bump(&x) }", 14, kept),
+            ("for x in if a[0] == 1 { rs } else { [] } { x.n = 1 }", 14, kept),
+            ("for x in a { x = 1 }", 14, place + "'a' is a parameter. Take a *[2]int to change the caller's value, or copy it into a var"),
+            ("for x in C { x = 1 }", 14, place + "'C' is a const. Copy it into a var"),
+            ("let b = [1]; for x in b { x = 1 }", 27, place + "Declare it with var"),
+            ("for x in xs { x += 1; xs.push(x) }", 27, "xs.push" + grows),
+            ("for x in xs { while x < 9 { x += 1; if x == 7 { xs.remove(0); break } } }", 53, "xs.remove" + grows),
+            ("for e in m { e.key = 1 }", 18, entry),
+            ("for e in m { bump(&e.key) }", 23, entry),
+            ("for e in m { e.value = 1; e.key = 1 }", 31, "a loop over a Map can change e.value, and the key stays. Remove the entry and set another"),
+            ("for k, v in m { v = 1; k = 1 }", 28, "'k' is a loop variable. Copy it into a var"),
+            ("for i, x in xs { x = 1; i = 1 }", 29, "'i' is a loop variable. Copy it into a var"),
+            ("for i in 0..3 { bump(&i) }", 26, "'i' is a loop variable. Copy it into a var, or use while"),
+            ("for e in m.view() { e.value = 1 }", 25, "'e' is a loop variable. Copy it into a var"),
+            ('for c in "ab" { bump(&c) }', 26, "'c' is a copy of a byte, and a str is read-only"),
+            # A view that takes a pointer is the library's or the program's call, not a change in the body.
+            ("for r in rs { println(len(r)) }", 31, "'r' is a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"),
+            # What own frees, a list cannot keep.
+            ('var ss = [concat("a")]; for s in ss { own t = s; s = "" }', 51, "own frees a value at the end of its block, and this one is borrowed"),
+            ("own ys List[int] = List.new(); for y in ys { let t = spawn bump(&y) }", 58, "this thread may still use it then"),
+            ("var ys List[str] = List.new(); for y in ys { arena { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
+            ("var ys List[str] = List.new(); arena { for y in ys { y = concat(1) } }", 62, "cannot keep memory of the arena in y, which outlives it"),
+        )])
+        self.check_places([(line, 1, column, message) for line, column, message in (
+            ("fn g() -> *int { var a = [1]; for x in a { return &x }; return null }", 51, "cannot return a reference to local storage"),
+            ('import "std/list"; fn g() -> *int { own a List[int] = List.new(); for x in a { return &x }; return null }', 87, "this refers to 'a', which is freed here"),
+        )])
+        # The list may change when the pass is the last one.
+        self.script('import "std/list"\nown xs List[int] = List.new()\nxs.push(1)\n'
+                    "for x in xs {\n    if x == 1 {\n        x = 5\n        xs.push(2)\n        break\n    }\n}\nprint(xs[0], xs[1])", b"52")
+
+    def test_checked_runs_catch_a_list_that_changes_under_its_loop(self):
+        start = ('import "std/list"\nimport "std/map"\nfn add(xs *List[int]) -> int { xs.push(1); return 1 }\n'
+                 "own xs List[int] = List.new()\nxs.push(3)\nown m Map[int, int] = Map.new()\nm.set(1, 1)\nlet ys = &xs\n")
+        for line, message in (
+            ("for x in xs { add(&xs); x = 1 }", b":9: runtime error: stale view"),
+            ("for x in xs { x += add(&xs) }", b":9: runtime error: stale view"),
+            ("for x in xs { x = 1; ys.push(1); println(x) }", b":9: runtime error: stale view"),
+            ("for x in xs { x = 1; ys.free(); println(x) }", b":9: runtime error: use of freed memory"),
+            ("for x in xs { if x == 3 { xs.push(1); println(x); x = 1; break } }", b":9: runtime error: stale view"),
+            ("for e in m { m.set(2, 2); m.set(3, 3); e.value = 2 }", b":9: runtime error: stale view"),
+            ("for e in m { m.remove(1); e.value = 2 }", b":9: runtime error: use of a removed entry"),
+        ):
+            with self.subTest(line=line):
+                self.source.write_text(start + line)
+                result = self.invoke("run", "main.pylos", status=1)
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(message, result.stderr)
 
     def test_an_if_that_gives_a_value(self):
         start = "struct P { x int }\nfn owned() -> str => concat(\"a\")\nfn f(a bool, v ?int, s str) -> int {\n    "

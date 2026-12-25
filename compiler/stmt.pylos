@@ -6,6 +6,7 @@ import "checked"
 import "core"
 import "enums"
 import "expr"
+import "items"
 import "methods"
 import "program"
 import "trace"
@@ -1100,6 +1101,38 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     leave(b)
 }
 
+// Prepare a loop that changes its items: refuse what it cannot change, and find the
+// place of an array only once.
+fn item_places(b *Body, n *Node, from *Node, seq Value, found Items) -> Value {
+    let m = b.mem
+    if found.key != null {
+        reject(b.src, found.key.at, cat3(m, "a loop over a Map can change ", n.name, ".value, and the key stays. Remove the entry and set another"))
+    }
+    if not lasting(b, n.a) {
+        reject(b.src, n.a.at, cat3(m, "this loop changes its items, and nothing keeps them after it. Put them in a variable first, as in var xs = ..., and loop over xs. To change only a copy, write var y = ", n.name, " in the loop"))
+    }
+    if found.grows != null {
+        let list = source_of(b, n.a)
+        reject(b.src, found.grows.at, cat5(m, list, ".", found.grows.name, " changes the list while the loop changes its items in place. Do that after the loop, or loop over the indexes with for i in 0..len(", cat(m, list, ")")))
+    }
+    let root = root_of(b, from)
+    if root != null {
+        forget(b, root)
+        root.exposed = true
+    }
+    if seq.ty.kind != T.Array {
+        lend(b, seq.code)
+        return freeze(b, seq)
+    }
+    if not writable(seq) {
+        need_mutable(b, n.a.at, n.a, "changing the items of this loop")
+    }
+    let place = temp(b, pointer(b.p, seq.ty), cat3(m, "&(", seq.code, ")"))
+    var items = plain(seq.ty, cat3(m, "(*", place.code, ")"))
+    items.storage = seq.storage
+    return items
+}
+
 fn each_loop(b *Body, n *Node) {
     let m = b.mem
     var from = n.a
@@ -1115,9 +1148,6 @@ fn each_loop(b *Body, n *Node) {
     }
     var gone = ""
     var fixed = "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"
-    if n.c != null and n.c.name != "_" and (n.a.kind == K.Name or n.a.kind == K.Field) {
-        fixed = cat5(m, "a copy of the element. Change ", source_of(b, n.a), "[", n.c.name, "]")
-    }
     if found.method != null and seq.ty.kind == T.Record and standard(found.method.src) {
         // The view of a Map. Its next would take a call for each entry.
         gone = seq.code
@@ -1139,21 +1169,42 @@ fn each_loop(b *Body, n *Node) {
         let name = pointee(seq.ty).name
         reject(b.src, n.at, cat5(m, "cannot iterate over ", name, ". Its next must take a *", name, cat(m, " and return an optional other than ?*", name)))
     }
-    seq = freeze(b, seq)
     let ty = seq.ty
     var elem = ty.inner
-    var size = cat3(m, "(", seq.code, ").len")
     if ty.kind == T.Str {
         elem = b.p.byte_ty
         fixed = "a copy of a byte, and a str is read-only. Copy it into bytes from alloc, or build a new one with Builder from std/text"
-    } else if ty.kind == T.Array {
-        size = number(m, ty.count)
-    } else if ty.kind != T.Slice {
+    } else if ty.kind != T.Array and ty.kind != T.Slice {
         var repair = ""
         if integer(ty) {
             repair = cat4(m, ". Write for ", n.name, " in 0..", source_of(b, n.a))
         }
         reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
+    }
+    let pair = gone != "" and n.c != null
+    var changed = false
+    var items = Storage.Indirect
+    if ty.kind != T.Str and ty.inner != null {
+        var kind = elem
+        if pair {
+            kind = member(elem, "value").ty
+        }
+        let found_list = found.method != null and gone == "" and standard(found.method.src)
+        let look = changes_of(b, n, kind, gone != "" and not pair, found_list)
+        changed = look.changed
+        if changed {
+            seq = item_places(b, n, from, seq, look)
+            if ty.kind == T.Array and seq.storage == Storage.Local {
+                items = Storage.Local
+            }
+        }
+    }
+    if not changed {
+        seq = freeze(b, seq)
+    }
+    let size = match ty.kind == T.Array {
+        true => number(m, ty.count),
+        false => cat3(m, "(", seq.code, ").len")
     }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
@@ -1169,7 +1220,6 @@ fn each_loop(b *Body, n *Node) {
         check_live(b, cat(m, "&", item), n.at)
     }
     var own = item
-    let pair = gone != "" and n.c != null
     if pair {
         // The two names are the fields of an entry.
         bind_first(b, n, member(elem, "key").ty, cat(m, item, ".f_key"))
@@ -1178,9 +1228,23 @@ fn each_loop(b *Body, n *Node) {
     } else {
         bind_first(b, n, b.p.int_ty, i)
     }
-    var v = temp(b, elem, own)
-    v.storage = Storage.Immutable
-    bind_fixed(b, n.name, v, fixed)
+    if changed {
+        let place = temp(b, pointer(b.p, elem), cat(m, "&", own))
+        var v = plain(elem, cat3(m, "(*", place.code, ")"))
+        v.storage = items
+        let source = root_of(b, from)
+        let around = arena_around(b, from, ty.kind != T.Array)
+        bind(b, n.name, v)
+        let item = local(b.scope, n.name)
+        item.element = true
+        item.source = source
+        item.around = around
+        item.watched = items == Storage.Indirect
+    } else {
+        var v = temp(b, elem, own)
+        v.storage = Storage.Immutable
+        bind_fixed(b, n.name, v, fixed)
+    }
     mark_pair(b, n, pair)
     statements(b, n.b)
     mark(b, n.at)

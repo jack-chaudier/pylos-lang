@@ -225,6 +225,12 @@ fn arena_around(b *Body, place *Node, pointer bool) -> int {
     var s = b.scope
     while s != null {
         let item = local(s, n.name)
+        if item != null and item.element and steps > 0 {
+            return -1
+        }
+        if item != null and item.element and item.around >= 0 {
+            return item.around
+        }
         if item != null {
             if steps > 1 or (steps == 1 and not settled(b, item)) {
                 return -1
