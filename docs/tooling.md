@@ -119,7 +119,7 @@ Later versions can add fields and values of `status`. If the C compiler fails, `
 
 ## The run cache
 
-`pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. The driver compares the complete key and the program's size on each use.
+`pylos FILE` and `pylos test FILE` keep the native program they build. When the generated C, compiler command and related environment settings are unchanged, the next run starts it directly. Imports and the runtime are part of the generated C, so editing any of them causes a rebuild. `pylos run --leaks FILE` starts the same program as `pylos FILE` and only asks it to look for leaks at its end, so it does not compile again. The driver compares the complete key and the program's size on each use.
 
 - Entries live in `$XDG_CACHE_HOME/pylos` or `~/.cache/pylos`. Set `PYLOS_CACHE` to another directory or to `off`. The driver keeps programs in a private `programs` subdirectory. A location you cannot write or do not own disables the cache.
 - Once a day, compiling a script or its tests into the cache also removes entries unused for a week. Delete the directory whenever no script is starting.

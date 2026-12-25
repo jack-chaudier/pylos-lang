@@ -34,6 +34,8 @@ extern fn sigaddset(set *byte, number i32) -> i32
 extern fn sigismember(set *byte, number i32) -> i32
 extern fn sigpending(set *byte) -> i32
 extern fn sigprocmask(how i32, set *byte, old *byte) -> i32
+extern fn setenv(name *byte, value *byte, replace i32) -> i32
+extern fn unsetenv(name *byte) -> i32
 extern fn int.time(result *int) -> int
 
 // Everything outside the generated C that can change how it is compiled.
@@ -398,6 +400,18 @@ fn native_cleanup(mem *Arena, dir str, c str, exe str) {
     unlink(cstr(mem, exe))
     if rmdir(cstr(mem, dir)) != 0 {
         native_remove(mem, dir)
+    }
+}
+
+// A run with --leaks starts the same program as one without. The program takes this from
+// its environment as it starts, so nothing else sees it.
+// See py_start_checked.
+fn native_leaks(mem *Arena, wanted bool) {
+    let name = cstr(mem, "PYLOS_RUN_LEAKS")
+    if wanted {
+        setenv(name, cstr(mem, "1"), 1)
+    } else {
+        unsetenv(name)
     }
 }
 

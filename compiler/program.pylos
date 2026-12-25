@@ -279,8 +279,8 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
 }
 
 fn finishing(p *Program, status str) -> str {
-    if p.leaks {
-        return cat3(p.mem, "py_check_leaks(", status, ")")
+    if p.checked {
+        return cat3(p.mem, "py_end_checked(", status, ")")
     }
     return status
 }
@@ -293,8 +293,6 @@ struct Extras {
     traced bool
     // Check its use of memory.
     checked bool
-    // Look for leaks at the end of a checked run.
-    leaks bool
     task *Task
 }
 
@@ -318,7 +316,6 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     p.traced = traced
     p.functions = buffer(mem)
     p.checked = extras.checked
-    p.leaks = extras.leaks
     p.task = extras.task
     p.reports = p.task.reports
     p.reported = p.task.reported
@@ -412,6 +409,9 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     }
     outermost(p, &out, "main", "int ", "(int argc, char **argv)")
     put(&out, "py_start(argc, argv);\n")
+    if p.checked {
+        put(&out, "py_start_checked();\n")
+    }
     put(&out, content(&init))
     put(&out, content(&entry))
     put(&out, cat3(mem, "return py_finish(", finishing(p, "0"), ");\n}\n"))

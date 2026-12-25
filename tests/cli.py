@@ -4342,6 +4342,36 @@ test "after" {
         self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1).stderr,
                          b"main.pylos:2: leak: 40 bytes in 1 block, never freed\n")
 
+    def test_a_search_for_leaks_runs_the_same_program(self):
+        entries = lambda: [x for x in self.cache.glob("run-*")]
+        self.source.write_text("""extern fn getenv(name *byte) -> *byte
+extern fn fork() -> i32
+extern fn waitpid(child i32, status *i32, options i32) -> i32
+extern fn getpid() -> i32
+fn main() -> int {
+    let kept = alloc(int, 5)
+    println(getenv(data("PYLOS_RUN_LEAKS\\0")) == null)
+    return 3
+}
+""")
+        self.assertEqual(self.invoke("main.pylos", status=3).stdout, b"true\n")
+        made = entries()
+        self.assertEqual(len(made), 1)
+        for args in (["--leaks"], []):
+            result = self.invoke("run", *args, "main.pylos", status=1 if args else 3)
+            # The program cannot see how it was asked.
+            self.assertEqual(result.stdout, b"true\n")
+            self.assertEqual(result.stderr, b"main.pylos:6: leak: 40 bytes in 1 block, never freed\n" if args else b"")
+            self.assertEqual(entries(), made)
+        # Only the driver can ask, and never a program from build.
+        self.assertEqual(self.invoke("main.pylos", status=3, PYLOS_RUN_LEAKS="1").stderr, b"")
+        self.assertEqual(self.invoke("run", "--leaks", "main.pylos", status=1, PYLOS_CACHE="off").stderr,
+                         b"main.pylos:6: leak: 40 bytes in 1 block, never freed\n")
+        for mode in ([], ["--debug"], ["--sanitize"]):
+            self.invoke("build", *mode, "main.pylos", "-o", "made")
+            result = subprocess.run([self.root / "made"], capture_output=True, env={**os.environ, "PYLOS_RUN_LEAKS": "1"})
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (3, b"false\n", b""))
+
     def test_the_sanitizer_finds_expired_locals(self):
         self.source.write_text("""struct Kept {
     s str

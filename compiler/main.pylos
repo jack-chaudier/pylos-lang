@@ -297,7 +297,7 @@ fn compile(task *Task) -> int {
     // A cached script has no symbols, so naming lines would only slow it down.
     let symbols = task.sanitize or (cmd == "build" and not task.release)
     // Code without optimization can name its lines in an error at no cost.
-    let extras = Extras { lines: symbols, traced: native and not task.release, checked: checked, leaks: task.leaks or cmd == "test", task: task }
+    let extras = Extras { lines: symbols, traced: native and not task.release, checked: checked, task: task }
     let code = lower(mem, files, cmd == "test", cmd == "check", extras)
     if cmd == "check" {
         if json {
@@ -327,6 +327,7 @@ fn compile(task *Task) -> int {
     for j in 0..len(args) {
         args[j] = arg(task.rest + j)
     }
+    native_leaks(mem, task.leaks)
     return native_stage(mem, files, code, cmd == "emit-c", task.release, task.sanitize, task.publish, task.output, args, false)
 }
 

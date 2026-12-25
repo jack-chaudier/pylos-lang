@@ -154,9 +154,8 @@ struct Program {
     traced bool
     functions Buf
     function_count int
-    // Whether the program checks its use of memory, and reports leaks at the end.
+    // Whether the program checks its use of memory.
     checked bool
-    leaks bool
     // Whether a file has an arena block, so that the program needs their runtime.
     arenas bool
     int_ty *Type

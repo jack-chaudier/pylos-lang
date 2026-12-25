@@ -66,4 +66,13 @@ static inline int py_check_leaks(int status) {
     }
     return status;
 }
+/* pylos run --leaks starts the same program as pylos run, and asks for the search through
+ * its environment. Processes that the program starts do not get the variable. */
+int unsetenv(const char *);
+static bool py_leaks_wanted;
+static inline void py_start_checked(void) {
+    py_leaks_wanted = getenv("PYLOS_RUN_LEAKS") != NULL;
+    if (py_leaks_wanted) unsetenv("PYLOS_RUN_LEAKS");
+}
+static inline int py_end_checked(int status) { return py_leaks_wanted ? py_check_leaks(status) : status; }
 #endif
