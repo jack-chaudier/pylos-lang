@@ -815,6 +815,137 @@ fn unwrap_pattern(p *Parser) -> str {
     return glue(mem, ["there is no ", name, ". An optional holds a plain value. Write ", binding])
 }
 
+// if var x = f(), found at var. A let takes the value, and a var of its own changes it.
+fn unwrap_var(p *Parser) -> str {
+    let mem = p.src.mem
+    let head = parse_word_at(p, p.i - 1)
+    let name = parse_word_at(p, p.i + 1)
+    let short = glue(mem, [head, " takes the value of an optional with let or own, not with var"])
+    if kind_at(p, p.i + 1) != TK.Ident or parse_word_at(p, p.i + 2) != "=" {
+        return short
+    }
+    let end = value_end(p, p.i + 3, "{")
+    // Another name for the value, which the body cannot use yet.
+    var taken = "found"
+    for token in p.tokens {
+        if token.kind == TK.Ident and token.value == taken {
+            taken = cat(mem, name, "_value")
+        }
+    }
+    let value = between(p, p.i + 3, end, "value")
+    let line = glue(mem, [head, " let ", taken, " = ", value, " {"])
+    let change = glue(mem, ["var ", name, " = ", taken])
+    if parse_word_at(p, end) == "{" {
+        let opened = line_at(p.src.text, row_start(p.src.text, p.tokens[p.i].start))
+        var indent = 0
+        while indent < len(opened) and (opened[indent] == ' ' or opened[indent] == '\t') {
+            indent += 1
+        }
+        let whole = glue(mem, ["let ", taken, " = ", value, " {"])
+        if kind_at(p, end + 1) == TK.Newline {
+            swap(p, p.i, end + 1, glue(mem, [whole, "\n", opened[..indent], "    ", change]))
+        } else {
+            swap(p, p.i, end + 1, glue(mem, [whole, " ", change, ";"]))
+        }
+    }
+    return glue(mem, [short, ". Write ", line, " and inside it ", change])
+}
+
+// The value that a type has before anything is stored: 0, "", none, null and a record of
+// them. It is "" where the text of the file does not show one.
+fn empty_value(p *Parser, at int) -> str {
+    let mem = p.src.mem
+    let word = parse_word_at(p, at)
+    if word == "[" {
+        var close = at + 1
+        while kind_at(p, close) != TK.Eof and parse_word_at(p, close) != "]" {
+            close += 1
+        }
+        if close == at + 1 {
+            return "[]"
+        }
+        let item = empty_value(p, close + 1)
+        if item == "" {
+            return ""
+        }
+        return glue(mem, ["[", item, "; ", between(p, at + 1, close, "n"), "]"])
+    }
+    if scalar_name(word) {
+        return match word {
+            "bool" => "false",
+            "str" => "\"\"",
+            "float", "f32", "f64" => "0.0",
+            "void", "thread" => "",
+            _ => "0"
+        }
+    }
+    for i in 1..len(p.tokens) {
+        if kind_at(p, i) != TK.Ident or parse_word_at(p, i) != word {
+            continue
+        }
+        let before = parse_word_at(p, i - 1)
+        if before == "struct" {
+            return cat(mem, word, " { .. }")
+        }
+        if before == "enum" {
+            return first_case(p, i)
+        }
+    }
+    return match word {
+        "?" => "none",
+        "*" => "null",
+        _ => ""
+    }
+}
+
+// The first case of an enum that takes no values, found at its name.
+fn first_case(p *Parser, at int) -> str {
+    var i = at + 1
+    while kind_at(p, i) != TK.Eof and parse_word_at(p, i) != "{" {
+        i += 1
+    }
+    i += 1
+    while kind_at(p, i) != TK.Eof and parse_word_at(p, i) != "}" {
+        let next = parse_word_at(p, i + 1)
+        if kind_at(p, i) == TK.Ident and next != "(" {
+            return glue(p.src.mem, [parse_word_at(p, at), ".", parse_word_at(p, i)])
+        }
+        i = value_end(p, i, "") + 1
+    }
+    return ""
+}
+
+// var x T without a value, where the type starts at a token.
+fn first_value(p *Parser, name str, typed int) -> str {
+    let mem = p.src.mem
+    let word = parse_word_at(p, typed)
+    let value = empty_value(p, typed)
+    if value == "" {
+        if capital(word) and len(word) > 1 and parse_word_at(p, typed - 1) != "." {
+            return glue(mem, ["a variable needs a value. If ", word, " is a struct, write var ", name, " = ", word, " { .. }, which makes every field zero"])
+        }
+        return ""
+    }
+    var from = typed - 2
+    if parse_word_at(p, typed - 1) == ":" {
+        from -= 1
+    }
+    let ty = between(p, typed, p.i, "")
+    let named = value == cat(mem, word, " { .. }") and ty == word
+    let whole = swap(p, from, p.i, glue(mem, ["var ", name, match named or scalar_name(ty) and (ty == "int" or ty == "float" or ty == "bool" or ty == "str") {
+                    true => "",
+                    false => cat(mem, " ", ty)
+                }, " = ", value]))
+    // An optional can only be none before something gives it a value.
+    if word == "?" and parse_word_at(p, from) == "var" {
+        certain(p.src)
+    }
+    return glue(mem, ["a variable needs a value. Write ", whole, match named {
+                true => ", which makes every field zero",
+                false => ""
+            }])
+}
+
 // const, or a name in brackets after let, inside a function.
 fn local_const(p *Parser) -> str {
     let end = value_end(p, p.i, "")

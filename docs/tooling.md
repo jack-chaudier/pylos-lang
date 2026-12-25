@@ -177,6 +177,7 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | `string`, `String`, `double`, `float64`, `int64`, `boolean` as a type | `str`, `float`, `int`, `bool` | |
 | `let mut x`, `&mut x` | `var x`, `&x` | |
 | `const x = 1` in a function | `let x = 1` | it has a type |
+| `var x ?int` | `var x ?int = none` | it is a `let`, or of a type that is not optional |
 | `} elif c {` | `} else if c {` | |
 | `if c { a }; else { b }` as a value | without the `;` | |
 | `loop {`, `for {` | `while true {` | |

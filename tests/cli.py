@@ -7493,8 +7493,34 @@ println(stale(&xs))
                 repair = f"own {name} = {head}.new()"
                 self.check(imports + wrong, f"Write {repair}")
                 self.check(imports + repair)
-        for wrong in ("var n int", "var n ?int", "var n", "const N int"):
+        for wrong in ("var n", "const N int"):
             self.check(wrong, "a variable needs a value. Add = and the value")
+        self.check("var g Far", "a variable needs a value. If Far is a struct, write var g = Far { .. }")
+        head = "struct P { x int, s str }\nstruct Q[T] { v T }\nenum C { A(n int), Red }\nfn f() {\n    "
+        for wrong, right in (("var g P", "var g = P { .. }"), ("let g P", "var g = P { .. }"), ("var n int", "var n = 0"), ("var n: u16", "var n u16 = 0"),
+                             ("var x float", "var x = 0.0"), ("var s str", 'var s = ""'), ("var b bool", "var b = false"), ("var p *P", "var p *P = null"),
+                             ("var q Q[int]", "var q Q[int] = Q { .. }"), ("var c C", "var c C = C.Red"), ("var a [3]P", "var a [3]P = [P { .. }; 3]"),
+                             ("var m [2][4]byte", "var m [2][4]byte = [[0; 4]; 2]"), ("var v []int", "var v []int = []"), ("let o ?int", "var o ?int = none")):
+            with self.subTest(code=wrong):
+                self.source.write_text(head + wrong + "\n}\nf()\n")
+                item = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"][0]
+                self.assertIn(f"a variable needs a value. Write {right}", item["message"])
+                self.assertEqual(self.edited(head + wrong + "\n}\nf()\n", item["suggest"]), head + right + "\n}\nf()\n")
+                self.check(head + right + "\n}\nf()\n")
+        # An optional without a value can only be none.
+        self.assertEqual(self.fixed("var o ?int\nprintln(o == none)")[0], "var o ?int = none\nprintln(o == none)")
+
+    def test_var_in_a_header_names_the_two_lines(self):
+        head = "fn next(n int) -> ?int => if n > 0 { n } else { none }\nvar n = 3\n"
+        for wrong, right in (
+            ("if var x = next(n) {\n    x += 1\n    println(x)\n}\n", "if let found = next(n) {\n    var x = found\n    x += 1\n    println(x)\n}\n"),
+            ("while var x = next(n) { x -= 1; n = x }\n", "while let found = next(n) { var x = found; x -= 1; n = x }\n"),
+            ("let found = 1\nif n > found { n = 0 } else if var x = next(n) {\n    x += 1\n}\n",
+             "let found = 1\nif n > found { n = 0 } else if let x_value = next(n) {\n    var x = x_value\n    x += 1\n}\n")):
+            with self.subTest(code=wrong):
+                item = self.check(head + wrong, "takes the value of an optional with let or own, not with var. Write ")
+                self.assertEqual(self.edited(head + wrong, item["suggest"]), head + right)
+                self.check(head + right)
 
     def check_places(self, cases):
         for code, line, column, message in cases:

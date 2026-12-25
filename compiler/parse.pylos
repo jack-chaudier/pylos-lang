@@ -129,11 +129,22 @@ fn foreign(word str) -> str => match word {
     _ => ""
 }
 
+// Whether the - at the start of a statement is the first of -- before words. --n is a step,
+// and --n is the count is not.
+fn starts_comment(p *Parser) -> bool {
+    if parse_word_at(p, p.i + 1) != "-" or not touches(p, p.i + 1) {
+        return false
+    }
+    let after = kind_at(p, p.i + 3)
+    let words = not touches(p, p.i + 3) and (after == TK.Ident or after == TK.Int or after == TK.Str)
+    return words or not touches(p, p.i + 2)
+}
+
 // No statement starts with two words or with a word and a brace, so one that
 // does comes from another language.
 fn parse_habit(p *Parser) {
     let first = p.tokens[p.i]
-    if first.value == "-" and first.kind == TK.Symbol and parse_word_at(p, p.i + 1) == "-" and touches(p, p.i + 1) and not touches(p, p.i + 2) {
+    if first.kind == TK.Symbol and first.value == "-" and starts_comment(p) {
         // In Lua, SQL and Haskell this starts a comment.
         swap(p, p.i, p.i + 2, "//")
         parse_error(p, "there is no --. A comment starts with //. For one less, write i -= 1")
@@ -881,6 +892,12 @@ fn parse_binding(p *Parser, n *Node) {
                     true => "own",
                     false => "var"
                 }, n.name, typed)
+            if n.kind != K.Const and not owning(n) {
+                let written = first_value(p, n.name, typed)
+                if written != "" {
+                    parse_error(p, written)
+                }
+            }
         }
         parse_error(p, "a variable needs a value. Add = and the value")
     }
@@ -1080,6 +1097,9 @@ op == "=" or op == "+=" or op == "-=" or op == "*=" or op == "/=" or op == "%=" 
 op == "&=" or op == "|=" or op == "^=" or op == "<<=" or op == ">>="
 
 fn parse_unwrap(p *Parser, n *Node) {
+    if parse_word(p) == "var" {
+        parse_error(p, unwrap_var(p))
+    }
     n.number = eat_own(p) as uint
     if n.number == 1 or eat(p, "let") {
         n.name = parse_name(p)
