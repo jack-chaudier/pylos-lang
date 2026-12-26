@@ -7,6 +7,7 @@ import "fix"
 import "main"
 import "native"
 import "recover"
+import "types"
 
 // Text to put in place of what stands between two offsets.
 struct Edit {
@@ -233,6 +234,8 @@ fn record(log *Log, src *Source, at int, msg str) {
         entry.fix.to = src.fix.to
         entry.fix.text = text_copy(log.mem, src.fix.text)
         log.sure += 1
+    } else if not log.fixing and src == log.files and src.fix != null and src.fix.sure {
+        log.sure += 1
     }
     entry.msg = text_copy(log.mem, msg)
     entry.path = src.path
@@ -280,6 +283,34 @@ fn joined_entries(mem *Arena, first *Entry, json bool) -> str {
     return content(&out)
 }
 
+// The line that names check --fix, or "" when it would repair nothing.
+fn fix_line(log *Log) -> str {
+    let task = log.task
+    if task == null or task.cmd != "check" or log.sure == 0 or task.input == "-" or task.input == "-e" {
+        return ""
+    }
+    // A path for a shell. Quotes make a path with other characters one word.
+    var path = task.input
+    for i in 0..len(path) {
+        if not wordy(path[i]) and not has_part("./-+", path[i..i + 1]) {
+            path = cat3(log.mem, "'", task.input, "'")
+            break
+        }
+    }
+    if path != task.input and has_part(task.input, "'") {
+        return ""
+    }
+    let count = match log.sure == log.count {
+        true => match log.count {
+            1 => "it",
+            2 => "both",
+            _ => "all of them"
+        },
+        false => cat3(log.mem, number(log.mem, log.sure), " of ", number(log.mem, log.count))
+    }
+    return cat5(log.mem, "pylos check --fix ", path, " can repair ", count, "\n")
+}
+
 // Write the reports and end the run.
 fn finish_log(log *Log) {
     if log.fixing {
@@ -289,6 +320,7 @@ fn finish_log(log *Log) {
     } else {
         stderr(joined_entries(log.mem, log.entries, false))
         stderr(log.warnings)
+        stderr(fix_line(log))
     }
     exit(1)
 }

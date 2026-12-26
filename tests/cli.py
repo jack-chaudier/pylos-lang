@@ -9327,6 +9327,24 @@ fn long(n int) {
         text, report = self.fixed("let n = 5\nfor (int i = 0; i < n; i++) { println(i - 1) }\n")
         self.assertEqual((text.splitlines()[1], report["ok"]), ("for i in 0..n { println(i - 1) }", True))
 
+    def test_check_names_the_command_that_repairs(self):
+        def last(code, name="main.pylos", *args):
+            (self.root / name).write_text(code)
+            return self.invoke("check", *args, name, status=1).stderr.decode().splitlines()[-1]
+        self.assertEqual(last("println(True)\n"), "pylos check --fix main.pylos can repair it")
+        self.assertEqual(last("println(True)\nprintln(False)\n"), "pylos check --fix main.pylos can repair both")
+        self.assertEqual(last("println(True)\nprintln(False)\nassert_eq(1, 1)\n"), "pylos check --fix main.pylos can repair all of them")
+        self.assertEqual(last("println(True)\nprintln(qq)\n"), "pylos check --fix main.pylos can repair 1 of 2")
+        self.assertEqual(last("println(True)\n", "a b.pylos"), "pylos check --fix 'a b.pylos' can repair it")
+        # Nothing to repair, a repair in another file, and output for programs.
+        self.assertIn("^", last("println(qq)\n"))
+        self.source.write_text("println(True)\n")
+        self.assertIn("^", last('import "main"\nprintln(1)\n', "user.pylos"))
+        self.source.write_text("println(True)\n")
+        self.assertNotIn(b"--fix", self.invoke("check", "--json", "main.pylos", status=1).stdout)
+        self.assertNotIn(b"--fix", self.invoke("check", "-", data=b"println(True)\n", status=1).stderr)
+        self.assertNotIn(b"--fix", self.invoke("main.pylos", status=1).stderr)
+
     def test_one_round_names_the_mistakes_of_a_program(self):
         code = """struct Entry {
     minutes int,
