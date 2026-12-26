@@ -26,7 +26,9 @@ PYLOS = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else ROOT / "pylos"
 # These tests end several hundred programs by a signal on purpose. A system can hand every
 # such end to a program of its own, with a core_pattern that begins with "|" as on Ubuntu,
 # and then starts that program each time, whatever the limit for core files is. Only the
-# limit 1 is different: with it the kernel makes no core at all.
+# limit 1 is different: with it the kernel makes no core at all. Without it these tests took
+# 439 seconds in place of 148 on Ubuntu 24.04, where a second program reads every core.
+# A test that `pylos test` runs sets a limit of its own and is still handed over.
 if sys.platform == "linux":
     most = resource.getrlimit(resource.RLIMIT_CORE)[1]
     if most == resource.RLIM_INFINITY or most >= 1:
