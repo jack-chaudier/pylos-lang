@@ -6042,6 +6042,39 @@ println(sum(alloc(int, 100), alloc(int, 100), alloc(int, 100), stop))
                 result = self.invoke(str(stop), exe=self.root / "build/main", status=1)
                 self.assertRegex(result.stderr.decode(), "^main.pylos:7: runtime error: use of freed memory")
 
+    @unittest.skipUnless(sys.platform == "linux", "the size of the stack")
+    def test_a_built_program_reports_a_stack_overflow_of_any_size(self):
+        # The first function takes its memory in one step, which can pass the guard page
+        # below the stack, and before the program does anything else.
+        for size, status in ((9 << 20, 0), (1 << 30, 1)):
+            self.source.write_text(f"""extern fn write(file i32, p *byte, n int) -> int
+fn large(n int) -> int {{
+    var big = [0 as byte; {size}]
+    big[n] = 7
+    return write(1, &big[0], 0) + big[n] as int
+}}
+fn work() {{
+    println(large(argc()))
+}}
+if argc() > 0 {{
+    let t = spawn work()
+    join(t)
+}} else {{
+    println(large(argc()))
+}}
+""")
+            for compiler in ["cc"] + ["clang"] * bool(shutil.which("clang")):
+                for flags in ([], ["--checked"], ["--release"]):
+                    self.invoke("build", *flags, "main.pylos", "-o", "main", timeout=200, CC=compiler)
+                    for argument in ([], ["thread"]):
+                        with self.subTest(size=size, compiler=compiler, flags=flags, argument=argument):
+                            result = self.started(self.root / "main", *argument)
+                            self.assertEqual(result.returncode, status, result.stderr)
+                            if status:
+                                self.assertRegex(result.stderr, b"^runtime error: stack overflow")
+                            else:
+                                self.assertEqual((result.stdout, result.stderr), (b"7\n", b""))
+
     def test_a_method_counts_its_own_parameter_the_same_with_every_flag(self):
         # len inside a len method counts the view. It is the method's own parameter that
         # decides, however it is written, and not another value of the type.

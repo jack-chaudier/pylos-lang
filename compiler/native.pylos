@@ -295,7 +295,7 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
     if cc != null and from_c(cc) != "" {
         compiler = from_c(cc)
     }
-    var job = native_job(mem, 24 + len(compiler))
+    var job = native_job(mem, 25 + len(compiler))
     var sdk = ""
     let sdkroot = from_c(getenv(cstr(mem, "SDKROOT")))
     let free_choice = getenv(cstr(mem, "DEVELOPER_DIR")) == null
@@ -348,6 +348,11 @@ fn native_compiler(mem *Arena, release bool, sanitize bool, symbols bool) -> Job
     native_arg(&job, "-fno-strict-aliasing")
     native_arg(&job, "-ffp-contract=off")
     native_arg(&job, "-fno-math-errno")
+    if not native_darwin(mem) {
+        // Use each page of a large frame in turn, so that no step passes the end of the
+        // stack unnoticed. Apple's compiler does so without an option.
+        native_arg(&job, "-fstack-clash-protection")
+    }
     if release {
         native_arg(&job, "-O3")
     } else {

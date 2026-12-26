@@ -357,7 +357,7 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
         if main_fn.ty == p.void_ty {
             put(entry, "pyf_main();\n")
         } else {
-            put(entry, cat3(p.mem, "return py_finish(", finishing(p, "(int)pyf_main()"), ");\n"))
+            put(entry, "return (int)pyf_main();\n")
         }
     } else if p.script != null {
         put(entry, "py_script();\n")
@@ -526,11 +526,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         put(&out, reached(mem, content(&made)))
         return content(&out)
     }
-    outermost(p, &made, "main", "int ", "(int argc, char **argv)")
-    put(&made, "py_start(argc, argv);\n")
-    if p.checked {
-        put(&made, "py_start_checked();\n")
-    }
+    outermost(p, &made, "py_program", "static PY_INNER int ", "(void)")
     put(&made, content(&init))
     part(&made, "")
     put(&made, content(&entry))
@@ -538,7 +534,13 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     if p.script_status {
         status = "py_script_status"
     }
-    put(&made, cat3(mem, "return py_finish(", finishing(p, status), ");\n}\n"))
+    put(&made, cat3(mem, "return ", status, ";\n}\n"))
+    outermost(p, &made, "main", "int ", "(int argc, char **argv)")
+    put(&made, "py_start(argc, argv);\n")
+    if p.checked {
+        put(&made, "py_start_checked();\n")
+    }
+    put(&made, cat3(mem, "return py_finish(", finishing(p, "py_program()"), ");\n}\n"))
     put(&out, reached(mem, content(&made)))
     return content(&out)
 }

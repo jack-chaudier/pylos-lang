@@ -403,14 +403,14 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
     put(out, "typedef struct { ")
     parameter_list(out, d.params, true)
     put(out, cat3(m, "; } ", packet, ";\n"))
-    outermost(p, out, cat(m, "pyentry_", name), "static void *", "(void *raw)")
+    outermost(p, out, cat(m, "pyinner_", name), "static PY_INNER void ", "(void *raw)")
     put(out, cat4(m, packet, " v = *(", packet, " *)raw;\n"))
     if p.checked {
         put(out, "py_free(raw, \"spawn\", 0);\n")
     } else {
         put(out, "free(raw);\n")
     }
-    put(out, cat(m, "py_spare *spare = py_enter(&v);\npyf_", name))
+    put(out, cat(m, "pyf_", name))
     put(out, "(")
     var f = d.params
     while f != null {
@@ -420,7 +420,9 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
         put(out, cat(m, "v.a", number(m, f.index)))
         f = f.next
     }
-    put(out, ");\n")
+    put(out, ");\n}\n")
+    outermost(p, out, cat(m, "pyentry_", name), "static void *", "(void *raw)")
+    put(out, cat3(m, "py_spare *spare = py_enter(&raw);\npyinner_", name, "(raw);\n"))
     if p.checked {
         put(out, "py_threads(-1);\n")
     }

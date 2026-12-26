@@ -167,6 +167,9 @@ typedef struct { uintptr_t top; uint64_t size; _Alignas(16) char stack[1 << 15];
 #else
 #define PY_COLD static __attribute__((noinline, cold))
 #endif
+/* The part of a program that main or a new thread calls once it can report a stack
+ * overflow. Merged into its caller, its large variables would need the stack before that. */
+#define PY_INNER __attribute__((noinline))
 typedef struct { const char *function, *file; int line; } py_place;
 enum { PY_CALLERS = 8 };
 typedef struct {
