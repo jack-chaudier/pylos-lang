@@ -12,6 +12,7 @@ The branch sits on pull request 35 (`claude/quirky-cray-rk7tzg`) at `9d6d629`. E
 | `4e1cb7a` | memory reports, step 1b: a repair of step 1 | 92 selected tests pass; no gate ran; not attacked |
 | `d05020a` | library round 11, follow-up: the new code only with glibc | gated on the host; written before the crash was found, which it does not repair |
 | `parked/two-frees-wip.patch` | memory reports, step 2: two frees of one value | unfinished draft, as a patch |
+| `7c35328` | error messages round 10 | unfinished draft; no gate ran; not built on this branch |
 
 To continue a round, pick its commits onto the current branch of the pull request, repair what is listed, and have it attacked again before it is published.
 
@@ -115,11 +116,17 @@ The new code is compiled only on Linux with glibc, where a thread of C can be to
 
 Also open: an entry for a thread that C joined or detached stays in the table until a spawn gets the same handle again. 40,000 detached threads left 52 entries, and 1,698 in a sanitized run. A firm limit is not decided.
 
-## Error messages, not started
+## Error messages round 10, `7c35328`
 
-Older wrong messages that are on the pull request, in the order they should be repaired:
+An unfinished draft, marked as such by its engineer. No gate ran on it, and nobody built it on this branch.
 
-1. `a, b = b, a % b` gets "To swap, write let old = a, then a = b and b = old". Followed, a gcd loop compiles and runs for ever.
+It was written for these older wrong messages, in the order they should be repaired:
+
+1. `a, b = b, a % b` got "To swap, write let old = a, then a = b and b = old". Followed, a gcd loop compiles and runs for ever. The pull request has a small repair of its own for this, in the commit "Only a swap gets the advice for one": only a true swap gets that text, and every other statement with several targets is told in words to give each target a statement of its own. The draft goes further and writes the statements out. It was written without that commit and changes the same function, so one of the two has to give way.
 2. An import written without the word, such as `use "file"`, is not counted as a file not read. One run then advises `import` and `own` alone, and both followed use freed memory.
 3. An `if` used as a value in the middle of a statement gets "Declare a var before the if", which moved in front changes the order of two calls.
-4. A method header without `fn` gets the single word `own`.
+4. For `show(xs[0], xs.sort())` the advice to sort in a statement of its own leaves the writer only the place above the line, which is wrong.
+5. A call in front of a value costs the message its place also when the call changes nothing.
+6. A method header without `fn` gets the single word `own`.
+
+State: the code for 1 to 3 is written, and samples of generated programs for 1 and 3 found no wrong message; the full runs were stopped. 4 and 5 are written and not proved. 6 is not started.
