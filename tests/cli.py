@@ -13182,6 +13182,8 @@ fn main() {
                 self.warned(work + keep, 6, message="Write for t in ts { join(t) }")
                 self.warned(work + keep + "for t in ts { join(t) }\n")
                 self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
+        # Another list of the same name is another list.
+        self.warned(work + "let ts = [spawn work(1)]\nfor t in ts { join(t) }\nif len(ts) == 1 {\n    let ts = [spawn work(2)]\n    println(len(ts))\n}\n", 7, message="Write for t in ts { join(t) }")
         # A server lets its threads run on their own.
         self.warned(work + "for i in 0..3 {\n    spawn work(i)\n}\nsleep(0.05)\n")
         self.warned(work + "fn serve() {\n    var i = 0\n    while true {\n        i += 1\n        if i > 2 { spawn work(i) }\n    }\n}\n")

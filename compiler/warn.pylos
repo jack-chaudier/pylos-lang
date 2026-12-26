@@ -1079,7 +1079,15 @@ fn warn_ending(b *Body) {
             }
         } else {
             var puts = Puts { name: kept.name, put: null, used: false }
-            thread_uses(&puts, b.first)
+            study(b)
+            let use = use_of(b.p, kept.made)
+            for list in [use.set, use.named] {
+                var at = list
+                while at != null and not puts.used {
+                    thread_use(&puts, at.at.n)
+                    at = at.next
+                }
+            }
             if puts.put != null and not puts.used {
                 let text = cat3(m, "for t in ", kept.name, " { join(t) }")
                 warn(b, puts.put, "spawn-dropped", cat5(m, "nothing joins the threads in ", kept.name, ", so the end of the program stops them, finished or not. Write ", text, cat3(m, ", or let _ = ", source_of(b, puts.put), " for one that may be stopped")))
@@ -1100,43 +1108,47 @@ struct Puts {
 
 fn thread_uses(puts *Puts, first *Node) {
     var n = first
-    while n != null {
-        let k = n.kind
-        var place = n.a
-        var given *Node = null
-        if (k == K.Let or k == K.Var) and n.name == puts.name {
-            if n.b.kind == K.Array {
-                given = n.b.a
-            } else if n.b.kind == K.Repeat {
-                puts.used = true
-            }
-        } else if k == K.Assign and n.name == "=" and place.kind == K.Index and place.a.kind == K.Name and place.a.name == puts.name {
-            given = n.b
-            thread_uses(puts, place.b)
-            place = null
-        } else if place != null and place.kind == K.Name and place.name == puts.name {
-            if k == K.Method and (n.name == "push" or n.name == "insert") {
-                given = place.next
-                place = place.next
-            } else if (k == K.Method and (n.name == "free" or n.name == "reserve")) or (k == K.Call and (n.name == "free" or n.name == "len")) {
-                place = place.next
-            }
-        }
-        while given != null and puts.put == null {
-            if given.kind == K.Spawn {
-                puts.put = given
-            }
-            given = given.next
-        }
-        if k == K.Name and n.name == puts.name {
-            puts.used = true
-        }
-        thread_uses(puts, place)
-        thread_uses(puts, n.b)
-        thread_uses(puts, n.c)
-        thread_uses(puts, n.d)
+    while n != null and not puts.used {
+        thread_use(puts, n)
         n = n.next
     }
+}
+
+fn thread_use(puts *Puts, n *Node) {
+    let k = n.kind
+    var place = n.a
+    var given *Node = null
+    if (k == K.Let or k == K.Var) and n.name == puts.name {
+        if n.b.kind == K.Array {
+            given = n.b.a
+        } else if n.b.kind == K.Repeat {
+            puts.used = true
+        }
+    } else if k == K.Assign and n.name == "=" and place.kind == K.Index and place.a.kind == K.Name and place.a.name == puts.name {
+        given = n.b
+        thread_uses(puts, place.b)
+        place = null
+    } else if place != null and place.kind == K.Name and place.name == puts.name {
+        if k == K.Method and (n.name == "push" or n.name == "insert") {
+            given = place.next
+            place = place.next
+        } else if (k == K.Method and (n.name == "free" or n.name == "reserve")) or (k == K.Call and (n.name == "free" or n.name == "len")) {
+            place = place.next
+        }
+    }
+    while given != null {
+        if given.kind == K.Spawn and (puts.put == null or given.at < puts.put.at) {
+            puts.put = given
+        }
+        given = given.next
+    }
+    if k == K.Name and n.name == puts.name {
+        puts.used = true
+    }
+    thread_uses(puts, place)
+    thread_uses(puts, n.b)
+    thread_uses(puts, n.c)
+    thread_uses(puts, n.d)
 }
 
 // Whether a loop that never ends starts the thread, or one that the program sleeps after,
