@@ -1308,6 +1308,20 @@ println(own.rows[0], *own.by.at("k"), own.out.view(), own.account.name)""", b"yx
                 counted.write_text(text)
             run(again)
             self.assertAlmostEqual(int(counted.read_text()), self.cached(), delta=16)
+        # Nor does anything else of that name stop a script.
+        for again, make in enumerate((Path.mkdir, os.mkfifo, lambda path: (path.mkdir(), (path / "x").touch()),
+                                      lambda path: path.symlink_to("missing")), 200):
+            if counted.is_dir():
+                counted.rmdir()
+            else:
+                counted.unlink()
+            make(counted)
+            run(again)
+            run(again + 100)
+            if counted.is_dir():
+                (counted / "x").unlink()
+            else:
+                self.assertAlmostEqual(int(counted.read_text()), self.cached(), delta=16)
         # The entry that a run needs stays, however small the limit.
         last = run(1000, PYLOS_CACHE_MB="0")
         self.assertEqual(list(self.cache.glob("run-*")), [last])
@@ -1329,7 +1343,10 @@ done
 ls cache/programs | grep -c run-
 rm -rf cache/*
 head -c 6144k /dev/zero > cache/fill
-PYLOS_CACHE=cache TMPDIR="$PWD/small" "$0" main.pylos
+PYLOS_CACHE=cache TMPDIR="$PWD/small" "$0" main.pylos && exit 1
+cat /dev/zero > small/fill
+TMPDIR="$PWD/small" "$0" build main.pylos -o main && exit 1
+"$0" build main.pylos -o small/main
 """
         for name in ("cache", "small"):
             (self.root / name).mkdir(exist_ok=True)
@@ -1342,6 +1359,8 @@ PYLOS_CACHE=cache TMPDIR="$PWD/small" "$0" main.pylos
         self.assertEqual((result.returncode, result.stdout), (1, "7\n" * 8 + "1\n"), tail)
         self.assertIn("there is no room to build the program in", tail)
         self.assertIn("or PYLOS_CACHE to", tail)
+        self.assertIn(f"there is no room to build the program in '{self.root.resolve()}/small'. Set TMPDIR to a folder on another disk\n", tail)
+        self.assertIn("The program is built where it is written, so write it to another disk\n", tail)
 
     def test_parallel_runs_keep_a_small_cache_within_its_limit(self):
         random = Random(5)
@@ -11561,7 +11580,7 @@ match arg(0) {
         for body, ends in (("log.l.add()", True), ("log.p.add()", True), ("var l = L.new()\nl.add()", True), ("var l = L { n: 2 }\nl.add()", True),
                            ("L.stop(2)", True), ("let p = &log.l\np.add()", True), ("var l L = L { n: 2 }\n{ l.add() }", True),
                            # Which of the two it is takes more than the declarations.
-                           ("{\nlet log = M { n: 1 }\nlog.add()\n}", False), ("for log in [M { n: 1 }] { }\nlog.l.add()", False)):
+                           ("{\nlet log = M { n: 1 }\nlog.add()\n}", False), ("for log in [M { n: 1 }] { log.add() }\nlog.l.add()", True)):
             source = f"{types}fn f(log *Log) {{\n{body}\n}}{user}"
             if "M {" in body:
                 source += "struct M { n int }\nfn M.add(m M) {}\n"
@@ -11571,6 +11590,68 @@ match arg(0) {
                         self.check(source + extra)
                     else:
                         self.check(source + extra, "'h' must return int")
+        # The receiver is what the name means at the call, not what it means elsewhere in the function.
+        types = """struct Q { n int }
+struct R { n int }
+struct HQ { m Q }
+struct HR { m R }
+fn Q.stop(q Q) { exit(3) }
+fn R.stop(r R) { println("returns") }
+fn Q.free(q *Q) {}
+fn R.free(r *R) {}
+fn q() -> Q => Q { n: 1 }
+fn r() -> R => R { n: 1 }
+fn some_q() -> ?Q => q()
+fn some_r() -> ?R => r()
+"""
+        const, h, param = "const x = R { n: 0 }\n", "const x = HR { m: R { n: 0 } }\n", "fn outer(x R)"
+        for before, head, body, ends in (
+                (const, "", "x.stop()\nif argc() > 9 {\nlet x = q()\nprintln(x.n)\n}", False),
+                (const, "", "for i in 0..0 {\nvar x Q = q()\nprintln(x.n)\n}\nx.stop()", False),
+                (const, "", "let y = x\ny.stop()\nif argc() > 9 {\nlet x = q()\nprintln(x.n)\n}", False),
+                (const, "", "x.stop()\nlet x = q()\nprintln(x.n)", False),
+                (const, "", "if let x = some_q() {\nprintln(x.n)\n}\nx.stop()", False),
+                (const, "", "if own x = some_q() {\nprintln(x.n)\n} else {\nprintln(1)\n}\nx.stop()", False),
+                (const, "", "while let x = some_q() {\nprintln(x.n)\nbreak\n}\nx.stop()", False),
+                (const, "", "for x in [q()] {\nprintln(x.n)\n}\nx.stop()", False),
+                (const, "", "for i, x in [q()] {\nprintln(x.n)\n}\nx.stop()", False),
+                (const, "", "arena {\nlet x = q()\nprintln(x.n)\n}\nx.stop()", False),
+                (const, "", "match argc() {\n0 => println(0)\n_ => {\nlet x = q()\nprintln(x.n)\n}\n}\nx.stop()", False),
+                (h, "", "x.m.stop()\nif argc() > 9 {\nlet x = HQ { m: q() }\nprintln(x.m.n)\n}", False),
+                ("struct x { n int }\nfn x.stop() { println(1) }\n", "", "x.stop()\nif argc() > 9 {\nlet x = q()\nprintln(x.n)\n}", False),
+                ("struct x { n int }\nfn x.stop() { exit(3) }\n", "", "if argc() > 9 {\nlet x = r()\nprintln(x.n)\n}\nx.stop()", True),
+                (const, "", "let x = q()\nx.stop()", True),
+                ("", param, "x.stop()\nif argc() > 9 {\nlet x = q()\nprintln(x.n)\n}", False),
+                ("", param, "if argc() < 9 {\nlet x = q()\nx.stop()\n} else {\nx.stop()\n}", False),
+                ("", param, "{\nlet x = q()\nx.stop()\n}", True),
+                ("", param, "if let x = some_q() { x.stop() } else { die(1) }", False),
+                ("", "fn outer(x Q)", "x.stop()\nif argc() > 9 {\nlet x = r()\nx.stop()\n}", True),
+                ("", "fn outer(x Q)", "{\nlet x = r()\nx.stop()\n}", False),
+                ("", "fn outer(x Q)", "if let x = some_r() { x.stop() } else { x.stop() }", False),
+                ("", "fn outer(x Q)", "while let x = some_r() {\nx.stop()\nbreak\n}\nx.stop()", True),
+                ("", "", "if argc() > 9 {\nlet x = q()\nx.stop()\n} else {\nown x = q()\nx.stop()\n}", True),
+                ("", "", "if argc() > 9 {\nlet x = q()\nx.stop()\n} else {\nlet x = r()\nx.stop()\n}", False),
+                ("", "", "let x = some_q() else q()\nx.stop()", False)):
+            call = {"": "outer()", param: "outer(r())"}.get(head, "outer(q())")
+            source = f"{types}{before}{head or 'fn outer()'} {{\n{body}\n}}\nfn f() -> int {{\n{call}\n}}\nprintln(\"got \", f())\n"
+            with self.subTest(before=before, head=head, body=body):
+                if not ends:
+                    self.check(source, "'f' must return int on every path")
+                    continue
+                self.source.write_text(source)
+                self.assertEqual(self.invoke("main.pylos", status=3).stderr, b"")
+        # If that went wrong all the same, the program stops at the end of the function.
+        self.source.write_text(types + "fn outer(x Q) {\n    x.stop()\n}\nfn f(x Q) -> int {\n    outer(x)\n}\nprintln(f(q()))\n")
+        self.invoke("emit-c", "main.pylos", "-o", "main.c")
+        code = (self.root / "main.c").read_text()
+        code, ends = re.subn(r"^exit\(.*\n(#line .*\n)*py_returned\(.*\n", "", code, flags=re.M)
+        code, never = re.subn(r"^_Noreturn (static void pyf_\w*Q_stop\()", r"\1", code, flags=re.M)
+        self.assertEqual((ends, never), (1, 1), code[-3000:])
+        (self.root / "main.c").write_text(code)
+        for level in ("-O0", "-O2", "-O3"):
+            subprocess.run([*os.environ.get("CC", "cc").split(), "-std=gnu11", level, "-w", "main.c", "-o", "wrong", "-lm", "-lpthread"], cwd=self.root, check=True)
+            result = subprocess.run([self.root / "wrong"], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stderr), (1, "main.pylos:14: runtime error: a call that never returns has returned\n"))
         # Functions that call each other end or not in any order. Without a way to the end, they do not.
         circle = ["fn f(x int) -> int {\n    if x > 0 { return x }\n    a(0)\n}", "fn g(x int) -> int {\n    if x > 0 { return x }\n    b(0)\n}",
                   "fn a(n int) {\n    if n > 0 { b(n - 1) } else { die(\"a\") }\n    die(\"end\")\n}", "fn b(n int) { c(n) }", "fn c(n int) { a(n) }"]

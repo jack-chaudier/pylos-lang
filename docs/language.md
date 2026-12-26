@@ -321,7 +321,14 @@ let count = "12".to_int() else fail(1, "not a number")
 println(count + digit(1, '7'))
 ```
 
-A call of a method counts when the method of that type never returns, whatever other types have a method of that name. Inside a function whose own end is in question, the type of the receiver has to be plain from the declarations: a parameter, a variable of one type in the whole function, a field, a record or the result of a call, without type arguments. Elsewhere the call counts as one that returns. A loop does not count, not even `while true`.
+A call of a method counts when the method of that type never returns, whatever other types have a method of that name. Inside a function whose own end is in question, the type of the receiver has to be plain from what is written. A name means there what it means everywhere: the innermost variable or parameter whose scope has the call in it. These receivers are plain:
+
+- a parameter, or a variable of `let`, `var` or `own` with a type beside its name,
+- a variable without one whose value is itself plain, but not with an `else` after it,
+- a record such as `Log { n: 1 }`, and the result of a function or method that declares its type,
+- a field of a plain struct, `&x` and `*x` of a plain `x`, and the name of a type, as in `Log.stop()`.
+
+With any other receiver the call counts as one that returns: a `const`, the variable of a `for`, `if let` or `while let`, a variable from `value else other`, an item such as `xs[0]`, the value of an `if`, a `match` or `x else y`, a literal such as `"a"`, and any type with type arguments or that is a type parameter. Copy it first into a variable with a type, as in `let log Log = logs[0]`. A loop does not count, not even `while true`.
 
 Functions can call each other in a circle, in any order. A call back into the circle does not count by itself, so each way needs an end outside of it: `fn f(n int) { f(n + 1) }` counts as a function that returns, and so does one that ends on one way and calls itself on another. It counts once a `die` comes after both.
 

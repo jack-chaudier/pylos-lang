@@ -477,6 +477,10 @@ static _Noreturn void py_panic(py_str msg, const char *file, int line) {
     py_failure f = {.kind = "panic: ", .message = msg};
     py_stop(&f, file, line);
 }
+/* The end of a function that never returns, so nothing gets here unless the compiler is wrong. */
+PY_COLD _Noreturn void py_returned(const char *file, int line) {
+    py_fail(file, line, "a call that never returns has returned");
+}
 PY_COLD _Noreturn void py_bad_status(int64_t status, bool called, const char *file, int line) {
     char text[96];
     snprintf(text, sizeof(text), "exit status %lld is outside 0..=255. %s for a failure", (long long)status, called ? "Write exit(1)" : "Return 1");

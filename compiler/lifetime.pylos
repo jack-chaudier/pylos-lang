@@ -2112,6 +2112,14 @@ fn calls_final(p *Program, outer *Decl, n *Node) -> bool {
         if methods_named(p, n.name) == null {
             return false
         }
+        // The type matters only if one of them never returns.
+        var item = methods_named(p, n.name).first
+        while item != null and not look_final(p, item.d) {
+            item = item.next
+        }
+        if item == null {
+            return false
+        }
         let method = spelled_method(p, outer, n, 0)
         return method != null and look_final(p, method)
     }
@@ -2156,22 +2164,22 @@ fn spelled_type(p *Program, outer *Decl, n *Node, depth int) -> *Node {
         return spelled_type(p, outer, n.a, depth + 1)
     }
     if k == K.Name {
+        if outer == null {
+            return null
+        }
         var bound *Node = null
-        var count = 0
         var param = outer.n.a
         while param != null {
             if param.name == n.name {
                 bound = param
-                count += 1
             }
             param = param.next
         }
-        count_bound(outer.n.c, n.name, &count, &bound)
-        if count > 1 {
+        if not find_bound(outer.n.c, n, &bound) {
             return null
         }
-        if count == 0 {
-            // The type itself, as in Log.fail().
+        if bound == null {
+            // The type itself, as in Log.fail(). A constant has no spelled type.
             return named_node(p, outer, n)
         }
         if bound.kind == K.Param or (bound.kind == K.Let or bound.kind == K.Var) and bound.a != null {
@@ -2238,22 +2246,46 @@ fn named_node(p *Program, within *Decl, given *Node) -> *Node {
     return n
 }
 
-// Count the places in a body that give a name to something, and keep the last.
-fn count_bound(first *Node, name str, count *int, bound **Node) {
+// Go through statements to the place where a name is used, and say whether it is among them.
+// Then bound is what the name means there, as for find_binding: the innermost block around
+// it decides, and in that the statement before it. At the start it is the parameter or null.
+fn find_bound(first *Node, used *Node, bound **Node) -> bool {
+    let around = *bound
     var n = first
     while n != null {
+        if n == used {
+            return true
+        }
         let k = n.kind
-        if k == K.Let or k == K.Var or k == K.If or k == K.While or k == K.Range or k == K.Each {
-            if n.name == name or (k == K.Each and n.c != null and n.c.name == name) {
-                *count += 1
-                *bound = n
+        let binds = (k == K.Let or k == K.Var or k == K.If or k == K.While or k == K.Range or k == K.Each) and
+        (n.name == used.name or (k == K.Each and n.c != null and n.c.name == used.name))
+        // The block that a condition or a loop gives its name to. Its other parts are outside.
+        var own = 0
+        if k == K.If or k == K.While or k == K.Each {
+            own = 2
+        } else if k == K.Range {
+            own = 4
+        }
+        let before = *bound
+        var part = 0
+        for inner in [n.a, n.b, n.c, n.d] {
+            part += 1
+            *bound = match binds and part == own {
+                true => n,
+                false => before
+            }
+            if find_bound(inner, used, bound) {
+                return true
             }
         }
-        for part in [n.a, n.b, n.c, n.d] {
-            count_bound(part, name, count, bound)
+        *bound = before
+        if binds and own == 0 {
+            *bound = n
         }
         n = n.next
     }
+    *bound = around
+    return false
 }
 
 // Whether some method of the program with this name never returns.

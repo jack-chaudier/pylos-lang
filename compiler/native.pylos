@@ -386,12 +386,42 @@ fn native_error(mem *Arena, json bool, why str) -> int {
     return 1
 }
 
-// Report a failed build. To run a program, any disk with room will do.
+// Where the C compiler keeps what it makes on the way.
+fn native_scratch(mem *Arena) -> str {
+    let tmp = from_c(getenv(cstr(mem, "TMPDIR")))
+    if tmp == "" {
+        return "/tmp"
+    }
+    return tmp
+}
+
+// Report a failed build. If a disk is full, that is the reason, and any other one will do.
 fn native_failed(mem *Arena, json bool, why str, dir str, code str, publish bool) -> int {
-    if publish or native_interrupted(mem) or native_room(mem, dir, code) {
+    if native_interrupted(mem) {
         return native_error(mem, json, why)
     }
-    return native_error(mem, json, cat3(mem, "there is no room to build the program in '", parent_dir(dir), "'. Set TMPDIR to a folder on another disk, or PYLOS_CACHE to one where the programs also stay"))
+    let tmp = native_scratch(mem)
+    var full = ""
+    let probe = mkdtemp(cstr(mem, join_path(mem, tmp, ".pylos-XXXXXX")))
+    if probe != null {
+        if not native_room(mem, from_c(probe), code) {
+            full = tmp
+        }
+        rmdir(probe)
+    }
+    if full == "" and not native_room(mem, dir, code) {
+        full = parent_dir(dir)
+    }
+    if full == "" {
+        return native_error(mem, json, why)
+    }
+    var advice = "Set TMPDIR to a folder on another disk, or PYLOS_CACHE to one where the programs also stay"
+    if publish and full == tmp {
+        advice = "Set TMPDIR to a folder on another disk"
+    } else if publish {
+        advice = "The program is built where it is written, so write it to another disk"
+    }
+    return native_error(mem, json, cat4(mem, "there is no room to build the program in '", full, "'. ", advice))
 }
 
 // The result is empty, or the reason why there is no executable.
@@ -686,7 +716,7 @@ fn native_limit(mem *Arena) -> int {
 fn native_prune(mem *Arena, root str, stamp str, counted str, limit int, entry str) {
     let sixteen = "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
     var script = buffer(mem)
-    put(&script, "{ cd \"$0\" || exit; rmdir \"${1%-*}\"-*; mkdir \"$1\"; ")
+    put(&script, "{ cd \"$0\" || exit; rmdir \"$2\" \"${1%-*}\"-*; mkdir \"$1\"; ")
     put(&script, cat3(mem, "find . -mindepth 1 -maxdepth 1 -type d \\( -name 'run-*' -o -name 'heap-*' \\) -name '*-", sixteen, "' -mtime +7 -exec test -f {}/key ';' -exec rm -rf {} +; "))
     put(&script, "find . -mindepth 1 -maxdepth 1 -type d -name '.pylos-??????' -mmin +60 -exec rm -rf {} +; ")
     // Newest first. A file is counted once by each du, so name those with the runtime first.
@@ -700,6 +730,26 @@ fn native_prune(mem *Arena, root str, stamp str, counted str, limit int, entry s
         native_arg(&job, word)
     }
     native_launch(&job, "")
+}
+
+// The size of the cache as text, or "" where there is none to read, as in a folder. Nothing that
+// has this name may stop a run, so do not wait for one that is a pipe.
+fn native_count(mem *Arena, path str) -> str {
+    var flags = 0x800
+    if native_darwin(mem) {
+        flags = 0x4
+    }
+    let file = open(cstr(mem, path), flags as i32)
+    if file < 0 {
+        return ""
+    }
+    let bytes = take(mem, 32)
+    let size = read(file, bytes, 32 as uint)
+    close(file)
+    if size <= 0 {
+        return ""
+    }
+    return text(view(bytes, size))
 }
 
 // Move a finished build into place, and keep the cache within its limit. A file beside the
@@ -733,7 +783,7 @@ fn native_publish(mem *Arena, root str, stage str, entry str, key Key, broken bo
     let counted = join_path(mem, beside, "pylos-size")
     let limit = native_limit(mem)
     var total = 0
-    let before = native_bytes(mem, cstr(mem, counted), 0, -1)
+    let before = native_count(mem, counted)
     var known = before != ""
     for c in before {
         known = known and c >= '0' and c <= '9' and total < 1 << 50
@@ -1114,10 +1164,7 @@ fn native_stage(mem *Arena, files *Source, code str, emit_c bool, release bool, 
             file = file.next
         }
     } else {
-        let tmp = getenv(cstr(mem, "TMPDIR"))
-        if tmp != null and from_c(tmp) != "" {
-            parent = from_c(tmp)
-        }
+        parent = native_scratch(mem)
     }
     // Staging on the destination filesystem makes publication a single
     // rename. Absolute paths cannot be mistaken for compiler options.
