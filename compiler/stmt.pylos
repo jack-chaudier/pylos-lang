@@ -1453,6 +1453,7 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     let pair = n.c != null and standard(next.method.src) and owner_name(item.ty) == "MapEntry"
     if pair {
         // The view of a Map gives what a loop over the Map does.
+        n.number = 1
         bind_first(b, n, member(item.ty, "key").ty, cat(b.mem, item.code, ".f_key"))
         item = temp(b, member(item.ty, "value").ty, cat(b.mem, item.code, ".f_value"))
         fixed = value_text(b, n, value_advice(b, n))

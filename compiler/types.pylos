@@ -286,6 +286,10 @@ struct Use {
     stray *Node
     given bool
     early bool
+    // The function of the program that has the name of one of the library and gets the list, or "".
+    own str
+    // The deferred call that gets a pointer to the variable, or null.
+    late *Node
     // Whether some line stores in an item of the list.
     filled bool
     // The first statement of the block that declares it.

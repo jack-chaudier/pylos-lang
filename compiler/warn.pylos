@@ -1078,7 +1078,7 @@ fn warn_ending(b *Body) {
                 warn_at(b.p, b.src, kept.made.at, kept.made.b.end, "spawn-dropped", cat5(m, "nothing joins this thread, so the end of the program stops it, finished or not. Write join(", kept.name, "), or let _ = ", source_of(b, kept.made.b), " if it may be stopped"), null)
             }
         } else {
-            var puts = Puts { name: kept.name, put: null, used: false }
+            var puts = Puts { b: b, made: kept.made, name: kept.name, put: null, used: false }
             study(b)
             let use = use_of(b.p, kept.made)
             for list in [use.set, use.named] {
@@ -1099,6 +1099,9 @@ fn warn_ending(b *Body) {
 
 // How the statements of a function use a list or array of threads.
 struct Puts {
+    b *Body
+    // Its declaration, which tells it from another one of that name.
+    made *Node
     name str
     // The first spawn that is put into it.
     put *Node
@@ -1114,21 +1117,23 @@ fn thread_uses(puts *Puts, first *Node) {
     }
 }
 
+fn names_puts(puts *Puts, n *Node) -> bool => n.kind == K.Name and n.name == puts.name and bound_to(puts.b.p, n) == puts.made
+
 fn thread_use(puts *Puts, n *Node) {
     let k = n.kind
     var place = n.a
     var given *Node = null
-    if (k == K.Let or k == K.Var) and n.name == puts.name {
+    if n == puts.made {
         if n.b.kind == K.Array {
             given = n.b.a
         } else if n.b.kind == K.Repeat {
             puts.used = true
         }
-    } else if k == K.Assign and n.name == "=" and place.kind == K.Index and place.a.kind == K.Name and place.a.name == puts.name {
+    } else if k == K.Assign and n.name == "=" and place.kind == K.Index and names_puts(puts, place.a) {
         given = n.b
         thread_uses(puts, place.b)
         place = null
-    } else if place != null and place.kind == K.Name and place.name == puts.name {
+    } else if place != null and names_puts(puts, place) and own_name(puts.b, n) == "" {
         if k == K.Method and (n.name == "push" or n.name == "insert") {
             given = place.next
             place = place.next
@@ -1142,7 +1147,7 @@ fn thread_use(puts *Puts, n *Node) {
         }
         given = given.next
     }
-    if k == K.Name and n.name == puts.name {
+    if names_puts(puts, n) {
         puts.used = true
     }
     thread_uses(puts, place)

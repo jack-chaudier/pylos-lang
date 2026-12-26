@@ -655,7 +655,7 @@ fn study(b *Body) {
         return
     }
     name_use(b.p, outer.n.c).studied = true
-    study_nodes(b, outer.n.c, Around { block: outer.n.c, call: null, defers: false, step: null })
+    study_nodes(b, outer.n.c, Around { block: outer.n.c, call: null, defers: false, step: null, started: null, own: "" })
 }
 
 // Where an expression stands: the first statement of the block around it, the call that gets
@@ -665,6 +665,10 @@ struct Around {
     call *Node
     defers bool
     step *Step
+    // The call that a spawn starts, or null.
+    started *Node
+    // What own_name says of the node right around this.
+    own str
 }
 
 fn new_step(b *Body, n *Node, up *Step) -> *Step {
@@ -708,7 +712,15 @@ fn study_nodes(b *Body, first *Node, at Around) {
         } else if k == K.Spawn {
             use_of(b.p, n).step = step
         }
-        let allowed = allowed_name(b, n)
+        var allowed = allowed_name(b, n)
+        var own = ""
+        if allowed != null {
+            own = own_name(b, n)
+        }
+        if allowed != null and (n == at.started or own != "") {
+            // Another function gets the list, or another thread does.
+            allowed = null
+        }
         if allowed != null and bound_to(b.p, allowed) != null {
             mention(b, &use_of(b.p, bound_to(b.p, allowed)).named, step)
         }
@@ -718,14 +730,14 @@ fn study_nodes(b *Body, first *Node, at Around) {
         if k == K.Name {
             note_stray(b, n, at)
         } else if k == K.Unary and n.name == "&" and n.a.kind == K.Name {
-            note_lent(b, n.a)
+            note_lent(b, n.a, at)
         } else if (k == K.Unary and n.name == "&") or k == K.Method {
             // Also a pointer to an item.
             let base = base_of(n.a)
             if base.kind == K.Name and base != n.a {
                 note_stray(b, base, at)
             } else if k == K.Method and base.kind == K.Name {
-                note_lent(b, base)
+                note_lent(b, base, at)
             }
         } else if k == K.Assign and n.a.kind == K.Name and bound_to(b.p, n.a) != null {
             let use = use_of(b.p, bound_to(b.p, n.a))
@@ -744,11 +756,14 @@ fn study_nodes(b *Body, first *Node, at Around) {
             part += 1
             // The second name of a loop is no use of it.
             if list != null and not (k == K.Each and part == 3) {
-                var inside = Around { block: at.block, call: null, defers: at.defers or k == K.Defer, step: step }
+                var inside = Around { block: at.block, call: null, defers: at.defers or k == K.Defer, step: step, started: null, own: own }
                 if statement_kind(list.kind) {
                     inside.block = list
                 } else if k == K.Spawn or k == K.Method or (k == K.Call and not built_in(b, n)) {
                     inside.call = n
+                    if k == K.Spawn {
+                        inside.started = n.a
+                    }
                 } else if k == K.Slice or k == K.Cast or (k == K.Unary and n.name == "&") {
                     inside.call = at.call
                 }
@@ -825,6 +840,7 @@ fn note_stray(b *Body, n *Node, at Around) {
     if use.stray == null {
         use.stray = n
         use.given = at.call != null
+        use.own = at.own
     }
 }
 
@@ -842,11 +858,73 @@ fn note_deferred(b *Body, n *Node, at Around) {
     }
 }
 
-fn note_lent(b *Body, n *Node) {
+fn note_lent(b *Body, n *Node, at Around) {
     let made = bound_to(b.p, n)
     if made != null {
-        use_of(b.p, made).lent = true
+        let use = use_of(b.p, made)
+        use.lent = true
+        if at.defers and use.late == null {
+            use.late = n
+        }
     }
+}
+
+// The function of the program that a use of a list by one of the names in allowed_name means, or
+// "". This is the only place that says whether such a name is the library's, and it goes by the
+// declaration. A slice has no methods, but a List has one for an index, a loop and len too.
+fn own_name(b *Body, n *Node) -> str {
+    if n.kind == K.Method {
+        return own_method(b, n.name)
+    }
+    if n.kind == K.Assign or (n.kind == K.Call and n.name == "free") {
+        return ""
+    }
+    var x = n.a
+    if n.kind == K.Each and x.kind != K.Name {
+        if x.kind == K.Method and own_method(b, x.name) != "" {
+            return own_method(b, x.name)
+        }
+        x = x.a
+    }
+    let made = bound_to(b.p, x)
+    if made == null or only_items(made) {
+        return ""
+    }
+    for name in ["view", "at", "next", "len"] {
+        let own = own_method(b, name)
+        if own != "" {
+            return own
+        }
+    }
+    return ""
+}
+
+// Whether a variable is surely an array or a slice.
+fn only_items(made *Node) -> bool {
+    if made.kind != K.Let and made.kind != K.Var {
+        return false
+    }
+    if made.a != null {
+        return made.a.kind == K.SliceType or made.a.kind == K.ArrayType
+    }
+    return made.b != null and (made.b.kind == K.Alloc or made.b.kind == K.Array or made.b.kind == K.Repeat)
+}
+
+// The name of the method of List that a program declares itself, or "".
+fn own_method(b *Body, name str) -> str {
+    let list = find(b.p, b.src, "List", null, -1)
+    if list != null and not standard(list.src) {
+        return "List"
+    }
+    if methods_named(b.p, name) == null {
+        return ""
+    }
+    let whole = cat(b.p.mem, "List.", name)
+    let d = find(b.p, b.src, whole, list, -1)
+    if d == null or standard(d.src) {
+        return ""
+    }
+    return whole
 }
 
 // Whether this is a list that nothing else has.
@@ -858,9 +936,9 @@ fn new_list(b *Body, n *Node) -> bool {
         return true
     }
     if n.kind == K.Method {
-        return n.name == "new" and n.a.kind == K.Name and n.a.name == "List" and bound_to(b.p, n.a) == null
+        return n.name == "new" and n.a.kind == K.Name and n.a.name == "List" and bound_to(b.p, n.a) == null and own_method(b, "new") == ""
     }
-    return n.kind == K.Call and n.name == "List.new"
+    return n.kind == K.Call and n.name == "List.new" and own_method(b, "new") == ""
 }
 
 // The variable at the start of a place.
@@ -1122,8 +1200,26 @@ fn form_of(b *Body, n *Node) -> Place {
 fn index_loop(b *Body, n *Node) -> *Node {
     let loop = bound_to(b.p, n)
     // The item of a loop over a collection can come twice, and number marks the key of a Map.
-    if loop == null or not (loop.kind == K.Range or (loop.kind == K.Each and loop.number == 0 and loop.c != null and loop.c.name == n.name)) {
+    if loop == null or loop.kind == K.Range {
+        return loop
+    }
+    if loop.kind != K.Each or loop.number != 0 or loop.c == null or loop.c.name != n.name {
         return null
+    }
+    // What the loop goes over can begin again if the body gives it another value.
+    let over = base_of(loop.a)
+    var from = over
+    while from != null and (from.kind == K.Method or from.kind == K.Unary) {
+        from = base_of(from.a)
+    }
+    if from != null and from.kind == K.Name and bound_to(b.p, from) != null {
+        var item = use_of(b.p, bound_to(b.p, from)).set
+        while item != null {
+            if item.at != null and contains(loop, item.at.n) {
+                return null
+            }
+            item = item.next
+        }
     }
     return loop
 }
@@ -1761,6 +1857,12 @@ fn step_value(f *Flow, n *Node, start Stage) -> Stage {
             if (state.bits & kept_bit) != 0 {
                 return without(state, f.group.first)
             }
+            let late = use_of(f.b.p, n).late
+            if late != null {
+                // It can run before a deferred join.
+                f.group.first.taken = late
+                return without(state, f.group.first)
+            }
             state.bits = turn(state.bits, free_bit, kept_bit)
             state.kept = f.group.first
             return state
@@ -2146,9 +2248,15 @@ fn list_advice(b *Body, thread *Thread) -> str {
             use = use_of(b.p, made)
         }
         if use == null or use.stray == null {
+            if own_method(b, "new") != "" {
+                return glue(m, [own_method(b, "new"), " is a declaration of this program and not the one of the library, so something else may store in ", name, ". Give it another name"])
+            }
             return glue(m, ["Something else may store in ", name, ", because this function did not make it with alloc, List.new() or [ ]. Make the list and join its threads in the function that starts them"])
         }
         let line = line_text(b, use.stray.at)
+        if use.own != "" {
+            return glue(m, [use.own, " is a function of this program and not the one of the library, so on line ", line, " it may store in ", name, ". Give it another name"])
+        }
         if use.early {
             return glue(m, ["The deferred call on line ", line, " uses ", name, " at the end of an inner block, which can be before the join. Write that defer in the block that declares ", name])
         }
@@ -2174,7 +2282,7 @@ fn list_advice(b *Body, thread *Thread) -> str {
     if twice != "" {
         why = glue(m, [why, ", because ", twice, " has two declarations and is another value there. Give one of them its own name"])
     }
-    return glue(m, [why, ". Give each thread a place of its own: ", name, ".push(spawn f(x)) with var ", name, " List[thread] = List.new(), or ", name, "[i] = spawn f(x) with the variable of the for around it, or ", name, "[i * w + j] with for j in 0..w inside. Two such loops need ranges like 0..n and n..m, with numbers or let names, and three or more need numbers"])
+    return glue(m, [why, ". Give each thread a place of its own: ", name, ".push(spawn f(x)) with var ", name, " List[thread] = List.new(), or ", name, "[i] = spawn f(x) with the variable of the for around it, or ", name, "[i * w + j] with for j in 0..w inside. Two such loops need ranges like 0..n and n..m, with numbers or names that never change, and three or more need numbers"])
 }
 
 // A name in the range or width of an index that also stands for something else in the
@@ -2249,20 +2357,59 @@ fn reject_thread(b *Body, thread *Thread, owned *Link, leaves *Node) {
     if leaves != null and not contains(leaves, thread.n) {
         way = cat3(m, ". The way out on line ", line_text(b, leaves.at), " has no join before it. ")
     }
+    let own = own_join(b)
+    if own != "" {
+        reject(b.src, thread.n.at, glue(m, [what, way, "The join on line ", own, " is a function of this program and waits for nothing here. Give it another name, and write join(t) before that on every way"]))
+    }
     if thread.many {
-        reject(b.src, thread.n.at, glue(m, [what, way, "After the last spawn, write for t in ", thread.name, " { join(t) } before that on every way. No other form of join counts"]))
+        var after = "After the last spawn"
+        if in_loop(b, thread) {
+            after = cat3(m, "After the loop that fills ", thread.name, "")
+        }
+        reject(b.src, thread.n.at, glue(m, [what, way, after, ", write for t in ", thread.name, " { join(t) } before that on every way. No other form of join counts"]))
     }
     if thread.name == "" {
-        reject(b.src, thread.n.at, cat3(m, what, way, "Keep it, as in let t = spawn f(x), and write join(t) before that. No other form of join counts"))
+        reject(b.src, thread.n.at, cat3(m, what, way, "Keep it in a variable t, and write join(t) before that. No other form of join counts"))
+    }
+    if thread.taken != null and thread.taken != thread.n {
+        var line = cat(m, "Line ", line_text(b, thread.taken.at))
+        if thread.made != null and use_of(b.p, thread.made).late == thread.taken {
+            line = cat(m, "The deferred call on line ", line_text(b, thread.taken.at))
+        }
+        reject(b.src, thread.n.at, glue(m, [what, way, line, " may put another thread in ", thread.name, ". Write join(", thread.name, ") before that line, and give ", thread.name, " to no other"]))
     }
     var other = ""
     if thread.taken == null {
-        other = ". Or allocate what the thread uses before the arena"
-        if used.name != "" {
-            other = glue(m, [". Or declare ", used.name, " with let, and free it only where ", thread.name, " has been joined"])
+        if used.name == "" {
+            other = ". Or allocate what the thread uses before the arena, with own"
         }
     }
     reject(b.src, thread.n.at, glue(m, [what, way, "Write join(", thread.name, ") before that on every way, or defer join(", thread.name, ") after this line. No other form of join counts", other]))
+}
+
+// Whether a loop stands around a thread but not around its list.
+fn in_loop(b *Body, thread *Thread) -> bool {
+    var step = use_of(b.p, thread.n).step
+    while step != null and thread.made != null and step.n.at > thread.made.at {
+        let k = step.n.kind
+        if k == K.While or k == K.Range or k == K.Each {
+            return true
+        }
+        step = step.up
+    }
+    return false
+}
+
+// Where a join of the program is that hides the one of the library: a file and a line, or "".
+fn own_join(b *Body) -> str {
+    let d = find(b.p, b.src, "join", null, -1)
+    if d == null or standard(d.src) {
+        return ""
+    }
+    if d.src == b.src {
+        return line_text(b, d.n.at)
+    }
+    return cat3(b.p.mem, number(b.p.mem, location(d.src, d.n.at)), " of ", file_name(b.p, d.src))
 }
 
 fn sooner_of(x *Binding, y *Binding) -> *Binding {

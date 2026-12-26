@@ -2983,15 +2983,15 @@ fn keep[T](x T) { own y = make(x) }
             ("struct Both { all [2]str }\nfn f() -> Both { " + make + 'return Both { all: ["", s[1..]] } }', "this refers to 's', which is freed here", 3),
             # A thread may use it until it is joined.
             (show + "fn f() { " + make + "let t = spawn show(s)\nif len(s) > 0 { return }\njoin(t) }", "this thread uses 's', which is freed at the end of its block. The way out on line 22 has no join before it. "
-             "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts. Or declare s with let, and free it only where t has been joined", 3),
-            (show + "fn f() -> thread { " + make + "return spawn show(s) }", used + "Keep it, as in let t = spawn f(x), and write join(t) before that. No other", 3),
+             "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts", 3),
+            (show + "fn f() -> thread { " + make + "return spawn show(s) }", used + "Keep it in a variable t, and write join(t) before that. No other", 3),
             (show + "fn f() -> thread { " + make + "let t = spawn show(s[1..])\nreturn t }", used + "The way out on line 22 has no join", 3),
             (show + "fn f() { " + make + "spawn show(s) }", used + "Keep it", 3),
             (show + "fn f() { " + make + "let _ = spawn show(s) }", used + "Keep it", 3),
             (show + "fn Text.show(t *Text) {}\nfn f() { own t = data(alloc(Text, 1))\nlet u = spawn t.show() }", "this thread uses 't', which is freed", 4),
             (show + "for i in 0..3 { own s = concat(i)\nlet t = spawn show(s)\nif i == 1 { continue }\njoin(t) }", used + "The way out on line 22", 3),
             (show + "var ts List[thread] = List.new()\nfor i in 0..3 { own s = concat(i)\nts.push(spawn show(s)) }\nfor t in ts { join(t) }",
-             used + "After the last spawn, write for t in ts { join(t) } before that on every way", 4),
+             used + "After the loop that fills ts, write for t in ts { join(t) } before that on every way", 4),
             (show + make + "let t = spawn show(s)\nlet u = spawn show(s)\njoin(t)", used + "Write join(u)", 4),
             (show + make + "own ts = alloc(thread, 2)\nts[0] = spawn show(s)\nif argc() > 0 { return }\njoin(ts[0])", used + "The way out on line 23 has no join before it. After the last spawn, write for t in ts", 4),
             # A collection that has stored an owned value refers to it.
@@ -3222,7 +3222,7 @@ fn go(n int, other str) {
         # What the message says when a join is no help. It never offers let, because the thread can
         # still run after the join.
         places = ("Give each thread a place of its own: ts.push(spawn f(x)) with var ts List[thread] = List.new(), or ts[i] = spawn f(x) with the variable of the for around it, "
-                  "or ts[i * w + j] with for j in 0..w inside. Two such loops need ranges like 0..n and n..m, with numbers or let names, and three or more need numbers")
+                  "or ts[i * w + j] with for j in 0..w inside. Two such loops need ranges like 0..n and n..m, with numbers or names that never change, and three or more need numbers")
         two = "let ts = alloc(thread, 2)\n"
         line = (self.THREADS + self.BLOCKS[0][1]).count("\n") + 3
         for code, reason in ((two + "ts[0] = spawn show(s)\nts[0] = spawn idle()", "The store on line 0 may take its place in ts. " + places),
@@ -3256,8 +3256,8 @@ fn go(n int, other str) {
         ), None)
         # One thread that is only not joined has no other place to go wrong.
         for kind, block in self.BLOCKS:
-            other = {"own": "Or declare s with let, and free it only where t has been joined", "arena": "Or allocate what the thread uses before the arena"}[kind]
-            self.check(self.THREADS + block + "let t = spawn show(s) } }", messages[kind] + "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts. " + other)
+            other = {"own": "", "arena": " Or allocate what the thread uses before the arena, with own"}[kind]
+            self.check(self.THREADS + block + "let t = spawn show(s) } }", messages[kind] + "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts" + ("." if other else "") + other)
         self.check(self.THREADS + "let s = concat(1); let t = spawn show(s); join(t); free(s) }")
 
     def test_a_name_in_a_list_of_threads_is_its_declaration(self):
@@ -3330,6 +3330,32 @@ fn go(n int, other str) {
         self.threads(["let ts = alloc(thread, 9); var k = 0; ts[k] = spawn show(s); k += 1; ts[k] = spawn show(s); for t in ts { join(t) }"],
                      {"own": "Give each thread a place of its own", "arena": "Give each thread a place of its own"})
 
+    def test_a_name_of_the_library_is_its_declaration_for_a_list_of_threads(self):
+        # A program can declare each of these, and its own may put another thread in the list.
+        main = "\nfn show(s str) {}\nfn idle() {}\nfn f() {\nown s = concat(1)\nvar ts List[thread] = List.new()\nts.push(spawn show(s))\n%s\nfor t in ts { join(t) } }"
+        for name, more, use in (("last", ")", "ts.last()"), ("pop", ")", "ts.pop()"), ("reserve", ", n int)", "ts.reserve(9)"), ("clear", ")", "ts.clear()"), ("free", ")", "defer ts.free()"),
+                                ("push", ", t thread)", "println(1)"), ("insert", ", i int, t thread)", "ts.insert(0, spawn idle())"), ("remove", ", i int)", "ts.remove(0)"), ("truncate", ", n int)", "ts.truncate(1)")):
+            with self.subTest(name=name):
+                self.check(f"fn List.{name}(xs List[thread]{more} {{ xs[0] = spawn idle() }}" + main % use,
+                           f"List.{name} is a function of this program and not the one of the library, so on line")
+        self.check("fn List.view(xs List[thread]) -> []thread => alloc(thread, 0)" + main % "", "List.view is a function of this program and not the one of the library")
+        self.check("fn List.new(xs List[thread]) -> List[thread] => xs\nfn show(s str) {}\nfn f(us List[thread]) {\nown s = concat(1)\nvar ts List[thread] = List.new(us)\nts.push(spawn show(s))\nfor t in ts { join(t) } }",
+                   "List.new is a declaration of this program and not the one of the library, so something else may store in ts. Give it another name")
+        self.check("fn join(t thread) {}" + main % "", "The join on line 1 is a function of this program and waits for nothing here. Give it another name")
+        # Another thread that gets the list may still use it.
+        self.check(self.THREADS + "own s = concat(1); var ts List[thread] = List.new(); ts.push(spawn show(s)); spawn ts.clear(); for t in ts { join(t) } }", "ts is given to a call on line")
+
+    def test_a_deferred_call_can_replace_a_thread(self):
+        self.check(self.THREADS + "own s = concat(1)\nvar t = spawn show(s)\ndefer join(t)\ndefer clobber(&t) }\nfn clobber(t *thread) { *t = spawn idle() }",
+                   "may put another thread in t. Write join(t) before that line, and give t to no other")
+
+    def test_a_view_that_begins_again_gives_no_place_for_a_thread(self):
+        loop = "own s = concat(1); let ts = alloc(thread, 9); var ns = [1, 2]; var xs = ns[..]; for i, x in xs { ts[i] = spawn show(s); %s }; for t in ts { join(t) } }"
+        self.check(self.THREADS + loop % "println(x)")
+        self.check(self.THREADS + loop % "xs = xs[1..]", "A later run of this line may store in the same place of ts")
+        self.check(self.THREADS + "own s = concat(1); let ts = alloc(thread, 9); var m Map[int, int] = Map.new(); for k, v in m.view() { ts[k] = spawn show(s); println(v) }; for t in ts { join(t) } }",
+                   "A later run of this line may store in the same place of ts")
+
     def test_a_const_is_no_index_of_a_list_of_threads(self):
         self.threads(["let ts = alloc(thread, 99); let w = 3; for j in 0..w { ts[%s] = spawn show(s) }; for t in ts { join(t) }" % index
                       for index in ("SIZE * w + j", "j + w * SIZE", "SIZE")],
@@ -3347,7 +3373,7 @@ fn go(n int, other str) {
                     "arena": "this thread uses memory of the arena, which is released when the block ends. "}
         # The list outlives what the threads use.
         self.check(self.THREADS + "var ts List[thread] = List.new()\nfor i in 0..3 { own s = concat(i); ts.push(spawn show(s)) }\nfor t in ts { join(t) } }",
-                   messages["own"] + "After the last spawn, write for t in ts { join(t) } before that on every way")
+                   messages["own"] + "After the loop that fills ts, write for t in ts { join(t) } before that on every way")
         self.check(self.THREADS + "var ts List[thread] = List.new()\narena { ts.push(spawn use(alloc(int, 1))) }\nfor t in ts { join(t) } }", messages["arena"])
 
     def test_every_way_to_give_memory_to_a_thread_is_seen(self):
@@ -5536,7 +5562,7 @@ let c = argc() > 9
             (make + "defer free(s)", "own already frees 's' at the end of its block", 2),
             ("fn f(out *str) {\n" + make + "*out = s[1..] }", "this stores a reference to 's', which own frees at the end of its block. Store a copy, as in concat(s[1..])", 3),
             ("fn f(out *Row) {\n" + make + "out.s = s }", "'s' is freed at the end of its block, and out.s lasts longer. Store a copy, or declare s with let and free it yourself", 3),
-            ("fn f() -> thread {\n" + make + "return spawn show(s) }", "this thread uses 's', which is freed at the end of its block. Keep it, as in let t = spawn f(x), and write join(t) before that", 3),
+            ("fn f() -> thread {\n" + make + "return spawn show(s) }", "this thread uses 's', which is freed at the end of its block. Keep it in a variable t, and write join(t) before that", 3),
             ("own xs List[int] = List.new()\nxs.push(1)\nlet v = xs[..]\nxs.push(2)\nprintln(v[0])", "'v' refers to 'xs', which List.push changed", 5),
             ("own xs List[int] = List.new()\nxs.push(1)\nfor i, x in xs {\nxs.push(x + i) }", "List.push changes 'xs' while this loop reads it", 4),
             ("own b = Builder.new()\nb.add(1)\nlet v = b.view()\nb.add(2)\nprintln(v)", "'v' refers to 'b', which Builder.add changed", 5),
@@ -13562,6 +13588,7 @@ fn main() {
                 self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
         # Another list of the same name is another list.
         self.warned(work + "let ts = [spawn work(1)]\nfor t in ts { join(t) }\nif len(ts) == 1 {\n    let ts = [spawn work(2)]\n    println(len(ts))\n}\n", 7, message="Write for t in ts { join(t) }")
+        self.warned(work + "let ts = [spawn work(1)]\nif len(ts) == 1 {\n    let ts = [spawn work(2)]\n    for t in ts { join(t) }\n}\n", 4, message="Write for t in ts { join(t) }")
         # A server lets its threads run on their own.
         self.warned(work + "for i in 0..3 {\n    spawn work(i)\n}\nsleep(0.05)\n")
         self.warned(work + "fn serve() {\n    var i = 0\n    while true {\n        i += 1\n        if i > 2 { spawn work(i) }\n    }\n}\n")
