@@ -990,6 +990,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     if sited(b.p) and d.n.flag and d.ty.kind == T.Ptr {
         code = cat3(b.mem, "PY_APART(", code, ")")
     }
+    if d.n.flag and d.ty.kind == T.Thread {
+        code = cat5(b.mem, "py_adopt(", code, ", ", loc(b, n.at), ")")
+    }
     var value = call_invoke(b, d.ty, code)
     return_library(b, here)
     if not brief {

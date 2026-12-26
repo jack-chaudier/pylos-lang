@@ -6626,13 +6626,49 @@ join(ts[0])
             result = subprocess.run([self.root / "main", str(at)], capture_output=True, text=True, timeout=45)
             self.assertEqual((result.stdout, result.stderr), ("joined\n", "main.pylos:10: runtime error: the thread was joined before. Join each one once\n"))
 
-    def test_a_c_function_gets_the_thread_that_a_handle_stands_for(self):
-        self.source.write_text("extern fn pthread_kill(t thread, signal i32) -> i32\nextern fn pthread_self() -> thread\nfn work(go *int) { while *go == 0 { sleep(0.001) } }\n"
-                               "var go = 0\nlet t = spawn work(&go)\nprintln(pthread_kill(t, 0), \" \", pthread_kill(pthread_self(), 0))\ngo = 1\njoin(t)\nprintln(\"end\")\njoin(pthread_self())\n")
-        for mode in ((), ("run", "--release"), ("run", "--sanitize")):
-            with self.subTest(mode=mode):
-                result = self.invoke(*mode, "main.pylos", status=1)
-                self.assertEqual((result.stdout, result.stderr), (b"0 0\nend\n", b"main.pylos:10: runtime error: this thread was never started. Join what spawn returned\n"))
+    def test_a_thread_passes_to_c_and_back(self):
+        (self.root / "helper.c").write_text("""#include <pthread.h>
+#include <unistd.h>
+static pthread_t last;
+static void *work(void *p) { usleep(1000); return p; }
+pthread_t start_one(void) { pthread_create(&last, 0, work, 0); return last; }
+pthread_t last_one(void) { return last; }
+pthread_t no_one(void) { return 0; }
+void keep(pthread_t t) { last = t; }
+""")
+        cc = os.environ.get("CC", "cc")
+        subprocess.run([*cc.split(), "-shared", "-fPIC", "helper.c", "-o", "helper.so", "-lpthread"], cwd=self.root, check=True)
+        script = self.root / "cc-helper"
+        script.write_text(f'#!/bin/sh\ncase " $* " in\n*" -c "* | *" --version "*) exec {cc} "$@" ;;\nesac\nexec {cc} "$@" {self.root}/helper.so\n')
+        script.chmod(0o755)
+        env = {"CC": str(script)}
+        head = ("extern fn start_one() -> thread\nextern fn last_one() -> thread\nextern fn no_one() -> thread\nextern fn keep(t thread)\n"
+                "extern fn pthread_kill(t thread, signal i32) -> i32\nextern fn pthread_self() -> thread\n"
+                "fn me(out *thread) {\n    *out = pthread_self()\n    keep(*out)\n    sleep(0.05)\n    *out = pthread_self()\n}\nfn quick(out *int) { *out += 1 }\n")
+        before = "the thread was joined before. Join each one once"
+        programs = {
+            "joined once": (None, "join(start_one())\nfor i in 0..40 { join(start_one()) }\nlet t = start_one()\nprintln(pthread_kill(t, 0))\njoin(t)\n"),
+            "joined twice": ((17, before), "let t = start_one()\njoin(t)\nprintln(0)\njoin(t)\n"),
+            "returned twice": ((18, before), "let t = start_one()\nlet u = last_one()\njoin(u)\nprintln(0)\njoin(t)\n"),
+            "after other threads": ((19, before), "let t = start_one()\njoin(t)\nvar n = 0\njoin(spawn quick(&n))\nprintln(0); let u = start_one()\njoin(t)\njoin(u)\n"),
+            "itself": ((14, "Resource deadlock avoided"), "println(0); join(pthread_self())\n"),
+            "none": ((14, "this thread was never started. Join what spawn returned"), "println(0); join(no_one())\n"),
+            "given to C": (None, "var n = 0\nvar own_name = no_one()\nlet t = spawn me(&own_name)\nprintln(pthread_kill(t, 0))\njoin(t)\n"),
+            # The thread asks for its name before spawn returns, and again while the join waits.
+            "named by the thread": ((18, before), "var name = no_one()\nlet t = spawn me(&name)\njoin(t)\nprintln(0)\njoin(name)\n"),
+            "kept by C": ((19, before), "var name = no_one()\nlet t = spawn me(&name)\nsleep(0.02)\njoin(last_one())\nprintln(0)\njoin(t)\n"),
+        }
+        for name, (report, code) in programs.items():
+            self.source.write_text(head + code)
+            for mode in ((), ("run", "--release"), ("run", "--sanitize"), ("run", "--leaks"), ("run", "--checked"), ("build",)):
+                with self.subTest(name, mode=mode):
+                    if mode == ("build",):
+                        self.invoke("build", "main.pylos", "-o", "main", **env)
+                        result = subprocess.run([self.root / "main"], cwd=self.root, capture_output=True, timeout=45)
+                    else:
+                        result = self.invoke(*mode, "main.pylos", status=1 if report else 0, **env)
+                    line, text = report or (0, "")
+                    self.assertEqual((result.stdout, result.stderr.decode()), (b"0\n", f"main.pylos:{line}: runtime error: {text}\n" if report else ""))
 
     def test_a_join_of_an_empty_handle_is_reported(self):
         self.source.write_text("fn f() {}\nlet ts = alloc(thread, 2)\nts[0] = spawn f()\njoin(ts[0])\njoin(ts[1])")
