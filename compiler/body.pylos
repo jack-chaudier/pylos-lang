@@ -46,6 +46,10 @@ struct Value {
     written bool
     // Where it is in C, if that is set once. An optimized checked program uses it.
     spot *Spot
+    // Whether this is a slice of an array that is read where it is. A comparison reads its
+    // items even if both sides are the same array, as for two copies. The items of a slice
+    // that is compared with itself need no look.
+    whole bool
 }
 
 // A variable of C that is set once, or a field of such a place. Nothing in it can change.
@@ -342,6 +346,15 @@ struct Body {
     check_end int
     borrowed str
     brief bool
+    // Where a large value is written that goes to its place at once and needs no variable, or 0.
+    direct int
+    // Such a value with one field, as C code: what to write after the place for the field and
+    // for the mark of its case, and the value of the field.
+    field str
+    case_mark str
+    stored Value
+    // Whether the arrays in the value that a helper takes are where the program has them.
+    in_place bool
     kept *Node
     changes *Change
     // For warn.pylos: the first statement of the function, and variables to look at again
@@ -434,17 +447,17 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
 }
 
 fn plain(ty *Type, code str) -> Value {
-    return Value { ty: ty, code: code, storage: Storage.Expression, origin: Origin.Unknown, far: "", exact: none, written: false, spot: null }
+    return Value { ty: ty, code: code, storage: Storage.Expression, origin: Origin.Unknown, far: "", exact: none, written: false, spot: null, whole: false }
 }
 
 // Only a literal boolean or an enum variant proves coverage of a case.
 // A temporary holding the same type may compute either value at runtime.
 fn discriminant(ty *Type, code str) -> Value {
-    return Value { ty: ty, code: code, storage: Storage.Discriminant, origin: Origin.Unknown, far: "", exact: none, written: false, spot: null }
+    return Value { ty: ty, code: code, storage: Storage.Discriminant, origin: Origin.Unknown, far: "", exact: none, written: false, spot: null, whole: false }
 }
 
 fn temporary(ty *Type, name str) -> Value {
-    return Value { ty: ty, code: name, storage: Storage.Temporary, origin: Origin.Unknown, far: "", exact: none, written: false, spot: null }
+    return Value { ty: ty, code: name, storage: Storage.Temporary, origin: Origin.Unknown, far: "", exact: none, written: false, spot: null, whole: false }
 }
 
 fn writable(v Value) -> bool => v.storage == Storage.Local or v.storage == Storage.Indirect
@@ -872,6 +885,30 @@ fn freeze(b *Body, v Value) -> Value {
         return snapshot
     }
     return v
+}
+
+// A parameter in C of a function for a type, such as "Type *x", and what the function calls
+// the value. A large value stays where it is, and the function gets its address.
+fn taken_as(mem *Arena, ty *Type, name str) -> str {
+    if bulky(ty) {
+        return cat4(mem, "const ", ty.c, " *", name)
+    }
+    return cat3(mem, ty.c, " ", name)
+}
+
+fn taken_name(mem *Arena, ty *Type, name str) -> str {
+    if bulky(ty) {
+        return cat3(mem, "(*", name, ")")
+    }
+    return name
+}
+
+// The argument for it.
+fn given_as(mem *Arena, v Value) -> str {
+    if bulky(v.ty) {
+        return cat3(mem, "&(", v.code, ")")
+    }
+    return v.code
 }
 
 fn c_quote(mem *Arena, s str) -> str {

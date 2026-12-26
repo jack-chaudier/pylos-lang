@@ -888,13 +888,27 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     }
     var late = buffer(b.mem)
     var out = buffer(b.mem)
-    if n.kind == K.Spawn {
-        put(&out, "pyspawn_")
+    // A large case is made field by field, because a function would copy its fields twice more.
+    // One literal cannot set both the mark and the fields, which are in the same union of C.
+    let made = constructed(d.n)
+    let whole_case = made != null and bulky(d.ty) and n.kind != K.Spawn
+    let direct = whole_case and b.direct == n.at and d.params.next == null
+    var target = ""
+    if whole_case {
+        b.direct = 0
+        if not direct {
+            target = fresh(b)
+        }
     } else {
-        put(&out, "pyf_")
+        if n.kind == K.Spawn {
+            put(&out, "pyspawn_")
+        } else {
+            put(&out, "pyf_")
+        }
+        put(&out, d.symbol)
+        put(&out, "(")
     }
-    put(&out, d.symbol)
-    put(&out, "(")
+    var only = plain(null, "")
     var param = d.params
     var arg_node = n.a
     var declared = d.n.a
@@ -955,10 +969,15 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         if refers and v.origin == Origin.Local and (returns_parameter(b.p, d, param.index) or reaches_into(b, d, arg_node)) {
             origin = Origin.Local
         }
-        if param != d.params {
-            put(&out, ", ")
+        if whole_case {
+            put(&out, cat5(b.mem, target, ".f_", param.name, " = ", cat(b.mem, v.code, ";\n")))
+        } else {
+            if param != d.params {
+                put(&out, ", ")
+            }
+            put(&out, v.code)
         }
-        put(&out, v.code)
+        only = v
         if witness != null {
             witness.next = take(b.mem, sizeof(Witness)) as *Witness
             witness = witness.next
@@ -978,7 +997,9 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         }
         put(&out, loc(b, n.at))
     }
-    put(&out, ")")
+    if not whole_case {
+        put(&out, ")")
+    }
     put(&b.out, content(&late))
     enter_library(b, n, d)
     if not standard(d.src) or exchanges(b, n, d) {
@@ -998,7 +1019,23 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     if sited(b.p) and d.n.flag and d.ty.kind == T.Ptr {
         code = cat3(b.mem, "PY_APART(", code, ")")
     }
-    var value = call_invoke(b, d.ty, code)
+    var value = temporary(d.ty, target)
+    if not whole_case {
+        value = call_invoke(b, d.ty, code)
+    } else if direct {
+        // Writing the field can change a smaller value that is in the place now.
+        if not bulky(only.ty) {
+            only = temp(b, d.params.ty, only.code)
+        }
+        b.stored = only
+        b.field = cat(b.mem, ".f_", d.params.name)
+        b.case_mark = cat(b.mem, ".tag = ", decimal(b.mem, made.number))
+    } else {
+        line(b, cat5(b.mem, d.ty.c, " ", target, " = {.tag = ", cat(b.mem, decimal(b.mem, made.number), "};")))
+        if b.emit {
+            put(&b.out, code)
+        }
+    }
     return_library(b, here)
     if not brief {
         lend_result(b, d, value)

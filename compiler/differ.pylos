@@ -52,7 +52,7 @@ fn tell_held(b *Body, out str, v Value, literal bool) {
         tell_held(b, out, viewed(b, v), false)
     } else if parts(ty) > some_parts {
         if b.emit {
-            line(b, cat5(m, held_teller(b, ty), "(", out, ", ", cat(m, v.code, ");")))
+            line(b, cat5(m, held_teller(b, ty), "(", out, ", ", cat(m, given_as(m, v), ");")))
         }
     } else {
         tell_parts(b, out, v)
@@ -76,8 +76,8 @@ fn held_teller(b *Body, ty *Type) -> str {
     if found.fresh {
         var mem = arena()
         let h = body_for(&mem, b, "\"\", 0")
-        tell_parts(h, "out", plain(ty, "v"))
-        finish_helper(b.p, found.name, cat5(&mem, "static void ", found.name, "(py_out *out, ", ty.c, " v)"), h)
+        tell_parts(h, "out", plain(ty, taken_name(&mem, ty, "v")))
+        finish_helper(b.p, found.name, cat5(&mem, "static void ", found.name, "(py_out *out, ", taken_as(&mem, ty, "v"), ")"), h)
         drop_arena(&mem)
     }
     return found.name
@@ -122,7 +122,7 @@ fn tell(b *Body, out str, v Value, other Value, how str) -> str {
             return "true"
         }
         let same = fresh(b)
-        line(b, cat5(m, "bool ", same, " = ", teller(b, ty), cat5(m, "(", out, ", ", v.code, cat5(m, ", ", other.code, ", ", how, ");"))))
+        line(b, cat5(m, "bool ", same, " = ", teller(b, ty, v.whole or other.whole), cat5(m, "(", out, ", ", given_as(m, v), cat5(m, ", ", given_as(m, other), ", ", how, ");"))))
         return same
     }
     tell_alone(b, out, v)
@@ -250,40 +250,45 @@ fn tell_cases(b *Body, out str, v Value, other Value) {
 
 // The function that writes a value of a type with parts. It returns whether the other one is
 // equal, so that what is around it stops there too.
-fn teller(b *Body, ty *Type) -> str {
+fn teller(b *Body, ty *Type, whole bool) -> str {
     let p = b.p
-    let found = helper(b, "tell", ty)
+    var purpose = "tell"
+    if whole {
+        purpose = "tell_whole"
+    }
+    let found = helper(b, purpose, ty)
     if not found.fresh {
         return found.name
     }
     var mem = arena()
     let m = &mem
     let h = body_for(m, b, "\"\", 0")
-    let v = plain(ty, "v")
-    let other = plain(ty, "other")
+    h.in_place = whole or bulky(ty)
+    let v = plain(ty, taken_name(m, ty, "v"))
+    let other = plain(ty, taken_name(m, ty, "other"))
     if is_map(ty) {
         tell_keys(h, v, other)
     } else if ty.kind == T.Slice {
-        tell_items(h, v, other)
+        tell_items(h, v, other, whole)
     } else if ty.kind == T.Record {
         tell_fields(h, "out", v, other, record_head(h, ty), " }")
     } else {
-        line(h, "if (v.tag != other.tag) {")
+        line(h, cat5(m, "if (", v.code, ".tag != ", other.code, ".tag) {"))
         tell_held(h, "out", v, false)
         line(h, "return false;\n}")
         tell_cases(h, "out", v, other)
         line(h, "return true;")
     }
-    finish_helper(p, found.name, cat5(m, "static bool ", found.name, "(py_out *out, ", ty.c, cat3(m, " v, ", ty.c, " other, py_telling how)")), h)
+    finish_helper(p, found.name, cat5(m, "static bool ", found.name, "(py_out *out, ", taken_as(m, ty, "v"), cat3(m, ", ", taken_as(m, ty, "other"), ", py_telling how)")), h)
     drop_arena(&mem)
     return found.name
 }
 
-fn tell_items(h *Body, v Value, other Value) {
+fn tell_items(h *Body, v Value, other Value, whole bool) {
     let m = h.mem
     let ty = v.ty
     var unread = "v.len != other.len || !v.len"
-    if shared_is_equal(h, ty) {
+    if not whole and shared_is_equal(h, ty) {
         unread = cat(m, unread, " || v.data == other.data")
     }
     // The comparison ended before it read an item, or this is as deep as the message goes.

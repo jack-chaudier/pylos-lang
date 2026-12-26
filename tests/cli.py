@@ -6075,6 +6075,145 @@ if argc() > 0 {{
                             else:
                                 self.assertEqual((result.stdout, result.stderr), (b"7\n", b""))
 
+    @unittest.skipUnless(sys.platform == "linux", "the size of the stack")
+    def test_a_built_program_makes_no_copy_of_a_large_record_on_the_stack(self):
+        # The stack has room for one of these records and not for two.
+        self.source.write_text("""struct Big { a [5242880]byte, n int }
+struct Two { one Big, tag int }
+enum Kind { Empty, Full(b Big) }
+fn work(x []Big, y []Big, p *Big, q *Big) {
+    println(x[0] == y[0], " ", *p != *q, " ", p.a == q.a, " ", x == y)
+    assert(*p == y[0])
+    view(p, 1)[0] = *q
+    *p = *p
+    let o = alloc(?Big, 2)
+    o[0] = *q
+    o[1] = y[1]
+    println(o[0] == o[1], " ", o[0] == *q, " ", *q != o[1])
+    let e = alloc(Kind, 2)
+    println(e[0] == e[1])
+    e[1] = Kind.Full(*q)
+    println(e[0] == e[1], " ", e[1] == e[1])
+    e[1] = Kind.Full(e[1].b)
+    println(e[1].b == *q)
+    let t = alloc(Two, 2)
+    t[1].one = *q
+    println(t[0] == t[1], " ", t[0].one == *p)
+    free(o)
+    free(e)
+    free(t)
+}
+let x = alloc(Big, 2)
+let y = alloc(Big, 2)
+work(x, y, &x[0], &y[0])
+y[0].n = 7
+work(x, y, &y[0], &y[0])
+free(x)
+free(y)
+""")
+        same = b"true false true true\ntrue true false\ntrue\nfalse true\ntrue\ntrue true\n"
+        other = b"false false true false\nfalse true true\ntrue\nfalse true\ntrue\nfalse false\n"
+        self.assertEqual(self.invoke("main.pylos").stdout, same + other)
+        for compiler in ["cc"] + ["clang"] * bool(shutil.which("clang")):
+            for flags in ([], ["--checked"], ["--release"]):
+                with self.subTest(compiler=compiler, flags=flags):
+                    self.invoke("build", *flags, "main.pylos", "-o", "main", timeout=200, CC=compiler)
+                    result = self.started("bash", "-c", 'ulimit -s 8192; exec "$0"', self.root / "main")
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, same + other, b""))
+
+    def test_a_large_array_is_read_when_it_is_compared_with_itself(self):
+        head = "struct Big { a [5000]byte, xs [3]int }\nfn main() {\n    let x = alloc(Big, 1)\n"
+        for part, text in (("p.a", "[..., 0, 0, 0, 0, 0]"), ("p.xs", "[0, 0, 0]"), ("*p", "Big { a: [..., 0, 0, 0, 0, 0], xs: [0, 0, 0] }")):
+            for place in ("&x[0]", "65536 as *Big"):
+                self.source.write_text(f"{head}    let p = {place}\n    assert({part} != {part})\n    free(x)\n}}\n")
+                self.invoke("build", "--checked", "main.pylos", "-o", "main")
+                status = 1 if place == "&x[0]" else -signal.SIGSEGV
+                for result in (self.invoke("main.pylos", status=status), self.started(self.root / "main")):
+                    with self.subTest(part=part, place=place):
+                        if place == "&x[0]":
+                            self.assertIn(f"main.pylos:5: runtime error: assertion failed: {part} != {part} ({text} != {text})".encode(), result.stderr)
+                        else:
+                            self.assertIn(b"main.pylos:5: runtime error: invalid memory access at 0x1", result.stderr)
+
+    def test_a_case_with_a_large_record_can_be_made_from_the_value_it_replaces(self):
+        self.source.write_text("""struct Big { a [5000]byte, n int }
+struct Wrap { k int, m int, b Big }
+enum Kind { Empty, Full(b Big), Pair(b Big, c Big), In(t Wrap), Num(k int), Two(s str, z int) }
+fn show(e *Kind) {
+    match *e {
+        Kind.Empty => println("empty")
+        Kind.Full => println("full ", e.b.n, " ", e.b.a[0] as int, " ", e.b.a[4999] as int)
+        Kind.Pair => println("pair ", e.b.n, " ", e.b.a[4999] as int, " ", e.c.n, " ", e.c.a[4999] as int)
+        Kind.In => println("in ", e.t.k, " ", e.t.b.n, " ", e.t.b.a[0] as int, " ", e.t.b.a[4999] as int)
+        Kind.Num => println("num ", e.k)
+        Kind.Two => println("two ", e.s, e.z)
+    }
+}
+fn give(p *Big) -> Kind { return Kind.Full(*p) }
+fn may(p *Big, n int) -> ?Kind {
+    if n == 0 { return none }
+    return Kind.Pair(*p, *p)
+}
+fn main() {
+    let x = alloc(Big, 3)
+    for i in 0..3 {
+        x[i].n = i + 1
+        for j in 0..5000 { x[i].a[j] = ((j / 7 + i) % 256) as byte }
+    }
+    let e = alloc(Kind, 2)
+    e[0] = Kind.In(Wrap { k: 4, m: 5, b: x[1] })
+    show(&e[0])
+    e[0] = Kind.Full(e[0].t.b)
+    show(&e[0])
+    e[0] = Kind.In(Wrap { k: 6, m: 5, b: e[0].b })
+    show(&e[0])
+    e[0] = Kind.Num(e[0].t.k)
+    show(&e[0])
+    e[0] = Kind.Pair(x[0], x[2])
+    e[0] = Kind.Pair(e[0].c, e[0].b)
+    show(&e[0])
+    e[0] = Kind.Two("a", e[0].b.n)
+    show(&e[0])
+    e[1] = give(&x[2])
+    show(&e[1])
+    var o ?Kind = Kind.Full(x[1])
+    println(o == e[1], " ", e[1] == Kind.Full(x[2]), " ", o == Kind.Full(x[1]))
+    o = Kind.Pair(x[1], x[0])
+    if let k = o {
+        var z = k
+        show(&z)
+    }
+    o = may(&x[2], 1)
+    if let k = o {
+        var z = k
+        show(&z)
+    }
+    o = may(&x[2], 0)
+    println(o == none)
+    free(x)
+    free(e)
+}
+""")
+        expected = b"""in 4 2 1 203
+full 2 1 203
+in 6 2 1 203
+num 6
+pair 3 204 1 202
+two a3
+full 3 2 204
+false true true
+pair 2 203 1 202
+pair 3 204 3 204
+true
+"""
+        self.assertEqual(self.invoke("main.pylos").stdout, expected)
+        for compiler in ["cc"] + ["clang"] * bool(shutil.which("clang")):
+            for flags in ([], ["--checked"]):
+                with self.subTest(compiler=compiler, flags=flags):
+                    self.invoke("build", *flags, "main.pylos", "-o", "main", timeout=200, CC=compiler)
+                    result = self.started(self.root / "main")
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_a_method_counts_its_own_parameter_the_same_with_every_flag(self):
         # len inside a len method counts the view. It is the method's own parameter that
         # decides, however it is written, and not another value of the type.

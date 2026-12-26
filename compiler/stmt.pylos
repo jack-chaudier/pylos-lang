@@ -406,6 +406,18 @@ fn begin_arena(b *Body, n *Node) {
     }
 }
 
+// Whether anything runs before the function ends here.
+fn cleans_up(b *Body) -> bool {
+    var s = b.scope
+    while s != null {
+        if s.defers != null {
+            return true
+        }
+        s = s.prev
+    }
+    return false
+}
+
 fn cleanup(b *Body, stop *Scope) {
     if not b.emit {
         // Without code to write, no return has to go through all of them.
@@ -751,6 +763,20 @@ fn inert(b *Body, n *Node) -> bool {
     return k == K.Name or k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.None or k == K.SizeOf or k == K.Held
 }
 
+// The same, and it can also be a part of what view gives, which only names memory.
+fn only_names(b *Body, n *Node) -> bool {
+    if n.kind == K.Call and n.name == "view" and built_in(b, n) {
+        return all_inert(b, n.a)
+    }
+    if n.kind == K.Index {
+        return only_names(b, n.a) and inert(b, n.b)
+    }
+    if n.kind == K.Field {
+        return only_names(b, n.a)
+    }
+    return inert(b, n)
+}
+
 // The value runs before the place, so it cannot move the storage the place
 // names. Lower the place first, because the value needs its type, and hold its
 // code back until the value is complete.
@@ -766,6 +792,7 @@ fn assign(b *Body, n *Node) {
     }
     var rhs = plain(null, "")
     var moves = false
+    var field = ""
     if n.flag {
         var hint = place.ty
         if hint.kind == T.Option {
@@ -786,14 +813,21 @@ fn assign(b *Body, n *Node) {
         if shifting {
             want = null
         }
+        if n.name == "=" and bulky(place.ty) and not collects(b, place.ty) and only_names(b, n.a) {
+            b.direct = n.b.at
+            b.field = ""
+        }
         rhs = value(b, n.b, want)
+        field = b.field
+        b.direct = 0
+        b.field = ""
         // When the library moves an item, it stays in the collection.
         moves = standard(b.src) and rhs.storage == Storage.Indirect
         if not moves {
             rhs = carried(b, rhs)
         }
     }
-    if not inert(b, n.a) {
+    if not inert(b, n.a) and not (bulky(rhs.ty) and only_names(b, n.a)) {
         rhs = freeze(b, rhs)
     }
     put(&b.out, content(&steps))
@@ -812,7 +846,14 @@ fn assign(b *Body, n *Node) {
             old = temp(b, place.ty, place.code).code
         }
     }
-    line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
+    if field != "" {
+        // The field can overlap what it is copied from, as in e = Kind.Full(e.other.b).
+        let to = cat4(b.mem, "__builtin_memmove(&", place.code, field, ", &(")
+        line(b, cat5(b.mem, to, b.stored.code, "), sizeof(", b.stored.ty.c, "));"))
+        line(b, cat3(b.mem, place.code, b.case_mark, ";"))
+    } else {
+        line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
+    }
     if gathers {
         give_home(b, place.ty, place.code, home, old)
     }
@@ -966,7 +1007,13 @@ fn return_value(b *Body, n *Node) {
         if n.a == null {
             reject(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
         }
+        // Without code that runs before the function ends, C copies the value only once.
+        let once = bulky(b.ret) and not cleans_up(b)
+        if once and b.ret.kind == T.Option and not collects(b, b.ret) {
+            b.direct = n.a.at
+        }
         let v = carried(b, value(b, n.a, b.ret))
+        b.direct = 0
         check_arena(b, n)
         if v.origin == Origin.Local and owned(b, n.a) == null {
             let keeper = refers_to(b, n.a)
@@ -975,7 +1022,10 @@ fn return_value(b *Body, n *Node) {
             }
             reject(b.src, n.a.at, cat(b.mem, "cannot return a reference to local storage", whenever(b, -1)))
         }
-        let result = freeze(b, v)
+        var result = v
+        if not once {
+            result = freeze(b, v)
+        }
         if b.p.current != null and b.p.current.n.name == "main" and find(b.p, b.p.files, "main", null, -1) == b.p.current {
             check_status(b, n, result)
         }

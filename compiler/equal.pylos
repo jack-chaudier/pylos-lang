@@ -42,7 +42,9 @@ fn items_in(b *Body, v Value) -> Value {
     } else if v.ty.kind == T.Array {
         items = as_slice(b, v)
     }
-    return temp(b, items.ty, items.code)
+    var named = temp(b, items.ty, items.code)
+    named.whole = items.whole
+    return named
 }
 
 // How a sentence about a part of a value starts.
@@ -128,12 +130,12 @@ fn first_difference(b *Body, item *Type, x str, y str, at int) -> str {
     if not b.emit {
         return ""
     }
-    return comparer_call(b, slice_type(b.p, item), x, y, at)
+    return comparer_call(b, slice_type(b.p, item), x, y, at, false)
 }
 
-fn comparer_call(b *Body, ty *Type, x str, y str, at int) -> str {
+fn comparer_call(b *Body, ty *Type, x str, y str, at int, whole bool) -> str {
     let m = b.mem
-    let found = comparer(b, ty)
+    let found = comparer(b, ty, whole)
     var start = ""
     if found.deep {
         // Only what the comparison takes counts, not how deep the program is.
@@ -156,17 +158,17 @@ fn equality(b *Body, at int, x Value, y Value) -> str {
     }
     if x.ty.kind == T.Slice {
         let end = cat5(m, "(", x.code, ").len == (", y.code, ").len")
-        return cat5(m, "(", end, " && ", first_difference(b, x.ty.inner, x.code, y.code, at), cat3(m, " == (", x.code, ").len)"))
+        return cat5(m, "(", end, " && ", comparer_call(b, slice_type(b.p, x.ty.inner), x.code, y.code, at, x.whole or y.whole), cat3(m, " == (", x.code, ").len)"))
     }
-    return comparer_call(b, x.ty, x.code, y.code, at)
+    return comparer_call(b, x.ty, given_as(m, x), given_as(m, y), at, false)
 }
 
 fn compare_whole(b *Body, at int, op str, left Value, right Value) -> Value {
     if incomparable(b, left.ty) != "" {
         expr_unsupported(b, at, op, left.ty)
     }
-    let x = freeze(b, left)
-    let y = freeze(b, right)
+    let x = hold_still(b, left, null)
+    let y = hold_still(b, right, null)
     note_place(b, at)
     let same = equality(b, at, x, y)
     return match op {
@@ -204,9 +206,13 @@ fn find_value(h *Body, ty *Type, map str, key str) -> str {
 }
 
 // The function that compares two values of a type.
-fn comparer(b *Body, ty *Type) -> Found {
+fn comparer(b *Body, ty *Type, whole bool) -> Found {
     let p = b.p
-    let found = helper(b, "same", ty)
+    var work = "same"
+    if whole {
+        work = "same_whole"
+    }
+    let found = helper(b, work, ty)
     if not found.fresh {
         return found
     }
@@ -214,15 +220,18 @@ fn comparer(b *Body, ty *Type) -> Found {
     let m = &mem
     let h = body_for(m, b, "file, line")
     h.deep = found.deep
+    h.in_place = whole or bulky(ty)
     var start = ""
     if found.deep {
         start = ", uintptr_t start"
     }
     var result = "bool"
+    let first = taken_name(m, ty, "x")
+    let second = taken_name(m, ty, "y")
     if ty.kind == T.Slice {
         result = "int64_t"
         line(h, "int64_t i = 0, end = x.len < y.len ? x.len : y.len;")
-        if same_storage(h, ty, "x.data == y.data") {
+        if not whole and same_storage(h, ty, "x.data == y.data") {
             if p.checked {
                 line(h, "for (; i < end; ++i) {")
                 check_live(h, "&x.data[i]", 0)
@@ -237,8 +246,8 @@ fn comparer(b *Body, ty *Type) -> Found {
         let same = binary(h, 0, "==", plain(ty.inner, "x.data[i]"), plain(ty.inner, "y.data[i]"))
         line(h, cat3(m, "if (!(", same.code, ")) break;\n}\nreturn i;"))
     } else if ty.kind == T.Option {
-        line(h, "if (!x.f_some || !y.f_some) return x.f_some == y.f_some;")
-        require_same(h, ty.inner, "x.f_value", "y.f_value")
+        line(h, cat4(m, cat5(m, "if (!", first, ".f_some || !", second, ".f_some) return "), first, cat3(m, ".f_some == ", second, ".f_some;"), ""))
+        require_same(h, ty.inner, cat(m, first, ".f_value"), cat(m, second, ".f_value"))
         line(h, "return true;")
     } else if is_map(ty) {
         // The order of the keys does not matter.
@@ -263,15 +272,15 @@ fn comparer(b *Body, ty *Type) -> Found {
         require_same(h, entry.fields.next.ty, cat(m, cell, ".f_value"), cat3(m, "(*", other, ")"))
         line(h, "}\nreturn true;")
     } else if ty.kind == T.Record {
-        var left = plain(ty, "x")
-        var right = plain(ty, "y")
+        var left = plain(ty, first)
+        var right = plain(ty, second)
         if has_elements(h, ty) {
             left = viewed(h, left)
             right = viewed(h, right)
         }
         line(h, cat3(m, "return ", binary(h, 0, "==", left, right).code, ";"))
     } else {
-        line(h, "if (x.tag != y.tag) return false;\nswitch (x.tag) {")
+        line(h, cat5(m, cat5(m, "if (", first, ".tag != ", second, ".tag) return false;\nswitch ("), first, ".tag) {", "", ""))
         var variant = ty.variants
         while variant != null {
             var field = variant.a
@@ -279,7 +288,7 @@ fn comparer(b *Body, ty *Type) -> Found {
                 line(h, cat3(m, "case ", decimal(m, variant.number), ": {"))
             }
             while field != null {
-                require_same(h, member(ty, field.name).ty, cat(m, "x.f_", field.name), cat(m, "y.f_", field.name))
+                require_same(h, member(ty, field.name).ty, cat3(m, first, ".f_", field.name), cat3(m, second, ".f_", field.name))
                 field = field.next
             }
             if variant.a != null {
@@ -289,7 +298,7 @@ fn comparer(b *Body, ty *Type) -> Found {
         }
         line(h, "}\nreturn true;")
     }
-    finish_helper(p, found.name, cat5(m, "static ", result, " ", found.name, cat5(m, "(", ty.c, " x, ", ty.c, cat3(m, " y, const char *file, int line", start, ")"))), h)
+    finish_helper(p, found.name, cat5(m, "static ", result, " ", found.name, cat5(m, "(", taken_as(m, ty, "x"), ", ", taken_as(m, ty, "y"), cat3(m, ", const char *file, int line", start, ")"))), h)
     drop_arena(&mem)
     return found
 }
@@ -309,8 +318,8 @@ fn compare_items(b *Body, n *Node) -> Comparison {
     if not texts and (item == null or (left == right and not literals) or (left != null and right != null and left.kind == T.Array and right.kind == T.Array)) {
         return Comparison { op: "", left: none_of, right: none_of, holds: none_of }
     }
-    let x = freeze(b, item_side(b, n.a, item))
-    let y = freeze(b, item_side(b, n.b, item))
+    let x = hold_still(b, item_side(b, n.a, item), n.b)
+    let y = hold_still(b, item_side(b, n.b, item), null)
     var holds = none_of
     if texts {
         holds = binary(b, n.at, n.name, text_of(b, x), text_of(b, y))

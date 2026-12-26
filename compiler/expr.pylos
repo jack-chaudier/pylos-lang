@@ -42,9 +42,25 @@ fn optional_value(b *Body, n *Node, hint *Type) -> Value {
     if n.kind == K.Match or known_type(b, n) == hint {
         want = hint
     }
+    let direct = b.direct == n.at and bulky(hint)
+    if direct {
+        b.direct = 0
+    }
     let v = expr(b, n, want)
     if v.ty != hint.inner {
         return v
+    }
+    if direct {
+        touch(b, v)
+        b.stored = v
+        if not bulky(v.ty) {
+            b.stored = temp(b, v.ty, v.code)
+        }
+        b.field = ".f_value"
+        b.case_mark = ".f_some = true"
+        var result = plain(hint, cat5(b.mem, "((", hint.c, "){.f_value = ", b.stored.code, ", .f_some = true})"))
+        result.origin = v.origin
+        return result
     }
     return some(b, hint, v)
 }
@@ -1133,7 +1149,11 @@ fn optional(b *Body, n *Node, hint *Type) -> Value {
         want = option_type(b.p, hint)
     }
     let read = value(b, n, want)
-    let v = freeze(b, read)
+    var v = read
+    // The caller looks into it at once and copies what it holds.
+    if read.ty.kind != T.Option or collects(b, read.ty.inner) or not bulky(read.ty) {
+        v = freeze(b, read)
+    }
     if v.ty.kind != T.Option {
         reject(b.src, n.at, cat3(b.mem, "expected an optional value, found ", v.ty.name, ". Only optionals need unwrapping"))
     }
@@ -1649,7 +1669,8 @@ fn comparison(b *Body, n *Node, keep bool) -> Comparison {
     let sides = operands(b, n, null)
     var right = sides.right
     if keep {
-        right = freeze(b, right)
+        // What explains a failure runs right after the comparison.
+        right = hold_still(b, right, null)
     }
     return Comparison { op: op, left: sides.left, right: right, holds: binary(b, n.at, op, sides.left, right) }
 }
@@ -1668,6 +1689,15 @@ fn operand_type(b *Body, n *Node) -> Probe {
     return computed(b.p, found)
 }
 
+// A value for use right after another part of the expression ran. A large one is read where
+// it is if that part cannot change it.
+fn hold_still(b *Body, v Value, after *Node) -> Value {
+    if bulky(v.ty) and inert(b, after) {
+        return v
+    }
+    return freeze(b, v)
+}
+
 // Lower both sides in order. A literal takes the width of the other side.
 fn operands(b *Body, n *Node, hint *Type) -> Operands {
     var want = hint
@@ -1679,7 +1709,7 @@ fn operands(b *Body, n *Node, hint *Type) -> Operands {
             want = found.ty
         }
     }
-    let left = freeze(b, value(b, n.a, want))
+    let left = hold_still(b, value(b, n.a, want), n.b)
     var beside = left.ty
     if shifts(n.name) {
         beside = null
@@ -1699,11 +1729,11 @@ fn compare_optional(b *Body, n *Node, optional_left bool, right *Type) -> Compar
     var maybe = plain(null, "")
     var other = plain(null, "")
     if optional_left {
-        maybe = freeze(b, value(b, n.a, null))
-        other = freeze(b, value(b, n.b, maybe.ty.inner))
+        maybe = hold_still(b, value(b, n.a, null), n.b)
+        other = hold_still(b, value(b, n.b, maybe.ty.inner), null)
     } else {
-        other = freeze(b, value(b, n.a, right.inner))
-        maybe = freeze(b, value(b, n.b, null))
+        other = hold_still(b, value(b, n.a, right.inner), n.b)
+        maybe = hold_still(b, value(b, n.b, null), null)
     }
     var result = temp(b, b.p.bool_ty, cat3(m, "(", maybe.code, ").f_some"))
     line(b, cat3(m, "if (", result.code, ") {"))
@@ -1836,8 +1866,8 @@ fn compare_records(b *Body, at int, op str, left Value, right Value) -> Value {
     if incomparable(b, left.ty) != "" {
         expr_unsupported(b, at, op, left.ty)
     }
-    let x = freeze(b, left)
-    let y = freeze(b, right)
+    let x = hold_still(b, left, null)
+    let y = hold_still(b, right, null)
     let same = temp(b, b.p.bool_ty, "true").code
     var f = left.ty.fields
     while f != null {

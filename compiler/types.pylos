@@ -71,6 +71,8 @@ struct Type {
     holds int // has_collection
     // What parts found, or 0.
     weight int
+    // What room found, or 0.
+    room int
     // may_reach said no at every depth up to one below this.
     apart int
     // The last look that came here. See passed.
@@ -131,6 +133,48 @@ fn parts(ty *Type) -> int {
 }
 
 const some_parts = 64
+
+// About how many bytes a value takes, and not less than it does without the gaps in it.
+fn room(ty *Type) -> int {
+    let most = 1 << 40
+    if ty.kind == T.Option {
+        return 1 + room(ty.inner)
+    }
+    if ty.kind == T.Array {
+        if ty.count > most {
+            return most
+        }
+        let one = room(ty.inner)
+        if ty.count > most / one {
+            return most
+        }
+        return 1 + ty.count * one
+    }
+    if numeric(ty) {
+        return ty.bits / 8
+    }
+    if ty.kind == T.Bool {
+        return 1
+    }
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or ty.fields == null {
+        return 8
+    }
+    if ty.room == 0 {
+        var total = 1
+        var field = ty.fields
+        while field != null and total < most {
+            total += room(field.ty)
+            field = field.next
+        }
+        ty.room = total
+    }
+    return ty.room
+}
+
+// Whether a value is so large that the program should not copy it onto the stack where the
+// language asks for no copy. A small one is faster as a copy, which the C compiler keeps in
+// registers.
+fn bulky(ty *Type) -> bool => (ty.kind == T.Record or ty.kind == T.Tagged or ty.kind == T.Array or ty.kind == T.Option) and room(ty) > 4096
 
 // The types bound to a generic declaration's parameters, in order.
 struct TypeArg {
