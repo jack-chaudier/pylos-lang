@@ -233,6 +233,8 @@ struct Use {
     n *Node
     // The parameter, statement or loop that gives the name its value, or null.
     bound *Node
+    // For a variable without a type beside its name, the one that its value spells, or null.
+    ty *Node
     next *Use
 }
 

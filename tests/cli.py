@@ -11791,6 +11791,18 @@ fn some_r() -> ?R => r()
                     continue
                 self.source.write_text(source)
                 self.assertEqual(self.invoke("main.pylos", status=3).stderr, b"")
+        # A type has its methods under each of its names, and a chain of variables can be long.
+        for name, other, one in (("int", "i64", "1"), ("byte", "u8", "1"), ("uint", "u64", "1"), ("float", "f64", "1.0")):
+            for declared, used in ((name, other), (other, name), (other, other)):
+                for body in (f"let x {used} = {one}\nx.stop()", f"var x {used} = {one}\nlet y = &x\ny.stop()", f"{used}.stop({one})"):
+                    self.check(f"fn {declared}.stop(v {declared}) {{ exit(3) }}\nfn outer() {{\n{body}\n}}\nfn f() -> int {{ outer() }}")
+                self.check(f"fn {declared}.stop(v {declared}) {{ println(\"returns\") }}\nfn outer() {{\nlet x {used} = {one}\nx.stop()\n}}\nfn f() -> int {{ outer() }}", "'f' must return int")
+            self.source.write_text(f"fn {other}.stop(v {other}) {{ exit(3) }}\nfn outer(x {other}) {{ x.stop() }}\nfn f() -> int {{ outer({one}) }}\nprintln(\"got \", f())\n")
+            self.invoke("main.pylos", status=3)
+        self.check("fn u8.stop(v u8) { exit(3) }\nfn i64.stop(v i64) { println(v) }\nfn outer() {\nlet x i64 = 1\nx.stop()\n}\nfn f() -> int { outer() }", "'f' must return int")
+        for first, ends in (("q()", True), ("r()", False), ("some_q() else q()", False)):
+            chain = f"let v0 = {first}\n" + "".join(f"let v{i + 1} = v{i}\n" for i in range(3000))
+            self.check(f"{types}fn outer() {{\n{chain}v3000.stop()\n}}\nfn f() -> int {{ outer() }}", None if ends else "'f' must return int")
         # Functions that call each other end or not in any order. Without a way to the end, they do not.
         circle = ["fn f(x int) -> int {\n    if x > 0 { return x }\n    a(0)\n}", "fn g(x int) -> int {\n    if x > 0 { return x }\n    b(0)\n}",
                   "fn a(n int) {\n    if n > 0 { b(n - 1) } else { die(\"a\") }\n    die(\"end\")\n}", "fn b(n int) { c(n) }", "fn c(n int) { a(n) }"]
@@ -11829,7 +11841,7 @@ fn some_r() -> ?R => r()
             code = (self.root / "main.c").read_text()
             for never in re.findall(r"^_Noreturn static (void pyf_\w+\(.*?\));$", code, flags=re.M):
                 start = code.index(f"static {never} {{\n")
-                self.assertNotRegex(code[start:code.index("\n}\n", start)], r"\breturn\b")
+                self.assertNotRegex(code[start:code.index("\n}\n\n", start)], r"\breturn\b")
             code, ends = re.subn(r"^exit\(.*\n(#line .*\n)*py_returned\(.*\n", "", code, flags=re.M)
             code, never = re.subn(r"^_Noreturn (static void pyf_\w*Q_stop\()", r"\1", code, flags=re.M)
             self.assertEqual((ends, never), (1, 1), code[-3000:])

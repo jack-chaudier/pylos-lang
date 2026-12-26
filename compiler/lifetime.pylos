@@ -2113,7 +2113,7 @@ fn calls_final(p *Program, outer *Decl, n *Node) -> bool {
         if methods_named(p, n.name) == null {
             return false
         }
-        let method = spelled_method(p, outer, n, 0)
+        let method = spelled_method(p, outer, n)
         return method != null and look_final(p, method)
     }
     if n.kind != K.Call {
@@ -2128,16 +2128,22 @@ fn calls_final(p *Program, outer *Decl, n *Node) -> bool {
 
 // The method that a call means, or null where the type of the receiver takes more than
 // the declarations to know. No other method of that name may change the answer.
-fn spelled_method(p *Program, outer *Decl, n *Node, depth int) -> *Decl {
-    let ty = spelled_type(p, outer, n.a, depth)
+fn spelled_method(p *Program, outer *Decl, n *Node) -> *Decl {
+    let ty = spelled_type(p, outer, n.a)
     if ty == null {
         return null
     }
     let owner = find(p, ty.src, ty.name, null, -1)
-    if owner == null and builtin_type(p, ty.name) == null {
-        return null
+    var name = ty.name
+    if owner == null {
+        // An i64 is an int, and its methods are declared for that.
+        let scalar_ty = builtin_type(p, name)
+        if scalar_ty == null {
+            return null
+        }
+        name = scalar_ty.name
     }
-    let d = find(p, n.src, cat3(p.mem, ty.name, ".", n.name), owner, -1)
+    let d = find(p, n.src, cat3(p.mem, name, ".", n.name), owner, -1)
     if d == null or d.n.kind != K.Fn {
         return null
     }
@@ -2145,8 +2151,8 @@ fn spelled_method(p *Program, outer *Decl, n *Node, depth int) -> *Decl {
 }
 
 // The named type of an expression, or of what it points to, as a declaration spells it.
-fn spelled_type(p *Program, outer *Decl, n *Node, depth int) -> *Node {
-    if n == null or depth > 20 {
+fn spelled_type(p *Program, outer *Decl, n *Node) -> *Node {
+    if n == null {
         return null
     }
     let k = n.kind
@@ -2154,7 +2160,7 @@ fn spelled_type(p *Program, outer *Decl, n *Node, depth int) -> *Node {
         return named_node(p, null, n)
     }
     if k == K.Unary and (n.name == "&" or n.name == "*") {
-        return spelled_type(p, outer, n.a, depth + 1)
+        return spelled_type(p, outer, n.a)
     }
     if k == K.Name {
         if outer == null {
@@ -2173,13 +2179,14 @@ fn spelled_type(p *Program, outer *Decl, n *Node, depth int) -> *Node {
         if bound.kind == K.Param or (bound.kind == K.Let or bound.kind == K.Var) and bound.a != null {
             return named_node(p, outer, bound.a)
         }
-        if (bound.kind == K.Let or bound.kind == K.Var) and not bound.flag {
-            return spelled_type(p, outer, bound.b, depth + 1)
+        let known = name_use(p, bound)
+        if known == null {
+            return null
         }
-        return null
+        return known.ty
     }
     if k == K.Field {
-        let ty = spelled_type(p, outer, n.a, depth + 1)
+        let ty = spelled_type(p, outer, n.a)
         if ty == null {
             return null
         }
@@ -2200,7 +2207,7 @@ fn spelled_type(p *Program, outer *Decl, n *Node, depth int) -> *Node {
     if k == K.Call {
         called = find(p, n.src, n.name, null, -1)
     } else if k == K.Method {
-        called = spelled_method(p, outer, n, depth + 1)
+        called = spelled_method(p, outer, n)
     }
     if called == null or called.n.kind != K.Fn or called.n.b == null {
         return null
@@ -2249,13 +2256,13 @@ fn index_names(p *Program, outer *Decl) {
         push_binder(p, param.name, param)
         param = param.next
     }
-    index_uses(p, outer.n.c)
+    index_uses(p, outer, outer.n.c)
     pop_binders(p, null)
 }
 
 // A name means what find_binding would find there: the innermost block around it decides, and
 // in that the statement before it.
-fn index_uses(p *Program, first *Node) {
+fn index_uses(p *Program, outer *Decl, first *Node) {
     let around = p.binder
     var n = first
     while n != null {
@@ -2288,10 +2295,20 @@ fn index_uses(p *Program, first *Node) {
                     push_binder(p, n.c.name, n)
                 }
             }
-            index_uses(p, inner)
+            index_uses(p, outer, inner)
             pop_binders(p, before)
         }
         if k == K.Let or k == K.Var {
+            if n.a == null and not n.flag {
+                // The names in the value are known by now, so a chain of variables can be long.
+                let ty = spelled_type(p, outer, n.b)
+                if ty != null {
+                    if name_use(p, n) == null {
+                        note_use(p, n, null)
+                    }
+                    name_use(p, n).ty = ty
+                }
+            }
             push_binder(p, n.name, n)
         }
         n = n.next
@@ -2344,7 +2361,7 @@ fn note_use(p *Program, n *Node, bound *Node) {
         p.uses = table
     }
     let use = take(p.mem, sizeof(Use)) as *Use
-    *use = Use { n: n, bound: bound, next: null }
+    *use = Use { n: n, bound: bound, ty: null, next: null }
     link_use(p.uses, use)
     p.use_count += 1
 }
@@ -2525,7 +2542,7 @@ fn may_depart(p *Program, d *Decl, first *Node) -> bool {
             return true
         }
         if k == K.Method and methods_named(p, n.name) != null and any_departs(p, n.name) {
-            let method = spelled_method(p, d, n, 0)
+            let method = spelled_method(p, d, n)
             if method == null or departs(p, method) {
                 return true
             }
