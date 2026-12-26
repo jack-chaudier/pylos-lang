@@ -8532,6 +8532,7 @@ println(stale(&xs))
             ("fn f(xs ...int) {}", "Take a slice, as in xs []int, and pass it [1, 2, 3]"),
             ("fn (c *P) add(n int) {}", "a method starts with the name of its type. Write fn P.add(c *P, n int)"),
             ("var a = 1\nvar b = 2\na, b = b, a", "there are no tuples. To swap, write let old = a, then a = b and b = old"),
+            ("var a = 1\nvar b = 2\nif a < b { a, b = b, a }", "there are no tuples. To swap, write let old = a, then a = b and b = old"),
             ('v, err := find("1")', 'a function gives one value. Return a struct, or ?T for one that can be missing, and write let v = find("1") else return'),
             ("let (a, b) = f()", "there are no tuples. Declare each name with a let of its own"),
             ("total = 1", "unknown name 'total'. To declare it, write let total = 1, or var total = 1 where it changes"),
@@ -8577,6 +8578,15 @@ println(stale(&xs))
         for code, message in cases:
             with self.subTest(code=code):
                 self.check((lib if not code.startswith("import") else "") + code, message)
+
+    def test_only_a_swap_gets_the_words_for_one(self):
+        words = "there are no tuples. Give each target its value in a statement of its own. A value that an earlier one of those statements changes has to be taken into a let first"
+        start = "var a = 48\nvar b = 18\nvar c = 3\nvar xs = [1, 2]\n"
+        for code in ("while b != 0 {\n    a, b = b, a % b\n}", "for _ in 0..5 { a, b = b, a + b }", "a, b, c = b, c, a", "a, b, c = b, a, c", "a, b, c = b, a", "a, b = b, a, c", "a, b = b + 0, a", "a, b = (b), a", "a, b = b, a.x", "a, b = b, a // b",
+                     "a, b = b, -a", "a, b = a + b, a", "a, b = 1, 2", "a, b = b, -(a)", "xs[0], xs[1] = xs[1], xs[0]", "a, xs[0] = xs[0], a", "a, b := b, a"):
+            self.assertEqual(self.first(start + code + "\n")["message"], words, code)
+        for code in ("a, b = b, a", "a, b = b, a; c = 1", "if a > b { a, b = b, a }"):
+            self.assertEqual(self.first(start + code + "\n")["message"], "there are no tuples. To swap, write let old = a, then a = b and b = old", code)
 
     def test_a_message_names_what_the_program_wrote(self):
         key = "a Map key must be a string, integer, bool or enum, found "

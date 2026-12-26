@@ -2229,6 +2229,8 @@ fn bare_braces(p *Parser) -> str {
     return glue(mem, ["a Map has no literal. Declare it, as in ", name, " Map[str, int] = Map.new(), then write ", name, ".set(", given, ", ", between(p, p.i + 3, first, "1"), ") for each entry. Put own before the declaration if nothing needs the Map after this block, or var if something keeps it and has to free it later"])
 }
 
+const many_targets = "there are no tuples. Give each target its value in a statement of its own. A value that an earlier one of those statements changes has to be taken into a let first"
+
 // a, b = b, a and v, err := f(), found at the first comma.
 fn several_targets(p *Parser) -> str {
     let mem = p.src.mem
@@ -2239,7 +2241,15 @@ fn several_targets(p *Parser) -> str {
     }
     let op = parse_word_at(p, i)
     if p.i != from + 1 or kind_at(p, from) != TK.Ident or (op != "=" and op != ":=") {
-        return ""
+        // A target can be a field or an item too.
+        var end = value_end(p, from, "=")
+        while parse_word_at(p, end) == "," {
+            end = value_end(p, end + 1, "=")
+        }
+        return match parse_word_at(p, end) == "=" and kind_at(p, from) == TK.Ident and not parse_keyword(parse_word_at(p, from)) {
+            true => many_targets,
+            false => ""
+        }
     }
     let first = parse_word_at(p, from)
     let second = parse_word_at(p, p.i + 1)
@@ -2248,10 +2258,15 @@ fn several_targets(p *Parser) -> str {
         let call = between(p, i + 1, end, "f()")
         return glue(mem, ["a function gives one value. Return a struct, or ?T for one that can be missing, and write let ", first, " = ", call, " else return"])
     }
-    if op == "=" and parse_word_at(p, i + 1) == second and parse_word_at(p, end + 1) == first {
+    // Only the two names in the other order are a swap, and nothing more in the statement. What
+    // follows // can be meant as a division.
+    let last = parse_word_at(p, i + 4)
+    let ended = kind_at(p, i + 4) == TK.Newline or kind_at(p, i + 4) == TK.Eof or last == ";" or last == "}"
+    let whole = ended and right_of(p.src.text, p.tokens[min_end(i + 3, len(p.tokens) - 1)].end) != "/"
+    if op == "=" and i == from + 3 and end == i + 2 and whole and parse_word_at(p, i + 1) == second and parse_word_at(p, end + 1) == first {
         return glue(mem, ["there are no tuples. To swap, write let old = ", first, ", then ", first, " = ", second, " and ", second, " = old"])
     }
-    return "there are no tuples. Give each name its value in a statement of its own"
+    return many_targets
 }
 
 // What newcomers from C, Go, Rust, Python and shells write where a word of this language
