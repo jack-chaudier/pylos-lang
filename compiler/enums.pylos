@@ -343,8 +343,8 @@ fn compare_case(b *Body, n *Node) -> Value {
 // What the current arm of a match says about its subject.
 struct Narrow {
     subject *Node
-    // The C name of the variable the subject starts with.
-    root str
+    // The variable that the subject starts with, or null for a constant.
+    root *Binding
     // Whether nothing can change the subject while the arm runs.
     fixed bool
     arm *Node
@@ -391,7 +391,7 @@ fn match_subject(b *Body, n *Node, want *Type, cases *Cases) -> Value {
     let root = path_root(n)
     if root != null {
         cases.subject = n
-        cases.root = lookup(b, root).code
+        cases.root = find_binding(b, root.name)
         cases.fixed = v.storage == Storage.Immutable
     }
     return temp(b, builtin_type(b.p, "i32"), cat3(b.mem, "(", v.code, ").tag"))
@@ -479,7 +479,7 @@ fn check_case(b *Body, n *Node, base Value, field *Member) {
     }
     let root = path_root(n.a)
     var arm = b.narrow
-    while arm != null and (root == null or not same_path(arm.subject, n.a) or lookup(b, root).code != arm.root) {
+    while arm != null and (root == null or not same_path(arm.subject, n.a) or find_binding(b, root.name) != arm.root) {
         arm = arm.prev
     }
     if arm != null {

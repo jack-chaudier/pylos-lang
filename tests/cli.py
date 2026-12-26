@@ -6021,6 +6021,58 @@ for i in 0..9 { tm.set(i, Trader { id: i, cash: 0 }) }
                     else:
                         self.assertEqual(result.stderr, b"")
 
+    def test_optimized_checks_look_at_each_parameter_in_a_loop(self):
+        # A loop looks at each slice again after some passes, and counts them for each slice.
+        self.source.write_text("""fn sum(a []int, b []int, c []int, stop int) -> int {
+    var t = 0
+    for i in 0..100 {
+        if i == stop {
+            free(c)
+        }
+        t += a[i] + b[i] + c[i]
+    }
+    return t
+}
+let stop = arg(0).to_int() else 0
+println(sum(alloc(int, 100), alloc(int, 100), alloc(int, 100), stop))
+""")
+        self.invoke("build", "--checked", "main.pylos")
+        for stop in range(6):
+            with self.subTest(stop=stop):
+                result = self.invoke(str(stop), exe=self.root / "build/main", status=1)
+                self.assertRegex(result.stderr.decode(), "^main.pylos:7: runtime error: use of freed memory")
+
+    def test_a_method_counts_its_own_parameter_the_same_with_every_flag(self):
+        # len inside a len method counts the view. It is the method's own parameter that
+        # decides, however it is written, and not another value of the type.
+        self.source.write_text("""struct Stack { items []int, below *Stack }
+fn Stack.view(s *Stack) -> []int => s.items
+fn Stack.len(s *Stack) -> int {
+    if s.below == null {
+        return len(*s) + len((*s)) + len(s)
+    }
+    return 100 * len(*s) + len(*s.below)
+}
+struct Pile[T] { items []T }
+fn Pile.view[T](s *Pile[T]) -> []T => s.items
+fn Pile.len[T](s *Pile[T]) -> int => 10 * len(*s)
+fn inside(low *Stack) {
+    var one = [1]
+    var s = Stack { items: one[..], below: low }
+    println(len(s))
+}
+var three = [1, 2, 3]
+var words = ["a", "b"]
+var low = Stack { items: three[..], below: null }
+var high = Stack { items: three[1..], below: &low }
+var pile = Pile { items: words[..] }
+println(len(low), " ", len(high), " ", len(&high), " ", len(pile))
+inside(&low)
+""")
+        for flags in ([], ["--checked"], ["--release"], ["--debug"]):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke("run", *flags, "main.pylos").stdout, b"9 209 209 20\n109\n")
+
     def test_optimized_checks_leave_the_calls_of_a_loop(self):
         self.source.write_text("""fn count_of(l List[int]) -> int => len(l)
 own l = List.from([1, 2, 3])

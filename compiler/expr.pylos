@@ -1164,6 +1164,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
     }
     if k == K.Str {
         var v = plain(p.str_ty, literal(m, n.name))
+        v.written = true
         v.origin = Origin.View
         return v
     }
@@ -2288,18 +2289,36 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
     var result = plain(field.ty, cat4(m, "(", base.code, ").f_", n.name))
     result.storage = base.storage
     result.far = base.far
+    result.spot = field_spot(b, base, field)
     return result
+}
+
+fn field_spot(b *Body, base Value, field *Member) -> *Spot {
+    if base.spot == null {
+        return null
+    }
+    let spot = take(b.mem, sizeof(Spot)) as *Spot
+    *spot = Spot { number: 0, field: field, of: base.spot }
+    return spot
 }
 
 // A stepped range permits the fast path only for its exact induction variable.
 // The comparison still uses the current length in case a slice was rebound.
-fn expr_index_check(b *Body, at int, idx str, length str) -> str {
+fn expr_index_check(b *Body, at int, n *Node, idx str, length str) -> str {
     let m = b.mem
     let head = cat5(m, "py_index(", idx, ", ", length, ", ")
     let check = cat3(m, head, loc(b, at), ")")
+    var name = n
+    while name.kind == K.Held {
+        name = name.a
+    }
+    if name.kind != K.Name {
+        return check
+    }
+    let item = find_binding(b, name.name)
     var scope = b.scope
-    while scope != null {
-        if scope.index == idx and len(idx) > 0 {
+    while scope != null and item != null {
+        if scope.index == item {
             var out = buffer(m)
             put(&out, cat5(m, "((", scope.forward, " && ", scope.start, " >= 0 && "))
             put(&out, cat5(m, scope.stop, " <= ", length, ") || (!", scope.forward))
@@ -2340,7 +2359,7 @@ fn advancing(b *Body, loop *Scope, n *Node) -> bool {
     if n.kind == K.Binary and (n.name == "+" or n.name == "-") {
         return steady(b, loop, n.b) and advancing(b, loop, n.a)
     }
-    return n.kind == K.Name and n.name == loop.ahead.name and lookup(b, n).code == loop.ahead.index
+    return n.kind == K.Name and n.name == loop.ahead.name and find_binding(b, n.name) == loop.ahead.item
 }
 
 // Some C compilers keep the check of an index such as i * n + j in a loop over j,
@@ -2539,7 +2558,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         if warns(b) {
             warn_index(b, whole, ty, low, found.method != null and not standard(found.method.src))
         }
-        var check = expr_index_check(b, n.at, low.code, length)
+        var check = expr_index_check(b, n.at, n.b, low.code, length)
         if ty.kind != T.Array and found.method == null {
             check = foresee(b, n, low.code, length, check)
         }
@@ -2548,7 +2567,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         result.far = far
         b.borrowed = borrowed
         if ty.kind != T.Array {
-            result = check_item(b, result, seq.code, n.at)
+            result = check_item(b, result, seq, n.at)
             b.check_end = -1
             b.borrowed = seq.code
         }
@@ -2807,7 +2826,7 @@ struct Cases {
     ty *Type
     // For an enum with fields, what narrow needs to know about the subject.
     subject *Node
-    root str
+    root *Binding
     fixed bool
     used []bool
     outer *Narrow
@@ -3004,6 +3023,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     }
     var subject = match_subject(b, n.a, want, cases)
     let name = fresh(b)
+    let serial = b.serial
     var ty = hint
     if ty == null {
         ty = known_type(b, n)
@@ -3061,6 +3081,7 @@ fn expr_match(b *Body, n *Node, hint *Type) -> Value {
     }
     mark(b, n.at)
     var result = temporary(ty, name)
+    result.spot = spot_at(b, serial)
     result.origin = origin
     return result
 }

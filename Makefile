@@ -5,7 +5,7 @@ check-std sanitize: export ASAN_OPTIONS := detect_leaks=1
 endif
 
 .PHONY: all install uninstall selfhost seed check bench sanitize
-.PHONY: check-format check-examples check-std check-compiler check-semantics check-cli check-docs
+.PHONY: check-format check-examples check-std check-compiler check-semantics check-checked check-cli check-docs
 .DELETE_ON_ERROR:
 B := target/bootstrap
 MAIN := compiler/main.pylos
@@ -74,7 +74,7 @@ seed: selfhost
 	cp $(B)/stage2.c bootstrap/pylos.c
 
 # These share only stage2, so make -j runs them at the same time.
-check: selfhost check-format check-examples check-std check-compiler check-semantics check-cli check-docs
+check: selfhost check-format check-examples check-std check-compiler check-semantics check-checked check-cli check-docs
 
 check-format: $(B)/stage2
 	$< fmt --check examples/*.pylos std/*.pylos bench/*.pylos bootstrap/*.pylos tests/*.pylos $(SOURCES)
@@ -97,6 +97,20 @@ check-compiler: $(B)/stage2
 check-semantics: $(B)/stage2
 	$< test --debug tests/semantics.pylos
 	$< test --release tests/semantics.pylos
+
+# A program does the same under --checked, so as many of these tests pass there.
+# GCC and Clang optimize the checks in different ways.
+CHECKED_CC := $(sort $(notdir $(CC)) $(notdir $(shell command -v clang)))
+.PHONY: check-checked-semantics check-checked-std
+check-checked: check-checked-semantics check-checked-std
+
+check-checked-semantics check-checked-std: check-checked-%: $(B)/stage2
+	@for cc in $(CHECKED_CC); do \
+		echo "CC=$$cc $< test --checked --timeout 60 tests/$*.pylos"; \
+		said=$$(CC=$$cc $< test --checked --timeout 60 tests/$*.pylos); \
+		echo "$$said"; \
+		echo "$$said" | grep -qx "$$(grep -c '^test ' tests/$*.pylos) passed" || exit 1; \
+	done
 
 check-cli: $(B)/stage2
 	python3 tests/cli.py $<

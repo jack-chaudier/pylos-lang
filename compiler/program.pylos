@@ -108,6 +108,7 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     while f != null {
         var v = plain(f.ty, cat(&mem, "a", number(&mem, f.index)))
         v.storage = Storage.Immutable
+        v.spot = spot_at(b, -f.index)
         var advice = "a parameter. Copy it into a var"
         if f.ty.kind != T.Ptr {
             advice = cat3(&mem, "a parameter. Take a *", f.ty.name, " to change the caller's value, or copy it into a var")
@@ -116,6 +117,7 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
             }
         }
         bind_fixed(b, f.name, v, advice)
+        local(b.scope, f.name).parameter = f.index + 1
         if b.nests {
             give_home(b, f.ty, v.code, "-py_home_out(0)", "")
         }

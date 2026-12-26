@@ -498,8 +498,20 @@ fn root_of(b *Body, place *Node) -> *Binding {
     return find_binding(b, x.name)
 }
 
-// The C names of parameters start with an a and all others with a v.
-fn is_parameter(item *Binding) -> bool => item.v.code[0] == 'a'
+fn is_parameter(item *Binding) -> bool => item.parameter > 0
+
+// Whether this is the first parameter of the function around it, or what that points to.
+fn first_parameter(b *Body, n *Node) -> bool {
+    var place = n
+    if place.kind == K.Unary and place.name == "*" {
+        place = place.a
+    }
+    if place.kind != K.Name {
+        return false
+    }
+    let item = find_binding(b, place.name)
+    return item != null and item.parameter == 1
+}
 
 // Whether a variable refers to storage that may die before it does.
 fn is_reference(item *Binding) -> bool => item.keeper != item and (item.v.ty.kind == T.Ptr or item.v.ty.kind == T.Slice)
@@ -1489,9 +1501,8 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     if name == "len" {
         let own = accessor(b, input.ty, "len")
-        // In that method itself, len of its parameter, a0, counts the view.
-        let inside = own.method != null and not p.scripting and p.current != null and p.current.n == own.method.n and
-        (input.code == "a0" or input.code == "(*a0)")
+        // In that method itself, len of its parameter counts the view.
+        let inside = own.method != null and not p.scripting and p.current != null and p.current.n == own.method.n and first_parameter(b, n.a)
         if own.method != null and own.result == p.int_ty and not inside {
             return call_accessor(b, n.a, own, input)
         }
