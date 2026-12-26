@@ -847,7 +847,7 @@ join(t)
 assert(result == 42)
 ```
 
-Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. A second join of a handle, or of a copy of it, stops the program with an error at its line, however many threads were started since. The program does not wait for a thread that is never joined. See [parallel.pylos](../examples/parallel.pylos).
+Spawn calls a named void function or method on an OS thread. Arguments are copied. Pointers and slices still share their underlying storage. Keep it alive until join, join each handle exactly once and avoid conflicting accesses. A second join stops the program, unless a newer thread has the same handle by then. The program does not wait for a thread that is never joined. See [parallel.pylos](../examples/parallel.pylos).
 
 ```pylos
 extern fn sqrt(x float) -> float
@@ -856,7 +856,7 @@ test "foreign call" {
 }
 ```
 
-Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Enums with fields have no such layout, so pass a pointer that C does not look into. A `thread` given to C is a `pthread_t` there, and one that C returns must be a thread that is not yet joined or detached. In a record or behind a pointer, C does not see a `pthread_t`. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
+Extern declarations use the host C ABI. The compiler replaces `sqrt`, `fabs`, `floor`, `ceil` and `trunc` on `float` with processor instructions where it can, so do not rely on `errno` after a math function. The programmer must match the symbol's actual signature. Optionals have no C equivalent and are rejected. Use a pointer and compare it with `null`. Records have the layout of the matching C struct. Enums with fields have no such layout, so pass a pointer that C does not look into. Callbacks and variadic functions are not supported. The compiler rejects the `printf` and `scanf` families by name and cannot detect the others. Several files may declare the same function with the same types. The driver links libc, pthreads and libm. For extra libraries, use `emit-c` and link manually. A string is a pair of data and length, with no guaranteed NUL terminator.
 
 A failed `assert` shows its condition as written, with the values in it. If several parts all have to hold, as with `and`, it shows the first that did not. The message is the same in every build. It reads only memory that the condition used, so it shows two sides up to the first part that differs, and `...` for what `==` did not get to. Slices of other lengths differ before any item, so they show how many they have, as in `[3 items]`.
 

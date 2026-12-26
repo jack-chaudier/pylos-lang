@@ -50,8 +50,8 @@ struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); uint32_t sa_m
 #define INT64_MIN (-INT64_MAX - 1)
 #define SIZE_MAX 18446744073709551615UL
 #define EOF (-1)
+#define ESRCH 3
 #define EINTR 4
-#define ENOMEM 12
 #define _IOFBF 0
 #define CLOCK_MONOTONIC 6
 #define RLIMIT_STACK 3
@@ -133,6 +133,7 @@ size_t pthread_get_stacksize_np(pthread_t);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -1198,136 +1199,48 @@ static inline void py_sleep(double seconds, const char *file, int line) {
     struct timespec t = {whole, (long)((seconds - (double)whole) * 1e9)};
     while (nanosleep(&t, &t)) if (errno != EINTR) py_fail(file, line, "sleep failed");
 }
-/* The system gives the pthread_t of a joined thread to a later one, so a program holds a
- * number instead, which stands for one thread only: the highest bit, which no pthread_t in
- * use has, then how many threads had the slot before, and the slot. A slot is free again once
- * its thread is joined, so there are as many as threads were ever unjoined at one time. One
- * that had 2^39 threads is not used again. So no number comes twice. */
-#define PY_SLOTS (UINT64_C(1) << 24)
-#define PY_TURNS (UINT64_C(1) << 39)
-typedef struct {
-    pthread_t thread; // once known
-    uint64_t turn;
-    size_t next;
-    void *(*fn)(void *), *arg; // what the thread runs, or NULL for a thread that C started
-    bool live, known;
-} py_slot;
-static struct { py_slot *slots; size_t len, room, spare; char lock; } py_unjoined; // spare is the first free slot, from 1
-static inline void py_unjoined_lock(void) {
+#ifdef PY_SANITIZED
+// A sanitizer ends the program in its own words when a thread is joined a second
+// time, before pthread_join can answer. These are the threads not yet joined.
+static struct {
+    pthread_t *threads;
+    size_t len, room;
+    char lock;
+} py_unjoined;
+// Adds a thread, or takes one out and says whether it was there.
+static bool py_unjoined_change(pthread_t t, bool add) {
+    bool found = false, grown = true;
     while (__atomic_test_and_set(&py_unjoined.lock, __ATOMIC_ACQUIRE)) nanosleep(&(struct timespec){0, 1000}, NULL);
-}
-static inline void py_unjoined_unlock(void) { __atomic_clear(&py_unjoined.lock, __ATOMIC_RELEASE); }
-static _Thread_local py_thread py_self; // the number for this thread, if spawn started it
-/* A number for one more thread, or 0 without the memory for it. The caller has the lock. */
-static inline py_thread py_unjoined_add(void *(*fn)(void *), void *arg) {
-    size_t at = py_unjoined.spare;
-    if (at) {
-        py_unjoined.spare = py_unjoined.slots[at - 1].next;
-    } else {
-        if (py_unjoined.len == py_unjoined.room && py_unjoined.room < PY_SLOTS) {
+    if (add) {
+        if (py_unjoined.len == py_unjoined.room) {
             size_t room = py_unjoined.room ? py_unjoined.room * 2 : 16;
-            py_slot *slots = realloc(py_unjoined.slots, room * sizeof(*slots));
-            if (slots) py_unjoined.slots = slots, py_unjoined.room = room;
+            pthread_t *threads = realloc(py_unjoined.threads, room * sizeof(*threads));
+            grown = threads != NULL;
+            if (grown) py_unjoined.threads = threads, py_unjoined.room = room;
         }
-        if (py_unjoined.len == py_unjoined.room) return 0;
-        at = ++py_unjoined.len;
-        py_unjoined.slots[at - 1].turn = 0;
-    }
-    py_slot *slot = &py_unjoined.slots[at - 1];
-    slot->fn = fn;
-    slot->arg = arg;
-    slot->live = true;
-    slot->known = false;
-    return (py_thread)(uintptr_t)(UINT64_C(1) << 63 | slot->turn * PY_SLOTS | (at - 1));
-}
-static inline void py_unjoined_free(py_thread handle) {
-    size_t at = (uint64_t)(uintptr_t)handle % PY_SLOTS;
-    py_unjoined_lock();
-    if (py_unjoined.slots[at].turn < PY_TURNS) {
-        py_unjoined.slots[at].next = py_unjoined.spare;
-        py_unjoined.spare = at + 1;
-    }
-    py_unjoined_unlock();
-}
-/* Find the thread that a number stands for, and take it out to join it. The answer is NULL,
- * or why there is none. Of two threads that ask at once, one gets it. */
-static inline const char *py_unjoined_find(py_thread handle, pthread_t *found, bool take) {
-    const char *why = "this thread was never started. Join what spawn returned";
-    uint64_t n = (uint64_t)(uintptr_t)handle, at = n % PY_SLOTS, turn = n / PY_SLOTS % PY_TURNS;
-    if (!(n >> 63)) return why;
-    py_unjoined_lock();
-    if (at < py_unjoined.len) {
-        py_slot *slot = &py_unjoined.slots[at];
-        if (turn < slot->turn) {
-            why = "the thread was joined before. Join each one once";
-        } else if (turn == slot->turn && slot->live) {
-            why = NULL;
-            *found = slot->thread;
-            if (take) {
-                slot->live = false;
-                ++slot->turn;
-            }
+        if (grown) py_unjoined.threads[py_unjoined.len++] = t;
+    } else {
+        for (size_t i = py_unjoined.len; i-- > 0 && !found;) {
+            found = py_unjoined.threads[i] == t;
+            if (found) py_unjoined.threads[i] = py_unjoined.threads[--py_unjoined.len];
         }
     }
-    py_unjoined_unlock();
-    return why;
+    __atomic_clear(&py_unjoined.lock, __ATOMIC_RELEASE);
+    return add ? grown : found;
 }
-/* For a C function that takes a thread. What is not from spawn may be from C. */
-static inline pthread_t py_native(py_thread handle) {
-    pthread_t t = handle;
-    py_unjoined_find(handle, &t, false);
-    return t;
-}
-/* The number for a thread that a C function returned. One that has a number keeps it. */
-static inline py_thread py_adopt(pthread_t t, const char *file, int line) {
-    if (!t || (uint64_t)(uintptr_t)t >> 63) return (py_thread)t;
-    // This thread may be in a join already, or not yet known to the one that started it.
-    if (py_self && t == pthread_self()) return py_self;
-    py_unjoined_lock();
-    size_t at = 0;
-    for (size_t i = 0; i < py_unjoined.len; ++i) {
-        py_slot *slot = &py_unjoined.slots[i];
-        // A thread of C can have ended without a join, and spawn got its pthread_t again.
-        if (slot->live && slot->known && slot->thread == t && (!at || slot->fn)) at = i + 1;
-    }
-    py_thread handle;
-    if (at) {
-        handle = (py_thread)(uintptr_t)(UINT64_C(1) << 63 | py_unjoined.slots[at - 1].turn * PY_SLOTS | (at - 1));
-    } else if ((handle = py_unjoined_add(NULL, NULL))) {
-        py_slot *slot = &py_unjoined.slots[(uint64_t)(uintptr_t)handle % PY_SLOTS];
-        slot->thread = t;
-        slot->known = true;
-    }
-    py_unjoined_unlock();
-    if (!handle) py_fail(file, line, "out of memory");
-    return handle;
-}
-/* Every thread starts here. Its slot is not used again before it is joined. */
-static inline void *py_started(void *raw) {
-    py_self = (py_thread)raw;
-    py_unjoined_lock();
-    py_slot *slot = &py_unjoined.slots[(uint64_t)(uintptr_t)raw % PY_SLOTS];
-    void *(*fn)(void *) = slot->fn, *arg = slot->arg;
-    slot->thread = pthread_self();
-    slot->known = true;
-    py_unjoined_unlock();
-    return fn(arg);
-}
+#endif
 static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *file, int line) {
     pthread_t t;
     pthread_attr_t attributes;
-    py_unjoined_lock();
-    py_thread handle = py_unjoined_add(fn, arg);
-    py_unjoined_unlock();
-    int error = handle ? pthread_attr_init(&attributes) : ENOMEM;
+    int error = pthread_attr_init(&attributes);
     if (!error) {
         pthread_attr_setstacksize(&attributes, __atomic_load_n(&py_thread_stack, __ATOMIC_RELAXED));
-        error = pthread_create(&t, &attributes, py_started, (void *)(uintptr_t)handle);
+        error = pthread_create(&t, &attributes, fn, arg);
         if (error) {
             // A limit on address space can leave room for smaller stacks only.
             __atomic_store_n(&py_thread_stack, PY_SMALL_STACK, __ATOMIC_RELAXED);
             pthread_attr_setstacksize(&attributes, PY_SMALL_STACK);
-            error = pthread_create(&t, &attributes, py_started, (void *)(uintptr_t)handle);
+            error = pthread_create(&t, &attributes, fn, arg);
         }
         pthread_attr_destroy(&attributes);
     }
@@ -1336,26 +1249,24 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *fil
         snprintf(text, sizeof(text), "cannot start a thread: %s", strerror(error));
         py_fail(file, line, text);
     }
-    // The thread may have given its number to another one, which joined it by now.
-    uint64_t n = (uint64_t)(uintptr_t)handle;
-    py_unjoined_lock();
-    py_slot *slot = &py_unjoined.slots[n % PY_SLOTS];
-    if (slot->turn == n / PY_SLOTS % PY_TURNS) {
-        slot->thread = t;
-        slot->known = true;
-    }
-    py_unjoined_unlock();
-    return handle;
+#ifdef PY_SANITIZED
+    if (!py_unjoined_change(t, true)) py_fail(file, line, "out of memory");
+#endif
+    return t;
 }
-static inline void py_join(py_thread handle, const char *file, int line) {
-    pthread_t t;
-    const char *why = py_unjoined_find(handle, &t, true);
-    if (why) py_fail(file, line, why);
-    // A sanitizer ends the program in its own words here.
-    if (t == pthread_self()) py_fail(file, line, "Resource deadlock avoided");
+static inline void py_join(py_thread t, const char *file, int line) {
+    if (!t) py_fail(file, line, "this thread was never started. Join what spawn returned");
+#if defined(PY_SANITIZED)
+    int error = py_unjoined_change(t, false) ? pthread_join(t, NULL) : ESRCH;
+#elif defined(__linux__)
+    // The handle points into the thread's stack, which goes back to the system
+    // after the first join. Looking there again would end the program without a word.
+    uintptr_t page = (uintptr_t)t & -(uintptr_t)sysconf(_SC_PAGESIZE);
+    int error = msync((void *)page, 1, MS_ASYNC) && errno == ENOMEM ? ESRCH : pthread_join(t, NULL);
+#else
     int error = pthread_join(t, NULL);
-    if (error) py_fail(file, line, strerror(error));
-    py_unjoined_free(handle);
+#endif
+    if (error) py_fail(file, line, error == ESRCH ? "the thread was joined before. Join each one once" : strerror(error));
 }
 /* Checks used by generated code. */
 #if defined(__APPLE__)

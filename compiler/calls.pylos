@@ -940,10 +940,6 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
             }
             put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", site_of(b, arg_node.at), ");\n"))
         }
-        if d.n.flag and param.ty.kind == T.Thread {
-            // C knows a thread by another name than the program does.
-            v.code = cat3(b.mem, "py_native(", v.code, ")")
-        }
         if refers and v.origin == Origin.Local and (returns_parameter(b.p, d, param.index) or reaches_into(b, d, arg_node)) {
             origin = Origin.Local
         }
@@ -989,9 +985,6 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var code = content(&out)
     if sited(b.p) and d.n.flag and d.ty.kind == T.Ptr {
         code = cat3(b.mem, "PY_APART(", code, ")")
-    }
-    if d.n.flag and d.ty.kind == T.Thread {
-        code = cat5(b.mem, "py_adopt(", code, ", ", loc(b, n.at), ")")
     }
     var value = call_invoke(b, d.ty, code)
     return_library(b, here)
