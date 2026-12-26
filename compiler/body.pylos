@@ -103,6 +103,11 @@ struct Binding {
     made *Node
     direct int
     inner int
+    // The last search that found it, the last block whose end releases it, and the last group of
+    // threads that uses it.
+    reached int
+    ending int
+    company *byte
     // For warn.pylos: whether its name was used, and the next variable with a thread.
     used bool
     also *Binding
@@ -379,6 +384,8 @@ struct Body {
     spoiled int
     handed *Handed
     search int
+    // How many blocks were asked what their end releases.
+    ended int
     // What the function does to its variables, once something asks. See lifetime.pylos.
     tracks []*Track
     track_count int

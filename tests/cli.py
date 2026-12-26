@@ -3356,6 +3356,21 @@ fn go(n int, other str) {
         self.check(self.THREADS + "own s = concat(1); let ts = alloc(thread, 9); var m Map[int, int] = Map.new(); for k, v in m.view() { ts[k] = spawn show(s); println(v) }; for t in ts { join(t) } }",
                    "A later run of this line may store in the same place of ts")
 
+    def test_threads_take_time_in_step_with_the_program(self):
+        # Each of these took a time that grew with the square of its length.
+        start = "own s = concat(1); let ts = alloc(thread, 99999); "
+        join = "for t in ts { join(t) }"
+        for code in (
+            start + "for i in 0..9 { match i { " + ", ".join(f"{i} => {{ ts[i] = spawn show(s) }}" for i in range(2000)) + ", _ => {} } }; " + join,
+            start + "; ".join(f"ts[{i * 7919 % 99991}] = spawn show(s)" for i in range(2000)) + "; " + join,
+            start + "; ".join(f"for i in {i * 3}..{i * 3 + 3} {{ ts[i] = spawn show(s) }}" for i in range(4000)) + "; " + join,
+            "own s = concat(1); " + "; ".join(f"let t{i} = spawn show(s)" for i in range(2000)) + "; " + "; ".join(f"join(t{i})" for i in range(2000)),
+            "var ts List[thread] = List.new(); " + "; ".join(f"own s{i} = concat(1); ts.push(spawn show(s{i}))" for i in range(1000)) + "; " + join,
+        ):
+            self.check(self.THREADS + code + " }")
+        # The same with one mistake in it.
+        self.check(self.THREADS + start + "; ".join(f"ts[{i * 7919 % 99991}] = spawn show(s)" for i in range(500)) + "; ts[7919] = spawn show(s); " + join + " }", "may take its place in ts")
+
     def test_a_const_is_no_index_of_a_list_of_threads(self):
         self.threads(["let ts = alloc(thread, 99); let w = 3; for j in 0..w { ts[%s] = spawn show(s) }; for t in ts { join(t) }" % index
                       for index in ("SIZE * w + j", "j + w * SIZE", "SIZE")],

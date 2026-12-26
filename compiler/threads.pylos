@@ -429,31 +429,29 @@ fn leaves_items(b *Body, item *Binding) -> bool {
 }
 
 // Whether what this variable refers to may be memory that goal frees.
-fn leads(b *Body, item *Binding, inside bool, goal *Binding) -> bool {
-    // An arena has no name, and frees the items as well.
-    if item == goal and (item.name == "" or not (inside and leaves_items(b, item))) {
-        return true
+fn note_reached(b *Body, thread *Thread, item *Binding, inside bool, list **Link) {
+    // An arena has no name and no order, and frees the items as well.
+    if item.ending == b.ended and item.reached != b.search and (item.name == "" or (item.order <= thread.order and not (inside and leaves_items(b, item)))) {
+        item.reached = b.search
+        add_link(b, list, item, false)
     }
     // Each variable is looked at twice at most.
     if inside {
         if item.inner == b.search or item.direct == b.search {
-            return false
+            return
         }
         item.inner = b.search
     } else {
         if item.direct == b.search {
-            return false
+            return
         }
         item.direct = b.search
     }
     var link = item.links
     while link != null {
-        if leads(b, link.to, link.inside or (inside and not link.holds and not link.at), goal) {
-            return true
-        }
+        note_reached(b, thread, link.to, link.inside or (inside and not link.holds and not link.at), list)
         link = link.next
     }
-    return false
 }
 
 // Remember a thread, what it was given and what keeps it.
@@ -675,6 +673,9 @@ fn new_step(b *Body, n *Node, up *Step) -> *Step {
     let step = take(b.p.mem, sizeof(Step)) as *Step
     step.n = n
     step.up = up
+    b.p.steps += 1
+    step.order = b.p.steps
+    step.last = step.order
     let k = n.kind
     let leaves = k == K.Return or k == K.Break or k == K.Continue or (k == K.While and endless_loop(n)) or (k == K.Expr and never(b, n.a))
     var x = step
@@ -701,14 +702,21 @@ fn mention(b *Body, list **Mention, at *Step) {
 fn study_nodes(b *Body, first *Node, at Around) {
     var n = first
     var step = at.step
+    // The first statement of the block, and those that do not know yet which one leaves next.
+    var head *Step = null
+    var quiet *Step = null
     while n != null {
         let k = n.kind
         if statement_kind(k) {
             let last = step
             step = new_step(b, n, at.step)
-            if last != at.step {
+            if head == null {
+                head = step
+                quiet = step
+            } else {
                 last.next = step
             }
+            step.head = head
         } else if k == K.Spawn {
             use_of(b.p, n).step = step
         }
@@ -778,6 +786,13 @@ fn study_nodes(b *Body, first *Node, at Around) {
             let use = use_of(b.p, n)
             use.block = at.block
             mention(b, &use.set, step)
+        }
+        if statement_kind(k) {
+            step.last = b.p.steps
+            while step.leaves and quiet != step {
+                quiet.leap = step
+                quiet = quiet.next
+            }
         }
         n = n.next
     }
@@ -982,9 +997,30 @@ struct Stored {
     counter *Node
     moved bool
     span Span
-    // All indexes from here on, if each is in a range of numbers.
-    all Numbers
     next *Stored
+    // The slot of the first of those from here on that have the same one, the first that is of
+    // another kind than this, and the first thread of those before that.
+    form *Node
+    below *Stored
+    first *Thread
+    // How many there are from here on, one of them further on, which makes a way to any of them
+    // short, and where the first and the last thread before that one start.
+    count int
+    jump *Stored
+    low int
+    high int
+    // The ranges of numbers from here on, if numeric says that each index is in one.
+    numeric bool
+    ranges *Range
+}
+
+// Ranges of numbers, ordered by their start. top is the highest end of those from here on.
+struct Range {
+    numbers Numbers
+    top uint
+    weight uint
+    left *Range
+    right *Range
 }
 
 // The first and the end of a range that an index is in, if they have the same value wherever
@@ -1023,6 +1059,17 @@ struct Company {
     next *Company
 }
 
+// The statements that name a variable or give it a value, in their order.
+struct Wanted {
+    steps []*Step
+    // The variable if each of them is += or -= for it, or null.
+    counts *Node
+    next *Wanted
+}
+
+// How many of these a flow looks through for its next statement.
+const most_wanted = 16
+
 struct Flow {
     b *Body
     // The variable and its threads. The group is null in a loop that joins threads.
@@ -1049,22 +1096,20 @@ struct Flow {
     leaves *Node
     // The first thread that the last expression started.
     seen *Thread
-    // The round of the statements that matter to the variable, or 0 to go through all, and
-    // the last counter that moved on, with the stores after that.
+    // The round of the statements that matter to the variable, or 0 to go through all. They are
+    // the one that starts the first thread and those in wanted, and once these are too many each
+    // is marked with the round.
     round int
+    wanted *Wanted
+    wants int
+    own *Step
+    marked bool
+    // The last counter that moved on, with the stores after that.
     counted *Node
     counted_live *Stored
 }
 
-// Mark statements and those around them for this walk.
-fn ask_for(f *Flow, list *Mention) {
-    var item = list
-    while item != null {
-        ask_step(f, item.at)
-        item = item.next
-    }
-}
-
+// Mark a statement and those around it for this walk.
 fn ask_step(f *Flow, step *Step) {
     var x = step
     while x != null and x.round != f.round {
@@ -1073,7 +1118,98 @@ fn ask_step(f *Flow, step *Step) {
     }
 }
 
-// Mark the statements that give a variable of an index another value.
+fn ask_steps(f *Flow, steps []*Step) {
+    for step in steps {
+        ask_step(f, step)
+    }
+}
+
+fn ask_for(f *Flow, steps []*Step, counts *Node) {
+    if len(steps) == 0 {
+        return
+    }
+    if f.wants == most_wanted and not f.marked {
+        f.marked = true
+        ask_step(f, f.own)
+        var item = f.wanted
+        while item != null {
+            ask_steps(f, item.steps)
+            item = item.next
+        }
+    }
+    if f.marked {
+        ask_steps(f, steps)
+        return
+    }
+    let made = take(f.b.mem, sizeof(Wanted)) as *Wanted
+    *made = Wanted { steps: steps, counts: counts, next: f.wanted }
+    f.wanted = made
+    f.wants += 1
+}
+
+// The statements of a list that study made, from the first to the last.
+fn in_order(b *Body, list *Mention) -> []*Step {
+    var count = 0
+    var item = list
+    while item != null {
+        count += 1
+        item = item.next
+    }
+    let steps = view(take(b.p.mem, (count + 1) * sizeof(*Step)) as **Step, count)
+    item = list
+    var i = count
+    while item != null {
+        i -= 1
+        steps[i] = item.at
+        item = item.next
+    }
+    // A statement can be noted after one inside it.
+    for k in 1..count {
+        let step = steps[k]
+        var to = k
+        while to > 0 and steps[to - 1].order > step.order {
+            steps[to] = steps[to - 1]
+            to -= 1
+        }
+        steps[to] = step
+    }
+    return steps
+}
+
+fn named_at(b *Body, made *Node) -> []*Step {
+    let use = use_of(b.p, made)
+    if not use.named_known {
+        use.named_known = true
+        use.named_at = in_order(b, use.named)
+    }
+    return use.named_at
+}
+
+// Know the statements that give a variable a value: first those with += or -= and a number.
+fn order_sets(b *Body, made *Node) {
+    let use = use_of(b.p, made)
+    if use.set_known {
+        return
+    }
+    use.set_known = true
+    let steps = in_order(b, use.set)
+    let sorted = view(take(b.p.mem, (len(steps) + 1) * sizeof(*Step)) as **Step, len(steps))
+    var count = 0
+    for wanted in [true, false] {
+        for step in steps {
+            if (step.counts == made and not step.leaves) == wanted {
+                sorted[count] = step
+                count += 1
+            }
+        }
+        if wanted {
+            use.count_at = sorted[..count]
+        }
+    }
+    use.set_at = sorted[len(use.count_at)..]
+}
+
+// Ask for the statements that give a variable of an index another value.
 fn ask_set(f *Flow, made *Node) {
     if f.round == 0 or made == null {
         return
@@ -1081,13 +1217,87 @@ fn ask_set(f *Flow, made *Node) {
     let use = use_of(f.b.p, made)
     if use.round != f.round {
         use.round = f.round
-        ask_for(f, use.set)
+        order_sets(f.b, made)
+        ask_for(f, use.count_at, made)
+        ask_for(f, use.set_at, null)
     }
 }
 
-// Whether a statement changes nothing for the variable.
+// The first of the statements that matter from a place in the order on, or null. Those where only
+// this counter moves on are left out.
+fn wanted_from(f *Flow, order int, counter *Node) -> *Step {
+    var found *Step = null
+    if f.own.order >= order {
+        found = f.own
+    }
+    var item = f.wanted
+    while item != null {
+        if item.counts != null and item.counts == counter {
+            item = item.next
+            continue
+        }
+        var low = 0
+        var high = len(item.steps)
+        while low < high {
+            let middle = (low + high) / 2
+            if item.steps[middle].order < order {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        if low < len(item.steps) and (found == null or item.steps[low].order < found.order) {
+            found = item.steps[low]
+        }
+        item = item.next
+    }
+    return found
+}
+
+fn asked(f *Flow, step *Step) -> bool {
+    if f.marked {
+        return step.round == f.round
+    }
+    let found = wanted_from(f, step.order, null)
+    return found != null and found.order <= step.last
+}
+
+// Whether a statement changes nothing for the variable. Outside of a loop one that only leaves
+// changes nothing while each thread that runs has a defer that joins it.
 fn passes(f *Flow, step *Step, state Stage) -> bool {
-    return f.round != 0 and not step.leaves and (step.round != f.round or (step.counts != null and step.counts == f.counted and state.live == f.counted_live))
+    if f.round == 0 or (step.leaves and not quiet(f, state)) {
+        return false
+    }
+    return not asked(f, step) or (not step.leaves and step.counts != null and step.counts == f.counted and state.live == f.counted_live)
+}
+
+fn quiet(f *Flow, state Stage) -> bool => f.turning == null and (state.bits & (kept_bit | lost_bit)) == 0 and state.live == null
+
+// The next statement of the block that may change something, or null.
+fn next_step(f *Flow, step *Step, state Stage) -> *Step {
+    if f.round == 0 or f.marked {
+        return step.next
+    }
+    var next = step.leap
+    if quiet(f, state) {
+        next = null
+    }
+    var counter *Node = null
+    if state.live == f.counted_live {
+        // Each store took another place when it moved on before.
+        counter = f.counted
+    }
+    var found = wanted_from(f, step.last + 1, counter)
+    if found == null or (next != null and next.order <= found.order) or (step.up != null and found.order > step.up.last) {
+        return next
+    }
+    while found != null and found.up != step.up {
+        found = found.up
+    }
+    if found == null or found.head != step.head {
+        return next
+    }
+    return found
 }
 
 fn no_stage() -> Stage => Stage { bits: 0, live: null, kept: null, dropped: null }
@@ -1096,7 +1306,7 @@ fn new_flow(b *Body, name str, made *Node) -> Flow {
     let nothing = no_stage()
     return Flow {
         b: b, group: null, name: name, made: made, many: false, list: null, index: "", turning: null, runs: 0,
-        broken: nothing, continued: nothing, base: null, counters: false, lets: false, worst: null, leaves: null, seen: null, round: 0, counted: null, counted_live: null
+        broken: nothing, continued: nothing, base: null, counters: false, lets: false, worst: null, leaves: null, seen: null, round: 0, wanted: null, wants: 0, own: null, marked: false, counted: null, counted_live: null
     }
 }
 
@@ -1257,7 +1467,7 @@ fn no_span() -> Span => Span { low: null, high: null, whole: false, known: false
 
 // What is known of a place that a thread goes to.
 fn stored_at(f *Flow, slot *Node) -> Stored {
-    var item = Stored { thread: null, slot: slot, row: 0, column: 0, counter: null, moved: false, span: no_span(), all: Numbers { low: 0, high: 0, known: false }, next: null }
+    var item = Stored { thread: null, slot: slot, row: 0, column: 0, counter: null, moved: false, span: no_span(), next: null, form: slot, below: null, first: null, count: 0, jump: null, low: 0, high: 0, numeric: false, ranges: null }
     if slot.kind == K.Int {
         item.span = Span { low: slot, high: slot, whole: true, known: true }
         return item
@@ -1308,17 +1518,122 @@ fn add_stored(f *Flow, list *Stored, item Stored) -> *Stored {
     let made = take(f.b.mem, sizeof(Stored)) as *Stored
     *made = item
     made.next = list
-    made.all = numbers_of(item.span)
+    made.form = item.slot
+    made.below = list
+    made.first = item.thread
+    made.count = 1
+    made.jump = null
+    made.low = item.thread.n.at
+    made.high = made.low
+    let numbers = numbers_of(item.span)
+    made.numeric = numbers.known and numbers.low <= numbers.high
+    made.ranges = null
     if list != null {
-        made.all.known = made.all.known and list.all.known
-        if list.all.low < made.all.low {
-            made.all.low = list.all.low
+        if same_index(f.b, item.slot, list.form) {
+            made.form = list.form
+            if same_kind(made, list) {
+                made.below = list.below
+                made.first = first_of(list.first, item.thread)
+            }
         }
-        if list.all.high > made.all.high {
-            made.all.high = list.all.high
+        made.count = list.count + 1
+        made.jump = list
+        let further = list.jump
+        if count_of(list) - count_of(further) == count_of(further) - count_of(jump_of(further)) {
+            made.jump = jump_of(further)
+            made.low = min_int(made.low, list.low)
+            made.high = max_int(made.high, list.high)
+            if further != null {
+                made.low = min_int(made.low, further.low)
+                made.high = max_int(made.high, further.high)
+            }
         }
+        made.numeric = made.numeric and list.numeric
+    }
+    if made.numeric {
+        // Any order does that has nothing to do with the numbers.
+        let weight = hash_of(made.count as uint * 7919 + numbers.low)
+        var ranges *Range = null
+        if list != null {
+            ranges = list.ranges
+        }
+        made.ranges = with_range(f.b.mem, ranges, numbers, weight)
     }
     return made
+}
+
+fn count_of(list *Stored) -> int {
+    if list == null {
+        return 0
+    }
+    return list.count
+}
+
+fn jump_of(list *Stored) -> *Stored {
+    if list == null {
+        return null
+    }
+    return list.jump
+}
+
+// Whether beside gives the same answer for both.
+fn same_kind(x *Stored, y *Stored) -> bool {
+    return x.moved == y.moved and x.row == y.row and x.column == y.column and x.counter == y.counter and (x.counter == null or x.slot == y.slot) and x.span.known == y.span.known and x.span.low == y.span.low and x.span.high == y.span.high and x.span.whole == y.span.whole
+}
+
+// The ranges with one more. Those that were there stay as they are.
+fn with_range(mem *Arena, old *Range, numbers Numbers, weight uint) -> *Range {
+    let made = take(mem, sizeof(Range)) as *Range
+    if old == null {
+        *made = Range { numbers: numbers, top: numbers.high, weight: weight, left: null, right: null }
+        return made
+    }
+    *made = *old
+    if numbers.low < old.numbers.low {
+        let left = with_range(mem, old.left, numbers, weight)
+        made.left = left
+        if left.weight > made.weight {
+            made.left = left.right
+            left.right = made
+            set_top(made)
+            set_top(left)
+            return left
+        }
+    } else {
+        let right = with_range(mem, old.right, numbers, weight)
+        made.right = right
+        if right.weight > made.weight {
+            made.right = right.left
+            right.left = made
+            set_top(made)
+            set_top(right)
+            return right
+        }
+    }
+    set_top(made)
+    return made
+}
+
+fn set_top(x *Range) {
+    x.top = x.numbers.high
+    for part in [x.left, x.right] {
+        if part != null and part.top > x.top {
+            x.top = part.top
+        }
+    }
+}
+
+// Whether one of the ranges has a number that this one has.
+fn overlaps(ranges *Range, numbers Numbers) -> bool {
+    var x = ranges
+    while x != null and (x.numbers.low >= numbers.high or x.numbers.high <= numbers.low) {
+        if x.left != null and x.left.top > numbers.low {
+            x = x.left
+        } else {
+            x = x.right
+        }
+    }
+    return x != null
 }
 
 // Whether one range ends before another starts.
@@ -1331,7 +1646,7 @@ fn ends_before(b *Body, x Span, y Span) -> bool {
 
 // Whether a store surely takes another place than one that ran before it.
 fn beside(f *Flow, old *Stored, item *Stored) -> bool {
-    if old.moved and same_index(f.b, old.slot, item.slot) and ((old.row != 0 and old.row == item.row) or (old.column != 0 and old.column == item.column) or (old.counter != null and old.slot == item.slot)) {
+    if old.moved and same_index(f.b, old.form, item.slot) and ((old.row != 0 and old.row == item.row) or (old.column != 0 and old.column == item.column) or (old.counter != null and old.slot == item.slot)) {
         return true
     }
     return old.span.known and item.span.known and (ends_before(f.b, old.span, item.span) or ends_before(f.b, item.span, old.span))
@@ -1340,13 +1655,21 @@ fn beside(f *Flow, old *Stored, item *Stored) -> bool {
 // The first thread whose place a store may take, or null.
 fn replaced_by(f *Flow, live *Stored, item *Stored) -> *Thread {
     let numbers = numbers_of(item.span)
+    let known = numbers.known and numbers.low <= numbers.high
     var found *Thread = null
     var old = live
-    while old != null and not (numbers.known and old.all.known and (numbers.low >= old.all.high or numbers.high <= old.all.low)) {
-        if not beside(f, old, item) {
-            found = first_of(found, old.thread)
+    // Its own store of the pass before has the same numbers, so ask again behind that, but not
+    // at each one.
+    var passed = 0
+    while old != null {
+        if known and old.numeric and (passed & (passed - 1)) == 0 and not overlaps(old.ranges, numbers) {
+            break
         }
-        old = old.next
+        passed += 1
+        if not beside(f, old, item) {
+            found = first_of(found, old.first)
+        }
+        old = old.below
     }
     return found
 }
@@ -1419,22 +1742,89 @@ fn stores_after(f *Flow, live *Stored, base *Stored, event Event, run int, made 
     return list
 }
 
-fn goes_to(list *Stored, base *Stored) -> bool {
+// The stores of a list without the first ones, so that this many are left.
+fn cut_to(list *Stored, count int) -> *Stored {
     var item = list
-    while item != null and item != base {
-        item = item.next
+    while count_of(item) > count {
+        if count_of(item.jump) >= count {
+            item = item.jump
+        } else {
+            item = item.next
+        }
     }
-    return item == base
+    return item
+}
+
+// The stores that both lists end with, or null.
+fn common_end(x *Stored, y *Stored) -> *Stored {
+    var a = cut_to(x, count_of(y))
+    var z = cut_to(y, count_of(x))
+    while a != z {
+        // Lists with the same count jump equally far.
+        if a.jump != z.jump {
+            a = a.jump
+            z = z.jump
+        } else {
+            a = a.next
+            z = z.next
+        }
+    }
+    return a
+}
+
+// Where the first and the last thread start of the stores before the end of a list.
+struct Extent {
+    low int
+    high int
+}
+
+fn extent_of(list *Stored, end *Stored) -> Extent {
+    var out = Extent { low: list.thread.n.at, high: list.thread.n.at }
+    var item = list
+    while item != end {
+        if count_of(item.jump) >= count_of(end) {
+            out.low = min_int(out.low, item.low)
+            out.high = max_int(out.high, item.high)
+            item = item.jump
+        } else {
+            out.low = min_int(out.low, item.thread.n.at)
+            out.high = max_int(out.high, item.thread.n.at)
+            item = item.next
+        }
+    }
+    return out
 }
 
 // The stores of two ways that come together: x itself if it has all of them, so that a loop ends.
-// Both have those from the base on, unless a join was between.
-fn together(f *Flow, x *Stored, y *Stored, base *Stored) -> *Stored {
-    if x == y {
+// With once a store that is in both more than once does not count as another one. Both have those from the base on, unless a join was between.
+fn together(f *Flow, x *Stored, y *Stored, base *Stored, once bool) -> *Stored {
+    let common = common_end(x, y)
+    if common == y {
         return x
     }
+    if common == x and not once {
+        return y
+    }
+    if common != x {
+        let one = extent_of(x, common)
+        let other = extent_of(y, common)
+        if one.high < other.low or other.high < one.low {
+            // No thread is in both parts. Add the smaller one to the other.
+            var out = x
+            var item = y
+            if x.count < y.count {
+                out = y
+                item = x
+            }
+            while item != common {
+                out = add_stored(f, out, *item)
+                item = item.next
+            }
+            return out
+        }
+    }
     var end = base
-    if not goes_to(x, base) or not goes_to(y, base) {
+    if cut_to(x, count_of(base)) != base or cut_to(y, count_of(base)) != base {
         end = null
     }
     f.b.search += 1
@@ -1446,7 +1836,7 @@ fn together(f *Flow, x *Stored, y *Stored, base *Stored) -> *Stored {
     }
     var out = x
     var other = y
-    while other != end {
+    while other != common and other != end {
         var known = other.thread.mark == f.b.search
         if known and not same_stored(other.thread.item, other) {
             item = x
@@ -1473,14 +1863,14 @@ fn after_pass(f *Flow, x *Stored, y *Stored, base *Stored) -> *Stored {
             old = old.next
         }
         if old == null {
-            return together(f, x, y, base)
+            return together(f, x, y, base, true)
         }
         item = item.next
     }
     if item == base {
         return x
     }
-    return together(f, x, y, base)
+    return together(f, x, y, base, true)
 }
 
 fn both_ways(f *Flow, x Stage, y Stage, base *Stored) -> Stage {
@@ -1490,7 +1880,7 @@ fn both_ways(f *Flow, x Stage, y Stage, base *Stored) -> Stage {
     if y.bits == 0 {
         return x
     }
-    return Stage { bits: x.bits | y.bits, live: together(f, x.live, y.live, base), kept: first_of(x.kept, y.kept), dropped: first_of(x.dropped, y.dropped) }
+    return Stage { bits: x.bits | y.bits, live: together(f, x.live, y.live, base, false), kept: first_of(x.kept, y.kept), dropped: first_of(x.dropped, y.dropped) }
 }
 
 // Whether a thread of the variable runs that a join of it finds.
@@ -1656,7 +2046,7 @@ fn flow(f *Flow, first *Node, start Stage) -> Stage {
     while at != null and state.bits != 0 {
         let n = at.n
         if passes(f, at, state) {
-            at = at.next
+            at = next_step(f, at, state)
             continue
         }
         if n.kind == K.Defer and joins(f, n.a) {
@@ -1666,7 +2056,7 @@ fn flow(f *Flow, first *Node, start Stage) -> Stage {
             state = step(f, n, state)
         }
         declared = declared or n == f.made
-        at = at.next
+        at = next_step(f, at, state)
     }
     state = at_end(state, declared, deferred)
     f.broken = both_ways(f, at_end(f.broken, declared, deferred), broken, f.base)
@@ -2032,8 +2422,7 @@ fn joins_all(f *Flow, n *Node) -> bool {
 // Reject the threads that a block started since then and that may still use what its end
 // releases.
 fn check_threads(b *Body, first *Node, since *Thread) {
-    let owned = ending_here(b)
-    if owned == null {
+    if not ending_here(b) {
         return
     }
     // A function gets one report about threads, and statements are missing after that.
@@ -2059,7 +2448,7 @@ fn check_threads(b *Body, first *Node, since *Thread) {
     while ordered != null {
         ordered.group = null
         ordered.since = 0
-        let items = used_here(b, ordered, owned)
+        let items = used_here(b, ordered)
         if items != null {
             let made = group_of(b, ordered, items, round)
             if made.first == ordered {
@@ -2089,7 +2478,7 @@ fn check_threads(b *Body, first *Node, since *Thread) {
         group = group.next
     }
     if worst != null {
-        reject_thread(b, worst, owned, leaves)
+        reject_thread(b, worst, leaves)
     }
 }
 
@@ -2103,19 +2492,14 @@ fn statement_in(b *Body, first *Node, n *Node) -> *Step {
     return step
 }
 
-// Mark the statements that start a thread of the variable or name it.
+// Ask for the statements that start a thread of the variable or name it.
 fn ask_group(f *Flow) {
     f.b.p.round += 1
     f.round = f.b.p.round
-    var thread = f.group.first
-    while thread != null {
-        if thread.group == f.group {
-            ask_step(f, use_of(f.b.p, thread.n).step)
-        }
-        thread = thread.mate
-    }
+    // Each other thread of a list stands in a statement that names the list.
+    f.own = use_of(f.b.p, f.group.first.n).step
     if f.made != null {
-        ask_for(f, use_of(f.b.p, f.made).named)
+        ask_for(f, named_at(f.b, f.made), null)
         ask_set(f, f.made)
     }
 }
@@ -2136,42 +2520,39 @@ fn follow_threads(f *Flow, first *Step) {
         } else if not passes(f, at, state) {
             state = step(f, n, state)
         }
-        at = at.next
+        at = next_step(f, at, state)
     }
     leave_at(f, null, at_end(state, false, deferred))
 }
 
-// What the end of this block releases, the last first, and the arena as the last.
-fn ending_here(b *Body) -> *Link {
-    var list *Link = null
+// Mark what the end of this block releases, and say whether that is anything.
+fn ending_here(b *Body) -> bool {
+    b.ended += 1
+    var some = false
     for head in b.scope.bindings {
         var item = head
         while item != null {
             if item.release != null {
-                add_link(b, &list, item, false)
+                item.ending = b.ended
+                some = true
             }
             item = item.next
         }
     }
     if b.scope.owner != null {
-        var end = &list
-        while *end != null {
-            end = &(*end).next
-        }
-        add_link(b, end, b.scope.owner, false)
+        b.scope.owner.ending = b.ended
+        some = true
     }
-    return list
+    return some
 }
 
-// Which of those a thread may use, or null.
-fn used_here(b *Body, thread *Thread, owned *Link) -> *Link {
+// Which of those that ending_here found a thread may use, or null.
+fn used_here(b *Body, thread *Thread) -> *Link {
     var list *Link = null
-    var link = owned
+    b.search += 1
+    var link = thread.uses
     while link != null {
-        // The arena has no order.
-        if (link.to == b.scope.owner or link.to.order <= thread.order) and reaches(b, thread, link.to) {
-            add_link(b, &list, link.to, false)
-        }
+        note_reached(b, thread, link.to, link.inside, &list)
         link = link.next
     }
     return list
@@ -2199,6 +2580,11 @@ fn group_of(b *Body, thread *Thread, items *Link, round int) -> *Company {
         }
         thread.group = group
         thread.mate = null
+        var item = items
+        while item != null {
+            item.to.company = group as *byte
+            item = item.next
+        }
         return group
     }
     thread.group = group
@@ -2209,28 +2595,13 @@ fn group_of(b *Body, thread *Thread, items *Link, round int) -> *Company {
     }
     var item = items
     while item != null {
-        var known = group.items
-        while known != null and known.to != item.to {
-            known = known.next
-        }
-        if known == null {
+        if item.to.company != group as *byte {
+            item.to.company = group as *byte
             add_link(b, &group.items, item.to, false)
         }
         item = item.next
     }
     return group
-}
-
-fn reaches(b *Body, thread *Thread, item *Binding) -> bool {
-    b.search += 1
-    var link = thread.uses
-    while link != null {
-        if leads(b, link.to, link.inside, item) {
-            return true
-        }
-        link = link.next
-    }
-    return false
 }
 
 fn line_text(b *Body, at int) -> str => number(b.mem, location(b.src, at))
@@ -2331,10 +2702,10 @@ fn other_meaning(b *Body, first *Node, name *Node) -> bool {
     return false
 }
 
-fn reject_thread(b *Body, thread *Thread, owned *Link, leaves *Node) {
+fn reject_thread(b *Body, thread *Thread, leaves *Node) {
     let m = b.mem
     // The first that ends, but not one that this return gives to the caller.
-    var item = used_here(b, thread, owned)
+    var item = used_here(b, thread)
     var used *Binding = null
     while item != null {
         if used == null or not (leaves != null and leaves.kind == K.Return and handed_over(b, leaves, item.to)) {

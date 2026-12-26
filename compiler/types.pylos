@@ -299,6 +299,12 @@ struct Use {
     step *Step
     named *Mention
     set *Mention
+    // The same from the first to the last, once asked for.
+    named_at []*Step
+    set_at []*Step
+    count_at []*Step
+    named_known bool
+    set_known bool
     // Whether a pointer to it is taken, and whether some line has += or -= for it.
     lent bool
     grows bool
@@ -321,6 +327,12 @@ struct Step {
     n *Node
     up *Step
     next *Step
+    // The first statement of its block, and the next one there that has leaves.
+    head *Step
+    leap *Step
+    // Its number in the order of the program, and that of the last one inside.
+    order int
+    last int
     leaves bool
     round int
     // For += or -= with a number, the variable.
@@ -401,6 +413,8 @@ struct Program {
     use_count int
     // The last walk that marked statements. See threads.pylos.
     round int
+    // How many statements study has seen.
+    steps int
     binders []*Binder
     binder *Binder
     // For is_final: the turn, whether it found a function, and the functions without an answer.

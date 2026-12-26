@@ -457,6 +457,11 @@ fn other_branch(n *Node, at int) -> int {
     return -1
 }
 
+fn min_int(x int, y int) -> int => match x < y {
+    true => x,
+    false => y
+}
+
 fn max_int(x int, y int) -> int => match x > y {
     true => x,
     false => y
