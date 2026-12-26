@@ -275,6 +275,7 @@ void py_free(void *p, const char *file, int line);
 void py_c_free(void *p);
 void *py_c_realloc(void *old, size_t size);
 void py_threads(int change);
+bool py_at_end(uintptr_t at);
 /* An arena block that runs. The heap keeps the rest. */
 typedef struct { struct py_region *region; } py_arena;
 void py_arena_open(py_arena *arena, const py_place *at);

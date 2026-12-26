@@ -23,7 +23,8 @@ enum { PY_FRAME = 15, PY_STACK = 20, PY_PC = 21 };
  * with it, and the line that its statement starts on. For an error in the library, py_here is
  * the program's call into it. Before the
  * program reaches for memory that the heap does not know, or calls C, it notes where it is.
- * Nothing else can fault. */
+ * Nothing else can fault, except where the heap had to use the last memory that the system
+ * gave. Then a fault behind it has no line. See py_at_end. */
 static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintptr_t high) {
     int line = 0;
     (void)pc, (void)frame, (void)high;
@@ -45,7 +46,7 @@ extern const char py_image[] __asm__("__executable_start"), py_image_end[] __asm
 #endif
 static bool py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high) {
     const uintptr_t *words = context;
-    if (py_site) f->at = py_site[1];
+    if (py_site && !py_at_end(fault)) f->at = py_site[1];
     py_trace(f, 0, fault, high);
 #ifndef PY_CONTEXT
     return true;

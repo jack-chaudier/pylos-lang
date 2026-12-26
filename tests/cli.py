@@ -6121,6 +6121,33 @@ free(y)
                     result = self.started("bash", "-c", 'ulimit -s 8192; exec "$0"', self.root / "main")
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, same + other, b""))
 
+    @unittest.skipUnless(sys.platform == "linux", "a limit on memory")
+    def test_optimized_checks_name_no_wrong_line_at_the_end_of_the_memory(self):
+        # The heap keeps some memory free behind the last block, so that a record that runs
+        # past it does not fault unnoticed. Where the system gives no more, it uses that too.
+        self.source.write_text("""extern fn getpid() -> i32
+struct Wide { a [1000000]byte, n int }
+fn main() {
+    var high = 0
+    for i in 0..(arg(0).to_int() else 0) {
+        let a = alloc(byte, 1000)
+        if data(a) as int > high {
+            high = data(a) as int
+        }
+    }
+    println(getpid() > 0)
+    let p = high as *Wide
+    p.n = 5
+    println("ok")
+}
+""")
+        self.invoke("build", "--checked", "main.pylos", "-o", "main")
+        for count in range(6000, 24000, 3000):
+            for limit in (20000, 31044, 40000):
+                with self.subTest(count=count, limit=limit):
+                    result = self.started("bash", "-c", f'ulimit -d {limit}; exec "$0" {count}', self.root / "main")
+                    self.assertRegex(result.stderr, b"^(|main.pylos:6: runtime error: out of memory\n|(main.pylos:13: )?runtime error: invalid memory access at .*\n)$")
+
     def test_a_large_array_is_read_when_it_is_compared_with_itself(self):
         head = "struct Big { a [5000]byte, xs [3]int }\nfn main() {\n    let x = alloc(Big, 1)\n"
         for part, text in (("p.a", "[..., 0, 0, 0, 0, 0]"), ("p.xs", "[0, 0, 0]"), ("*p", "Big { a: [..., 0, 0, 0, 0, 0], xs: [0, 0, 0] }")):

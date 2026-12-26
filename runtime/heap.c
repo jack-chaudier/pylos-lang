@@ -352,11 +352,11 @@ static __attribute__((noinline)) py_span *py_claim(size_t slot, int kind) {
         size_t end = py_heap.cursor, first = end - count;
         // Linux may count writable memory against a limit, so ask for a little.
         size_t ready = (end + 16) / 16 * 16, more = ready - py_heap.ready;
-        if (end >= py_heap.ready) {
+        if (end >= py_heap.ready && limit != py_heap.ready) {
             if (mprotect(py_base + py_heap.ready * PY_SPAN, more * PY_SPAN, PROT_READ | PROT_WRITE) ||
                 mprotect(py_marks + py_heap.ready * PY_MARKS, more * PY_MARKS, PROT_READ | PROT_WRITE)) {
-                // It refuses more, so use only what is ready.
-                limit = py_heap.ready ? py_heap.ready - 1 : 0, py_heap.cursor = 1, found = 0;
+                // It refuses more, so use what is ready, also the last of it. See py_at_end.
+                limit = py_heap.ready, py_heap.cursor = 1, found = 0;
                 continue;
             }
             py_heap.ready = ready;
@@ -366,6 +366,12 @@ static __attribute__((noinline)) py_span *py_claim(size_t slot, int kind) {
         return &py_heap.spans[first];
     }
     return NULL;
+}
+/* Whether an address is in the range, and the last span that is ready has blocks, which it only
+ * has where the system gives no more memory. An access can then start in that span, where no
+ * check notes its place, and end behind it. */
+bool py_at_end(uintptr_t at) {
+    return at - (uintptr_t)py_base < py_extent && py_heap.ready && (py_heap.spans[py_heap.ready - 1].slot || py_heap.spans[py_heap.ready - 1].later);
 }
 /* Round a size up to that of its slot and return the class. Small slots have four
  * sizes for each doubling. Large ones are class 0. */
