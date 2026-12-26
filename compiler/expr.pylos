@@ -50,6 +50,7 @@ fn optional_value(b *Body, n *Node, hint *Type) -> Value {
 }
 
 fn some(b *Body, ty *Type, given Value) -> Value {
+    touch(b, given)
     let v = carried(b, given)
     var result = temp(b, ty, cat5(b.mem, "(", ty.c, "){.f_value = ", v.code, ", .f_some = true}"))
     result.origin = v.origin

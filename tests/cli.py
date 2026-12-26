@@ -5884,6 +5884,12 @@ fn give(p *S) -> ?int { return p.x }
         self.same_wild_reports([f"let t = text(view(p as *byte, 3))\nprintln(k)\n{use}" for use in (
             "println(t.to_int() else 1)", "let _ = t.to_int()", "println(t.to_float() else 1.0)", 'println(t == "abc")', 'let e = t < "abc"\nprintln(e)', "println(t)", "println(char(t[1]))", "println(t.trim())", "println(hash_of(t))")])
 
+    def test_optimized_checks_stop_at_a_wild_read_for_an_optional(self):
+        self.same_wild_reports(["let o ?int = p.x", "take(p.x)", "let _ = give(p)", "let w = W { o: p.x }", "var o ?int = none\no = p.x", "let e = E.Num(p.x)", "let a [1]?int = [p.x]", "let o ?S = *p", "let v = view(p, 3)\nlet o ?int = v[1].y"])
+
+    def test_optimized_checks_stop_at_a_wild_change_of_nothing(self):
+        self.same_wild_reports([f"{place} {change}" for place in ("p.x", "*(p as *int)", "p.few[1]", "p.few[k]", "view(p as *int, 5)[2]") for change in ("+= 0", "*= 1", "|= 0", "&= -1", "-= 0", "^= 0")] + ["p.x = p.x"])
+
     def test_optimized_checks_stop_at_a_write_to_a_constant(self):
         # The memory can be read, so only the write itself stops the program.
         shapes = ["p[0] = 'x'\np[0] = 'y'", "p[0] = 'x'\nprintln(1)", "*q += 1", "*q += 1\n*q = 3"]

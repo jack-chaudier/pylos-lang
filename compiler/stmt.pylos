@@ -785,7 +785,10 @@ fn assign(b *Body, n *Node) {
         rhs = freeze(b, rhs)
     }
     put(&b.out, content(&steps))
+    // The C compiler leaves out p.n += 0 and p.n = p.n, so read there for certain.
+    touch(b, rhs)
     if n.name != "=" {
+        touch(b, place)
         rhs = binary(b, n.at, n.name[..len(n.name) - 1], freeze(b, place), rhs)
     }
     var home = ""
