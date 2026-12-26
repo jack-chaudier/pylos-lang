@@ -249,8 +249,9 @@ fn report(source *Source, position int, msg str) {
     if at > len(src.given) and generic {
         at = user.site_at
     }
-    refuse(p.log, src, at, msg)
-    if follows(p.log, src, at, msg) {
+    let quiet = follows(p.log, src, at, msg)
+    refuse(p.log, src, at, msg, quiet)
+    if quiet {
         source.fix = null
         return
     }
@@ -305,7 +306,7 @@ fn resume(p *Program) {
     p.making = null
     p.scripting = false
     p.attempts += 1
-    if p.current != null and (p.log.wide or p.errors < 20 and p.attempts < 200) and not enough(p.log) {
+    if p.current != null and (p.log.wide or p.errors < 20 and p.attempts < most_attempts) and not enough(p.log) {
         lower_from(p, p.current.next)
     }
     keep_warnings(p)

@@ -354,6 +354,22 @@ fn refuse_repair(mem *Arena, good str, undone **Made, part *Entry, reason str, g
     add_made(undone, item)
 }
 
+// Whether an error on the line of a repair that ends at an offset would be there without it.
+fn leaves_other(task *Task, after str, at int, edit *Edit, entry *Entry) -> bool {
+    // An error that has nothing to do with the repair is there with a 0 in its place too.
+    let from = at - len(edit.text)
+    let found = find_errors(task, cat3(task.mem, after[..from], "0", after[at..]), true)
+    let moved = len(edit.text) - 1
+    var item = found.entries
+    while item != null {
+        if item.path == entry.path and item.msg == entry.msg and item.at == entry.at - moved * (entry.at >= at) as int {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
 // Note the repairs of a round that have to be taken back, and return whether there are any.
 // One left its error as it was. Another broke the text: it gave its own line an error in
 // syntax that no repair helps, or it took a bracket away. An error in syntax on a later line
@@ -388,7 +404,7 @@ fn take_back(task *Task, good str, known Checked, round *Entry, size int, found 
             part = round
             while part != null {
                 let at = place_after(round, part.fix.to)
-                if at >= from and at <= to and mistake(part.msg) != mistake(entry.msg) and not refused(*undone, part.fix) {
+                if at >= from and at <= to and mistake(part.msg) != mistake(entry.msg) and not refused(*undone, part.fix) and not leaves_other(task, after, at, part.fix, entry) {
                     refuse_repair(mem, good, undone, part, entry.msg, true)
                     any = true
                 }

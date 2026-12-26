@@ -9004,10 +9004,10 @@ fn long(n int) {
              [(2, 17), (3, 13), (4, 5)]),
             ('test "t" {\n    let n int = true\n    assert(zz); assert(yy)\n}\n', [(2, 17), (3, 12), (3, 24)]),
             ('let n int = true; println(zz)\nfn f() { println(yy) }\nprintln(xx, 1)\n', [(1, 13), (1, 27), (2, 18), (3, 9)]),
-            # A name that a wrong statement declares, changes or tests, and the unknown one, are not used again.
+            # A name that a wrong statement declares or gives a value of another type, and the unknown one, are not used again.
             ("fn f() -> int {\n    let x int = true\n    println(zz)\n    println(zz)\n    return x + 1\n}\n", [(2, 17), (3, 13)]),
             ("fn f() {\n    var x = 1\n    x = true\n    let y str = x\n}\n", [(3, 9)]),
-            ("fn f(o ?int) -> int {\n    if o == none and zz {\n        return 1\n    }\n    return o\n}\n", [(2, 22)]),
+            ("fn f(o ?int) -> int {\n    if o == none and zz {\n        return 1\n    }\n    return o\n}\n", [(2, 22), (5, 12)]),
             ("struct P { x int }\nfn f(p P) -> int {\n    println(p.y)\n    println(p.y)\n    return p.x\n}\n", [(3, 13)]),
             # Only errors that no earlier statement can cause follow the first.
             ("fn f(s str) -> int {\n    println(zz)\n    own t = s\n}\n", [(2, 13)]),
@@ -9166,6 +9166,8 @@ fn long(n int) {
                 found = places(code)
                 self.assertEqual([kind for _, kind in found if kind.startswith("unknown-")], [])
                 self.assertEqual(len(found), 1, found)
+        # But not in another function.
+        self.assertEqual(places("fn f() {\n    let = 3\n    println(n)\n}\nfn g() { println(n) }\n"), [(2, "syntax"), (5, "unknown-name")])
         self.check('own  = concat("a", "b")', 'own needs a name, as in own s = concat("a", "b")')
         # Each name once, whether it is a type, a function or a field.
         self.assertEqual(places("struct Q { x int }\nfn a(r *R) -> int => 1\nfn b(r *R) -> int => 2\nfn c(q Q) -> int => q.y\n"
@@ -9294,6 +9296,29 @@ fn long(n int) {
         text, report = self.fixed("println(True)\n" * 100)
         self.assertEqual((report["ok"], report["fixed"], report["stopped_at_limit"]), (True, 100, False))
 
+    def test_an_edit_that_check_drops_is_dropped_by_fix_too(self):
+        # The rest of the line would still not parse.
+        for code in ("println(1 ? 2 : 3) )\n", "fn f() {\n    if var x = 1 ? 2 : 3 ] {}\n}\n"):
+            self.source.write_text(code)
+            plain = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)
+            text, report = self.fixed(code)
+            self.assertEqual((text, report["diagnostics"]), (code, plain["diagnostics"]))
+
+    def test_check_fix_keeps_a_repair_beside_another_mistake(self):
+        text, report = self.fixed("fn main() {\n    let s = 'ab' # hi\n    println(s)\n}\n")
+        self.assertEqual((text, report["ok"], report["fixed"]), ('fn main() {\n    let s = "ab" # hi\n    println(s)\n}\n', False, 1))
+        self.assertIn("unexpected character '#'", report["diagnostics"][0]["message"])
+
+    def test_an_edit_beside_a_repair_waits_for_the_next_check(self):
+        # The second error is found in text where the first is repaired, and has its places.
+        head = 'let x = 2.5\nlet s = "abc"\n'
+        for before, after in (("println((s.len()) - x)", "println((len(s) as float) - x)"), ("println(s.len() - x)", "println(len(s) as float - x)")):
+            with self.subTest(code=before):
+                self.source.write_text(head + before + "\n")
+                found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertEqual([item["fix"]["edits"][0]["text"] for item in found if "fix" in item], ["len(s)"])
+                self.assertEqual(self.fixed(head + before + "\n")[0], head + after + "\n")
+
     def test_check_fix_asks_which_declaration_a_loop_means(self):
         # A function does not see the variable of a script, so n is the uint and i - 1 stops.
         code = "let n = 5\nfn show() {\n    for (int i = 0; i < n; i++) { println(i - 1) }\n}\nshow()\nprintln(n)\nconst n uint = 3\n"
@@ -9301,6 +9326,83 @@ fn long(n int) {
         self.assertEqual((text, report["fixed"], report["ok"]), (code, 0, False))
         text, report = self.fixed("let n = 5\nfor (int i = 0; i < n; i++) { println(i - 1) }\n")
         self.assertEqual((text.splitlines()[1], report["ok"]), ("for i in 0..n { println(i - 1) }", True))
+
+    def test_one_round_names_the_mistakes_of_a_program(self):
+        code = """struct Entry {
+    minutes int,
+    mut person str,
+    project str
+}
+
+func Entry.show(e Entry) {
+    println(e.persn, " ", e.minutes)
+}
+
+fn parse(s str) -> int? {
+    let n = s.to_int() else return none
+    if n > 100 { n = 100 }
+    return n
+}
+
+fn count(xs []Entry) -> int {
+    var total = 0
+    for i in range(len(xs)) {
+        if xs[i].minutes > limit && xs[i].person == "a"
+            and xs[i].project != "" {
+            total += xs[i].minuts
+        } elif xs[i].minutes == 0 {
+            total++
+        }
+    }
+    return totl
+}
+
+fn main() {
+    own xs List[Entry] = List::new()
+    let n = parse("12") else return
+    xs.append(Entry { minutes: n, person: "a", project: "b" })
+    println(count(xs[..]), missing(n))
+}
+"""
+        self.source.write_text(code)
+        found = [x["line"] for x in json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]]
+        # Lines 20, 22 and 24 wait for the next round.
+        self.assertEqual(found, [3, 7, 8, 11, 13, 19, 21, 23, 27, 31, 33, 34])
+
+    def test_a_mistake_is_not_reported_again_as_another(self):
+        for code, lines in (
+            # The header of an if or a loop is wrong, and its block is still checked.
+            ("fn f(b int) {\n    if b {\n        println(qq)\n    }\n    for i in true { println(i, zz) }\n}\n", [2, 3, 5]),
+            # What a wrong header declares is known to exist.
+            ("fn f() {\n    if let x = 3 { println(x) }\n    while let y = 4 { println(y) }\n}\n", [2, 3]),
+            # A block that always leaves goes with its header, so what follows can be reached.
+            ("fn f(a int) -> int {\n    if a { return 1 } else { return 2 }\n}\n", [2]),
+            # A name that a broken let declares.
+            ("fn f() {\n    let x = 1 ? 2 : 3\n    println(x)\n    println(qq)\n}\n", [2, 4]),
+            ("fn f() {\n    let = 3\n    println(x)\n}\nfn g() { println(qq) }\n", [2, 5]),
+            # Braces that belong to a value say nothing about the rest.
+            ("struct P { x int }\nfn f(p P) {\n    if p == P { x: 1 } { println(1) }\n}\n", [3]),
+            ("fn f(p int) {\n    if p == 1\n        println(1)\n    println(2)\n}\n", [3])):
+            with self.subTest(code=code):
+                self.source.write_text(code)
+                found = json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+                self.assertEqual([x["line"] for x in found], lines, found)
+
+    def test_check_with_errors_reads_long_files_quickly(self):
+        n = 16000
+        shapes = {
+            "a chain with one error": "fn f(a bool) {\n if a {}" + " else if a {}" * n + "\n b()\n}\n",
+            "a chain of errors": "fn main() {\n if a {}" + " else if a {}" * n + "\n}\n",
+            "a function for each error": "".join(f"fn go{i}(a int) {{ println(aa) }}\n" for i in range(n)),
+            "an error in every statement": "fn f(a int) {\n" + "".join(f"  let v{i} = b{i}\n  println(v{i})\n" for i in range(n)) + "}\n",
+        }
+        for name, text in shapes.items():
+            with self.subTest(shape=name):
+                self.source.write_text(text)
+                before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+                self.invoke("check", "main.pylos", status=1)
+                # The first two took more than twenty seconds, and each takes less than one.
+                self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 5)
 
     def test_what_newcomers_write_gets_its_rule(self):
         for code, message in (

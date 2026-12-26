@@ -35,6 +35,10 @@ struct Unit {
     // Where it starts, or -1 for a script.
     at int
     errors int
+    // How many statements were taken out for an error in syntax.
+    broken int
+    // Whether one of them can have declared any name.
+    blind bool
     next *Unit
 }
 
@@ -43,6 +47,10 @@ struct Refused {
     src *Source
     at int
     msg str
+    // Whether it follows from an earlier error, so no report shows it.
+    quiet bool
+    // Its certain repair, or null.
+    fix *Edit
     next *Refused
 }
 
@@ -55,6 +63,9 @@ struct Skipped {
 const most_errors = 20
 const most_restarts = 40
 const most_rounds = 6
+
+// How many errors one reading of the program can have, with those that follow from others.
+const most_attempts = 200
 const most_in_part = 3
 // What a check looks at that searches for repairs: so many errors, and so many times the
 // text again, less often for a long one.
@@ -113,12 +124,13 @@ fn starts_statement(s str, at int, before int) -> bool {
 }
 
 // The last start of a declaration or a top-level statement up to an offset, or the first
-// one after it. Nothing here can fail, because the text is already known to be broken.
-fn find_unit(s str, at int, later bool) -> int {
+// one after it. The search begins at the start of the text or of a declaration before it.
+// Nothing here can fail, because the text is already known to be broken.
+fn find_unit(s str, from int, at int, later bool) -> int {
     var found = -1
     var depth = 0
-    var before = 0
-    var i = 0
+    var before = from
+    var i = from
     while i < len(s) {
         let c = s[i]
         if (i == 0 or line_break(s[i - 1])) and c != ' ' and c != '\t' and not line_break(c) {
@@ -267,6 +279,15 @@ fn lose(log *Log, name str) {
     if name == "" or not wordy(name[0]) or (name[0] >= '0' and name[0] <= '9') or parse_keyword(name) {
         return
     }
+    // One entry that holds everywhere, or everywhere so far, is enough. A long statement can
+    // name the same variable thousands of times.
+    var known = log.places[bucket(name, len(log.places))]
+    while known != null {
+        if known.within == null and known.name == name {
+            return
+        }
+        known = known.chain
+    }
     let item = take(log.mem, sizeof(Lost)) as *Lost
     item.name = text_copy(log.mem, name)
     item.next = log.lost
@@ -327,8 +348,22 @@ fn lose_names(src *Source, from int, to int) {
             lose_line(log, s, rest)
             return
         }
+        "func", "function", "def", "fun", "proc", "sub" => {
+            // The name before the (, without the type of a method.
+            let at = after_space(s, rest)
+            let first = right_of(s, at)
+            if right_of(s, at + len(first)) == "." {
+                log.methods = true
+                lose_words(log, s, at + len(first) + 1, to, "(")
+            } else {
+                lose(log, first)
+            }
+            return
+        }
         "let", "var", "own" => {
-            if lose_words(log, s, rest, to, "={\n") == 0 {
+            // Without its name, the type is the first word.
+            let first = after_space(s, rest)
+            if lose_words(log, s, rest, to, "={\n") == 0 or (first < to and s[first] >= 'A' and s[first] <= 'Z') {
                 src.blind = true
                 lose_line(log, s, rest)
             }
@@ -486,17 +521,37 @@ fn start_again(log *Log) {
     exit(compile(task) as i32)
 }
 
+fn can_recover(src *Source) -> bool {
+    let log = src.log
+    return log.task != null and not enough(log) and (log.wide or log.restarts < most_restarts) and src.unit != -2 and (src.id == "" or src.id[0] != '<')
+}
+
+// Make a certain repair in the text that is checked, so that nothing else has to go. Every
+// position stays, so it cannot be longer than what it replaces. Say whether it was made.
+fn mend(src *Source, from int, to int, text str) -> bool {
+    let s = src.text
+    if from == to or len(text) > to - from or len(text) == 0 or (len(text) < to - from and has_any(s[from..to], ["\n", "\r"])) or s[from..from + len(text)] == text {
+        return false
+    }
+    leave_empty(src, from, to, false)
+    let out = view(data(src.text), len(src.text))
+    for i in 0..len(text) {
+        out[from + i] = text[i]
+    }
+    return true
+}
+
 // Take the broken part around an error out of its file and start again. Return only when
 // that is not possible, so that the run ends with what is known.
 fn recover(src *Source, at int, whole bool) {
     let log = src.log
-    if log.task == null or enough(log) or (not log.wide and log.restarts >= most_restarts) or src.unit == -2 or src.id != "" and src.id[0] == '<' {
+    if not can_recover(src) {
         return
     }
     let s = src.text
     var from = src.unit
     if from < 0 {
-        from = find_unit(s, at, false)
+        from = find_unit(s, 0, at, false)
     }
     if from < 0 {
         return
@@ -506,13 +561,13 @@ fn recover(src *Source, at int, whole bool) {
     if at > from and declares_at(s, at) and line_break(s[at - 1]) {
         last = from
     }
-    var to = find_unit(s, last, true)
+    var to = find_unit(s, 0, last, true)
     // A string over several lines ends with a quote that seems to start another.
     if at < len(s) and s[at] == '"' and open_string(s, at) {
         var i = token_end(s, at)
         while i < len(s) and not (line_break(s[i - 1]) and declares_at(s, i)) {
             if s[i] == '"' and open_string(s, i) {
-                to = find_unit(s, i, true)
+                to = find_unit(s, 0, i, true)
                 break
             }
             i = match s[i] == '"' {
@@ -522,15 +577,15 @@ fn recover(src *Source, at int, whole bool) {
         }
     }
     while declares_at(s, from) and to < len(s) and not declares_at(s, to) and (left_of(s, at) == "}" or not ends_well(s, from, to)) {
-        to = find_unit(s, to, true)
+        to = find_unit(s, 0, to, true)
     }
     // A closing bracket is left over from a declaration that ended too early, and an else
     // or a { from the statement before it.
     let closes = has_part("})]", s[from..from + 1])
     if closes or not starts_statement(s, from, 0) or s[from] == '{' or (from > 0 and not line_break(s[from - 1])) {
-        from = find_unit(s, from - 1, false)
+        from = find_unit(s, 0, from - 1, false)
         while closes and from > 0 and not declares_at(s, from) {
-            from = find_unit(s, from - 1, false)
+            from = find_unit(s, 0, from - 1, false)
         }
         if from < 0 {
             return
@@ -540,10 +595,10 @@ fn recover(src *Source, at int, whole bool) {
         "fn" => find_body(s, from, to),
         _ => -1
     }
-    let taken = take(log.mem, sizeof(Broken)) as *Broken
-    taken.text = text_copy(log.mem, s[from..to])
-    taken.next = log.taken
-    log.taken = taken
+    if not whole and leave_statement(src, from, body, to, at) {
+        start_again(log)
+    }
+    keep_taken(log, s[from..to])
     lose_lines(src, from, to)
     if not whole and body >= 0 and after_break(s, body + 1) < to and at <= to and at > after_space(s, body + 1 + (s[body] == '=') as int) {
         let item = take(src.log.mem, sizeof(Skipped)) as *Skipped
@@ -562,7 +617,155 @@ fn recover(src *Source, at int, whole bool) {
     start_again(log)
 }
 
-// The declaration around a statement, or -1 in a script.
+// Take only the statement or the field around an error in syntax out of a declaration, so that
+// the rest of it is still checked. Say no where its brackets do not match or where a block may
+// have no braces, because then the lines after it can belong to it.
+fn leave_statement(src *Source, unit int, body int, to int, at int) -> bool {
+    let log = src.log
+    let s = src.text
+    let head = right_of(s, unit)
+    if head == "struct" {
+        return leave_field(src, unit, to, at)
+    }
+    var area = Area { from: unit, to: to }
+    var place = -1
+    if head == "fn" {
+        if body < 0 or s[body] != '{' or at <= body {
+            return false
+        }
+        let close = closing(s, body, to)
+        if close < 0 or at > close {
+            return false
+        }
+        area = Area { from: body + 1, to: close }
+        place = unit
+    } else if declares_at(s, unit) or arm_around(s, unit, to, at).from < 0 {
+        return false
+    }
+    area = innermost(s, area, at)
+    let first = find_statement(s, area.from, area.to, at, false)
+    if first < 0 {
+        return false
+    }
+    let end = find_statement(s, area.from, area.to, first, true)
+    if at >= end or not braced(s, first, end) or not matched(s, first, end) {
+        return false
+    }
+    let arm = arm_around(s, first, end, at)
+    if goes_on(s, area.to) or (arm.from >= 0 and goes_on(s, arm.close)) {
+        // The braces are those of a record in a header, or something else is meant.
+        return false
+    }
+    if at == first and first > area.from {
+        // An error at its start can come from what stands before it.
+        let before = find_statement(s, area.from, area.to, first - 1, false)
+        if s[first] == '{' or (before >= 0 and (not braced(s, before, first) or ends_in_else(s, before, first))) {
+            return false
+        }
+    }
+    var part = find_part(log, src.path, place)
+    if part == null {
+        part = take(log.mem, sizeof(Unit)) as *Unit
+        part.path = src.path
+        part.at = place
+        part.next = log.parts
+        log.parts = part
+    }
+    if part.broken >= part_limit(log) {
+        return false
+    }
+    part.broken += 1
+    keep_taken(log, s[first..end])
+    let before = log.lost
+    let blind = src.blind
+    // A line that starts with = has lost what it declares.
+    src.blind = blind or right_of(s, after_space(s, row_start(s, at))) == "="
+    take_out(log, src, area, at)
+    if place >= 0 {
+        // What a function declares is not seen outside of it.
+        part.blind = part.blind or src.blind
+        src.blind = blind
+    }
+    keep_within(log, before, part)
+    return true
+}
+
+fn keep_taken(log *Log, text str) {
+    let taken = take(log.mem, sizeof(Broken)) as *Broken
+    taken.text = text_copy(log.mem, text)
+    taken.next = log.taken
+    log.taken = taken
+}
+
+// Take one field out of a struct that has a line for each.
+fn leave_field(src *Source, unit int, to int, at int) -> bool {
+    let log = src.log
+    let s = src.text
+    var open = unit
+    while open < to and s[open] != '{' {
+        open += 1
+    }
+    let from = after_space(s, row_start(s, at))
+    let line = line_at(s, from)
+    if open >= to or from <= open or closing(s, open, to) < at or has_any(line, ["{", "}", "(", "\"", "/*"]) or not wordy(line[0]) {
+        return false
+    }
+    keep_taken(log, line)
+    lose(log, right_of(s, from))
+    leave_empty(src, from, from + len(line), false)
+    return true
+}
+
+// Whether the brackets in a part of the text match.
+fn matched(s str, from int, to int) -> bool {
+    var i = from
+    while i < to {
+        let next = s[i..min_end(to, i + 2)]
+        if s[i] == ' ' or line_break(s[i]) or next == "//" or next == "/*" {
+            i = after_gap(s, i)
+        } else if s[i] == '(' or s[i] == '[' or s[i] == '{' {
+            i = closing(s, i, to) + 1
+            if i == 0 {
+                return false
+            }
+        } else if s[i] == ')' or s[i] == ']' or s[i] == '}' {
+            return false
+        } else {
+            i = max_end(token_end(s, i), i + 1)
+        }
+    }
+    return true
+}
+
+// Whether a line goes on after the brace that closes a block, with something other than else.
+fn goes_on(s str, close int) -> bool {
+    if close < 0 or close >= len(s) or s[close] != '}' {
+        return false
+    }
+    var i = close + 1
+    while i < len(s) and (s[i] == ' ' or s[i] == '\t') {
+        i += 1
+    }
+    let word = right_of(s, i)
+    return word != "elif" and i < len(s) and not line_break(s[i]) and not has_part(";,})]", s[i..i + 1]) and s[i..min_end(len(s), i + 2)] != "//" and s[i..min_end(len(s), i + 2)] != "/*" and right_of(s, i) != "else"
+}
+
+// Whether the last word of a statement, which ends before another one, is else.
+fn ends_in_else(s str, from int, to int) -> bool {
+    var end = to
+    while end > from and has_part(" \t\r\n", s[end - 1..end]) {
+        end -= 1
+    }
+    return end - from > 4 and s[end - 4..end] == "else"
+}
+
+// Whether a statement that needs a block has one in braces.
+fn braced(s str, from int, to int) -> bool => has_part(s[from..to], "{") or not match right_of(s, from) {
+    "if", "while", "for", "match", "arena", "elif", "else", "switch", "try", "catch", "except", "finally", "do", "with", "def", "class", "fn", "func", "function", "unless", "until", "loop",
+    "case", "default", "struct", "enum", "type", "interface", "impl", "end", "begin", "then" => true,
+    _ => false
+}
+
 // Whether the declaration around an error in syntax parses on the lines of a suggestion that
 // is made there. Another process tries it, because the first error ends one.
 fn parses(src *Source, at int, msg str) -> bool {
@@ -575,7 +778,7 @@ fn parses(src *Source, at int, msg str) -> bool {
     }
     var from = src.unit
     if from < 0 or from > edit.from {
-        from = max_end(find_unit(s, edit.from, false), 0)
+        from = max_end(find_unit(s, 0, edit.from, false), 0)
     }
     var to = max_end(edit.to, at + 1)
     while to < len(s) and not (line_break(s[to - 1]) and declares_at(s, to)) {
@@ -612,8 +815,53 @@ fn end_trial(src *Source, at int, msg str) {
     exit((breaks and (near or code == "unclosed") and mistake(msg) != mistake(edit.text)) as i32)
 }
 
-fn unit_around(s str, at int) -> int {
-    let from = find_unit(s, at, false)
+// The start of a declaration at or before an offset, or 0. Its own text has no part in what
+// comes before, so a search can begin there. A file is read once for all of its errors.
+fn declared_before(src *Source, at int) -> int {
+    let s = src.text
+    if len(src.units) == 0 {
+        var count = 1
+        for fill in 0..2 {
+            var i = 0
+            var k = 1
+            while i < len(s) {
+                let to = find_unit(s, i, i, true)
+                if to < len(s) and declares_at(s, to) {
+                    if fill == 1 {
+                        src.units[k] = to
+                    }
+                    k += 1
+                }
+                i = to
+            }
+            if fill == 0 {
+                src.units = view(take(src.mem, k * sizeof(int)) as *int, k)
+            }
+            count = k
+        }
+        assert(count == len(src.units))
+    }
+    var low = 0
+    var high = len(src.units)
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if src.units[middle] <= at {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    // One that was left out for an error does not count.
+    while low > 0 and not declares_at(s, src.units[low]) {
+        low -= 1
+    }
+    return src.units[low]
+}
+
+// The declaration around a statement, or -1 in a script.
+fn unit_around(src *Source, at int) -> int {
+    let s = src.text
+    let from = find_unit(s, declared_before(src, at), at, false)
     if from >= 0 and declares_at(s, from) {
         return from
     }
@@ -695,12 +943,277 @@ fn after_gap(s str, from int) -> int {
     return i
 }
 
-// Remember where a statement is wrong.
-fn refuse(log *Log, src *Source, at int, msg str) {
+// The part of a text between two offsets.
+struct Area {
+    from int
+    to int
+}
+
+const no_area = Area { from: -1, to: -1 }
+
+// One arm of an if, or a loop: the offset of its if, else or while, the braces of its block,
+// and the else after it or -1.
+struct Arm {
+    from int
+    open int
+    close int
+    next int
+}
+
+// The bracket that closes the one at an offset, or -1 if they do not match up to an end.
+fn closing(s str, from int, to int) -> int {
+    var open = 0
+    var kinds = [(0 as byte); 64]
+    var i = from
+    while i < to {
+        let c = s[i]
+        let next = s[i..min_end(to, i + 2)]
+        if c == ' ' or line_break(c) or next == "//" or next == "/*" {
+            i = after_gap(s, i)
+            continue
+        }
+        if c == '"' and open_string(s, i) {
+            return -1
+        }
+        if c == '"' or c == '\'' {
+            i = token_end(s, i)
+            continue
+        }
+        if c == '(' or c == '[' or c == '{' {
+            if open == len(kinds) {
+                return -1
+            }
+            kinds[open] = match c {
+                '(' => ')',
+                '[' => ']',
+                _ => '}'
+            }
+            open += 1
+        } else if c == ')' or c == ']' or c == '}' {
+            if open == 0 or kinds[open - 1] != c {
+                return -1
+            }
+            open -= 1
+            if open == 0 {
+                return i
+            }
+        }
+        i += 1
+    }
+    return -1
+}
+
+// The arm around an offset in a statement that starts with if, a loop, arena or a brace, or
+// one from -1 for another statement.
+fn arm_around(s str, from int, to int, at int) -> Arm {
+    var arm = Arm { from: from, open: -1, close: -1, next: -1 }
+    let head = right_of(s, from)
+    if head != "if" and head != "while" and head != "for" and head != "arena" and head != "{" {
+        arm.from = -1
+        return arm
+    }
+    var i = from
+    while i < to {
+        let c = s[i]
+        let next = s[i..min_end(to, i + 2)]
+        if c == ' ' or c == '\t' or line_break(c) or next == "//" or next == "/*" {
+            i = after_gap(s, i)
+        } else if c == '{' {
+            let close = closing(s, i, to)
+            if close < 0 {
+                break
+            }
+            arm.open = i
+            arm.close = close
+            i = close + 1
+            while i < to and (s[i] == ' ' or s[i] == '\t' or line_break(s[i])) {
+                i += 1
+            }
+            arm.next = match i < to and right_of(s, i) == "else" {
+                true => i,
+                false => -1
+            }
+            if at <= close or arm.next < 0 {
+                if at > close {
+                    arm.from = -1
+                }
+                return arm
+            }
+            arm.from = i
+            i += len("else")
+        } else if c == '(' or c == '[' {
+            let close = closing(s, i, to)
+            if close < 0 {
+                break
+            }
+            i = close + 1
+        } else {
+            i = max_end(token_end(s, i), i + 1)
+        }
+    }
+    arm.from = -1
+    return arm
+}
+
+// The block of a match arm around an offset, or no_area.
+fn case_around(s str, from int, to int, at int) -> Area {
+    var last = ""
+    var i = from
+    while i < to {
+        let next = s[i..min_end(to, i + 2)]
+        if s[i] == ' ' or s[i] == '\t' or line_break(s[i]) or next == "//" or next == "/*" {
+            i = after_gap(s, i)
+            continue
+        }
+        if s[i] == '{' and last == "=>" {
+            let close = closing(s, i, to)
+            if close < 0 {
+                return no_area
+            }
+            if at > i and at <= close {
+                return Area { from: i + 1, to: close }
+            }
+            i = close + 1
+            last = ""
+            continue
+        }
+        let end = max_end(token_end(s, i), i + 1)
+        last = s[i..end]
+        i = end
+    }
+    return no_area
+}
+
+// The statements of the innermost block around an offset, inside of the area of a body whose
+// brackets match.
+fn innermost(s str, body Area, at int) -> Area {
+    var area = body
+    while true {
+        let first = find_statement(s, area.from, area.to, at, false)
+        if first < 0 {
+            return area
+        }
+        let end = find_statement(s, area.from, area.to, first, true)
+        var inner = no_area
+        if right_of(s, first) == "match" {
+            inner = case_around(s, first, end, at)
+        } else {
+            let arm = arm_around(s, first, end, at)
+            if arm.from >= 0 and at > arm.open {
+                inner = Area { from: arm.open + 1, to: arm.close }
+            }
+        }
+        if inner.from < 0 {
+            return area
+        }
+        area = inner
+    }
+    return area
+}
+
+// Whether the brace after a header can belong to a value in it.
+fn has_choice(header str) -> bool {
+    var count = 0
+    var i = 0
+    while i < len(header) {
+        let word = right_of(header, i)
+        count += (word == "if" or word == "while" or word == "for") as int + 2 * (word == "match" or word == "if" and i > 0 and left_of(header, i) != "else") as int
+        i += max_end(len(word), 1)
+    }
+    return count > 1
+}
+
+// Whether a block goes elsewhere at its end, so that it cannot run in any case.
+fn leaves_early(s str) -> bool {
+    var i = 0
+    while i < len(s) {
+        let word = right_of(s, i)
+        if word == "return" or word == "break" or word == "continue" {
+            return true
+        }
+        i += max_end(len(word), 1)
+    }
+    return false
+}
+
+// Take a wrong statement out of its block. Where only the header of an if or a loop is wrong,
+// its block stays, so that the mistakes in it are found too.
+fn take_out(log *Log, src *Source, area Area, at int) {
+    let s = src.text
+    let first = find_statement(s, area.from, area.to, at, false)
+    let end = find_statement(s, area.from, area.to, first, true)
+    let head = right_of(s, first)
+    let arm = arm_around(s, first, end, at)
+    if arm.from < 0 or at > arm.open or head == "arena" or head == "{" or has_choice(s[arm.from..arm.open]) or (head != "if" and leaves_early(s[arm.open..arm.close])) {
+        if head == "let" or head == "var" or head == "own" or not known_start(s, first) {
+            lose_names(src, first, end)
+        }
+        leave_empty(src, first, end, false)
+        return
+    }
+    lose_bound(log, s, arm.from, arm.open)
+    let whole = leaves_early(s[arm.open..arm.close])
+    leave_empty(src, arm.from, match whole {
+            true => arm.close + 1,
+            false => arm.open + 1
+        }, false)
+    // The block starts where its statement did, because a script tells by the first column
+    // what belongs to a declaration.
+    let out = view(data(src.text), len(src.text))
+    let after = (arm.from > first) as int
+    if after == 1 {
+        out[arm.from] = ';'
+    }
+    out[arm.from + after] = '{'
+    if whole {
+        out[arm.close] = '}'
+    }
+    if arm.next >= 0 {
+        leave_empty(src, arm.next, arm.next + len("else"), false)
+        out[arm.next] = ';'
+    }
+}
+
+// Whether a statement starts as an assignment, a call or with a word that declares nothing.
+fn known_start(s str, from int) -> bool {
+    let word = right_of(s, from)
+    let next = right_of(s, from + len(word))
+    return match word {
+        "if", "while", "for", "match", "return", "defer", "break", "continue", "arena", "{", "*", "(" => true,
+        _ => next == "(" or next == "." or next == "[" or next == "=" or next == "+=" or next == "-=" or next == "*=" or next == "+" or next == "-"
+    }
+}
+
+// The names that a header declares, as in if let x = f() and for i, x in xs. In what another
+// language would write, any name can be one.
+fn lose_bound(log *Log, s str, from int, to int) {
+    var at = from
+    if right_of(s, at) == "else" {
+        at = after_space(s, at + len("else"))
+    }
+    let head = right_of(s, at)
+    at = after_space(s, at + len(head))
+    let next = right_of(s, at)
+    if next == "let" or next == "var" or next == "own" {
+        lose_words(log, s, at + len(next), to, "={\n")
+    } else if head == "for" {
+        lose_line(log, s[..to], at)
+    }
+}
+
+// Remember where a statement is wrong. An error that is not shown does not count.
+fn refuse(log *Log, src *Source, at int, msg str, quiet bool) {
     let item = take(log.mem, sizeof(Refused)) as *Refused
+    if src.fix != null and src.fix.sure and not quiet {
+        item.fix = take(log.mem, sizeof(Edit)) as *Edit
+        item.fix.from = src.fix.from
+        item.fix.to = src.fix.to
+        item.fix.text = text_copy(log.mem, src.fix.text)
+    }
     item.src = src
     item.at = at
     item.msg = msg
+    item.quiet = quiet
     item.next = log.refused
     log.refused = item
 }
@@ -712,6 +1225,17 @@ fn go_on(log *Log) {
         return
     }
     var item = log.refused
+    var count = 0
+    while item != null {
+        count += 1
+        item = item.next
+    }
+    if not log.wide and count >= most_attempts and log.count == log.shown {
+        // So many errors that all follow from others leave nothing to find.
+        return
+    }
+    log.shown = log.count
+    item = log.refused
     log.refused = null
     while item != null {
         if item.src.id == "" or item.src.id[0] != '<' {
@@ -732,10 +1256,13 @@ fn go_on(log *Log) {
 
 fn leave_out(log *Log, item *Refused) {
     let src = item.src
+    if item.fix != null and mend(src, item.fix.from, item.fix.to, item.fix.text) {
+        return
+    }
     let s = src.text
-    let start = unit_around(s, item.at)
+    let start = unit_around(src, item.at)
     if start >= 0 and right_of(s, start) != "fn" and right_of(s, start) != "test" {
-        let to = find_unit(s, start, true)
+        let to = find_unit(s, start, start, true)
         lose_names(src, start, to)
         leave_empty(src, start, to, false)
         return
@@ -749,7 +1276,7 @@ fn leave_out(log *Log, item *Refused) {
     }
     part.path = src.path
     part.src = src
-    part.errors += 1
+    part.errors += not item.quiet as int
     let from = body_start(s, start)
     let to = body_end(s, start)
     let first = find_statement(s, from, to, item.at, false)
@@ -763,9 +1290,18 @@ fn leave_out(log *Log, item *Refused) {
         }
         return
     }
-    let end = find_statement(s, from, to, first, true)
-    lose_statement(log, part, s, first, end, item)
-    leave_empty(src, first, end, false)
+    let area = innermost(s, Area { from: from, to: to }, item.at)
+    let inner = find_statement(s, area.from, area.to, item.at, false)
+    if inner < 0 {
+        let end = find_statement(s, from, to, first, true)
+        lose_statement(log, part, s, first, end, item)
+        leave_empty(src, first, end, false)
+        return
+    }
+    lose_statement(log, part, s, inner, find_statement(s, area.from, area.to, inner, true), item)
+    let before = log.lost
+    take_out(log, src, area, item.at)
+    keep_within(log, before, part)
 }
 
 fn body_start(s str, start int) -> int {
@@ -773,7 +1309,7 @@ fn body_start(s str, start int) -> int {
         return 0
     }
     if right_of(s, start) == "fn" {
-        return find_body(s, start, find_unit(s, start, true)) + 1
+        return find_body(s, start, find_unit(s, start, start, true)) + 1
     }
     var from = start + len("test")
     while s[from] != '{' {
@@ -789,7 +1325,7 @@ fn body_end(s str, start int) -> int {
     if start < 0 {
         return len(s)
     }
-    var to = find_unit(s, start, true)
+    var to = find_unit(s, start, start, true)
     while to > start and s[to - 1] != '}' {
         to -= 1
     }
@@ -836,25 +1372,30 @@ fn keep_within(log *Log, before *Lost, part *Unit) {
     }
 }
 
-// The names that a wrong statement declares or changes, and those that its error is about.
+// The names that a wrong statement declares, and those that its error is about.
 fn lose_statement(log *Log, part *Unit, s str, from int, to int, item *Refused) {
     let before = log.lost
     let word = right_of(s, from)
     let code = family(log.mem, item.msg, false)
-    match word {
-        "let", "var", "own" => lose_words(log, s, from + len(word), to, "={\n"),
-        // What follows can depend on its test, as after if x == none { return }.
-        "if", "while", "match", "for", "arena" => lose_line(log, s, from),
-        _ => {
-            if has_part(line_at(s, from), "=") {
-                lose_words(log, s, from, to, "=")
-            }
-        }
+    if word == "let" or word == "var" or word == "own" {
+        lose_words(log, s, from + len(word), to, "={\n")
     }
     if begins(code, "unknown-") {
-        lose(log, first_quoted(item.msg))
+        // After int(c), List[int] is still a type.
+        let name = first_quoted(item.msg)
+        if not scalar_name(name) {
+            lose(log, name)
+        }
     } else {
-        lose_values(log, line_at(s[..to], max_end(row_start(s, item.at), from)))
+        // The type of a variable is known, but if it is what is wrong, each use says so.
+        lose_values(log, right_of(s, item.at))
+        if code == "wrong-type" and right_of(s, from + len(word)) == "=" {
+            // The declaration of the variable can be what is wrong.
+            lose_values(log, word)
+        }
+        if code == "wrong-operator" {
+            lose_values(log, left_of(s, item.at))
+        }
     }
     keep_within(log, before, part)
 }
@@ -890,10 +1431,7 @@ fn skipped(src *Source, at int) -> bool {
     return item != null
 }
 
-fn in_declaration(s str, at int) -> bool {
-    let from = find_unit(s, at, false)
-    return from >= 0 and declares_at(s, from)
-}
+fn in_declaration(src *Source, at int) -> bool => unit_around(src, at) >= 0
 
 // Whether one of the names up to a number is this one.
 fn is_lost(log *Log, until int, name str, part *Unit) -> bool {
@@ -924,7 +1462,7 @@ fn mentions_lost(log *Log, s str, part *Unit) -> bool {
 }
 
 // Whether an earlier round took a wrong statement out of the function around an offset.
-fn has_error(log *Log, src *Source, at int) -> bool => find_part(log, src.path, unit_around(src.text, at)) != null
+fn has_error(log *Log, src *Source, at int) -> bool => find_part(log, src.path, unit_around(src, at)) != null
 
 // Whether a part that was taken out has a name, so that it can declare it. No program
 // declares True and the like.
@@ -956,16 +1494,20 @@ fn follows(log *Log, src *Source, at int, msg str) -> bool {
     if begins(code, "unknown-") and (log.nameless or can_declare(log, first_quoted(msg))) {
         return true
     }
-    let part = find_part(log, src.path, unit_around(src.text, at))
-    if part != null and (part.errors >= part_limit(log) or not has_any(code, ["unknown-", "wrong-type", "wrong-operator", "argument-count"])) {
+    let part = find_part(log, src.path, unit_around(src, at))
+    if part != null and (part.errors >= part_limit(log) or not has_any(code, ["unknown-", "wrong-type", "wrong-operator", "argument-count", "immutable", "optional", "missing-field"])) {
         return true
     }
     // What a statement left out would have joined or freed.
-    if part == null and not in_declaration(src.text, at) and has_any(code, ["ownership", "arena", "thread"]) {
+    if part == null and not in_declaration(src, at) and has_any(code, ["ownership", "arena", "thread"]) {
         return true
     }
-    if code == "main" or (log.methods and has_any(msg, ["cannot ", "is not defined for"])) or (log.unsure and not in_declaration(src.text, at)) or (src.blind and (begins(code, "unknown-") or code == "not-imported" or code == "argument-count" or has_any(msg, ["nothing to free", "has no method"]))) or mentions_lost(log, msg, part) {
+    if code == "main" or (log.methods and has_any(msg, ["cannot ", "is not defined for", "have an order"])) or (log.unsure and not in_declaration(src, at)) or ((src.blind or (part != null and part.blind)) and (begins(code, "unknown-") or code == "not-imported" or code == "argument-count" or has_any(msg, ["nothing to free", "has no method"]))) or mentions_lost(log, mistake(msg), part) {
         return true
+    }
+    if begins(code, "unknown-") {
+        // What is unknown has a name of its own, whatever else its statement uses.
+        return false
     }
     // The statement around it, up to a line break outside brackets.
     let s = src.text
@@ -985,12 +1527,12 @@ fn follows(log *Log, src *Source, at int, msg str) -> bool {
 
 test "a broken declaration ends where the next one starts" {
     let s = "fn f() {\n  if x {\n}\n// fn no()\nfn g() {}\nlet a = \"}\"\nif a {\nb()\n}\nelse {}\nc()\n"
-    assert(find_unit(s, 0, true) == 31 and s[31..33] == "fn")
-    assert(find_unit(s, 34, false) == 31)
-    assert(s[find_unit(s, 33, true)..][..3] == "let")
-    let block = find_unit(s, find_unit(s, 33, true), true)
+    assert(find_unit(s, 0, 0, true) == 31 and s[31..33] == "fn")
+    assert(find_unit(s, 0, 34, false) == 31)
+    assert(s[find_unit(s, 0, 33, true)..][..3] == "let")
+    let block = find_unit(s, 0, find_unit(s, 0, 33, true), true)
     assert(s[block..block + 2] == "if")
-    assert(s[find_unit(s, block, true)..] == "c()\n")
-    assert(find_unit(s, len(s), true) == len(s))
+    assert(s[find_unit(s, 0, block, true)..] == "c()\n")
+    assert(find_unit(s, 0, len(s), true) == len(s))
     assert(find_body("fn f(x [2]int) -> P { }", 0, 23) == 20 and find_body("fn f(x int", 0, 10) == -1)
 }

@@ -58,6 +58,8 @@ struct Log {
     refused *Refused
     parts *Unit
     rounds int
+    // How many errors the report had before the last round.
+    shown int
     // The warnings of the first round, as they are written.
     warnings str
     // How many more there are than it shows.
@@ -205,8 +207,25 @@ fn suggest_name(src *Source, at int, word str, best str) {
     }
 }
 
+// Whether an edit replaces or touches text that a repair in the checked text has changed.
+// Its places are not those of the file then. Once that repair is made, the next check has it.
+fn in_mended_text(src *Source, edit *Edit) -> bool {
+    var from = edit.from
+    var to = edit.to
+    if from > 0 {
+        from -= 1
+    }
+    if to < len(src.given) {
+        to += 1
+    }
+    return to > len(src.given) or src.text[from..to] != src.given[from..to]
+}
+
 // Keep a report for the end of the run.
 fn record(log *Log, src *Source, at int, msg str) {
+    if src.fix != null and in_mended_text(src, src.fix) {
+        src.fix = null
+    }
     let entry = take(log.mem, sizeof(Entry)) as *Entry
     if log.fixing and src == log.files and src.fix != null and src.fix.sure {
         entry.fix = take(log.mem, sizeof(Edit)) as *Edit

@@ -156,6 +156,8 @@ struct Source {
     // be left out.
     unit int
     skipped *Skipped
+    // Where the declarations start, once an error needs them.
+    units []int
     // Set when an import is broken, so names can be missing for that reason.
     blind bool
     next *Source
@@ -197,13 +199,13 @@ fn source(mem *Arena, path str, code str, json bool) -> *Source {
 // Checking a correct program never asks for a line, so find them when needed.
 fn find_lines(src *Source) {
     var count = 1
-    for i in 0..len(src.text) {
-        count += newline_at(src.text, i) as int
+    for i in 0..len(src.given) {
+        count += newline_at(src.given, i) as int
     }
     src.lines = view(take(src.mem, count * sizeof(int)) as *int, count)
     var index = 1
-    for i in 0..len(src.text) {
-        if newline_at(src.text, i) {
+    for i in 0..len(src.given) {
+        if newline_at(src.given, i) {
             src.lines[index] = i + 1
             index += 1
         }
@@ -396,10 +398,11 @@ fn fail(src *Source, at int, msg str) {
         end_trial(src, at, msg)
     }
     if src.log != null {
-        if src.program == null and src.json and not src.log.fixing and src.fix != null and not src.fix.sure and not parses(src, at, msg) {
+        if src.program == null and src.json and (not src.log.fixing or not src.log.wide) and src.fix != null and not src.fix.sure and not parses(src, at, msg) {
             src.fix = null
         }
         let extra = begins(msg, "nothing is open for")
+        let repair = src.fix
         if src.log.restarts == 0 or (not extra and not uses_reserved(src, at)) {
             record(src.log, src, at, msg)
         }
@@ -407,6 +410,9 @@ fn fail(src *Source, at int, msg str) {
         reserve_word(src.log, msg)
         src.log.unsure = src.log.unsure or extra
         if src.program == null {
+            if repair != null and repair.sure and can_recover(src) and mend(src, repair.from, repair.to, repair.text) {
+                start_again(src.log)
+            }
             recover(src, at, false)
         }
         finish_log(src.log)
