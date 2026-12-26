@@ -160,23 +160,32 @@ struct Source {
     units []int
     // Set when an import is broken, so names can be missing for that reason.
     blind bool
-    // What it declares under a name that a hint takes for the library's, once one asks.
+    // The headers with a name that a hint takes for the library's, once one asks.
     claims *Claims
     // The names that hints declare, once one does.
     named []*Named
     next *Source
 }
 
-// The names are join for a function, .add for a method and List.add for one of a library type.
 struct Claims {
-    names []str
-    count int
+    first *Claim
     // Whether it imports a file of the program, which can declare more.
     foreign bool
 }
 
+// A name of the library in the header of a function, which stands between two offsets.
+struct Claim {
+    name str
+    // The type in the header fn X.free, or "".
+    owner str
+    from int
+    to int
+    next *Claim
+}
+
 // A name that a hint at an offset declares in the function that starts at another, or at -1
-// for a script. With -1 for the hint, the last number that this function has for the word.
+// for a script. With -1 for the hint, the last number that this function has for the word. With
+// -2 for the function, a type that the file declares.
 struct Named {
     word str
     number int

@@ -1074,6 +1074,59 @@ def place_failures(compiler, folder, step=1, workers=4):
     return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
 
 
+def header_jobs(names=LISTED):
+    """Headers from their tokens, as (header, whether it has the name of a method of the library as a name)."""
+    gaps = ("", " ", "\t", "\n", "  // c\n", " /* c */ ", "/* a /* b */ c */", "\n\n")
+    for name in names:
+        for owner in ("List", "Map", "Builder", "Heap"):
+            for between in (".", "::", "->", "..", ",", ":", "[T].", "[int].", "<T>.", "(T).", "{T}.", " ", ". ", " ."):
+                for after in ("(", "[T](", "<T>(", " (", ":(", "!(", " "):
+                    yield f"fn {owner}{between}{name}{after}x {owner}, b Box) {{}}", True
+            for at in range(5):
+                for gap in gaps:
+                    parts = ["fn", owner, ".", name, "[T]", "(x int) {}"]
+                    parts[at] += gap if at or gap else " "
+                    if at:
+                        parts[0] += " "
+                    yield "".join(parts), True
+            yield f"fn {owner.lower()}.{name}(x int) {{}}", True
+            yield f"fn {owner}.{name}(x int) => 1", True
+            yield f"fn (x {owner}) {name}(b Box) {{}}", True
+            for other in {name.upper(), name.capitalize()} - {name}:
+                yield f"fn {owner}.{other}(x int) {{}}", False
+            yield f'fn {owner}.other(x int) {{ println("fn {owner}.{name}(") }}', False
+            yield f"fn {owner}.other(x int) {{}} // fn {owner}.{name}(", False
+            yield f"/* fn {owner}.{name}(x int) {{}} */", False
+            yield f"fn {owner}.other(x int) {{ x.{name}() }}", False
+        yield f"fn {name}(x int) {{}}", True
+        yield f"fn other({name} int) {{}}", True
+
+
+def header_failures(compiler, folder, step=1, workers=4):
+    """Headers for which a message names one word although they have the name of the method that is called, or none
+    although they do not, and how many of each there were."""
+    fills = {"List": "List[int]", "Map": "Map[str, int]", "Builder": "Builder", "Heap": "Heap[int]"}
+
+    def ask(numbered):
+        number, (header, named) = numbered
+        source = pathlib.Path(folder) / f"header{number}.pylos"
+        name = next(name for name in sorted(LISTED, key=len, reverse=True) if re.search(rf"\b{name}\b", header, re.I))
+        owner = next((owner for owner in fills if re.search(rf"\b{owner}\b", header, re.I)), "List")
+        for whole in (f"struct Box {{ n int }}\nfn main() {{\n    var xs {fills[owner]}\n    xs.{name}(b)\n}}\n{header}\n", f"struct Box {{ n int }}\n{header}\nfn main() {{\n    var xs {fills[owner]}\n    xs.{name}(b)\n}}\n"):
+            source.write_text(whole)
+            result = subprocess.run([compiler, "check", "--json", str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+            found = [item for item in json.loads(result.stdout)["diagnostics"] if item["message"].startswith("a variable needs")]
+            if not found:
+                return "left out", None
+            if bool(CHOICE.search(found[0]["message"])) != named:
+                return "wrong", whole + found[0]["message"]
+        return ("choice" if named else "one word"), None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(ask, itertools.islice(enumerate(header_jobs()), 0, None, step)))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
 if __name__ == "__main__":
     compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
@@ -1088,14 +1141,16 @@ if __name__ == "__main__":
         owners, owned = owner_failures(compiler, folder, step=7)
         claims, claimed = claim_failures(compiler, folder)
         places, placed = place_failures(compiler, folder)
+        headers, headed = header_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for text in files + claims + places:
+    for text in files + claims + places + headers:
         print(text)
     for outcome, about, message, code in owners:
         print(f"{outcome}: {about}: {message}\n{code}")
     for given, said, text, error in loops + memory + unwraps:
         print(f"{given}\n{said}\n{text}\n{error}")
     print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong,",
-          dict(claimed), "with a method of the program,", len(claims), "wrong,", dict(placed), "about places,", len(places), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places))
+          dict(claimed), "with a method of the program,", len(claims), "wrong,", dict(placed), "about places,", len(places), "wrong,",
+          dict(headed), "about headers,", len(headers), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or headers))
