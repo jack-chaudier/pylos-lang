@@ -921,7 +921,7 @@ fn warn_copies(b *Body) {
         // An owned one is freed later, by which time the copy may have moved the items.
         let used = copy.param or copy.again or root.keeper == root
         if n != null and (used or root.last > n.at) and not settles(copy, copy.item.made.next) {
-            warn(b, n, "collection-copy", cat3(b.mem, copied_fault(b, copy), ". ", copied_remedy(b, copy)))
+            warn(b, n, "collection-copy", cat3(b.mem, copied_fault(b, copy), ". ", named_items(b, n.at, copied_remedy(b, copy))))
         }
         copy = copy.next
     }
@@ -1041,7 +1041,7 @@ fn warn_dropped(b *Body, n *Node, ty *Type) {
         false => only_calculates(b.p, d)
     }
     if pure {
-        let name = result_name(b, n.at)
+        let name = free_name(b, n.at, "result")
         var remedy = cat5(m, "let ", name, " = ", text, cat5(m, " and use ", name, ", or let _ = ", text, " if losing it is meant"))
         // Losing what own would free leaks it.
         if (allocation(ty) or free_in(b.p, b.viewer, ty) != null) and borrowed_part(b, n) == null {

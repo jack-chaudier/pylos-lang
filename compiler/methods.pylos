@@ -323,7 +323,7 @@ fn unknown_method(b *Body, n *Node) {
             var how = Spread { before: "", given: operand(b, parts), unsure: false }
             var item *Type = null
             if ty != null and method(b, ty, "to_list") != null {
-                let name = free_name(b, "parts", "copied")
+                let name = free_name(b, parts.at, "parts")
                 how = Spread { before: cat5(m, "own ", name, " = ", source_of(b, parts), ".to_list() and "), given: cat(m, name, "[..]"), unsure: false }
                 item = b.p.str_ty
             } else if ty != null and (owner_name(ty) == "List" or ty.kind == T.Array or ty.kind == T.Slice) {
@@ -350,8 +350,7 @@ fn unknown_method(b *Body, n *Node) {
                 }
             }
             let call = cat5(m, "join(", how.given, ", ", between, ")")
-            let name = free_name(b, "line", "joined")
-            reject(b.src, n.at, cat3(m, msg, ". ", write_owned(b, n, how.before, call, name)))
+            reject(b.src, n.at, cat3(m, msg, ". ", write_owned(b, n, how.before, call, "line")))
         }
     }
     let of_library = free_fn == null or standard(free_fn.src)
@@ -408,7 +407,7 @@ fn unknown_method(b *Body, n *Node) {
             if more != "" {
                 all = cat3(m, given, ", ", more)
             }
-            reject(b.src, n.at, cat3(m, msg, ". ", owned_value(b, n, cat4(m, n.name, "(", all, ")"), free_name(b, "copy", "copied"))))
+            reject(b.src, n.at, cat3(m, msg, ". ", owned_value(b, n, cat4(m, n.name, "(", all, ")"), "copy")))
         }
         let known_place = has_name and fits
         if known_place and more == "" {

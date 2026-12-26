@@ -285,6 +285,29 @@ fn claims_of(src *Source) -> *Claims {
     return found
 }
 
+// Where the memory is that a file keeps when the program is loaded again.
+fn kept_memory(src *Source) -> *Arena {
+    if src.log == null {
+        return src.mem
+    }
+    return src.log.mem
+}
+
+// The next offset where no space, line break or comment stands.
+fn past_gap(s str, at int) -> int {
+    var i = at
+    while i < len(s) {
+        if s[i] == '/' and i + 1 < len(s) and (s[i + 1] == '/' or s[i + 1] == '*') {
+            i = past_comment(s, i)
+        } else if s[i] == ' ' or s[i] == '\t' or line_break(s[i]) {
+            i += 1
+        } else {
+            return i
+        }
+    }
+    return i
+}
+
 fn past_comment(s str, at int) -> int {
     var i = at + 2
     if s[at + 1] == '/' {
@@ -634,7 +657,7 @@ fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
     if place == "" {
         return ""
     }
-    let use = free_name(b, name, "made")
+    let use = free_name(b, n.at, name)
     let line = glue(m, [use, " = ", text, place, ", and ", use, " here"])
     return match passes {
         true => glue(m, [before, "own ", line]),
@@ -2622,7 +2645,7 @@ fn text_of_byte(b *Body, n *Node, given *Node, place str) -> str {
     let among = among_values(b.src.text, n.at)
     var number = cat(b.mem, place, " as int")
     if not among {
-        number = owned_form(b, n, "", glue(b.mem, ["concat(", number, ")"]), free_name(b, "s", "text"))
+        number = owned_form(b, n, "", glue(b.mem, ["concat(", number, ")"]), "s")
     }
     let character = character_of(b, given, n, among)
     b.src.fix = null

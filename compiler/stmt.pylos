@@ -6,6 +6,7 @@ import "checked"
 import "core"
 import "enums"
 import "expr"
+import "families"
 import "habits"
 import "lifetime"
 import "methods"
@@ -475,7 +476,7 @@ fn run_call(b *Body, n *Node, deferred bool) {
             true => glue(m, ["Write if own x = ", source_text, " { ... }"]),
             false => glue(m, ["Write if let x = ", source_text, " { ... }", or_own(b, n, ty.inner)])
         },
-        _ => cat5(m, "Write let ", result_name(b, n.at), " = ", source_text, " and test it")
+        _ => cat5(m, "Write let ", free_name(b, n.at, "result"), " = ", source_text, " and test it")
     }
     var ignore = ", or let _ = "
     if deferred {
@@ -1195,7 +1196,8 @@ fn collection_advice(b *Body, n *Node, map bool) -> Original {
             return result
         }
     }
-    result.from = free_name(b, "items", "values")
+    // The message gets the name, because few loops need one. See named_items.
+    result.from = "\x01"
     if ty.kind != T.Array and not array_literal(place) and borrowed_part(b, place) == null {
         // Only the reader knows whether it is new, and whether the loop keeps a part of it.
         result.first = glue(m, ["give ", source_of(b, place), " a variable ", result.from, " before the loop, with own if this block has to free it and with let if not"])
@@ -1235,6 +1237,22 @@ fn element_advice(b *Body, n *Node) -> Original {
     }
     result.loop = cat5(m, "for ", index, " in 0..len(", list, ")")
     return result
+}
+
+// The advice for a loop with the name that its items get.
+fn named_items(b *Body, at int, text str) -> str {
+    if not has_part(text, "\x01") {
+        return text
+    }
+    let name = free_name(b, at, "items")
+    var out = buffer(b.mem)
+    for i in 0..len(text) {
+        put(&out, match text[i] == '\x01' {
+            true => name,
+            false => text[i..i + 1]
+        })
+    }
+    return content(&out)
 }
 
 // The step that has to come first, as a sentence.

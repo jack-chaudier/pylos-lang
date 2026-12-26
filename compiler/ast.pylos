@@ -162,6 +162,8 @@ struct Source {
     blind bool
     // What it declares under a name that a hint takes for the library's, once one asks.
     claims *Claims
+    // The names that hints declare, once one does.
+    named []*Named
     next *Source
 }
 
@@ -171,6 +173,16 @@ struct Claims {
     count int
     // Whether it imports a file of the program, which can declare more.
     foreign bool
+}
+
+// A name that a hint at an offset declares in the function that starts at another, or at -1
+// for a script. With -1 for the hint, the last number that this function has for the word.
+struct Named {
+    word str
+    number int
+    at int
+    unit int
+    next *Named
 }
 
 fn owning(n *Node) -> bool => n.kind == K.Var and n.number == 1

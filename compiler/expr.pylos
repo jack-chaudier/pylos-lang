@@ -154,7 +154,7 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         if how.unsure {
             reject(b.src, n.at, cat3(m, msg, copied, named_first(b, n, "List.from")))
         }
-        reject(b.src, n.at, cat3(m, msg, copied, write_owned(b, n, how.before, made, free_name(b, "xs", "items"))))
+        reject(b.src, n.at, cat3(m, msg, copied, write_owned(b, n, how.before, made, "xs")))
     }
     if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
         let other = nothing(got)
@@ -200,7 +200,7 @@ fn bytes_and_text(b *Body, n *Node, wanted *Type, got *Type) {
         var name = given
         var first = ""
         if n.kind != K.Name and n.kind != K.Field {
-            name = free_name(b, "s", "whole")
+            name = free_name(b, n.at, "s")
             first = cat5(m, "let ", name, " = ", given, " and then ")
             if may_be_new(b, n) {
                 first = cat4(m, name, " = ", given, ", which something has to free after the last use, and then ")
@@ -345,33 +345,100 @@ fn bound(b *Body, n *Node) -> str {
     return text
 }
 
-// The first of these names that a hint can declare here. The second gets a number if it is
-// taken too.
-fn free_name(b *Body, first str, second str) -> str {
-    var name = first
-    var tried = 1
-    while find_binding(b, name) != null or find(b.p, b.src, name, null, -1) != null {
-        name = second
-        if tried > 1 {
-            name = cat(b.mem, second, number(b.mem, tried))
-        }
-        tried += 1
+// A name that a hint at an offset can declare: a word, with a number if the function already
+// has the word anywhere or an earlier hint declares it there. The program can follow them all.
+fn free_name(b *Body, at int, word str) -> str {
+    let src = b.src
+    let d = b.p.current
+    let whole = b.script or d == null or d.n.src != src
+    var unit = -1
+    if not whole {
+        unit = d.n.at
     }
+    let place = named_in(src, word, at, unit)
+    if place.number > 0 {
+        return word_number(b.mem, word, place.number)
+    }
+    let last = named_in(src, word, -1, unit)
+    if last.number == 0 {
+        last.number = last_number(src, word, unit, whole)
+    }
+    var name = ""
+    while name == "" or find_binding(b, name) != null or find(b.p, src, name, null, -1) != null {
+        last.number += 1
+        name = word_number(b.mem, word, last.number)
+    }
+    place.number = last.number
     return name
 }
 
-// The name for a result that nothing uses. Each statement gets another one, because the
-// program can follow every hint.
-fn result_name(b *Body, at int) -> str {
-    if at + 1 > b.result_at {
-        b.results += 1
-        b.result_at = at + 1
+fn word_number(m *Arena, word str, count int) -> str => match count {
+    1 => word,
+    _ => cat(m, word, number(m, count))
+}
+
+// What is known of a word, at an offset or with -1 in a function. A new one has the number 0.
+fn named_in(src *Source, word str, at int, unit int) -> *Named {
+    let m = kept_memory(src)
+    if len(src.named) == 0 {
+        src.named = view(take(m, 1024 * sizeof(*Named)) as **Named, 1024)
+        for i in 0..1024 {
+            src.named[i] = null
+        }
     }
-    let name = match b.results {
-        1 => "result",
-        _ => cat(b.mem, "result", number(b.mem, b.results))
+    var place = (at + 2) * 7 + unit + 2
+    for c in word {
+        place = (place * 31 + c as int) % len(src.named)
     }
-    return free_name(b, name, name)
+    var item = src.named[place]
+    while item != null {
+        if item.at == at and item.unit == unit and item.word == word {
+            return item
+        }
+        item = item.next
+    }
+    let new = take(m, sizeof(Named)) as *Named
+    *new = Named { word: text_copy(m, word), number: 0, at: at, unit: unit, next: src.named[place] }
+    src.named[place] = new
+    return new
+}
+
+// The highest number that a function, or the whole file, uses after a word in a name. The word
+// alone counts as 1, and 0 means that no name has it.
+fn last_number(src *Source, word str, from int, whole bool) -> int {
+    let s = src.given
+    var highest = 0
+    var last = ""
+    var i = match whole {
+        true => 0,
+        false => from
+    }
+    while i < len(s) {
+        let start = past_gap(s, i)
+        if start >= len(s) or (not whole and start > from and line_break(s[start - 1]) and declares_at(s, start)) {
+            break
+        }
+        let end = max_end(token_end(s, start), start + 1)
+        let name = s[start..end]
+        if last != "." and begins(name, word) {
+            var value = 0
+            for c in name[len(word)..] {
+                // A longer number is none that a hint gives.
+                if c < '0' or c > '9' or value > 99999 {
+                    value = -1
+                    break
+                }
+                value = value * 10 + (c - '0') as int
+            }
+            if len(name) == len(word) {
+                value = 1
+            }
+            highest = max_end(highest, value)
+        }
+        last = name
+        i = end
+    }
+    return highest
 }
 
 // Whether an array has a place that a slice of it can refer to and change.
@@ -412,7 +479,7 @@ fn as_items(b *Body, n *Node, ty *Type) -> Spread {
     if ty.kind == T.Array and has_place(b, n) or (ty.kind != T.Array and n.kind != K.Call and n.kind != K.Method) {
         return Spread { before: "", given: cat(m, operand(b, n), "[..]"), unsure: false }
     }
-    let name = free_name(b, "parts", "copied")
+    let name = free_name(b, n.at, "parts")
     var word = "let "
     if ty.kind == T.Array {
         word = "var "

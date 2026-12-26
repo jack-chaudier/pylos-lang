@@ -8305,7 +8305,7 @@ println(stale(&xs))
         item = self.check(head + "println(size(m.body))", "A str has functions of its own, which pylos doc str lists. For its bytes, only to read, write view(data(m.body), len(m.body))")
         self.assertNotIn("suggest", item)
         self.check(head + "println(size(view(data(m.body), len(m.body))))")
-        self.check(head + 'println(size("ab"))', 'write let s = "ab" and then view(data(s), len(s))')
+        self.check(head + 'println(size("ab"))', 'write let s2 = "ab" and then view(data(s2), len(s2))')
         self.check(head + "fn f(b []int) {}\nf(m.body)", "expected []int, found str")
         self.check('let s = "aa"\nprintln(count(s, "a"))', "expected []str, found str. For how often a text is in it, write s.count(text)")
         code = head + "fn f(b []byte) { show(b[1..]) }"
@@ -8602,7 +8602,7 @@ fn f(xs List[R], ps *List[R], sl []R, h H, mr *Map[int, R], one [2]R) {
     """
         line = head.count("\n") + 1
         over = "'x' is a copy of the element. Loop over the indexes with for i in 0..len({0}) and change {0}[i]"
-        first = "'x' is a copy of the element. First write {} before the loop. Loop over the indexes with for i in 0..len(values) and change values[i]"
+        first = "'x' is a copy of the element. First write {} before the loop. Loop over the indexes with for i in 0..len(items2) and change items2[i]"
         lists = [
             ("for x in ar", over.format("ar")),
             ("for x in xs", over.format("xs")),
@@ -8615,9 +8615,9 @@ fn f(xs List[R], ps *List[R], sl []R, h H, mr *Map[int, R], one [2]R) {
             ("for _, x in xs", over.format("xs")),
             ("for x in fixed", "'x' is a copy of the element. First declare fixed with var. Loop over the indexes with for i in 0..len(fixed) and change fixed[i]"),
             # These have no name or cannot change. The program has other items.
-            ("for x in one", first.format("var values = one")),
-            ("for x in made()", "'x' is a copy of the element. First give made() a variable values before the loop, with own if this block has to free it and with let if not. Loop over the indexes with for i in 0..len(values) and change values[i]"),
-            ("for x in ar[..]", first.format("let values = ar[..]")),
+            ("for x in one", first.format("var items2 = one")),
+            ("for x in made()", "'x' is a copy of the element. First give made() a variable items2 before the loop, with own if this block has to free it and with let if not. Loop over the indexes with for i in 0..len(items2) and change items2[i]"),
+            ("for x in ar[..]", first.format("let items2 = ar[..]")),
         ]
         entry = "'e' is a copy of the entry. Change its value with mr.set(e.key, value) or through the pointer mr.at(e.key)"
         value = "'x' is a copy of the value. Change it with mr.set(k, value) or through the pointer mr.at(k)"
@@ -9427,7 +9427,7 @@ fn long(n int) {
                 self.source.write_text(after)
                 self.invoke("run", "--leaks", "main.pylos")
         for code, error in (
-            ("fn f(s str) {}\nf(5)", "Write s = concat(5) in a line before this one, and s here. Put own before it if"),
+            ("fn f(s str) {}\nf(5)", "Write s2 = concat(5) in a line before this one, and s2 here. Put own before it if"),
             ("fn f(n int) -> str => n", "Write concat(n), which the caller has to free"),
             ('let s = read_file("a")', "Write s = io_read(path) else { ... }. Put own before it if"),
             ("let s = input()", "Write line = io_read_line() else { ... }. Put own before it if"),
@@ -11591,26 +11591,26 @@ fn cyclic() -> List[N] {
             (own_char + 'let s = "abc"\nlet i = 1\n', "println(str(s[i + 1]))", "For the character write s[i + 1..(i + 1) + 1]", "println(s[i + 1..(i + 1) + 1])", "c\n"),
             (own_char + 'let s = "abc"\n', "own x str = s[0]\nprintln(x)", 'Write concat(s[0..1])', 'own x str = concat(s[0..1])\nprintln(x)', "a\n"),
             (own_char + 'let c = "abc"[0]\n', "let x str = c\nprintln(x)", 'Write own x str = concat(pad("", 1, c))', 'own x str = concat(pad("", 1, c))\nprintln(x)', "a\n"),
-            (own_char + 'let letter = "abc"[0]\n', "println(len(chr(letter)))", 'Write own character = concat(pad("", 1, letter)) in a line before this one, and character here',
-             'own character = concat(pad("", 1, letter))\nprintln(len(character))', "1\n"),
+            (own_char + 'let letter = "abc"[0]\n', "println(len(chr(letter)))", 'Write own letter2 = concat(pad("", 1, letter)) in a line before this one, and letter2 here',
+             'own letter2 = concat(pad("", 1, letter))\nprintln(len(letter2))', "1\n"),
             ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Give make() a variable before this, with own if this block has to free it and with let if not. List.from then makes the new value from it, in new memory",
              "own parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
             ("fn front(xs []int) -> []int => xs[..1]\nvar a = [1, 2]\n", "own xs List[int] = front(a[..])\nprintln(xs)", "Write own xs List[int] = List.from(front(a[..]))",
              "own xs List[int] = List.from(front(a[..]))\nprintln(xs)", "[1]\n"),
-            ("let parts = 1\nlet copied = 2\nfn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var copied2 = make() and own xs List[int] = List.from(copied2[..])",
-             "var copied2 = make()\nown xs List[int] = List.from(copied2[..])\nprintln(xs, parts + copied)", "[1, 2]3\n"),
-            (order + "let order = 1\nlet ordering = 2\nlet o = O { n: 0 }\n", "sort_with(xs[..], o)", "Write var ordering2 = o and sort_with(xs[..], &ordering2)",
-             "var ordering2 = o\nsort_with(xs[..], &ordering2)\nprintln(xs, order + ordering)", "[1, 2, 3]3\n"),
-            (words + "let line = 1\nlet joined = 2\nlet joined2 = 3\n", "println(ws.join())", 'Write own joined3 = join(ws[..], ", ") in a line before this one, and joined3 here',
-             'own joined3 = join(ws[..], ", ")\nprintln(joined3, line + joined + joined2)', "a, b6\n"),
+            ("let parts = 1\nlet copied = 2\nfn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var parts2 = make() and own xs List[int] = List.from(parts2[..])",
+             "var parts2 = make()\nown xs List[int] = List.from(parts2[..])\nprintln(xs, parts + copied)", "[1, 2]3\n"),
+            (order + "let order = 1\nlet ordering = 2\nlet o = O { n: 0 }\n", "sort_with(xs[..], o)", "Write var order2 = o and sort_with(xs[..], &order2)",
+             "var order2 = o\nsort_with(xs[..], &order2)\nprintln(xs, order + ordering)", "[1, 2, 3]3\n"),
+            (words + "let line = 1\nlet joined = 2\nlet joined2 = 3\n", "println(ws.join())", 'Write own line2 = join(ws[..], ", ") in a line before this one, and line2 here',
+             'own line2 = join(ws[..], ", ")\nprintln(line2, line + joined + joined2)', "a, b6\n"),
             ('fn many() -> []str {\n    var a = ["a", "b"]\n    return clone(a[..])\n}\n',
              'println(many().join("-"))', "Give many() a variable before this, with own if this block has to free it and with let if not. join(parts, separator) then makes the new value from it, in new memory",
              'own parts = many()\nown line = join(parts[..], "-")\nprintln(line)', "a-b\n"),
             ('let s = "abc"\n', "println(s[0])", "Write char(s[0]) for the character", "println(char(s[0]))", "a\n"),
             ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var parts = make() and own xs List[int] = List.from(parts[..])",
              "var parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
-            ("let parts = [1, 2]\n", "own xs List[int] = parts\nprintln(xs)", "Write var copied = parts and own xs List[int] = List.from(copied[..])",
-             "var copied = parts\nown xs List[int] = List.from(copied[..])\nprintln(xs)", "[1, 2]\n"),
+            ("let parts = [1, 2]\n", "own xs List[int] = parts\nprintln(xs)", "Write var parts2 = parts and own xs List[int] = List.from(parts2[..])",
+             "var parts2 = parts\nown xs List[int] = List.from(parts2[..])\nprintln(xs)", "[1, 2]\n"),
             ("var a = [1, 2]\n", "own xs List[float] = a\nprintln(xs)", "List.from copies items as they are, and these are int, so add each as float in a loop",
              "own xs List[float] = List.new()\nfor x in a { xs.push(x as float) }\nprintln(xs)", "[1, 2]\n"),
             (words, "println(ws.join())", 'Write own line = join(ws[..], ", ") in a line before this one, and line here', 'own line = join(ws[..], ", ")\nprintln(line)', "a, b\n"),
@@ -11746,7 +11746,7 @@ fn cyclic() -> List[N] {
                 found = [item for item in self.errors(program(method, use)) if item["message"].startswith("a variable")]
                 self.assertEqual([(item["message"], "suggest" in item) for item in found], [(kept, False)], method)
         # A method of another type or name, and a call of it, change nothing.
-        for method in ("", "fn Box.add(b Box, n int) {}", "fn List.keep(xs List[int]) {}", "// fn List.add(", 'import "std/list"'):
+        for method in ("", "struct Bag { n int }\nfn Bag.free(b *Bag, n int) {}", "fn List.keep(xs List[int]) {}", "// fn List.add(", 'import "std/list"'):
             self.assertEqual(self.first(program(method, "xs.push(7)\n    println(xs)"))["suggest"]["edits"][0]["text"], "own xs List[int] = List.new()", method)
         # A free of the program can free nothing.
         for use in ("s.free()", "free(s)", "println(s)"):
@@ -11773,6 +11773,14 @@ fn cyclic() -> List[N] {
             bad, seen = hints.place_failures(str(PYLOS), folder, step=9)
         self.assertEqual(bad, [])
         self.assertGreater(seen["followed"], 8)
+
+    def test_the_name_in_a_message_is_one_that_the_function_does_not_have(self):
+        def messages(body):
+            return [item["message"].split("'. ")[1] for item in self.errors("fn main() {\n    var name = \"bob\"\n    " + body + "\n}\n")]
+        first = "Write own t = name.to_upper() in a line before this one, and t here"
+        # The name is one that the function does not have, before or after.
+        self.assertEqual(messages("println(name.toUpperCase())\n    let t = 1\n    println(t)"), [first.replace("own t", "own t2").replace("and t ", "and t2 ")])
+        self.assertEqual(messages("println(name.toUpperCase())\n}\nfn f(t str) {\n    println(t.toUpperCase())"), [first, "Write own t2 = t.to_upper() in a line before this one, and t2 here"])
 
     def test_a_hint_says_where_a_line_belongs(self):
         for code, place in (

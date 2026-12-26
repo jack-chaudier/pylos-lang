@@ -403,7 +403,7 @@ fn check_order(b *Body, n *Node, d *Decl) {
                 let place = rewrite(b, given, cat(m, "&", operand(b, given)))
                 reject(b.src, given.at, cat5(m, what, "sort_with(", source_of(b, n.a), ", ", cat(m, place, ")")))
             }
-            let order = free_name(b, "order", "ordering")
+            let order = free_name(b, given.at, "order")
             reject(b.src, given.at, cat5(m, what, "var ", order, cat3(m, " = ", source_of(b, given), " and "), cat5(m, "sort_with(", source_of(b, n.a), ", &", order, ")")))
         }
         reject(b.src, n.at, cat4(m, name, " needs ", title, cat(m, " in the form fn ", shape)))
@@ -1106,7 +1106,7 @@ fn character_of(b *Body, n *Node, place *Node, among bool) -> str {
     if among {
         return rewrite(b, place, filled)
     }
-    return owned_form(b, place, "", cat3(m, "concat(", filled, ")"), free_name(b, "letter", "character"))
+    return owned_form(b, place, "", cat3(m, "concat(", filled, ")"), "letter")
 }
 
 // A lone byte could mean a character or a number, so show how to write each.

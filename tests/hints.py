@@ -824,7 +824,7 @@ def taken(text, found, value):
             return "\n".join(lines)
         head, start, end = lines[row][:at], 0, "\n"
         if "before this statement" in message:
-            start, end = max(head.rfind(mark) + len(mark) for mark in ("{ ", "; ") if mark in head), "; "
+            start, end = max((head.rfind(mark) + len(mark) for mark in ("{ ", "; ") if mark in head), default=head.find("else ") + 5), "; "
         lines[row] = head[:start] + end.join(re.split(r" and (?=(?:own|let|var) )", before[1])) + end + head[start:] + before[2] + lines[row][at + len(value):]
         return "\n".join(lines)
     line = re.search(rf"(?:let|var|own) \w+[^=\n;]*= {re.escape(value)}", lines[row])

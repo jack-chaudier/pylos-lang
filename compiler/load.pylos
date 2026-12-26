@@ -305,6 +305,7 @@ fn keep_broken(src *Source, before *Source) {
         src.given = before.given
         src.skipped = before.skipped
         src.blind = before.blind
+        src.named = before.named
     }
 }
 

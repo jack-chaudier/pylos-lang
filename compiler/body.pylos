@@ -11,6 +11,7 @@ import "library"
 import "lifetime"
 import "parse"
 import "program"
+import "stmt"
 import "threads"
 import "repair"
 import "types"
@@ -297,9 +298,6 @@ struct Body {
     // What stands for the function that the script is. See outer_of.
     top *Decl
     serial int
-    // How many names hints gave to results that nothing uses, and where the last one stands.
-    results int
-    result_at int
     // How many names this function has bound.
     bound int
     // How many times this function has started a print, concat or Builder.add.
@@ -612,7 +610,7 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
         let item = local(s, root.name)
         if item != null {
             if item.advice != "" {
-                advice = cat4(b.mem, "'", root.name, "' is ", item.advice)
+                advice = cat4(b.mem, "'", root.name, "' is ", named_items(b, at, item.advice))
             }
             break
         }
@@ -620,7 +618,7 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     }
     if s == null and root.kind == K.Name {
         advice = cat3(b.mem, "'", root.name, "' is a const. Copy it into a var")
-        let copy = free_name(b, "copy", "copied")
+        let copy = free_name(b, root.at, "copy")
         if what == "slicing an array" and n == root {
             advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, " before this, and slice ", copy, " here"])
         } else if has_part(what, "Slicing it with") and n == root {
