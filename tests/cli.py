@@ -6934,9 +6934,12 @@ arena {
         limited = lambda: resource.setrlimit(resource.RLIMIT_AS, (300_000_000, 300_000_000))
         result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited, timeout=45)
         self.assertEqual((result.returncode, result.stdout), (0, b"200000\n"), result.stderr)
-        _, status, usage = os.wait4(os.posix_spawn(self.root / "build/main", ["main"], os.environ), 0)
+        # A program that starts another passes its own peak on, and that of these tests grows with their number.
+        start = "import os, sys; _, status, usage = os.wait4(os.posix_spawn(sys.argv[1], ['main'], os.environ), 0); print(status, usage.ru_maxrss)"
+        result = subprocess.run([sys.executable, "-S", "-c", start, self.root / "build/main"], capture_output=True, text=True, timeout=45)
+        status, peak = map(int, result.stdout.splitlines()[-1].split())
         self.assertEqual(status, 0)
-        self.assertLess(usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024), 60 << 20)
+        self.assertLess(peak * (1 if sys.platform == "darwin" else 1024), 60 << 20)
 
     def test_a_limit_on_addresses_leaves_room_beside_and_in_arenas(self):
         import resource
