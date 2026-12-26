@@ -17,6 +17,7 @@ import "program"
 import "recover"
 import "repair"
 import "show"
+import "stmt"
 import "types"
 
 fn glue(mem *Arena, parts []str) -> str {
@@ -713,6 +714,20 @@ fn left_out_uses(src *Source, from int, to int, name str, found *Later) {
     }
 }
 
+// How to sort or reverse the items, as whole, that an expression wants to have in order.
+fn sorted_first(b *Body, n *Node, whole str) -> str {
+    let m = b.mem
+    let items = source_of(b, n.a)
+    if not named_place(n.a) {
+        return glue(m, ["Give ", items, " a variable xs, write ", n.name, "(xs[..]) as a statement of its own, and use xs after it"])
+    }
+    let place = place_before(b, n.at, n.end, false, true, null)
+    if place == "" {
+        return glue(m, ["Write ", n.name, "(", whole, ") as a statement of its own, and use ", items, " after it"])
+    }
+    return glue(m, ["Write ", n.name, "(", whole, ")", place, ", and use ", items, " here"])
+}
+
 // Whether text that makes a value makes a str, so that an index gives a byte.
 fn makes_text(text str) -> bool {
     for start in ["concat(", "join("] {
@@ -742,7 +757,8 @@ fn owned_form(b *Body, n *Node, given str, wanted str, name str) -> str {
         // It gets a line of its own, where that is sure to change nothing else.
         let source = source_of(b, part.first)
         let at = offset_in(text, source)
-        if part.count > 1 or part.calls > 0 or not surely_new(b, part.first) or not surely_evaluates(n, part.first) or offset_in(text[at + 1..], source) >= 0 {
+        let first = part.first.at == n.at or not has_effect(b, part.first, false)
+        if part.count > 1 or part.calls > 0 or not first or not surely_new(b, part.first) or not surely_evaluates(n, part.first) or offset_in(text[at + 1..], source) >= 0 {
             return ""
         }
         let made = free_name(b, part.first.at, "made")
@@ -786,7 +802,7 @@ fn owned_form(b *Body, n *Node, given str, wanted str, name str) -> str {
         return rewrite(b, n, text)
     }
     var passes = false
-    let place = place_before(b, n.at, n.end, makes_text(text), before != "" or part.calls > 0 or has_call(b, n), &passes)
+    let place = place_before(b, n.at, n.end, makes_text(text), has_effect(b, n, true), &passes)
     if place == "" {
         return ""
     }
@@ -801,12 +817,30 @@ fn owned_form(b *Body, n *Node, given str, wanted str, name str) -> str {
     }
 }
 
-// Whether something in an expression, apart from itself, is a call.
-fn has_call(b *Body, n *Node) -> bool {
+// Whether evaluating an expression may do more than give a value: it has a call that is not
+// known to only read. replaced says that a message writes another call for one that nothing
+// declares.
+fn has_effect(b *Body, n *Node, replaced bool) -> bool {
+    if n.kind == K.Spawn {
+        return true
+    }
+    if n.kind == K.Call or n.kind == K.Method {
+        var call = n
+        if n.kind == K.Method {
+            call = method_call(b, n)
+        }
+        if call == null or (not built_in(b, call) and global(b.p, call) == null) {
+            if not replaced {
+                return true
+            }
+        } else if not only_reads(b, call) {
+            return true
+        }
+    }
     for part in [n.a, n.b, n.c, n.d] {
         var item = part
         while item != null {
-            if item.kind == K.Call or item.kind == K.Method or item.kind == K.Spawn or has_call(b, item) {
+            if has_effect(b, item, false) {
                 return true
             }
             item = item.next
@@ -814,6 +848,26 @@ fn has_call(b *Body, n *Node) -> bool {
     }
     return false
 }
+
+// Whether a call is one of the library that changes nothing.
+fn only_reads(b *Body, call *Node) -> bool {
+    if built_in(b, call) {
+        return match call.name {
+            "len", "concat", "text", "data", "view", "char", "arg", "argc" => true,
+            _ => false
+        }
+    }
+    let d = global(b.p, call)
+    return d != null and standard(d.src) and match d.n.name {
+        "str.find", "str.contains", "str.starts_with", "str.ends_with", "str.count", "str.char_count", "str.to_int", "str.to_float", "str.utf8_error", "str.trim" => true,
+        "str.to_upper", "str.to_lower", "str.replace", "join", "clone", "List.from", "List.last", "Map.get", "Map.has", "Builder.view" => true,
+        _ => false
+    }
+}
+
+// Whether a name stands for a value that can change, and not for a constant, a type or a
+// function.
+fn may_change(b *Body, name str) -> bool => find_binding(b, name) != null or find(b.p, b.src, name, null, -1) == null
 
 // Whether an expression is an arm of a match on the same line that gives an own variable.
 fn in_owned_match(s str, start int, at int) -> bool =>
@@ -833,9 +887,11 @@ fn ends_statement(s str, at int) -> bool => match right_of(s, at) {
 // Where a line can stand that makes what the expression between two offsets needs, or "".
 // That is right before the innermost statement, which must evaluate the expression once and
 // in any case, and no call before it, whose effect the line would come before. works says
-// that the expression has calls itself, so the statement may not read anything before it. A
-// branch or arm that is one value is a part of its statement. Say no to every form that is not
-// known. passes is set where the statement only passes it to what cannot keep it.
+// that the line has an effect itself, so the statement may not read what can change before the
+// expression. A branch or arm that is one value is a part of its statement. Say no to every form
+// that is not known. passes is set where the statement only passes it to what cannot keep it. It
+// is null where the line gives nothing that has to be freed. Every message that names a place
+// before a statement asks this.
 fn place_before(b *Body, at int, to int, bytes bool, works bool, passes *bool) -> str {
     // An error before this one took its statement out of the text, which still stands there.
     let given = b.src.given
@@ -888,7 +944,12 @@ fn place_before(b *Body, at int, to int, bytes bool, works bool, passes *bool) -
             continue
         }
         match word {
-            "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", ":", "{", "}", ";" => return "",
+            "return" => {
+                if passes != null or t.start != begin {
+                    return ""
+                }
+            },
+            "=>", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", ":", "{", "}", ";" => return "",
             "=" => {
                 if depth > 0 or (first != "let" and first != "var" and first != "own" and first != "if") {
                     return ""
@@ -919,8 +980,8 @@ fn place_before(b *Body, at int, to int, bytes bool, works bool, passes *bool) -
                 acts = acts or open[depth] != ""
             },
             _ => {
-                if t.kind == TK.Ident and not parse_keyword(word) and right_of(s, t.end) != "(" {
-                    reads = true
+                if t.kind == TK.Ident and last != "." and not parse_keyword(word) and right_of(s, t.end) != "(" {
+                    reads = reads or may_change(b, word)
                 }
             }
         }
@@ -936,7 +997,9 @@ fn place_before(b *Body, at int, to int, bytes bool, works bool, passes *bool) -
         true => open[depth - 1],
         false => ""
     }
-    *passes = not own_free(b, b.src) and passing_use(b, b.src, call, last, to, bytes)
+    if passes != null {
+        *passes = not own_free(b, b.src) and passing_use(b, b.src, call, last, to, bytes)
+    }
     if acts or (works and reads) {
         return ""
     }
@@ -3308,7 +3371,7 @@ fn method_known(b *Body, n *Node, ty *Type) -> str {
             "of" => undecided(m, "Write own xs = List.from([1, 2, 3])"),
             "sort", "reverse" => match n.a.next == null {
                 true => match statement(b.src, n.at, n.end) {
-                    false => glue(m, [n.name, " changes the items in place and returns nothing. Write ", n.name, "(", whole, ") as a statement before this one, and use ", place, " here"]),
+                    false => glue(m, [n.name, " changes the items in place and returns nothing. ", sorted_first(b, n, whole)]),
                     true => cat(m, "Write ", rewrite(b, n, glue(m, [n.name, "(", whole, ")"])))
                 },
                 false => ""

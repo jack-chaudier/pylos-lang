@@ -13,6 +13,7 @@ import "methods"
 import "parse"
 import "program"
 import "reach"
+import "recover"
 import "threads"
 import "repair"
 import "trace"
@@ -1160,6 +1161,21 @@ fn named_place(n *Node) -> bool {
     return n.kind == K.Name or ((n.kind == K.Field or (n.kind == K.Unary and n.name == "*")) and named_place(n.a))
 }
 
+// Whether the statement plainly has room for a line before it. Most loops do, and this is
+// asked for each one.
+fn follows_statement(b *Body) -> bool {
+    let s = b.src.given
+    var i = b.statement.at
+    if b.statement.src != b.src or i > len(s) {
+        return false
+    }
+    while i > 0 and (s[i - 1] == ' ' or line_break(s[i - 1])) {
+        i -= 1
+    }
+    let row = s[row_start(s, i)..i]
+    return i == 0 or ((s[i - 1] == '{' or s[i - 1] == ';' or (s[i - 1] != '>' and has_any(s[i..b.statement.at], ["\n", "\r"]))) and not has_any(row, ["//", "/*"]))
+}
+
 // What a loop goes over, how to name it and what makes it one that can change.
 fn collection_advice(b *Body, n *Node, map bool) -> Original {
     let m = b.mem
@@ -1198,16 +1214,21 @@ fn collection_advice(b *Body, n *Node, map bool) -> Original {
     }
     // The message gets the name, because few loops need one. See named_items.
     result.from = "\x01"
+    var around = ""
+    if not follows_statement(b) and place_before(b, place.at, place.end, false, true, null) == "" {
+        // It is the body of an arm.
+        around = "put { } around the loop and "
+    }
     if ty.kind != T.Array and not array_literal(place) and borrowed_part(b, place) == null {
         // Only the reader knows whether it is new, and whether the loop keeps a part of it.
-        result.first = glue(m, ["give ", source_of(b, place), " a variable ", result.from, " before the loop, with own if this block has to free it and with let if not"])
+        result.first = glue(m, [around, "give ", source_of(b, place), " a variable ", result.from, " before the loop, with own if this block has to free it and with let if not"])
         return result
     }
     var word = "let "
     if whole {
         word = "var "
     }
-    result.first = cat5(m, "write ", word, result.from, " = ", cat(m, source_of(b, place), " before the loop"))
+    result.first = cat5(m, cat(m, around, "write "), word, result.from, " = ", cat(m, source_of(b, place), " before the loop"))
     return result
 }
 

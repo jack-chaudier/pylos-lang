@@ -10010,7 +10010,7 @@ fn main() {
             ('fn f(n str) { println(f"no {n}!") }', 'Pass the parts as values of their own, as in println("no ", n, "!")'),
             ('let s = f"plain"', "Leave the f out"), ('fn f(n int) {}\nf("12")', "expected int, found str. Write 12 without quotes"),
             ('fn f(b []byte) -> bool => b == "ab"', "Write text(b), which borrows the bytes"),
-            ("const t = [1, 2, 3]\nfn f(xs []int) {}\nf(t[..])", "Write var copy = t before this, and slice copy here"),
+            ("const t = [1, 2, 3]\nfn f(xs []int) {}\nf(t[..])", "Write var copy = t in a line before this one, and slice copy here"),
             ("struct R { a int, b int }\nlet r = R { .. }\nprintln(r.zz)", "R has no field 'zz'. It has a, b"),
             ('own m Map[str, int] = Map.new()\nfn f(m *Map[str, int]) { m.at("a") += 1 }', 'requires a mutable place, and this is a pointer to one. Write *m.at("a") to change what it points to')):
             with self.subTest(code=code):
@@ -11605,7 +11605,7 @@ fn cyclic() -> List[N] {
             (own_char + 'let c = "abc"[0]\n', "let x str = c\nprintln(x)", 'Write own x str = concat(pad("", 1, c))', 'own x str = concat(pad("", 1, c))\nprintln(x)', "a\n"),
             (own_char + 'let letter = "abc"[0]\n', "println(len(chr(letter)))", 'Write own letter2 = concat(pad("", 1, letter)) in a line before this one, and letter2 here',
              'own letter2 = concat(pad("", 1, letter))\nprintln(len(letter2))', "1\n"),
-            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Give make() a variable before this, with own if this block has to free it and with let if not. List.from then makes the new value from it, in new memory",
+            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Give make() a variable in a line before this one, with own if this block has to free it and with let if not. List.from then makes the new value from it, in new memory",
              "own parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
             ("fn front(xs []int) -> []int => xs[..1]\nvar a = [1, 2]\n", "own xs List[int] = front(a[..])\nprintln(xs)", "Write own xs List[int] = List.from(front(a[..]))",
              "own xs List[int] = List.from(front(a[..]))\nprintln(xs)", "[1]\n"),
@@ -11616,7 +11616,7 @@ fn cyclic() -> List[N] {
             (words + "let line = 1\nlet joined = 2\nlet joined2 = 3\n", "println(ws.join())", 'Write own line2 = join(ws[..], ", ") in a line before this one, and line2 here',
              'own line2 = join(ws[..], ", ")\nprintln(line2, line + joined + joined2)', "a, b6\n"),
             ('fn many() -> []str {\n    var a = ["a", "b"]\n    return clone(a[..])\n}\n',
-             'println(many().join("-"))', "Give many() a variable before this, with own if this block has to free it and with let if not. join(parts, separator) then makes the new value from it, in new memory",
+             'println(many().join("-"))', "Give many() a variable in a line before this one, with own if this block has to free it and with let if not. join(parts, separator) then makes the new value from it, in new memory",
              'own parts = many()\nown line = join(parts[..], "-")\nprintln(line)', "a-b\n"),
             ('let s = "abc"\n', "println(s[0])", "Write char(s[0]) for the character", "println(char(s[0]))", "a\n"),
             ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var parts = make() and own xs List[int] = List.from(parts[..])",
@@ -11855,8 +11855,45 @@ fn cyclic() -> List[N] {
             ('let s = "a"\n/* it\'s\n   don\'t */\nprintln(s.upper())\n', "in a line before this one")):
             self.assertRegex(self.first(code)["message"], r"Write own t = \S+\.to_upper\(\) " + re.escape(place) + ", and t here$")
         # A program function can give what is its own, or a part of something else.
-        self.assertIn("Give get(r) a variable before this, with own if this block has to free it and with let if not. ",
+        self.assertIn("Give get(r) a variable in a line before this one, with own if this block has to free it and with let if not. ",
                       self.first('struct R { parts []str }\nfn get(r R) -> []str => r.parts\nlet r = R { parts: [] }\nprintln(",".join(get(r)))\n')["message"])
+
+    def test_nothing_with_an_effect_moves_over_what_is_read(self):
+        start = """struct P { n int }
+fn P.name(p *P) -> int { p.n += 10; return p.n }
+fn bump(n *int) -> int { *n += 10; return *n }
+fn mk(n *int) -> []int { *n += 10; let v = alloc(int, 1); v[0] = *n; return v }
+fn text_of(a int, given str) -> int { println(a, " ", given); return 1 }
+fn list_of(a int, v List[int]) {}
+fn items_of(a int, v []int) {}
+const LIMIT = 5
+const SOME = [7, 8]
+var count = 1
+var p = P { n: 1 }
+var xs = [3, 1, 2]
+let words = ["a", "b"]
+"""
+        here = "in a line before this one"
+        for earlier, value, message in (
+            ("count", "bump(&count)", None), ("p.n", "p.name()", None), ("bump(&count)", "count", None), ("LIMIT", "bump(&count)", f"Write s = concat(bump(&count)) {here}, and s here"), ("1", "p.name()", f"Write s = concat(p.name()) {here}, and s here"),
+            # What only reads can run before another read.
+            ("count", "count", f"Write s = concat(count) {here}, and s here"), ("count", "words[len(words) - 1].toUpperCase()", f"Write t = words[len(words) - 1].to_upper() {here}, and t here")):
+            said = self.first(f"{start}let j = text_of({earlier}, {value})\nprintln(j)\n")["message"]
+            self.assertIn(message or "makes it in new memory, which something has to free after the last use", said)
+            self.assertEqual("before this" in said, message is not None, said)
+        for code, message in (
+            ("list_of(count, mk(&count))", "Give mk(&count) a variable, with own"), ("list_of(LIMIT, mk(&count))", f"Give mk(&count) a variable {here}, with own"),
+            ("items_of(xs[0], xs.sort())", "Write sort(xs[..]) as a statement of its own, and use xs after it"), ("items_of(1, xs.sort())", f"Write sort(xs[..]) {here}, and use xs here"),
+            ("items_of(1, [2, 1].reverse())", "Give [2, 1] a variable xs, write reverse(xs[..]) as a statement of its own, and use xs after it"),
+            ("items_of(bump(&count), SOME[..])", "'SOME' is a const. Copy it into a var"), ("println(1); items_of(count, SOME[..])", "Write var copy = SOME before this statement, and slice copy here")):
+            self.assertIn(message, self.first(start + code + "\n")["message"])
+        # The body of an arm has no line before it.
+        for body, first in (("for x in ps() { x.n = 1 }", "First put { } around the loop and write var items = ps() before the loop. "), ("{ for x in ps() { x.n = 1 } }", "First write var items = ps() before the loop. ")):
+            self.assertIn(first, self.first(f"struct P {{ n int }}\nfn ps() -> [1]P => [P {{ n: 1 }}]\nlet k = 1\nmatch k {{\n    1 => {body}\n    _ => {{}}\n}}\n")["message"])
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen = hints.order_failures(str(PYLOS), folder, step=149)
+        self.assertEqual(bad, [])
+        self.assertGreater(sum(count for outcome, count in seen.items() if outcome.endswith("followed")), 3)
 
     def test_hints_say_how_a_loop_can_change_what_it_is_over(self):
         with tempfile.TemporaryDirectory() as folder:

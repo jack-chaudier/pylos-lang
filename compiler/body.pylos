@@ -619,10 +619,13 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     if s == null and root.kind == K.Name {
         advice = cat3(b.mem, "'", root.name, "' is a const. Copy it into a var")
         let copy = free_name(b, root.at, "copy")
-        if what == "slicing an array" and n == root {
-            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, " before this, and slice ", copy, " here"])
+        let place = place_before(b, root.at, root.end, false, false, null)
+        if place == "" {
+            // No line can stand right before it, or something else comes first.
+        } else if what == "slicing an array" and n == root {
+            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, place, ", and slice ", copy, " here"])
         } else if has_part(what, "Slicing it with") and n == root {
-            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, " before this, and ", copy, "[..] here"])
+            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, place, ", and ", copy, "[..] here"])
         }
     }
     reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))

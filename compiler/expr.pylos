@@ -467,7 +467,7 @@ struct Spread {
 }
 
 // The advice for a value that only the reader knows to be new memory or a part of another.
-fn named_first(b *Body, n *Node, name str) -> str => glue(b.mem, ["Give ", source_of(b, n), " a variable before this, with own if this block has to free it and with let if not. ", name, " then makes the new value from it, in new memory, which something has to free after the last use"])
+fn named_first(b *Body, n *Node, name str) -> str => glue(b.mem, ["Give ", source_of(b, n), " a variable", place_before(b, n.at, n.end, false, has_effect(b, n, false), null), ", with own if this block has to free it and with let if not. ", name, " then makes the new value from it, in new memory, which something has to free after the last use"])
 
 fn as_items(b *Body, n *Node, ty *Type) -> Spread {
     let m = b.mem

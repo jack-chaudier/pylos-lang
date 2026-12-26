@@ -1277,6 +1277,113 @@ def inner_failures(compiler, folder, step=1, workers=4):
     return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
 
 
+# A call whose arguments are evaluated in order, as EARLIER and then a value that is wrong there. Each wrong value has the
+# function that takes it and what is right in its place, which evaluates the same at the same time.
+ORDER_START = """const LIMIT = 5
+const SOME = [7, 8]
+enum Item { A, B }
+struct P { n int }
+fn P.name(p *P) -> int { p.n += 10; return p.n }
+fn bump(n *int) -> int { *n += 10; return *n }
+fn look(n int) -> int { println("look ", n); return n }
+fn mk(n *int) -> []int { *n += 10; let v = alloc(int, 1); v[0] = *n; return v }
+fn mks(n *int) -> []str { *n += 10; let v = alloc(str, 2); v[0] = "m"; v[1] = "n"; return v }
+fn add(xs *List[str]) -> str { xs.push("added"); return "x" }
+fn text_of[T](a T, s str) -> int { println(a, " ", s); return 1 }
+fn list_of[T](a T, v List[int]) -> int { println(a, " ", v); return 1 }
+fn items_of[T](a T, v []int) -> int { println(a, " ", v); return 1 }
+fn sorted(v []int) -> []int { sort(v); return v }
+fn turned(v []int) -> []int { reverse(v); return v }
+fn same(v []int) -> []int => v
+"""
+ORDER_EARLIER = {"1": False, "2.5": False, '"text"': False, "LIMIT": False, "Item.B": False, "true": False, "-2 * 3": False, "count": True, "p.n": True, "xs[0]": True, "name": True, "len(words)": True, "count + 1": True, "words": True, "look(9)": True, "bump(&count)": True}
+ORDER_VALUES = {
+    "bump(&count)": ("text_of", "concat(bump(&count))"), "p.name()": ("text_of", "concat(p.name())"), "count": ("text_of", "concat(count)"), "add(&words).toUpperCase()": ("text_of", "add(&words).to_upper()"),
+    "name.toUpperCase()": ("text_of", "name.to_upper()"), "words[len(words) - 1].toUpperCase()": ("text_of", "words[len(words) - 1].to_upper()"), "(name + bump(&count))": ("text_of", "concat(name, bump(&count))"), "b.take().toUpperCase()": ("text_of", "b.take().to_upper()"),
+    "mks(&count).join(\",\")": ("text_of", "join(mks(&count), \",\")"), "mk(&count)": ("list_of", "List.from(mk(&count))"), "xs.sort()": ("items_of", "sorted(xs[..])"), "xs.reverse()": ("items_of", "turned(xs[..])"), "SOME[..]": ("items_of", "same([7, 8])"),
+}
+ORDER_WHOLES = ["#", "let j = #\nprintln(j)", "println(#)", "total += #", "if # > 0 { println(count) }", "if yes and # > 0 { println(count) }", "if not yes { println(0) } else if # > 0 { println(count) }", "if yes { # }", "println(0); #", "let j = if yes { # } else { 0 }\nprintln(j)",
+                "match k { 0 => #, _ => println(1) }", "for i in 0..# { println(i) }", "while k < 2 and # > 0 { k += 1 }", "for _ in 0..2 {\n    #\n}", "return #", "defer #"]
+
+
+def order_failures(compiler, folder, step=1, workers=4):
+    """Statements with a value whose repair moves something before the statement that do not compile, print something else
+    or leak after the messages are followed, and how many outcomes there were for each wording."""
+    jobs = list(itertools.islice(enumerate(itertools.product(ORDER_WHOLES, ORDER_EARLIER, ORDER_VALUES)), 0, None, step))
+    state = """fn work(yes bool) -> int {
+var name = "bob"
+var count = 1
+var total = 0
+var k = 0
+var p = P { n: 1 }
+var xs = [3, 1, 2]
+own words = List.from(["a", "b"])
+own b = Builder.new()
+b.add("built")
+defer println(count, " ", p.n, " ", xs, " ", words, " ", total)
+"""
+
+    def follow(numbered):
+        number, (whole, earlier, value) = numbered
+        source = pathlib.Path(folder) / f"order{number}.pylos"
+        taker, right = ORDER_VALUES[value]
+        end = "\n}\nprintln(work(true))\n" if whole == "return #" else "\nreturn 1\n}\nprintln(work(true))\n"
+
+        def program(given):
+            return ORDER_START + state + whole.replace("#", f"{taker}({earlier}, {given})") + end
+
+        def run(text, *arguments):
+            source.write_text(text)
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+        want = run(program(right), "run")
+        if want.returncode:
+            return "not accepted", None
+        new, said, at, kinds = program(value), "", value, []
+        for _ in range(4):
+            messages = json.loads(run(new, "check", "--json").stdout)["diagnostics"]
+            if not messages:
+                break
+            found = messages[0]
+            message = found["message"]
+            said += message + "\n"
+            if choice := CHOICE.search(message):
+                message = re.sub(r"\b([Ww]rite )(?=\w+ = )", r"\1own ", message[:choice.start()], count=1)
+            place = re.search(BEFORE, message)
+            if repair := kinds and (found.get("fix") or found.get("suggest")):
+                # What was named needs a [..] here.
+                new, at = repaired(new, repair["edits"]), repair["edits"][-1]["text"]
+                continue
+            kind = "give" if "Give " in message else "sort" if "changes the items" in message else "const" if "is a const" in message else "write"
+            kinds.append(kind)
+            if not place:
+                return f"{kinds[0]}: no place", None
+            line, use = None, None
+            if kind == "give":
+                at, line, use = value.removesuffix('.join(",")'), "own given = " + re.search(r"Give (.*) a variable", message)[1], "given"
+            elif kind == "sort":
+                line, use = re.search(r"Write (.*)" + BEFORE, message)[1], re.search(r"and use (.*) here$", message)[1]
+            elif kind == "const":
+                line, use = re.search(r"Write (.*)" + BEFORE + r", and (?:slice )?(.*) here$", message).groups()
+                use += "[..]" * ("slice" in message)
+            else:
+                line, use = re.search(r"[Ww]rite (.*?)" + BEFORE + r", and (\w+) here", message).groups()
+            # The same place for every wording, with a name that the program does not have.
+            followed = taken(new, {"message": f"Write own zz = 1{place[0]}, and zz here", "line": found["line"], "column": new.split("\n")[found["line"] - 1].index(f", {at}") + 3}, at)
+            new = re.sub(r"\bzz\b", lambda _: use, followed.replace("own zz = 1", re.sub(r" and (?=(?:own|let|var) )", "; ", line)))
+            at = use
+        if not said:
+            return "right as written", None
+        got = run(new, "run", "--leaks")
+        if got.returncode or got.stderr or got.stdout != want.stdout:
+            return "wrong", f"{said}\n{new}\n{got.stdout}{got.stderr[:600]}\nwanted {want.stdout}"
+        return f"{kinds[0]}: followed", None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(follow, jobs))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
 def header_jobs(names=LISTED):
     """Headers from their tokens, as (header, whether it has the name of a method of the library as a name)."""
     gaps = ("", " ", "\t", "\n", "  // c\n", " /* c */ ", "/* a /* b */ c */", "\n\n")
@@ -1347,9 +1454,10 @@ if __name__ == "__main__":
         many, followed_many = many_place_failures(compiler, folder)
         headers, headed = header_failures(compiler, folder)
         inner, inside = inner_failures(compiler, folder)
+        order, ordered = order_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for text in files + claims + places + many + headers + inner:
+    for text in files + claims + places + many + headers + inner + order:
         print(text)
     for outcome, about, message, code in owners:
         print(f"{outcome}: {about}: {message}\n{code}")
@@ -1357,5 +1465,5 @@ if __name__ == "__main__":
         print(f"{given}\n{said}\n{text}\n{error}")
     print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong,",
           dict(claimed), "with a method of the program,", len(claims), "wrong,", dict(placed), "about places,", len(places), "wrong,",
-          dict(followed_many), "with several in a statement,", len(many), "wrong,", dict(headed), "about headers,", len(headers), "wrong,", dict(inside), "with new memory inside,", len(inner), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or many or headers or inner))
+          dict(followed_many), "with several in a statement,", len(many), "wrong,", dict(headed), "about headers,", len(headers), "wrong,", dict(inside), "with new memory inside,", len(inner), "wrong,", dict(ordered), "about order,", len(order), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or many or headers or inner or order))
