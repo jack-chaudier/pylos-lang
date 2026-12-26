@@ -73,9 +73,70 @@ fn owned_value(b *Body, n *Node, text str, name str) -> str => write_owned(b, n,
 fn write_owned(b *Body, n *Node, before str, text str, name str) -> str {
     let form = owned_form(b, n, before, text, name)
     if form == "" {
-        return new_memory(b.mem, text)
+        return lone_memory(b, n, text)
     }
     return cat(b.mem, "Write ", form)
+}
+
+// What to say where no line is right for text that stands for an expression.
+fn lone_memory(b *Body, n *Node, text str) -> str {
+    let part = new_part(b, n, text)
+    if part.first == null {
+        return new_memory(b.mem, text)
+    }
+    let how = match surely_new(b, part.first) {
+        true => " is new memory too, and needs a name of its own and a free. ",
+        false => " can be new memory too. Then it needs a name of its own and a free. "
+    }
+    return glue(b.mem, [source_of(b, part.first), how, new_memory(b.mem, text)])
+}
+
+// The new memory that an expression needs only on the way to its value. No own could free it.
+struct NewPart {
+    first *Node
+    count int
+    // How many calls there are that may do more than give a value.
+    calls int
+}
+
+// The parts of an expression that stand in the text for it and can be new memory.
+fn new_part(b *Body, n *Node, text str) -> NewPart {
+    var found = NewPart { first: null, count: 0, calls: 0 }
+    find_new(b, n, n, text, &found)
+    return found
+}
+
+// Where a text has a part, or -1.
+fn offset_in(s str, part str) -> int {
+    for i in 0..len(s) - len(part) + 1 {
+        if s[i..i + len(part)] == part {
+            return i
+        }
+    }
+    return -1
+}
+
+fn find_new(b *Body, whole *Node, n *Node, text str, found *NewPart) {
+    if n.kind == K.Call or n.kind == K.Method or n.kind == K.Alloc {
+        let source = source_of(b, n)
+        let ty = probe(b, n).ty
+        let made = ty != null and refers(ty) and (n.kind == K.Alloc or may_be_new(b, n)) and source != text and has_part(text, source)
+        if made {
+            found.count += 1
+            if found.first == null {
+                found.first = n
+            }
+        } else if n != whole {
+            found.calls += 1
+        }
+    }
+    for part in [n.a, n.b, n.c, n.d] {
+        var item = part
+        while item != null {
+            find_new(b, whole, item, text, found)
+            item = item.next
+        }
+    }
 }
 
 // What to say where no single line is right, because what keeps the value is not known.
@@ -619,13 +680,27 @@ fn makes_text(text str) -> bool {
 // there would free it. An own alone stands only where every use is one that cannot keep the
 // value, and a let or var alone only where the same block frees it. Otherwise the reader
 // has to choose.
-fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
+fn owned_form(b *Body, n *Node, given str, wanted str, name str) -> str {
     let m = b.mem
     let s = b.src.text
+    var before = given
+    var text = wanted
     b.src.fix = null
     if operates(left_of(s, n.at)) or operates(right_of(s, n.end)) and right_of(s, n.end + 1) != "/" {
         // What the whole of it means is not known here.
         return ""
+    }
+    let part = new_part(b, n, text)
+    if part.first != null {
+        // It gets a line of its own, where that is sure to change nothing else.
+        let source = source_of(b, part.first)
+        let at = offset_in(text, source)
+        if part.count > 1 or part.calls > 0 or not surely_new(b, part.first) or not surely_evaluates(n, part.first) or offset_in(text[at + 1..], source) >= 0 {
+            return ""
+        }
+        let made = free_name(b, part.first.at, "made")
+        before = glue(m, [before, "own ", made, " = ", source, " and "])
+        text = glue(m, [text[..at], made, text[at + len(source)..]])
     }
     let start = after_space(s, row_start(s, n.at))
     let word = right_of(s, start)
@@ -3385,7 +3460,7 @@ fn check_operator(b *Body, n *Node) {
         let form = owned_form(b, n, "", joined, "s")
         b.src.fix = null
         if form == "" {
-            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. ", new_memory(m, joined)))
+            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. ", lone_memory(b, n, joined)))
         }
         if len(unchosen(form)) < len(form) {
             reject(b.src, n.at, cat(m, "operator '+' is not defined for str. Pass several values to print, or write ", form))

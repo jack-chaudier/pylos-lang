@@ -11788,6 +11788,21 @@ fn cyclic() -> List[N] {
         self.assertEqual(messages("println(name.toUpperCase())\n    let t = 1\n    println(t)"), [first.replace("own t", "own t2").replace("and t ", "and t2 ")])
         self.assertEqual(messages("println(name.toUpperCase())\n}\nfn f(t str) {\n    println(t.toUpperCase())"), [first, "Write own t2 = t.to_upper() in a line before this one, and t2 here"])
 
+    def test_new_memory_on_the_way_gets_a_name_of_its_own(self):
+        for code, message, right in (
+            ("println(concat(v).toUpperCase())", "Write own made = concat(v) and own t = made.to_upper() in a line before this one, and t here", "own made = concat(v)\nown t = made.to_upper()\nprintln(t)"),
+            ("let x = concat(v).toUpperCase()\nprintln(x)", "Write own made = concat(v) and own x = made.to_upper()", "own made = concat(v)\nown x = made.to_upper()\nprintln(x)"),
+            ("println(again(name).toUpperCase())", "again(name) can be new memory too. Then it needs a name of its own and a free. again(name).to_upper makes it in new memory, which something has to free after the last use", "own a = again(name)\nown t = a.to_upper()\nprintln(t)"),
+            # This one surely gives a part of what it takes.
+            ("println(part(name).toUpperCase())", "Write own t = part(name).to_upper() in a line before this one, and t here", "own t = part(name).to_upper()\nprintln(t)"),
+            ("let x = concat(v) + concat(v)\nprintln(x)", "concat(v) is new memory too, and needs a name of its own and a free. concat makes it in new memory, which something has to free after the last use", "own a = concat(v)\nown x = concat(a, a)\nprintln(x)")):
+            start = 'fn again(s str) -> str => concat(s)\nfn part(s str) -> str => s\nlet v = 5\nlet name = "a"\n'
+            found = self.first(start + code + "\n")
+            self.assertTrue(found["message"].endswith(". " + message), found["message"])
+            self.assertNotIn("suggest", found)
+            self.source.write_text(start + right + "\n")
+            self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
+
     def test_a_hint_says_where_a_line_belongs(self):
         for code, place in (
             ('let s = "a"\nprintln(s.upper())\n', "in a line before this one"),
