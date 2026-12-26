@@ -42,6 +42,30 @@ jobs:
           fi
       - run: make -j4 check
       - run: make sanitize
+      # For now: where the time of a sanitized program goes on arm64. The library tests take
+      # 160 seconds under the sanitizer there and 20 to 30 on x86 with the same compiler, and
+      # the compiler needs over a minute to check itself where x86 needs a second.
+      - name: Measure a sanitized program
+        if: always() && matrix.os == 'ubuntu-22.04-arm'
+        run: |
+          set +e
+          measure() {
+            name=$1; shift
+            start=$(date +%s%N)
+            timeout 90 "$@" > /dev/null 2>&1
+            echo "$name: status $?, $(( ($(date +%s%N) - start) / 1000000 )) ms"
+          }
+          small="./pylos test --sanitize --timeout 80 --filter lays\\ out\\ what tests/std.pylos"
+          deep="./pylos test --sanitize --timeout 80 --filter JSON\\ nests tests/std.pylos"
+          self="target/bootstrap/instrumented check compiler/main.pylos"
+          measure "building the tests and one small test" sh -c "$small"
+          measure "building the tests and the deep JSON test" sh -c "$deep"
+          for options in detect_stack_use_after_return=0 malloc_context_size=0; do
+            ASAN_OPTIONS=$options measure "building the tests and the deep JSON test, $options, next to three others" sh -c "$deep" &
+            ASAN_OPTIONS=detect_leaks=0:$options measure "the compiler checks itself, $options, next to three others" sh -c "$self" &
+          done
+          wait
+          true
       # These systems have a clang, which compiles checked runs when CC is not set.
       # One system is enough to test them with GCC as well.
       - name: Test checked runs with GCC too
