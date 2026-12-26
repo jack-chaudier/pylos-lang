@@ -7,6 +7,7 @@ import multiprocessing
 import os
 from pathlib import Path
 from random import Random
+import platform
 import re
 import resource
 import select
@@ -1763,7 +1764,7 @@ println(len(s))''')
             code = "\n".join(re.findall("^#(?:define _X|include).*", rest, re.M)) + "\n" + code
         # Give each structure a second name and compare the layouts.
         pattern = re.compile(r"^(?:typedef )?struct (\w*) ?\{ (.*) \} ?(\w*);\n", re.M)
-        self.assertEqual(len(pattern.findall(declared)), 11)
+        self.assertEqual(len(pattern.findall(declared)), 9)
         for tag, fields, alias in pattern.findall(declared):
             real, copy = alias or f"struct {tag}", f"struct mine_{alias or tag}"
             names = [a or b for a, b in re.findall(r"\b(\w+)(?:\[\d+\])?;|\(\*(\w+)\)", fields)]
@@ -6937,6 +6938,7 @@ println("done")
                 result = self.invoke("run", *mode, "main.pylos", status=1)
                 self.assertEqual(result.stderr, b"main.pylos:8: runtime error: the thread was joined before. Join each one once\n")
 
+    @unittest.skipUnless(platform.libc_ver()[0] == "glibc", "only there join keeps threads")
     def test_a_second_join_is_reported_at_its_line_in_every_mode(self):
         work = "fn work(n int) { assert(n >= 0) }\n"
         slow = "fn slow() {\n    sleep(0.3)\n    println(\"slow thread ends\")\n}\n"
@@ -6975,6 +6977,7 @@ println("done")
                 result = self.invoke("test", *mode, "main.pylos", status=1)
                 self.assertIn(b"main.pylos:6: the thread was joined before. Join each one once", result.stdout + result.stderr)
 
+    @unittest.skipUnless(platform.libc_ver()[0] == "glibc", "only there join keeps threads")
     def test_joins_at_once_and_of_many_threads(self):
         # Of two joins at once one waits, and the other is told at once.
         self.source.write_text("fn work() { sleep(0.0001) }\nfn joiner(t thread) {\n    join(t)\n}\nlet t = spawn work()\nlet u = spawn joiner(t)\njoin(t)\njoin(u)\nprintln(\"end\")\n")
@@ -7055,6 +7058,7 @@ fn same(t thread, u thread) -> bool => pthread_equal(t, u) != 0
                                             preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (size, size)))
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "300\n", ""))
 
+    @unittest.skipUnless(platform.libc_ver()[0] == "glibc", "only there join keeps threads")
     def test_a_thread_is_the_pthread_t_of_c(self):
         (self.root / "helper.c").write_text("""#define _GNU_SOURCE
 #include <pthread.h>

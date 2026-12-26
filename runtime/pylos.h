@@ -32,13 +32,6 @@ typedef struct __sFILE FILE;
 typedef struct _opaque_pthread_t *pthread_t;
 typedef struct _opaque_pthread_attr_t pthread_attr_t;
 struct _opaque_pthread_attr_t { long __sig; char __opaque[56]; };
-typedef struct _opaque_pthread_mutex_t pthread_mutex_t;
-struct _opaque_pthread_mutex_t { long __sig; char __opaque[56]; };
-typedef struct _opaque_pthread_cond_t pthread_cond_t;
-struct _opaque_pthread_cond_t { long __sig; char __opaque[40]; };
-typedef struct _opaque_pthread_mutexattr_t pthread_mutexattr_t;
-typedef struct _opaque_pthread_condattr_t pthread_condattr_t;
-typedef unsigned long pthread_key_t;
 struct timespec { time_t tv_sec; long tv_nsec; };
 struct rlimit { uint64_t rlim_cur; uint64_t rlim_max; };
 typedef struct { void *ss_sp; size_t ss_size; int ss_flags; } stack_t;
@@ -84,7 +77,6 @@ void *realloc(void *, size_t);
 void free(void *);
 _Noreturn void exit(int);
 _Noreturn void _exit(int);
-int atexit(void (*)(void));
 char *getenv(const char *);
 double strtod(const char *, char **);
 float strtof(const char *, char **);
@@ -123,15 +115,6 @@ int pthread_attr_destroy(pthread_attr_t *);
 int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 int pthread_join(pthread_t, void **);
 pthread_t pthread_self(void);
-int pthread_atfork(void (*)(void), void (*)(void), void (*)(void));
-int pthread_key_create(pthread_key_t *, void (*)(void *));
-int pthread_setspecific(pthread_key_t, const void *);
-int pthread_mutex_init(pthread_mutex_t *, const pthread_mutexattr_t *);
-int pthread_mutex_lock(pthread_mutex_t *);
-int pthread_mutex_unlock(pthread_mutex_t *);
-int pthread_cond_init(pthread_cond_t *, const pthread_condattr_t *);
-int pthread_cond_signal(pthread_cond_t *);
-int pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 size_t pthread_get_stacksize_np(pthread_t);
 #else
 #ifndef _XOPEN_SOURCE
@@ -1219,11 +1202,13 @@ static inline void py_sleep(double seconds, const char *file, int line) {
     struct timespec t = {whole, (long)((seconds - (double)whole) * 1e9)};
     while (nanosleep(&t, &t)) if (errno != EINTR) py_fail(file, line, "sleep failed");
 }
+#if defined(__linux__) && defined(__GLIBC__) && !defined(__UCLIBC__)
 /* A thread is what the system calls it, so that C and the program mean the same by it. The
  * system uses that value again for a later thread as soon as pthread_join has returned. To
  * report a second join, join waits for the end of a thread by itself, and pthread_join comes
  * later: PY_THREADS_KEPT joined threads are kept, and for as long nobody gets their value. Each holds
- * some 30 KB, and the addresses of its stack. */
+ * some 30 KB, and the addresses of its stack. This needs a way to tell a new thread of C from
+ * an old one of the same value, so only a system with one has it. */
 #ifndef PY_THREADS_KEPT
 #if defined(PY_TRACED) || defined(PY_CHECKED) || defined(PY_SANITIZED)
 #define PY_THREADS_KEPT 256
@@ -1239,9 +1224,7 @@ typedef struct py_running {
     void *(*fn)(void *), *arg;
     pthread_mutex_t lock; // for over
     pthread_cond_t ended;
-#ifdef __GLIBC__
     clockid_t clock; // no other thread alive has it
-#endif
     int uses; // by spawn, and by the table
     int rounds;
     bool over, listed, joined;
@@ -1348,9 +1331,7 @@ static void *py_thread_starts(void *raw) {
     py_running *r = raw;
     void *(*fn)(void *) = r->fn, *arg = r->arg;
     pthread_setspecific(py_threads_run.key, r);
-#ifdef __GLIBC__
     pthread_getcpuclockid(pthread_self(), &r->clock);
-#endif
     py_threads_lock();
     py_thread_list(r, pthread_self());
     py_threads_unlock();
@@ -1365,7 +1346,7 @@ static inline py_running *py_thread_new(void *(*fn)(void *), void *arg) {
             py_threads_run.slots = py_threads_run.few;
             py_threads_run.room = PY_FEW_THREADS;
             py_threads_run.most = PY_THREADS_KEPT;
-#if !defined(PY_SANITIZED) && !defined(__APPLE__)
+#ifndef PY_SANITIZED
             // Under a limit on addresses, leave nearly all of them to the program.
             struct rlimit limit;
             if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur / PY_STACK_SIZE / 32 < PY_THREADS_KEPT) {
@@ -1422,16 +1403,12 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *fil
     return t;
 }
 static const char py_joined_before[] = "the thread was joined before. Join each one once";
-#ifdef __linux__
 /* The value points into the stack of the thread, which goes back to the system after the
  * join. Looking there again would end the program without a word. */
 static inline bool py_thread_gone(pthread_t t) {
     uintptr_t page = (uintptr_t)t & -(uintptr_t)sysconf(_SC_PAGESIZE);
     return msync((void *)page, 1, MS_ASYNC) && errno == ENOMEM;
 }
-#else
-static inline bool py_thread_gone(pthread_t t) { (void)t; return false; }
-#endif
 static inline void py_join(py_thread t, const char *file, int line) {
     if (!t) py_fail(file, line, "this thread was never started. Join what spawn returned");
     // A sanitizer ends the program in its own words here.
@@ -1446,19 +1423,16 @@ static inline void py_join(py_thread t, const char *file, int line) {
     int error = 0;
     if (r) {
         pthread_mutex_lock(&r->lock);
-#ifdef __GLIBC__
         // As long as this has the lock the thread does not end, so nothing is joined here.
         // It says whether C has detached the thread, or is in a join of it.
         extern int py_timed_join(pthread_t, void **, const struct timespec *) __asm__("pthread_timedjoin_np");
         if (!r->over) error = py_timed_join(t, NULL, &(struct timespec){0, 0});
         if (error == ETIMEDOUT) error = 0;
-#endif
         while (!error && !r->over) pthread_cond_wait(&r->ended, &r->lock);
         pthread_mutex_unlock(&r->lock);
         if (error) py_fail(file, line, strerror(error));
     }
     if (py_thread_gone(t)) py_fail(file, line, py_joined_before);
-#ifdef __GLIBC__
     // C joined or detached the thread that spawn started, and has another one of that name.
     clockid_t clock;
     if (r && !pthread_getcpuclockid(t, &clock) && clock != r->clock) {
@@ -1467,7 +1441,6 @@ static inline void py_join(py_thread t, const char *file, int line) {
         py_threads_unlock();
         r = NULL;
     }
-#endif
     if (!r) {
         error = pthread_join(t, NULL);
         if (error) py_fail(file, line, error == ESRCH ? py_joined_before : strerror(error));
@@ -1482,6 +1455,77 @@ static inline void py_join(py_thread t, const char *file, int line) {
     py_threads_unlock();
     py_release_threads(most);
 }
+#else
+#ifdef PY_SANITIZED
+// A sanitizer ends the program in its own words when a thread is joined a second
+// time, before pthread_join can answer. These are the threads not yet joined.
+static struct {
+    pthread_t *threads;
+    size_t len, room;
+    char lock;
+} py_unjoined;
+// Adds a thread, or takes one out and says whether it was there.
+static bool py_unjoined_change(pthread_t t, bool add) {
+    bool found = false, grown = true;
+    while (__atomic_test_and_set(&py_unjoined.lock, __ATOMIC_ACQUIRE)) nanosleep(&(struct timespec){0, 1000}, NULL);
+    if (add) {
+        if (py_unjoined.len == py_unjoined.room) {
+            size_t room = py_unjoined.room ? py_unjoined.room * 2 : 16;
+            pthread_t *threads = realloc(py_unjoined.threads, room * sizeof(*threads));
+            grown = threads != NULL;
+            if (grown) py_unjoined.threads = threads, py_unjoined.room = room;
+        }
+        if (grown) py_unjoined.threads[py_unjoined.len++] = t;
+    } else {
+        for (size_t i = py_unjoined.len; i-- > 0 && !found;) {
+            found = py_unjoined.threads[i] == t;
+            if (found) py_unjoined.threads[i] = py_unjoined.threads[--py_unjoined.len];
+        }
+    }
+    __atomic_clear(&py_unjoined.lock, __ATOMIC_RELEASE);
+    return add ? grown : found;
+}
+#endif
+static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *file, int line) {
+    pthread_t t;
+    pthread_attr_t attributes;
+    int error = pthread_attr_init(&attributes);
+    if (!error) {
+        pthread_attr_setstacksize(&attributes, __atomic_load_n(&py_thread_stack, __ATOMIC_RELAXED));
+        error = pthread_create(&t, &attributes, fn, arg);
+        if (error) {
+            // A limit on address space can leave room for smaller stacks only.
+            __atomic_store_n(&py_thread_stack, PY_SMALL_STACK, __ATOMIC_RELAXED);
+            pthread_attr_setstacksize(&attributes, PY_SMALL_STACK);
+            error = pthread_create(&t, &attributes, fn, arg);
+        }
+        pthread_attr_destroy(&attributes);
+    }
+    if (error) {
+        char text[160];
+        snprintf(text, sizeof(text), "cannot start a thread: %s", strerror(error));
+        py_fail(file, line, text);
+    }
+#ifdef PY_SANITIZED
+    if (!py_unjoined_change(t, true)) py_fail(file, line, "out of memory");
+#endif
+    return t;
+}
+static inline void py_join(py_thread t, const char *file, int line) {
+    if (!t) py_fail(file, line, "this thread was never started. Join what spawn returned");
+#if defined(PY_SANITIZED)
+    int error = py_unjoined_change(t, false) ? pthread_join(t, NULL) : ESRCH;
+#elif defined(__linux__)
+    // The handle points into the thread's stack, which goes back to the system
+    // after the first join. Looking there again would end the program without a word.
+    uintptr_t page = (uintptr_t)t & -(uintptr_t)sysconf(_SC_PAGESIZE);
+    int error = msync((void *)page, 1, MS_ASYNC) && errno == ENOMEM ? ESRCH : pthread_join(t, NULL);
+#else
+    int error = pthread_join(t, NULL);
+#endif
+    if (error) py_fail(file, line, error == ESRCH ? "the thread was joined before. Join each one once" : strerror(error));
+}
+#endif
 /* Checks used by generated code. */
 #if defined(__APPLE__)
 #define PY_SYMBOL "_"
