@@ -1339,13 +1339,26 @@ fn spread_lost(log *Log, part *Unit) {
     let to = body_end(s, part.at)
     let from = body_start(s, part.at)
     var at = find_statement(s, from, to, from - 1, true)
+    // Where this row ends and its last brace opens. One row can hold all the statements.
+    var row = at
+    var brace = -1
     while at < to {
+        if at >= row {
+            row = at
+            brace = -1
+            while row < len(s) and not line_break(s[row]) {
+                if s[row] == '{' {
+                    brace = row
+                }
+                row += 1
+            }
+        }
         let end = find_statement(s, at, to, at, true)
         let word = right_of(s, at)
         let before = log.lost
         if (word == "let" or word == "var" or word == "own") and mentions_lost(log, s[at..end], part) {
             lose_words(log, s, at + len(word), end, "={\n")
-        } else if has_part(line_at(s, at), "{") and mentions_lost(log, line_at(s, at), part) {
+        } else if brace >= at and mentions_lost(log, line_at(s, at), part) {
             lose_line(log, s, at)
         }
         keep_within(log, before, part)
