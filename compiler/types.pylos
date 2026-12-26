@@ -211,12 +211,14 @@ struct Decl {
     hidden uint
     // Whether a call may end the program. See may_end.
     ending Ending
-    // The same without what only an error does. See may_depart.
-    parting Ending
     // Whether a call never returns. See is_final.
     finality Finality
     final_turn int
     final_next *Decl
+    // Whether no way through it ends. See look_gone.
+    gone Finality
+    gone_turn int
+    gone_next *Decl
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl
@@ -311,6 +313,10 @@ struct Program {
     final_turn int
     final_found bool
     final_open *Decl
+    // The same for look_gone.
+    gone_turn int
+    gone_found bool
+    gone_open *Decl
     body_id int
     site *Source
     site_at int

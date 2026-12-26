@@ -2531,69 +2531,179 @@ fn runs_before(b *Body, last *Scope) -> bool {
     return true
 }
 
-// Whether running this may stop the program where nothing is wrong, or go on for ever: exit, a
-// function of C, a loop without an end, functions that call each other in a circle, or the join
-// of a thread. A program can always take that way, so a mistake after it is not certain.
-fn may_depart(p *Program, d *Decl, first *Node) -> bool {
+// How statements can go on: to what stands after them, out of a loop around them by break or
+// by continue, or out of the function. 0 is for those that surely stop the program or never end.
+const way_on = 1
+const way_break = 2
+const way_continue = 4
+const way_out = 8
+
+// All ways through the statements of a block of d. No condition is looked into, except true.
+fn ways(p *Program, d *Decl, first *Node) -> int {
+    var out = way_on
     var n = first
-    while n != null {
-        let k = n.kind
-        if k == K.While and n.a.kind == K.Bool and n.a.flag and not leaves(n.b, false) {
-            return true
-        }
-        if k == K.Method and methods_named(p, n.name) != null and any_departs(p, n.name) {
-            let method = spelled_method(p, d, n)
-            if method == null or departs(p, method) {
-                return true
-            }
-        }
-        if (k == K.Call or k == K.Spawn) and n.name != "" {
-            let called = find(p, n.src, n.name, null, -1)
-            if called == null or standard(called.src) {
-                if n.name == "exit" or (n.name == "join" and n.a != null and n.a.next == null) {
-                    return true
-                }
-            } else if called.n.kind == K.Fn and departs(p, called) {
-                return true
-            }
-        }
-        if may_depart(p, d, n.a) or may_depart(p, d, n.b) or may_depart(p, d, n.c) or may_depart(p, d, n.d) {
-            return true
-        }
+    while n != null and (out & way_on) != 0 {
+        out = (out & ~way_on) | ways_at(p, d, n)
         n = n.next
     }
-    return false
+    return out
 }
 
-fn departs(p *Program, d *Decl) -> bool {
-    if standard(d.src) or constructed(d.n) != null {
+fn ways_at(p *Program, d *Decl, n *Node) -> int {
+    let k = n.kind
+    if k == K.Block or k == K.Arena {
+        return ways(p, d, n.b)
+    }
+    if k == K.Break {
+        return way_break
+    }
+    if k == K.Continue {
+        return way_continue
+    }
+    if k == K.While or k == K.Range or k == K.Each {
+        if stops(p, d, n.a) or (k == K.Range and (stops(p, d, n.b) or stops(p, d, n.c))) {
+            return 0
+        }
+        let inside = ways(p, d, match k == K.Range {
+            true => n.d,
+            false => n.b
+        })
+        let forever = k == K.While and n.name == "" and n.a.kind == K.Bool and n.a.flag
+        if forever and (inside & way_break) == 0 {
+            return inside & way_out
+        }
+        return way_on | (inside & way_out)
+    }
+    // A deferred call runs before those that were deferred earlier, on each way from here.
+    if stops(p, d, n.a) or ((k == K.Let or k == K.Var or k == K.Assign) and stops(p, d, n.b)) {
+        return 0
+    }
+    if k == K.Return {
+        return way_out
+    }
+    if k == K.If {
+        return ways(p, d, n.b) | ways(p, d, n.c)
+    }
+    if k == K.Switch {
+        var out = 0
+        var arm = n.b
+        while arm != null {
+            out |= ways(p, d, arm.b)
+            arm = arm.next
+        }
+        return out
+    }
+    if (k == K.Let or k == K.Var) and n.flag {
+        // The block after else.
+        return way_on | ways(p, d, n.c)
+    }
+    return way_on
+}
+
+// Whether an expression surely calls something that never returns.
+fn stops(p *Program, d *Decl, n *Node) -> bool {
+    if n == null {
         return false
     }
-    // After an error, a body can be without the statement that matters.
-    if d.n.flag or p.log.restarts > 0 {
-        return true
-    }
-    if d.parting == Ending.Unknown {
-        // This is the answer for a function that calls itself.
-        d.parting = Ending.Perhaps
-        if not may_depart(p, d, d.n.c) {
-            d.parting = Ending.Never
+    let k = n.kind
+    if k == K.Match {
+        var arm = n.b
+        while arm != null and stops(p, d, arm.b) {
+            arm = arm.next
         }
+        return arm == null or stops(p, d, n.a)
     }
-    return d.parting == Ending.Perhaps
-}
-
-// Whether one of the methods with this name may do so, or never returns. If only a check of the
-// receiver can say which one a call means, nothing is certain.
-fn any_departs(p *Program, name str) -> bool {
-    var item = methods_named(p, name).first
-    while item != null {
-        if departs(p, item.d) or is_final(p, item.d) {
+    if k == K.Default or (k == K.Binary and (n.name == "&&" or n.name == "||")) {
+        return stops(p, d, n.a)
+    }
+    if k == K.Spawn and n.flag {
+        return any_stops(p, d, n.a.a)
+    }
+    if k == K.Method and methods_named(p, n.name) != null {
+        let method = spelled_method(p, d, n)
+        if method != null and look_gone(p, method) {
             return true
         }
-        item = item.next
     }
-    return false
+    if k == K.Call and n.name != "" {
+        let called = find(p, n.src, n.name, null, -1)
+        if called == null or standard(called.src) {
+            if n.name == "panic" or n.name == "die" or n.name == "exit" or (n.name == "assert" and n.a != null and n.a.kind == K.Bool and not n.a.flag) {
+                return true
+            }
+        } else if look_gone(p, called) {
+            return true
+        }
+    }
+    return match k {
+        K.Call, K.Method, K.Spawn, K.Unary, K.Binary, K.Field, K.Index, K.Slice, K.Cast, K.Array, K.Repeat, K.Record, K.Init => any_stops(p, d, n.a) or any_stops(p, d, n.b) or any_stops(p, d, n.c),
+        _ => false
+    }
+}
+
+fn any_stops(p *Program, d *Decl, first *Node) -> bool {
+    var n = first
+    while n != null and not stops(p, d, n) {
+        n = n.next
+    }
+    return n != null
+}
+
+// Whether no way through a function comes to its end or to a return. Unlike is_final, this
+// also takes one that has a result, one that never ends and those of C. Look at a function
+// once in each turn. What is not known yet counts as returning.
+fn look_gone(p *Program, d *Decl) -> bool {
+    if standard(d.src) or d.n.kind != K.Fn or constructed(d.n) != null {
+        return false
+    }
+    if d.n.flag {
+        return match d.n.name {
+            "exit", "_exit", "_Exit", "abort", "quick_exit" => true,
+            _ => false
+        }
+    }
+    if d.gone == Finality.Unknown and d.gone_turn != p.gone_turn {
+        if d.gone_turn == 0 {
+            d.gone_next = p.gone_open
+            p.gone_open = d
+        }
+        d.gone_turn = p.gone_turn
+        // An error can have taken the call out of the body.
+        let broken = p.log.restarts > 0 and has_error(p.log, d.src, d.n.at)
+        if broken or (ways(p, d, d.n.c) & (way_on | way_out)) == 0 {
+            d.gone = Finality.Final
+            p.gone_found = true
+        }
+    }
+    return d.gone == Finality.Final
+}
+
+// All ways through one statement of the function outer. Functions can call each other in a
+// circle, so take turns as in is_final.
+fn settled_ways(p *Program, outer *Decl, n *Node) -> int {
+    var out = 0
+    var more = true
+    while more {
+        p.gone_turn += 1
+        p.gone_found = false
+        out = ways_at(p, outer, n)
+        more = p.gone_found and out != 0
+    }
+    if out != 0 {
+        var link = &p.gone_open
+        while *link != null {
+            let open = *link
+            if open.gone == Finality.Unknown and open.gone_turn == p.gone_turn {
+                open.gone = Finality.Returns
+            }
+            if open.gone == Finality.Unknown {
+                link = &open.gone_next
+            } else {
+                *link = open.gone_next
+            }
+        }
+    }
+    return out
 }
 
 // The function or test that a body belongs to. For a script it is one that is made up, with
@@ -2611,77 +2721,26 @@ fn outer_of(b *Body) -> *Decl {
     return b.top
 }
 
-// Settle for each function that a statement calls whether it returns, so that comes_to_end
-// only has to look at the statement itself.
-fn settle_calls(p *Program, first *Node) {
-    var n = first
-    while n != null {
-        if n.kind == K.Call and n.name != "" {
-            let d = find(p, n.src, n.name, null, -1)
-            if d != null {
-                is_final(p, d)
-            }
-        } else if n.kind == K.Method {
-            let methods = methods_named(p, n.name)
-            var item *Listed = null
-            if methods != null {
-                item = methods.first
-            }
-            while item != null {
-                is_final(p, item.d)
-                item = item.next
-            }
-        }
-        for part in [n.a, n.b, n.c, n.d] {
-            settle_calls(p, part)
-        }
-        n = n.next
-    }
-}
-
-// Whether the statements after the current one surely stop the program, or may do so where
-// nothing is wrong. Then maybe no deferred call of the block runs in any run. Which method a
-// call means goes by the type of its receiver, as in is_final. The answer is kept as in
-// rest_after.
+// Whether no way through the statements after the current one comes to the end of the block or
+// leaves it, because each stops the program or never ends. Then no deferred call of the block
+// runs. Which method a call means goes by the type of its receiver, as in is_final. The answer
+// is kept as in rest_after.
 fn never_ends(b *Body, s *Scope) -> bool {
-    let outer = outer_of(b)
-    if not s.sought {
-        s.sought = true
-        s.departs = -1
-        settle_calls(b.p, s.now.next)
-        // Before a statement is taken out of the list.
-        index_names(b.p, outer)
-        var x = s.now.next
-        while x != null {
-            let next = x.next
-            x.next = null
-            if may_depart(b.p, outer, x) {
-                s.departs = x.at
-            }
-            x.next = next
-            x = next
-        }
-    }
-    if s.now.at < s.departs {
-        return true
-    }
     if s.now.at < s.endless_until {
         return s.endless
     }
+    let outer = outer_of(b)
     s.endless = false
     s.endless_until = ever
     var n = s.now.next
     while n != null {
-        let next = n.next
-        n.next = null
-        s.endless = comes_to_end(b.p, outer, n)
-        let left = s.endless or leaves(n, false)
-        n.next = next
-        if left {
+        let out = settled_ways(b.p, outer, n)
+        if out != way_on {
+            s.endless = out == 0
             s.endless_until = n.at
             return s.endless
         }
-        n = next
+        n = n.next
     }
     return false
 }

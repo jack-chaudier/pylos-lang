@@ -4474,12 +4474,11 @@ m.set("k", concat("v"))
             text + "defer println(s)\ndefer free(s)\nexit(0)",
             text + "defer free(s)\ndefer free(s)\ncount()\nstop()",
             text + "defer println(s)\ndefer free(s)\nwhile true { if argc() == 0 { exit(0) } }",
-            # Or maybe none ever does, although nothing is wrong.
-            text + "defer println(s)\ndefer free(s)\nif argc() > 9 { return }\nexit(0)",
-            text + "defer println(s)\ndefer free(s)\nif argc() == 0 { stop() }",
+            text + "defer println(s)\ndefer free(s)\nif argc() == 0 { die(1) } else { while true { sleep(0.1) } }",
             "fn serve() { while true { println(1) } }\n" + text + "defer free(s)\ndefer free(s)\nserve()",
             "extern fn _exit(status i32)\n" + text + "defer free(s)\ndefer free(s)\n_exit(0)",
-            "fn a(n int) { if n > 0 { b(n) } else { panic(1) } }\nfn b(n int) { a(n - 1) }\n" + text + "defer free(s)\ndefer free(s)\na(3)",
+            text + "defer println(s)\ndefer free(s)\ndefer exit(0)",
+            text + "defer println(s)\ndefer free(s)\nassert(false)",
             # Here the free runs, and maybe not what was deferred before it.
             text + "defer free(s)\nif argc() == 0 {\ndefer free(s) }\ncount()\nexit(0)",
             text + "defer println(s)\nif argc() == 0 {\ndefer free(s)\ncount() }",
@@ -4491,19 +4490,28 @@ m.set("k", concat("v"))
             self.source.write_text(code + "\n")
             self.invoke("run", "main.pylos", status=1)
 
-    def test_a_method_that_never_returns_goes_by_the_type_of_its_receiver(self):
-        types = "struct Quit { n int }\nstruct Show { n int }\nstruct Box { q Quit, w Show }\n"
-        methods = ["fn Quit.end(q Quit) { println(q.n); exit(0) }\n", "fn Show.end(w Show) { println(w.n) }\n", "fn Quit.far(q Quit) { q.end() }\n", "fn make() -> Quit => Quit { n: 1 }\n"]
+    def test_two_deferred_calls_are_a_mistake_unless_no_way_comes_to_them(self):
+        types = "struct Quit { n int }\nstruct Show { n int }\nstruct Box { q Quit, w Show }\nextern fn _exit(status i32)\nextern fn abort()\nextern fn abs(x i32) -> i32\n"
+        functions = ["fn Quit.end(q Quit) { println(q.n); exit(0) }\n", "fn Show.end(w Show) { println(w.n) }\n", "fn Quit.far(q Quit) { q.end() }\n", "fn make() -> Quit => Quit { n: 1 }\n",
+                     "fn few() -> bool => argc() == 0\n", "fn serve() { while true { sleep(0.1) } }\n", "fn code(n int) -> int { _exit(1); return n }\n", "fn work() {}\n",
+                     "fn fact(n int) -> int { if n < 2 { return 1 }; return n * fact(n - 1) }\n", "fn even(n int) -> bool => n == 0 or odd(n - 1)\n", "fn odd(n int) -> bool => n != 0 and even(n - 1)\n"]
         body = 'let s = concat("ab")\ndefer free(s)\ndefer free(s)\nlet q = Quit { n: 1 }\nlet w = Show { n: 2 }\nlet box = Box { q: q, w: w }\nlet qs = [q]\nprintln(box.q.n, w.n, qs[0].n)\n'
-        double = "already frees 's', so this is a mistake whenever it runs. Remove one of the two"
+        silent = ("exit(0)", "die(1)", "panic(1)", "_exit(0)", "abort()", "serve()", "println(code(1))", "println(code(1) > 0 and few())", "while true { sleep(0.1) }",
+                  "if few() { exit(0) } else { serve() }", "match q.n { 1 => panic(1), _ => { println(1); die(1) } }", "while few() { println(1) }; exit(0)", "defer exit(0)", "{ serve() }",
+                  # A method goes by the type of its receiver.
+                  "q.end()", "q.far()", "make().end()", "box.q.end()")
+        reported = ("if few() { exit(0) }", "if few() { die(1) }", "if few() { panic(1) }", "if few() { println(1) } else { exit(0) }", "println(abs(-3))", "join(spawn work())", "let t = spawn work(); join(t)",
+                    "println(fact(4))", "println(even(4))", "while true { if few() { break } }", "while few() { sleep(0.1) }", "println(few() and code(1) > 0)", "if few() { defer exit(0) }",
+                    "spawn serve(); sleep(0.1)",
+                    # The type of an item takes more than the declarations to know, so this counts as returning.
+                    "qs[0].end()", "w.end()", "box.w.end()")
         for start, end in (("fn go() {\n", "\n}\n"), ("", "\n"), ('test "t" {\n', "\n}\n")):
-            for call, error in (("q.end()", None), ("w.end()", double), ("q.far()", None), ("make().end()", None), ("box.q.end()", None), ("box.w.end()", double),
-                                # Only a check of the receiver can tell its type, so nothing is certain.
-                                ("qs[0].end()", None)):
-                code = start + body + call + end
-                for text in (types + "".join(methods) + code, code + "".join(reversed(methods)) + types):
-                    with self.subTest(start=start, call=call, text=text):
-                        self.check(text, error)
+            for calls, error in ((silent, None), (reported, "already frees 's', so this is a mistake whenever it runs. Remove one of the two")):
+                for call in calls:
+                    code = start + body + call + end
+                    for text in (types + "".join(functions) + code, code + "".join(reversed(functions)) + types):
+                        with self.subTest(start=start, call=call, text=text):
+                            self.check(text, error)
 
     def test_a_change_counts_wherever_the_call_stands(self):
         pre = "fn two(a int, b int) -> int => a + b\nfn f() -> int {\nvar xs List[int] = List.new()\nxs.push(1)\nxs.push(2)\nvar ys = [0, 0]\nlet v = xs[..]\n"
