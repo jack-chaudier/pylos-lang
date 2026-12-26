@@ -99,11 +99,58 @@ struct NewPart {
     calls int
 }
 
-// The parts of an expression that stand in the text for it and can be new memory.
+// The parts of an expression that stand in the text for it and can be new memory. There are
+// none where the value may keep one of them, because then nothing may free it on the way.
 fn new_part(b *Body, n *Node, text str) -> NewPart {
     var found = NewPart { first: null, count: 0, calls: 0 }
-    find_new(b, n, n, text, &found)
+    if gives_new_bytes(b, text) {
+        find_new(b, n, n, text, &found)
+    }
     return found
+}
+
+// Whether text is a call of the library that writes a new str and keeps no pointer to what it
+// takes. A literal, List.from, clone and a function of the program can keep it. Other functions
+// of the library that write a str are not here, because no message writes them.
+fn gives_new_bytes(b *Body, text str) -> bool {
+    // Outside of brackets it is one operand, and last_name is what stands before the last (.
+    var last_name = ""
+    var from = 0
+    var whole = false
+    var i = 0
+    while i < len(text) {
+        let c = text[i]
+        whole = false
+        if c == '(' or c == '[' or c == '{' {
+            let end = closing(text, i, len(text))
+            if end < i or c == '{' {
+                return false
+            }
+            last_name = text[from..i]
+            whole = c == '('
+            i = end + 1
+            from = i
+        } else if c == '"' or c == '\'' {
+            i = max_end(token_end(text, i), i + 1)
+            from = i
+        } else if c == '.' {
+            from = i
+            i += 1
+        } else if wordy(c) {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    if not whole {
+        return false
+    }
+    return match last_name {
+        "concat" => true,
+        "join" => not may_replace(b, last_name),
+        ".to_upper", ".to_lower" => not may_have_method(b, b.src, last_name[1..]),
+        _ => false
+    }
 }
 
 // Where a text has a part, or -1.

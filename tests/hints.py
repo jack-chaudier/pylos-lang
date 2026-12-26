@@ -830,7 +830,7 @@ def taken(text, found, value):
     line = re.search(rf"(?:let|var|own) \w+[^=\n;]*= {re.escape(value)}", lines[row])
     if not line:
         return None
-    lines[row] = lines[row].replace(line[0], said[1].replace(" and own ", "; own "), 1)
+    lines[row] = lines[row].replace(line[0], re.sub(r" and (?=(?:own|let|var) )", "; ", said[1]), 1)
     return "\n".join(lines)
 
 
@@ -1162,6 +1162,121 @@ fn again_at(p *str) -> int { *p = "zed"; return 1 }
     return [more for _, more in results if more], collections.Counter(outcome for outcomes, _ in results for outcome in outcomes)
 
 
+# Where a value that is made of new memory can stand, as (what stands there, whether something keeps it). Where something
+# keeps it, the program frees it itself. @ is the value.
+INNER_START = """enum Item { None, Text(s str) }
+struct Rec { s str }
+struct Bag { xs List[str] }
+struct Deep { r Rec, n int }
+fn keep(xs *List[str], s str) { xs.push(s) }
+fn same(s str) -> str => s
+fn size(s str) -> int => len(s)
+fn copied(s str) -> str => concat(s)
+fn wrap(s str) -> Rec => Rec { s: s }
+fn bag(xs List[str]) -> Bag => Bag { xs: xs }
+fn release(b Bag) {
+    for s in b.xs { free(s) }
+    var xs = b.xs
+    xs.free()
+}
+"""
+INNER_FORMS = {
+    "let": ("let x = @\ndefer free(x)\nprintln(x)", True), "typed": ("let x str = @\ndefer free(x)\nprintln(x)", True), "read": ("let x = @\nprintln(x)", False), "assign": ('var x = ""\nx = @\nprintln(x)\nfree(x)', True),
+    "array": ("var xs = [@]\ndefer free_all(xs[..])\nprintln(xs[0])", True), "arrays": ("var xs = [[@]]\nprintln(xs[0][0])\nfree(xs[0][0])", True), "record": ("let r = Rec { s: @ }\ndefer free(r.s)\nprintln(r.s)", True),
+    "records": ("let d = Deep { r: Rec { s: @ }, n: 1 }\nprintln(d.r.s)\nfree(d.r.s)", True), "enum": ("let e = Item.Text(@)\nmatch e {\n    Text(s) => { println(s); free(s) }\n    None => {}\n}", True), "option": ("let o ?str = @\nif let s = o { println(s); free(s) }", True),
+    "List.from": ("own xs = List.from([@])\ndefer free_all(xs[..])\nprintln(xs[0])", True), "push": ("own xs List[str] = List.new()\ndefer free_all(xs[..])\nxs.push(@)\nprintln(xs[0])", True), "insert": ("own xs List[str] = List.new()\ndefer free_all(xs[..])\nxs.insert(0, @)\nprintln(xs[0])", True),
+    "value": ("own m Map[int, str] = Map.new()\ndefer m.free_values()\nm.set(1, @)\nprintln(m)", True), "at": ("own m Map[int, str] = Map.new()\ndefer m.free_values()\n*m.at(1) = @\nprintln(m)", True), "key": ("own m Map[str, int] = Map.new()\nm.set(@, 1)\nprintln(m)\nfor k, _ in m { free(k) }", True),
+    "heap": ("own h Heap[str] = Heap.new()\nh.push(@)\nif let s = h.pop() { println(s); free(s) }", True), "slot": ('var xs = [""]\nxs[0] = @\nprintln(xs[0])\nfree(xs[0])', True), "field": ('var r = Rec { s: "" }\nr.s = @\nprintln(r.s)\nfree(r.s)', True),
+    "keeps": ("own xs List[str] = List.new()\ndefer free_all(xs[..])\nkeep(&xs, @)\nprintln(xs[0])", True), "same": ("let s = same(@)\nprintln(s)\nfree(s)", True), "wraps": ("let r = wrap(@)\nprintln(r.s)\nfree(r.s)", True), "returned": ("own x = made(name, n)\nprintln(x)\n}\nfn made(name str, n int) -> str {\nreturn @", True),
+    "arrow": ("own x = made(name, n)\nprintln(x)\n}\nfn made(name str, n int) -> str => @\nfn other() {", True), "if": ("let x = if n > 0 { @ } else { concat(1) }\nprintln(x)\nfree(x)", True), "else": ("let x = none_of(n) else @\nprintln(x)\nfree(x)\n}\nfn none_of(n int) -> ?str => none\nfn other() {", True),
+    "arm": ("let x = match n { 9 => concat(1), _ => @ }\nprintln(x)\nfree(x)", True), "own arm": ("own x = match n { 9 => concat(1), _ => @ }\nprintln(x)", False), "size": ("println(size(@))", False), "copied": ("own x = copied(@)\nprintln(x)", False),
+    "list": ("var xs List[str] = [@]\ndefer xs.free()\ndefer free_all(xs[..])\nprintln(xs[0])", True), "list own": ("own xs List[str] = [@]\ndefer free_all(xs[..])\nprintln(xs[0])", True), "list kept": ("var all List[List[str]] = List.new()\nvar xs List[str] = [@]\nall.push(xs)\nprintln(all[0][0])\nfree(all[0][0])\nall[0].free()\nall.free()", True),
+    "list field": ("let b = Bag { xs: [@] }\nprintln(b.xs[0])\nrelease(b)", True), "list argument": ("let b = bag([@])\nprintln(b.xs[0])\nrelease(b)", True), "list returned": ("own xs = made(name, n)\ndefer free_all(xs[..])\nprintln(xs[0])\n}\nfn made(name str, n int) -> List[str] {\nreturn [@]", True),
+    "list let returned": ("own xs = made(name, n)\ndefer free_all(xs[..])\nprintln(xs[0])\n}\nfn made(name str, n int) -> List[str] {\nvar xs List[str] = [@]\nreturn xs", True), "list items": ("let s = @\nvar xs List[str] = [s, s]\nprintln(xs[0])\nxs.free()\nfree(s)", True),
+    "print": ("println(@)", False), "len": ("println(len(@))", False), "concat": ('own x = concat(@, "!")\nprintln(x)', False), "equal": ('println(@ == "x")', False), "index": ("println(@[0])", False), "slice": ("println(@[0..1])", False), "condition": ("if len(@) > 0 { println(n) }", False),
+    "each": ("for c in @ { println(c) }", False), "join": ('var xs = [@, "b"]\nown x = join(xs[..], ",")\nprintln(x)\nfree(xs[0])', True), "separator": ('var xs = ["a", "b"]\nown x = join(xs[..], @)\nprintln(x)', False), "builder": ("own b = Builder.new()\nb.add(@)\nprintln(b.view())", False),
+    "json": ("own doc = json_parse(@)\nprintln(doc.line)", False), "exists": ("println(io_exists(@))", False), "data": ("println(data(@) == data(name))", False), "view": ("println(view(data(@), 1))", False),
+    **{call: (f"println(@.{call})", False) for call in ('contains("a")', 'starts_with("a")', 'ends_with("a")', 'find("a")', 'count("a")', "char_count()", "utf8_error()", "to_int()", "to_float()", "trim()")},
+    **{f"of {call}": (f"println(name.{call}(@))", False) for call in ("contains", "starts_with", "ends_with", "find", "count")},
+    **{call: (f"for part in @.{call} {{ println(part) }}", False) for call in ('split(",")', "words()", "lines()", 'fields(",")')},
+    **{call: (f"own x = @.{call}\nprintln(x)", False) for call in ("to_lower()", "to_upper()", 'replace("a", "b")')},
+    "read file": ('own x = io_read(@) else ""\nprintln(x)', False), "env": ("println(io_env(@) == none)", False), "folder": ("println(io_list(@) == none)", False), "file lines": ("println(io_lines(@) == none)", False), "remove": ("println(io_remove(@))", False),
+    "write": ("println(io_write(\"/no/file\", @))", False), "writer": ("own w = JsonWriter.new()\nw.add(@)\nprintln(w.view())", False), "writer key": ("own w = JsonWriter.new()\nw.object()\nw.key(@).add(1)\nw.end()\nprintln(w.view())", False), "date": ("println(@.to_date() == none)", False),
+    "count of": ("println(count([name, name], @))", False), "items": ('println(count([@, "b"], "b"))', False), "fill": ('var xs = [""]\nfill(xs[..], @)\nprintln(xs[0])\nfree(xs[0])', True), "clone": ("own xs = clone([@])\nprintln(xs[0])\nfree(xs[0])", True),
+    "replace old": ('own x = name.replace(@, "b")\nprintln(x)', False), "replace new": ('own x = name.replace("b", @)\nprintln(x)', False),
+}
+# Wrong values, and the right ones for a message without a line to write. LINES are what a person writes before those.
+INNER_VALUES = [
+    'concat(name, n).toUpperCase()', 'concat(name, n).toLowerCase()', 'concat(name, n)[1..].toUpperCase()', 'concat(name, n).replace("o", "0").toUpperCase()', 'name.replace("o", "0").toUpperCase()', 'name.replace("o", "0").toLowerCase()',
+    '[concat(name, n), name].join(",")', 'name.to_upper().toLowerCase()', 'copied(name).toUpperCase()', 'same(name).toUpperCase()', '(concat(name, n) + name)', '(name + concat(n))', '(name + n)', 'concat(name, n).clone()', 'name.toUpperCase()',
+    # These are right themselves. What stands around them can be wrong.
+    'concat(name, n)', 'name.to_upper()', 'name.replace("o", "0")', 'join([name, name], "-")', "copied(name)",
+]
+
+
+def inner_failures(compiler, folder, step=1, workers=4):
+    """Programs in which a call that makes new memory stands in each form of the language and that free it twice, read it
+    after its free, leak it or do not compile after every message is followed, and how many of each outcome there were."""
+    jobs = list(itertools.islice(enumerate(itertools.product(INNER_FORMS, INNER_VALUES)), 0, None, step))
+
+    def follow(numbered):
+        number, (form, value) = numbered
+        source = pathlib.Path(folder) / f"inner{number}.pylos"
+        body, kept = INNER_FORMS[form]
+        new = "\n".join([INNER_START + "fn work(name str, n int) {", body.replace("@", value), "}", 'work("bob", 1)', 'work("eve", 2)', ""])
+
+        def run(text, *arguments):
+            source.write_text(text)
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+        said = ""
+        two = False
+        for _ in range(4):
+            messages = json.loads(run(new, "check", "--json").stdout)["diagnostics"]
+            if not messages:
+                break
+            found = dict(messages[0])
+            message = found["message"]
+            said += message + "\n"
+            if WITHOUT_CODE in message or "Give " in message:
+                return "no line", None
+            if choice := CHOICE.search(message):
+                word = "own" if not kept or form == "list own" and "expected List" in message else choice[1]
+                found["message"] = re.sub(r"\b([Ww]rite (?:own \w+ = .*? and )?)(?=\w+(?: \w+\[.*?\])? = )", rf"\1{word} ", message[:choice.start()], count=1)
+            two = two or " and own " in found["message"] or " and return " in found["message"] or bool(re.search(r"own made\w* = ", found["message"]))
+            if ended := re.search(r"Write (.* and )?return (.*), which the caller has to free$", message):
+                lines = new.split("\n")
+                lines[found["line"] - 1] = "\n".join(part for part in ((ended[1] or "").removesuffix(" and "), "return " + ended[2]) if part)
+                followed = "\n".join(lines)
+            elif re.search(r"\b[Ww]rite (own|let|var) ", found["message"]):
+                line, at = new.split("\n")[found["line"] - 1], found["column"] - 1
+                if line[at] == "[" and "expected List" in message:
+                    # The whole literal, which can have what an earlier message named.
+                    depth = list(itertools.accumulate((mark in "[(") - (mark in "])") for mark in line[at:]))
+                    literal = line[at:at + depth.index(0) + 1]
+                else:
+                    literal = value
+                followed = taken(new, {key: item for key, item in found.items() if key not in ("fix", "suggest")}, literal)
+            elif repair := found.get("fix") or found.get("suggest"):
+                followed = repaired(new, repair["edits"])
+            else:
+                return "other message", None
+            if not followed:
+                return "wrong", f"{form}: {value}\n{said}\n{new}\nnot read"
+            new = followed
+        got = run(new, "run", "--leaks")
+        if got.returncode or got.stderr:
+            if not said:
+                # The program itself is one that names nothing for what it makes.
+                return "leaks as written", None
+            return "wrong", f"{form}: {value}\n{said}\n{new}\n{got.stderr[:600]}"
+        return ("right as written" if not said else "two lines" if two else "one line"), None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(follow, jobs))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
 def header_jobs(names=LISTED):
     """Headers from their tokens, as (header, whether it has the name of a method of the library as a name)."""
     gaps = ("", " ", "\t", "\n", "  // c\n", " /* c */ ", "/* a /* b */ c */", "\n\n")
@@ -1231,9 +1346,10 @@ if __name__ == "__main__":
         places, placed = place_failures(compiler, folder)
         many, followed_many = many_place_failures(compiler, folder)
         headers, headed = header_failures(compiler, folder)
+        inner, inside = inner_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for text in files + claims + places + many + headers:
+    for text in files + claims + places + many + headers + inner:
         print(text)
     for outcome, about, message, code in owners:
         print(f"{outcome}: {about}: {message}\n{code}")
@@ -1241,5 +1357,5 @@ if __name__ == "__main__":
         print(f"{given}\n{said}\n{text}\n{error}")
     print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong,",
           dict(claimed), "with a method of the program,", len(claims), "wrong,", dict(placed), "about places,", len(places), "wrong,",
-          dict(followed_many), "with several in a statement,", len(many), "wrong,", dict(headed), "about headers,", len(headers), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or many or headers))
+          dict(followed_many), "with several in a statement,", len(many), "wrong,", dict(headed), "about headers,", len(headers), "wrong,", dict(inside), "with new memory inside,", len(inner), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or many or headers or inner))

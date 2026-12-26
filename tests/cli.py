@@ -11826,6 +11826,24 @@ fn cyclic() -> List[N] {
             self.source.write_text(start + right + "\n")
             self.assertEqual(self.invoke("run", "--leaks", "main.pylos").stderr, b"")
 
+    def test_new_memory_that_a_value_keeps_gets_no_own(self):
+        # The list keeps what concat made, so an own for it would free it twice or too early.
+        for start, message, after in (
+            ("fn main() {\n    var xs List[str] = [concat(\"a\", \"b\")]\n    defer xs.free()\n    defer free_all(xs[..])\n    println(xs[0])\n}\n", "Write var xs List[str] = List.from([concat(\"a\", \"b\")])", "var xs List[str] = List.from([concat(\"a\", \"b\")])"),
+            ("fn main() {\n    own xs = made()\n    defer free_all(xs[..])\n    println(xs[0])\n}\nfn made() -> List[str] {\n    var xs List[str] = [concat(\"a\", \"b\")]\n    return xs\n}\n",
+             "Write xs List[str] = List.from([concat(\"a\", \"b\")]). Put own before it if nothing needs it after this block, or var if something keeps it and has to free it later", "var xs List[str] = List.from([concat(\"a\", \"b\")])")):
+            self.assertTrue(self.first(start)["message"].endswith(". " + message))
+            self.source.write_text(start.replace('var xs List[str] = [concat("a", "b")]', after))
+            result = self.invoke("run", "--leaks", "main.pylos")
+            self.assertEqual((result.stdout, result.stderr), (b"ab\n", b""))
+        # Only a function of the library that writes a new str surely keeps nothing.
+        for code in ("concat(v).toUpperCase()", "concat(v).toLowerCase()", 'concat(v) + "a"', '[concat(v), "a"].join(",")', "concat(v)[0..1].toUpperCase()"):
+            self.assertIn("own made = concat(v) and ", self.first(f"let v = 5\nlet x = {code}\nprintln(x)\n")["message"])
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen = hints.inner_failures(str(PYLOS), folder, step=29)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["two lines"], 5)
+
     def test_a_hint_says_where_a_line_belongs(self):
         for code, place in (
             ('let s = "a"\nprintln(s.upper())\n', "in a line before this one"),
