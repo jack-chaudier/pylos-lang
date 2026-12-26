@@ -392,6 +392,8 @@ struct Body {
     gathered bool
     // Whether each name of the function has its track too. See fresh_name.
     named bool
+    // Whether place_before found something in the statement that has to run before the text.
+    runs_first bool
     // Counts the calls and assignments so far that could change something through a pointer.
     epoch int
     // Counts the calls of library functions that could change the items of a collection.
@@ -655,7 +657,7 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     if s == null and root.kind == K.Name {
         advice = cat3(b.mem, "'", root.name, "' is a const. Copy it into a var")
         let copy = free_name(b, root.at, "copy")
-        let place = place_before(b, root.at, root.end, false, false, null)
+        let place = place_before(b, root.at, root.end, false, false, false, null)
         if place == "" {
             // No line can stand right before it, or something else comes first.
         } else if what == "slicing an array" and n == root {

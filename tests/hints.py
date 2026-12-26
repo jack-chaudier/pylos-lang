@@ -1284,6 +1284,7 @@ const SOME = [7, 8]
 enum Item { A, B }
 struct P { n int }
 fn P.name(p *P) -> int { p.n += 10; return p.n }
+fn P.before(a P, b P) -> bool { println("before"); return a.n < b.n }
 fn bump(n *int) -> int { *n += 10; return *n }
 fn look(n int) -> int { println("look ", n); return n }
 fn mk(n *int) -> []int { *n += 10; let v = alloc(int, 1); v[0] = *n; return v }
@@ -1296,7 +1297,9 @@ fn sorted(v []int) -> []int { sort(v); return v }
 fn turned(v []int) -> []int { reverse(v); return v }
 fn same(v []int) -> []int => v
 """
-ORDER_EARLIER = {"1": False, "2.5": False, '"text"': False, "LIMIT": False, "Item.B": False, "true": False, "-2 * 3": False, "count": True, "p.n": True, "xs[0]": True, "name": True, "len(words)": True, "count + 1": True, "words": True, "look(9)": True, "bump(&count)": True}
+ORDER_EARLIER = {"1": False, "2.5": False, '"text"': False, "LIMIT": False, "Item.B": False, "true": False, "-2 * 3": False, "count": True, "p.n": True, "xs[0]": True, "name": True, "len(words)": True, "count + 1": True, "words": True, "look(9)": True, "bump(&count)": True,
+                 # What the library only reads, and values with braces.
+                 "len(name)": True, "name.find(\"b\") else 7": True, "min(count, 3)": True, "count.abs()": True, "b.view()": True, "P { n: count }": True, "if count > 5 { 1 } else { 2 }": True, "match count { 1 => 4, _ => 5 }": True, "(yes and count > 5)": True, "min(p, P { n: 1 }).n": True}
 ORDER_VALUES = {
     "bump(&count)": ("text_of", "concat(bump(&count))"), "p.name()": ("text_of", "concat(p.name())"), "count": ("text_of", "concat(count)"), "add(&words).toUpperCase()": ("text_of", "add(&words).to_upper()"),
     "name.toUpperCase()": ("text_of", "name.to_upper()"), "words[len(words) - 1].toUpperCase()": ("text_of", "words[len(words) - 1].to_upper()"), "(name + bump(&count))": ("text_of", "concat(name, bump(&count))"), "b.take().toUpperCase()": ("text_of", "b.take().to_upper()"),
@@ -1491,6 +1494,170 @@ def file_failures(compiler, folder, step=1, workers=4):
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(ask, itertools.islice(enumerate(jobs), 0, None, step)))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
+# Statements with several targets and one value for each. Each place is a pair of the text here and in Python, and the
+# places of one group have one type.
+SEVERAL_START = """struct P { x int, y int }
+fn said(n int) -> int {
+    println("said ", n)
+    return n + 1
+}
+fn bump(n *int) -> int {
+    *n += 10
+    return *n
+}
+fn two(a int, b int) -> int => a * 2 + b
+"""
+SEVERAL_STATE = "var a = 1\nvar b = 2\nvar c = 3\nvar d = 4\nvar i = 0\nvar j = 2\nvar xs = [5, 6, 7, 8]\nvar p = P { x: 9, y: 10 }\nvar u = 1 as byte\nvar v = 200 as byte\nvar s = \"s\"\nvar t = \"t\"\nvar f = 0.5\nvar g = 2.0\n"
+SEVERAL_SHOWN = 'println(a, " ", b, " ", c, " ", d, " ", i, " ", j, " ", xs[0], " ", xs[1], " ", xs[2], " ", xs[3], " ", p.x, " ", p.y, " ", u as int, " ", v as int, " ", s, " ", t, " ", f, " ", g)'
+SEVERAL_GROUPS = (
+    (("a", "b", "c", "d"), ("{0} % 7 + 1", "{0} + {1}", "{1} - {0}", "({1})", "3", "-{0}", "said({0})", "bump(&{0})", "two({0}, {1})", "{0} * 2 + {1}", "1 + 2", "xs[{0} % 4]", "[{0}, 4][0]")),
+    (("xs[i]", "xs[j]", "xs[0]", "xs[i + 1]"), ("{0} + {1}", "said({1})", "4", "two({0}, i)", "bump(&i) - 10")),
+    (("p.x", "p.y", "a", "xs[j]"), ("{0} + {1}", "said({1})", "4", "two({0}, {1})", "bump(&p.y)")),
+    (("i", "j", "xs[i]", "a"), ("({0} + {1}) % 4", "1", "2")),
+    (("u", "v"), ("{0} ^ {1}", "1", "({1})", "{0} & 3")),
+    (("s", "t"), ('"n"', "{1}", "({0})")),
+    (("f", "g"), ("{0} * 2.0", "0.25", "{0} + {1}")),
+)
+
+
+def several_failures(compiler, folder, step=1, workers=4):
+    """Statements with two to four targets, or names, whose message does something else than Python does when it is
+    followed, and how many messages have code or only words."""
+    jobs = []
+    for group, (places, forms) in enumerate(SEVERAL_GROUPS):
+        for count in range(2, len(places) + 1):
+            for targets in itertools.permutations(places, count):
+                choices = [[*targets, *(form.format(x, y) for form in forms for x, y in ((targets[at], targets[at - 1]),))] for at in range(count)]
+                every = list(itertools.product(*choices))
+                # A prime step takes every mix of forms in turn.
+                every = every if count == 2 else every[len(jobs) % 97::97 if count == 3 else 1009]
+                jobs += [(targets, values) for values in every]
+    jobs += [((name, "a"), values) for name in ("a", "first") for values in (("a", "b"),)]
+    # In a loop, in a line with other statements, after names that a message would give and as a declaration.
+    wholes = ("for _ in 0..3 {\n    #\n}", "if a > 0 { #; d += 1 }", "let first = 1\nlet old = 2\nif first < old {\n    #\n}", "#\n#", "let #", "own_var #", "colon #")
+
+    def follow(numbered):
+        number, (targets, values) = numbered
+        whole = wholes[number % len(wholes)]
+        source = pathlib.Path(folder) / f"several{number}.pylos"
+        names = ["q", "r", "m", "n"][:len(targets)]
+        declared = whole in wholes[4:]
+        sign, word = (" := ", "") if whole == "colon #" else (" = ", "let " if whole == "let #" else "var ") if declared else (" = ", "")
+        line = word + ", ".join(names if declared else targets) + sign + ", ".join(values)
+        statement = "#" if declared else whole
+        end = "\n" + SEVERAL_SHOWN + "\n" + "".join(f"println({name})\n" for name in names if declared)
+        new = SEVERAL_START + SEVERAL_STATE + statement.replace("#", line) + end
+        # What Python does.
+        shown, scope = [], {"a": 1, "b": 2, "c": 3, "d": 4, "i": 0, "j": 2, "xs": [5, 6, 7, 8], "p": type("P", (), {"x": 9, "y": 10})(), "u": 1, "v": 200, "s": "s", "t": "t", "f": 0.5, "g": 2.0}
+
+        def said(n):
+            shown.append(f"said {n}")
+            return n + 1
+
+        def bump(name):
+            exec(f"{name} += 10", scope)
+            return eval(name, scope)
+
+        scope |= {"said": said, "bump": bump, "two": lambda a, b: a * 2 + b}
+        given = re.sub(r"&([\w.\[\]+ ]+)\)", r'"\1")', ", ".join(names if declared else targets) + " = " + ", ".join(values))
+        try:
+            for _ in range(3 if whole.startswith("for") else 2 if whole == "#\n#" else 1):
+                exec(given, scope)
+            scope["d"] += whole.startswith("if a")
+        except IndexError:
+            return "left out", None
+        if any(type(scope[name]) is int and not 0 <= scope[name] < 256 for name in "uv") or min(scope["i"], scope["j"]) < 0:
+            return "left out", None
+        # A remainder and a negative number differ between the two.
+        if "%" in line and "-" in line:
+            return "left out", None
+
+        def run(*arguments):
+            source.write_text(new)
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+        messages = [item["message"] for item in json.loads(run("check", "--json").stdout)["diagnostics"]]
+        for message in messages[:new.count(line)]:
+            if not (found := re.search(r"rite ((?:let|var|own)? ?\S.*)", message)):
+                return "words" if "statement of its own" in message or "declaration of its own" in message else "other", None if "own" in message else f"{line}\n{message}"
+            code = re.sub(r" and ([\w.\[\] +]+ = old\d*)$", r", then \1", found[1])
+            new = new.replace(line, code.replace(", then ", "; " if "if a" in whole else "\n"), 1)
+        got = run("run")
+        shown.append(" ".join(str(scope[name]) for name in "abcdij") + " " + " ".join(map(str, scope["xs"])) + f" {scope['p'].x} {scope['p'].y} " + " ".join(str(scope[name]) for name in "uvst") + " " + " ".join(f"{scope[name]:g}" for name in "fg"))
+        shown.extend(str(scope[name]) for name in names if declared)
+        have = [re.sub(r"\.0\b", "", text) for text in got.stdout.splitlines()]
+        if got.returncode or have != [re.sub(r"\.0\b", "", text) for text in shown]:
+            return "wrong", f"{line}\n{messages}\n{new}\n{got.stdout}{got.stderr[:600]}\nwanted {shown}"
+        return "followed", None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(follow, itertools.islice(enumerate(jobs), 0, None, step)))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
+# What another language writes as a value: the text, the statements that give a variable v the same, and those of a function
+# that gives it.
+CHOICE_VALUES = {
+    "if bump(&count) > 5 { let y = 2; y } else { 3 }": ("if bump(&count) > 5 { let y = 2; v = y } else { v = 3 }", "if bump(count) > 5 { let y = 2; return y } else { return 3 }"),
+    "if *n > 5 { 1 } else if bump(&count) > 5 { let y = 2; y } else { 3 }": ("if *n > 5 { v = 1 } else if bump(&count) > 5 { let y = 2; v = y } else { v = 3 }", "if *n > 5 { return 1 } else if bump(count) > 5 { let y = 2; return y } else { return 3 }"),
+    "if count > 0 { if look(count) > 5 { let y = 2; y } else { 4 } } else { 3 }": ("if count > 0 { if look(count) > 5 { let y = 2; v = y } else { v = 4 } } else { v = 3 }", "if *count > 0 { if look(*count) > 5 { let y = 2; return y } else { return 4 } } else { return 3 }"),
+    "if count > 0 { look(3) + if look(count) > 5 { let y = 2; y } else { 4 } } else { 3 }": ("if count > 0 { v = look(3) + 4 } else { v = 3 }", "if *count > 0 { let first = look(3); if look(*count) > 5 { return first + 2 } else { return first + 4 } } else { return 3 }"),
+    "if count > 3 { let y = count; y } else { 3 }": ("if count > 3 { let y = count; v = y } else { v = 3 }", "if *count > 3 { let y = *count; return y } else { return 3 }"),
+    "if let y = half { bump(&count) + y } else { 3 }": ("if let y = half { v = bump(&count) + y } else { v = 3 }", "if let y = half { return bump(count) + y } else { return 3 }"),
+    "match bump(&count) { 11 => { 2 }, _ => 3 }": ("match bump(&count) { 11 => { v = 2 }, _ => { v = 3 } }", "match bump(count) { 11 => { return 2 }, _ => { return 3 } }"),
+    "while count < 9 { count += 1 }": ("while count < 9 { count += 1 }; v = count", "while *count < 9 { *count += 1 }; return *count"),
+}
+
+
+def choice_failures(compiler, folder, step=1, workers=4):
+    """Statements with an if, a match or a loop as a value whose message puts it before the statement where it then does
+    something else, and how many messages name that place or a function."""
+    jobs = list(itertools.islice(enumerate(itertools.product([*ORDER_WHOLES, "p.n = #", "xs[look(1)] = #", "words.push(concat(#))"], ORDER_EARLIER, ("item_of", "plus"), CHOICE_VALUES)), 0, None, step))
+    state = ORDER_START + """fn item_of[T](a T, v int) -> int { println(a, " ", v); return 1 }
+fn work(yes bool) -> int {
+    var name = "bob"
+    var count = 1
+    var total = 0
+    var k = 0
+    let half ?int = 4
+    let n = &count
+    var p = P { n: 1 }
+    var xs = [3, 1, 2]
+    var words List[str] = List.new()
+    defer println(count, " ", p.n, " ", xs, " ", len(words), " ", total)
+"""
+
+    def follow(numbered):
+        number, (whole, earlier, taker, value) = numbered
+        before, body = CHOICE_VALUES[value]
+        source = pathlib.Path(folder) / f"choice{number}.pylos"
+        end = "\n}\nprintln(work(true))\n" if whole == "return #" else "\nreturn 1\n}\nprintln(work(true))\n"
+
+        def run(given, first="", *arguments):
+            code = whole.replace("#", f"item_of({earlier}, {given})" if taker == "item_of" else f"{earlier} * 2 + {given}")
+            if first:
+                # Before the statement that has the value, in the same block.
+                at = max(code.rfind(mark, 0, code.index(given)) + len(mark) for mark in ("; ", "{ ", "{\n    ", "\n") if mark in code[:code.index(given)]) if whole in ("if yes { # }", "println(0); #", "for _ in 0..2 {\n    #\n}") else 0
+                code = code[:at] + "var v = 0; " + first + "; " + code[at:]
+            source.write_text(state + code + end.replace("println(work", f"fn chosen(count *int, n *int, half ?int) -> int {{ {body} }}\nprintln(work"))
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+        want = run("chosen(&count, n, half)", "", "run")
+        if want.returncode:
+            return "not accepted", None
+        message = json.loads(run(value, "", "check", "--json").stdout)["diagnostics"][0]["message"]
+        if not re.search("before the if|before it$", message):
+            return "function" if "function" in message else "other", None if "function" in message else f"{whole} {earlier} {value}\n{message}"
+        got = run("v", before, "run")
+        if got.returncode or got.stdout != want.stdout:
+            return "wrong", f"{message}\n{source.read_text()}\n{got.stdout}{got.stderr[:600]}\nwanted {want.stdout}"
+        return "before", None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(follow, jobs))
     return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
 
 

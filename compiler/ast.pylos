@@ -171,6 +171,8 @@ struct Claims {
     first *Claim
     // The files of the program that it imports, which can declare more.
     imports *Claim
+    // Whether it names a file in another way, which is not loaded before the line is repaired.
+    unread bool
 }
 
 // A name of the library in the header of a function, which stands between two offsets.

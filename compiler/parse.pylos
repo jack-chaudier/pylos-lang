@@ -19,6 +19,10 @@ struct Parser {
     body int
     // Set when a message shows a placeholder for code that is too long to repeat.
     loose bool
+    // Where the outermost if or match starts that gives a value and is not at its end, or -1,
+    // and whether one inside is only a part of what a branch or arm gives.
+    choice int
+    part bool
 }
 
 struct NodeList {
@@ -91,7 +95,6 @@ s == "try" or s == "yield"
 
 const no_tuples = "there are no tuples. Use a struct"
 const no_guards = "a pattern is only the name of a case. Put the condition inside the arm"
-const one_value = "a branch of an if that gives a value is one value. Declare a var before the if and assign in the branches"
 const closures = "functions are not values. Name one for sort_by, as in sort_by(users, older). Elsewhere, match on an enum, or pass a record with a method to a generic function"
 
 // What to write instead of another language's syntax, at a place that is
@@ -802,11 +805,18 @@ fn parse_item(p *Parser, kind K) -> *Node {
         parse_lines(p)
         if kind == K.Arm {
             if parse_word(p) == "{" {
-                parse_error(p, "this match gives a value, so write the value alone, without { }. For statements in an arm, use match as a statement and assign to a var declared before it")
+                parse_error(p, cat(p.src.mem, "this match gives a value, so write the value alone, without { }. For statements in an arm, ", match before_choice(p, p.choice) {
+                    Order.Before => "use match as a statement and assign to a var declared before it",
+                    Order.Body => "give this function a body in { } and return from each arm",
+                    _ => "write a function that has the match as a statement and returns from each arm, and call it here"
+                }))
             }
             let word = parse_word(p)
             if word == "return" or word == "break" or word == "continue" {
-                parse_error(p, cat3(p.src.mem, "this match gives a value, so every arm is a value. To ", word, " from an arm, use match as a statement"))
+                parse_error(p, cat4(p.src.mem, "this match gives a value, so every arm is a value. To ", word, " from an arm, use match as a statement", match before_choice(p, p.choice) {
+                    Order.After => ". What this statement does before the match has to run first, so give that a line of its own above",
+                    _ => ""
+                }))
             }
             item.b = parse_expr(p)
         } else if parse_word(p) == "{" {
@@ -958,7 +968,7 @@ fn parse_binding(p *Parser, n *Node) {
     }
     n.name = parse_name(p)
     if parse_word(p) == "," {
-        parse_error(p, "a value has one name. To return several, use a struct, and ?T for one that can be missing")
+        parse_error(p, several_declared(p, p.i - 1, cat(p.src.mem, parse_word_at(p, p.i - 2), " "), " = "))
     }
     var typed = 0
     if eat(p, ":") or p.tokens[p.i].kind == TK.Ident or parse_word(p) == "*" or parse_word(p) == "[" or parse_word(p) == "?" {
@@ -988,7 +998,7 @@ fn parse(src *Source) -> *Node {
     // A program uses few functions of a library module, and reading them all would take
     // longer than the rest of a small one.
     let ts = lex_from(src, 0, len(src.text), src.id != "" and src.id[0] == '<')
-    var parser = Parser { src: src, tokens: parse_layout(src, ts), i: 0, depth: 0, height: 0, body: 0, loose: false }
+    var parser = Parser { src: src, tokens: parse_layout(src, ts), i: 0, depth: 0, height: 0, body: 0, loose: false, choice: -1, part: false }
     let p = &parser
     var xs = NodeList { first: null, last: null }
     parse_separators(p)
@@ -1137,7 +1147,7 @@ fn body_of(n *Node) -> *Node {
     if unread != null and unread.kind == K.Unread {
         let src = n.src
         let ts = lex_from(src, unread.at, unread.end + 1, false)
-        var parser = Parser { src: src, tokens: parse_layout(src, ts), i: 0, depth: 0, height: 0, body: 0, loose: false }
+        var parser = Parser { src: src, tokens: parse_layout(src, ts), i: 0, depth: 0, height: 0, body: 0, loose: false, choice: -1, part: false }
         n.c = parse_statements(&parser)
     }
     return n.c
@@ -1218,6 +1228,9 @@ fn parse_branches(p *Parser, first *Node) {
 // for each else if has the condition in c. It holds for that arm and those after it.
 fn parse_choice(p *Parser) -> *Node {
     parse_enter(p)
+    let outer = p.choice
+    let part = p.part
+    enter_choice(p)
     let n = node(p.src, K.Match, p.tokens[p.i].start)
     n.flag = true
     expect(p, "if")
@@ -1230,7 +1243,7 @@ fn parse_choice(p *Parser) -> *Node {
         parse_lines(p)
         if not eat(p, "else") {
             if parse_record_body(p) != "" or parse_word(p) == "elif" {
-                parse_error(p, one_value)
+                parse_error(p, one_value(p))
             }
             let end = p.i
             if parse_separators(p) and parse_word(p) == "else" {
@@ -1246,6 +1259,8 @@ fn parse_choice(p *Parser) -> *Node {
             last.next = parse_branch(p, false)
             n.end = p.tokens[p.i - 1].end
             p.depth -= 1
+            p.choice = outer
+            p.part = part
             return n
         }
         parse_plain(p)
@@ -1259,7 +1274,11 @@ fn parse_choice(p *Parser) -> *Node {
 
 fn parse_plain(p *Parser) {
     if parse_word(p) == "let" or eat_own(p) {
-        parse_error(p, "an if that gives a value has a plain condition. For a default write (v else b), or declare a var before the if and assign in the branches")
+        parse_error(p, cat(p.src.mem, "an if that gives a value has a plain condition. For a default write (v else b), or ", match before_choice(p, p.choice) {
+            Order.Before => "declare a var before the if and assign in the branches",
+            Order.Body => "give this function a body in { } and return from each branch",
+            _ => "write a function that has the if as a statement and returns from each branch, and call it here"
+        }))
     }
 }
 
@@ -1280,17 +1299,17 @@ fn parse_branch(p *Parser, value bool) -> *Node {
     expect(p, "{")
     parse_separators(p)
     match parse_word(p) {
-        "}", "{", "let", "var", "return", "break", "continue", "while", "for", "defer" => parse_error(p, one_value),
+        "}", "{", "let", "var", "return", "break", "continue", "while", "for", "defer" => parse_error(p, one_value(p)),
         _ => {
             if eat_own(p) {
-                parse_error(p, one_value)
+                parse_error(p, one_value(p))
             }
         }
     }
     arm.b = parse_expr(p)
     let ended = parse_separators(p)
     if (ended and parse_word(p) != "}") or parse_assignment(parse_word(p)) or parse_word(p) == ":=" {
-        parse_error(p, one_value)
+        parse_error(p, one_value(p))
     }
     expect(p, "}")
     return arm
@@ -1702,12 +1721,18 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
         n.kind = K.Null
     } else if eat(p, "none") {
         n.kind = K.None
-    } else if eat(p, "match") {
+    } else if s == "match" {
+        let outer = p.choice
+        let part = p.part
+        enter_choice(p)
+        p.i += 1
         n.kind = K.Match
         n.a = parse_header(p)
         parse_lines(p)
         expect(p, "{")
         n.b = parse_list(p, "}", K.Arm)
+        p.choice = outer
+        p.part = part
     } else if eat(p, "spawn") {
         p.src.spawns = true
         // The call itself is kept in a until its method is known.

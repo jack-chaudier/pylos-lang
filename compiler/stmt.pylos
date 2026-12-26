@@ -1272,7 +1272,7 @@ fn collection_advice(b *Body, n *Node, map bool) -> Original {
     // The message gets the name, because few loops need one. See named_items.
     result.from = "\x01"
     var around = ""
-    if not follows_statement(b) and place_before(b, place.at, place.end, false, true, null) == "" {
+    if not follows_statement(b) and place_before(b, place.at, place.end, false, true, false, null) == "" {
         // It is the body of an arm.
         around = "put { } around the loop and "
     }
