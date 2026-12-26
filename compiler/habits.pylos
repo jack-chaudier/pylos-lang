@@ -11,6 +11,7 @@ import "families"
 import "lex"
 import "library"
 import "lifetime"
+import "load"
 import "methods"
 import "parse"
 import "program"
@@ -292,18 +293,61 @@ fn reading_receiver(name str) -> bool => match name {
 // Whether a method can be one of the program, whose name comes before the library's.
 fn may_have_method(b *Body, src *Source, name str) -> bool => (b != null and methods_named(b.p, name) != null) or claimed(b, src, name)
 
-// Whether a header in a file, or in one that it imports, has a name that the program does not
-// know: while parsing, or where an error in syntax took the declaration out.
+// Whether a header in any file of the program has a name that the program does not know: while
+// parsing, or where an error in syntax took the declaration out. Yes also where a file can have
+// one that was not read yet.
 fn claimed(b *Body, src *Source, name str) -> bool {
-    if b == null {
-        return claims_of(src).foreign or claims_name(src, name, true)
-    }
-    if src.blind or claims_name(src, name, false) {
+    if in_header(b, src, name) {
         return true
     }
-    var item = src.imports
+    let first = program_files(b, src)
+    var file = first
+    while file != null {
+        if not standard(file) and ((b != null and file.blind) or (b == null and imports_unread(file, first))) {
+            return true
+        }
+        file = file.next
+    }
+    return false
+}
+
+// Whether such a header is in one of the files that are loaded.
+fn in_header(b *Body, src *Source, name str) -> bool {
+    var file = program_files(b, src)
+    while file != null {
+        if not standard(file) and claims_name(file, name, b == null) {
+            return true
+        }
+        file = file.next
+    }
+    return false
+}
+
+// The first of the files that are loaded, or of this one alone where no log knows the others.
+fn program_files(b *Body, src *Source) -> *Source {
+    if b != null {
+        return b.p.files
+    }
+    if src.log == null or src.log.files == null {
+        return src
+    }
+    return src.log.files
+}
+
+// Whether a file imports one of the program that is not among the loaded ones.
+fn imports_unread(src *Source, first *Source) -> bool {
+    var item = claims_of(src).imports
     while item != null {
-        if not standard(item.file) and (item.file.blind or claims_name(item.file, name, false)) {
+        var path = join_path(src.mem, parent_dir(src.path), item.name)
+        if parent_dir(src.path) == "." and not begins(src.path, "./") {
+            path = join_path(src.mem, "", item.name)
+        }
+        path = cat(src.mem, stem(path), ".pylos")
+        var file = first
+        while file != null and file.path != path {
+            file = file.next
+        }
+        if file == null {
             return true
         }
         item = item.next
@@ -349,7 +393,7 @@ fn claims_of(src *Source) -> *Claims {
     let m = kept_memory(src)
     let s = src.given
     let found = take(m, sizeof(Claims)) as *Claims
-    *found = Claims { first: null, foreign: false }
+    *found = Claims { first: null, imports: null }
     src.claims = found
     // The names of this header, which ends later.
     var open *Claim = null
@@ -396,7 +440,12 @@ fn claims_of(src *Source) -> *Claims {
                 open = item
             }
         } else if last == "import" and not begins(word, "\"std/") {
-            found.foreign = true
+            let item = take(m, sizeof(Claim)) as *Claim
+            *item = Claim { name: word, owner: "", from: i, to: end, next: found.imports }
+            if len(word) > 1 and word[0] == '"' {
+                item.name = word[1..max_end(len(word) - 1, 1)]
+            }
+            found.imports = item
         } else if (last == "struct" or last == "enum") and word != "" {
             named_in(src, word, -1, -2).number = 1
         }
@@ -452,7 +501,7 @@ fn past_comment(s str, at int) -> int {
 
 // Whether the program has its own free for a type of the library. What it frees is not known.
 fn own_free(b *Body, src *Source) -> bool {
-    if claims_name(src, "free", b == null) {
+    if in_header(b, src, "free") {
         return true
     }
     if b == null {

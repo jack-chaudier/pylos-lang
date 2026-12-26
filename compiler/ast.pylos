@@ -169,8 +169,8 @@ struct Source {
 
 struct Claims {
     first *Claim
-    // Whether it imports a file of the program, which can declare more.
-    foreign bool
+    // The files of the program that it imports, which can declare more.
+    imports *Claim
 }
 
 // A name of the library in the header of a function, which stands between two offsets.

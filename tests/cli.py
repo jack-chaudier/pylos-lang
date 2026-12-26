@@ -11858,6 +11858,23 @@ fn cyclic() -> List[N] {
         self.assertIn("Give get(r) a variable in a line before this one, with own if this block has to free it and with let if not. ",
                       self.first('struct R { parts []str }\nfn get(r R) -> []str => r.parts\nlet r = R { parts: [] }\nprintln(",".join(get(r)))\n')["message"])
 
+    def test_a_method_of_the_program_counts_in_every_file(self):
+        helper = "struct Box { all []List[int] }\nfn fill(b Box) {\n    var xs List[int]\n    xs.push(7)\n    xs.add(b)\n}\n"
+        kept = "a variable needs a value. Write xs List[int] = List.new(). Put own before it if nothing needs it after this block, or var if something keeps it and has to free it later"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "helper.pylos").write_text(helper)
+            (root / "other.pylos").write_text("")
+            # The last one is not read before the message.
+            for start, method, message in (('import "helper"\n', "fn List.add(xs List[int], b Box) { b.all[0] = xs }\n", kept), ('import "helper"\n', "fn List.push(xs List[int] {}\n", kept),
+                                           ('import "helper"\n', "fn List.other(xs List[int]) {}\n", "a variable needs a value. Write own xs List[int] = List.new()"), ('import "helper"\nimport "other"\n', "", kept)):
+                (root / "main.pylos").write_text(start + method + "fn main() {}\n")
+                result = subprocess.run([str(PYLOS), "check", "--json", str(root / "main.pylos")], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+                self.assertIn(message, [item["message"] for item in json.loads(result.stdout)["diagnostics"]])
+            bad, seen = hints.file_failures(str(PYLOS), folder, step=17)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["choice"], 50)
+
     def test_nothing_with_an_effect_moves_over_what_is_read(self):
         start = """struct P { n int }
 fn P.name(p *P) -> int { p.n += 10; return p.n }

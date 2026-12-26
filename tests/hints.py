@@ -1437,6 +1437,50 @@ def header_failures(compiler, folder, step=1, workers=4):
     return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
 
 
+# Programs of several files, as the files that each one imports. The message is about helper or main, and the method of the
+# program stands in the last part of the name.
+FILES = {
+    "main": {"main": ["helper"], "helper": []}, "earlier": {"main": ["other", "helper"], "helper": [], "other": []}, "later": {"main": ["helper", "other"], "helper": [], "other": []},
+    "below": {"main": ["helper"], "helper": ["other"], "other": []}, "both ways": {"main": ["helper"], "helper": ["main"]}, "deep": {"main": ["helper", "next"], "next": ["lib/other"], "helper": [], "lib/other": ["../helper"]},
+}
+
+
+def file_failures(compiler, folder, step=1, workers=4):
+    """Programs of several files with a method of the program in any of them for which a message names one word, and how
+    many messages name the choice or one word, with and without such a method."""
+    forms = {"whole": "fn {0}.{1}(x {2}, b int) {{}}", "broken": "fn {0}.{1}[T](x {2}, b int {{}}", "none": "fn {0}.other(x {2}, b int) {{}}"}
+    jobs = [(layout, about, place, form, name) for layout, files in FILES.items() for about in ("helper", "main") for place in files for form in forms for name in LISTED if place != about]
+    texts = ("find", "contains", "starts_with", "ends_with", "count", "replace")
+
+    def ask(numbered):
+        number, (layout, about, place, form, name) = numbered
+        root = pathlib.Path(folder) / f"files{number}"
+        for file, imports in FILES[layout].items():
+            code = "".join(f'import "{item}"\n' for item in imports)
+            code += f"struct Box{file[-1] if file != about else ''} {{ n int }}\n"
+            if file == place:
+                code += forms[form].format("str" if name in texts else "List", name, "str" if name in texts else "List[int]") + "\n"
+            if file == about:
+                code += "fn work() {\n" + (f'    let x = "a".toUpperCase()\n    println(x.{name}("a"))\n' if name in texts else f"    var xs List[int]\n    xs.{name}(1)\n") + "}\n"
+            if file == "main":
+                code += "fn main() {}\n"
+            path = root / f"{file}.pylos"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(code)
+        result = subprocess.run([compiler, "check", "--json", str(root / "main.pylos")], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+        found = [item["message"] for item in json.loads(result.stdout)["diagnostics"] if item["message"].startswith("a variable needs") or "toUpperCase" in item["message"]]
+        if not found:
+            return "left out", None
+        one = not CHOICE.search(found[0]) and WITHOUT_CODE not in found[0]
+        if one and form != "none":
+            return "wrong", f"{layout}, {about}, {form} in {place}: {name}\n{result.stdout[:900]}"
+        return ("one word" if one else "choice") + (" without a method" if form == "none" else ""), None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(ask, itertools.islice(enumerate(jobs), 0, None, step)))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
 if __name__ == "__main__":
     compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
@@ -1455,9 +1499,10 @@ if __name__ == "__main__":
         headers, headed = header_failures(compiler, folder)
         inner, inside = inner_failures(compiler, folder)
         order, ordered = order_failures(compiler, folder)
+        apart, of_files = file_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for text in files + claims + places + many + headers + inner + order:
+    for text in files + claims + places + many + headers + inner + order + apart:
         print(text)
     for outcome, about, message, code in owners:
         print(f"{outcome}: {about}: {message}\n{code}")
@@ -1465,5 +1510,5 @@ if __name__ == "__main__":
         print(f"{given}\n{said}\n{text}\n{error}")
     print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong,",
           dict(claimed), "with a method of the program,", len(claims), "wrong,", dict(placed), "about places,", len(places), "wrong,",
-          dict(followed_many), "with several in a statement,", len(many), "wrong,", dict(headed), "about headers,", len(headers), "wrong,", dict(inside), "with new memory inside,", len(inner), "wrong,", dict(ordered), "about order,", len(order), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or many or headers or inner or order))
+          dict(followed_many), "with several in a statement,", len(many), "wrong,", dict(headed), "about headers,", len(headers), "wrong,", dict(inside), "with new memory inside,", len(inner), "wrong,", dict(ordered), "about order,", len(order), "wrong,", dict(of_files), "in several files,", len(apart), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or many or headers or inner or order or apart))
