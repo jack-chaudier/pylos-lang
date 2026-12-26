@@ -3330,6 +3330,18 @@ fn go(n int, other str) {
         self.threads(["let ts = alloc(thread, 9); var k = 0; ts[k] = spawn show(s); k += 1; ts[k] = spawn show(s); for t in ts { join(t) }"],
                      {"own": "Give each thread a place of its own", "arena": "Give each thread a place of its own"})
 
+    def test_a_const_is_no_index_of_a_list_of_threads(self):
+        self.threads(["let ts = alloc(thread, 99); let w = 3; for j in 0..w { ts[%s] = spawn show(s) }; for t in ts { join(t) }" % index
+                      for index in ("SIZE * w + j", "j + w * SIZE", "SIZE")],
+                     {"own": "A later run of this line may store in the same place", "arena": "A later run of this line may store in the same place"})
+
+    def test_a_store_of_a_thread_can_stand_in_many_loops(self):
+        for loop, store in (("for _ in 0..1 {", "ts[k] = spawn show(s); k += 1"), ("while k < 1 {", "ts[k] = spawn show(s); k += 1"),
+                            ("for _ in 0..1 {", "ts.push(spawn show(s))")):
+            made = "alloc(thread, 9)" if "[k]" in store else "List.new()"
+            code = "var ts " + ("" if "[k]" in store else "List[thread] ") + "= " + made + "; var k = 0; " + loop * 40 + store + "}" * 40 + "; for t in ts { join(t) }; assert(k < 9)"
+            self.threads([code], None)
+
     def test_a_list_of_threads_can_outlive_what_they_use(self):
         messages = {"own": "this thread uses 's', which is freed at the end of its block. ",
                     "arena": "this thread uses memory of the arena, which is released when the block ends. "}

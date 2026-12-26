@@ -53,6 +53,8 @@ struct Thread {
     // The last search that came here, and the store that it found.
     mark int
     item *Stored
+    // How many loops had begun when it was first stored, or 0.
+    since int
     // The one before it in the same place of Body.places.
     chain *Thread
 }
@@ -1170,15 +1172,16 @@ fn stored_at(f *Flow, slot *Node) -> Stored {
     }
     item.row = run_of(f, place.row)
     let made = bound_to(f.b.p, place.row)
+    if made == null {
+        // A const, which is no index of a loop.
+        return item
+    }
     if place.column != null {
         item.column = run_of(f, place.column)
         // The width is another one in each pass if it is declared in the loop of the row.
         if place.width.kind == K.Name and bound_to(f.b.p, place.width) != null and bound_to(f.b.p, place.width).at > made.at {
             item.row = 0
         }
-        return item
-    }
-    if made == null {
         return item
     }
     if slot.kind == K.Name and made.kind == K.Range and made.c == null and fixed_number(f.b, made.a) and fixed_number(f.b, made.b) {
@@ -1362,6 +1365,26 @@ fn together(f *Flow, x *Stored, y *Stored, base *Stored) -> *Stored {
         other = other.next
     }
     return out
+}
+
+// What a pass of a loop added to the stores that its last pass began with, or those if it added
+// nothing. A store that was there before the loop is not new.
+fn after_pass(f *Flow, x *Stored, y *Stored, base *Stored) -> *Stored {
+    var item = y
+    while item != base and item != null and item.thread.since <= f.turning.run {
+        var old = base
+        while old != null and not same_stored(old, item) {
+            old = old.next
+        }
+        if old == null {
+            return together(f, x, y, base)
+        }
+        item = item.next
+    }
+    if item == base {
+        return x
+    }
+    return together(f, x, y, base)
 }
 
 fn both_ways(f *Flow, x Stage, y Stage, base *Stored) -> Stage {
@@ -1698,6 +1721,9 @@ fn after_store(f *Flow, slot *Node, thread *Thread, start Stage) -> Stage {
     }
     var state = start
     if thread != null {
+        if thread.since == 0 {
+            thread.since = f.runs + 1
+        }
         state.live = add_stored(f, state.live, item)
     }
     return state
@@ -1837,7 +1863,10 @@ fn step_loop(f *Flow, n *Node, state Stage) -> Stage {
             end = after(f, n.a, end)
         }
         end.live = stores_after(f, end.live, ready.live, Event.Pass, turning.run, null)
-        let next = both_ways(f, entry, end, ready.live)
+        var next = both_ways(f, entry, Stage { bits: end.bits, live: entry.live, kept: end.kept, dropped: end.dropped }, ready.live)
+        if end.bits != 0 {
+            next.live = after_pass(f, entry.live, end.live, ready.live)
+        }
         if next.bits == entry.bits and next.live == entry.live and next.kept == entry.kept and next.dropped == entry.dropped {
             break
         }
@@ -1927,6 +1956,7 @@ fn check_threads(b *Body, first *Node, since *Thread) {
     var tail *Company = null
     while ordered != null {
         ordered.group = null
+        ordered.since = 0
         let items = used_here(b, ordered, owned)
         if items != null {
             let made = group_of(b, ordered, items, round)
