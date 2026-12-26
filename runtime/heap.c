@@ -11,7 +11,6 @@
  * its own. Whatever goes back to the system is a multiple of PY_PAGE, the largest
  * page that systems use. */
 #define PY_PAGE ((size_t)1 << 16)
-#define PY_SPAN ((size_t)1 << 20)
 #define PY_SMALL ((size_t)1 << 17)
 #define PY_MARKS (PY_SPAN >> 4)
 /* This much freed memory waits. Then the oldest slot is ready for a new block,
@@ -339,7 +338,8 @@ static __attribute__((noinline)) py_span *py_claim(size_t slot, int kind) {
         if (!py_extent && !told) fputs("pylos: cannot reserve address space, so this run does not check memory\n", stderr);
         told = !py_extent;
     }
-    size_t limit = py_extent / PY_SPAN, count = (slot + PY_SPAN - 1) / PY_SPAN, found = 0;
+    // The last span that is ready stays free, see PY_LARGE.
+    size_t limit = py_extent ? py_extent / PY_SPAN - 1 : 0, count = (slot + PY_SPAN - 1) / PY_SPAN, found = 0;
     for (size_t looked = 0; count <= limit && looked < limit + count; ++looked) {
         if (py_heap.cursor >= limit) py_heap.cursor = 1, found = 0;
         const py_span *next = &py_heap.spans[py_heap.cursor++];
@@ -347,12 +347,12 @@ static __attribute__((noinline)) py_span *py_claim(size_t slot, int kind) {
         if (found < count) continue;
         size_t end = py_heap.cursor, first = end - count;
         // Linux may count writable memory against a limit, so ask for a little.
-        size_t ready = (end + 15) / 16 * 16, more = ready - py_heap.ready;
-        if (end > py_heap.ready) {
+        size_t ready = (end + 16) / 16 * 16, more = ready - py_heap.ready;
+        if (end >= py_heap.ready) {
             if (mprotect(py_base + py_heap.ready * PY_SPAN, more * PY_SPAN, PROT_READ | PROT_WRITE) ||
                 mprotect(py_marks + py_heap.ready * PY_MARKS, more * PY_MARKS, PROT_READ | PROT_WRITE)) {
                 // It refuses more, so use only what is ready.
-                limit = py_heap.ready, py_heap.cursor = 1, found = 0;
+                limit = py_heap.ready ? py_heap.ready - 1 : 0, py_heap.cursor = 1, found = 0;
                 continue;
             }
             py_heap.ready = ready;

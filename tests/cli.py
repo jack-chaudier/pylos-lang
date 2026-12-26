@@ -6016,6 +6016,45 @@ match arg(0) {
             plain, checked = self.invoke("run", "main.pylos", *args, status=1), self.started(self.root / "main", *args)
             self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (1, plain.stdout, plain.stderr))
 
+    def test_optimized_checks_name_the_line_of_a_record_that_runs_out_of_memory(self):
+        # Such a record starts in memory that is in use, so the place of its first byte says little.
+        self.source.write_text("""extern fn strlen(s *byte) -> int
+extern fn mmap(at *byte, size int, prot i32, flags i32, fd i32, off int) -> *byte
+extern fn munmap(at *byte, size int) -> i32
+struct Huge { a [10000000]int }
+struct Part { a int, b int, c int }
+fn edge() -> *byte {
+    let p = mmap(null, 1048576, 3 as i32, 34 as i32, -1 as i32, 0)
+    let _ = munmap(&view(p, 1048576)[524288], 524288)
+    return &view(p, 1048576)[524280]
+}
+let one = alloc(byte, 16)
+let two = alloc(byte, 16)
+let p = data(one[..]) as *Huge
+let q = data(two[..]) as *Huge
+match arg(0) {
+    "0" => { *p = *q }
+    "1" => {
+        println(strlen(data("ab\\0")))
+        *p = *q
+    }
+    "2" => { let _ = *(edge() as *Part) }
+    _ => {
+        for _ in view(edge() as *Part, 1) { println(1) }
+    }
+}
+println("end")
+""")
+        self.invoke("fmt", "main.pylos")
+        self.invoke("build", "--checked", "main.pylos", "-o", "main")
+        for case in range(4 if sys.platform == "linux" else 2):
+            with self.subTest(case=case):
+                plain = self.invoke("run", "main.pylos", str(case), status=dict.fromkeys((-signal.SIGSEGV, -signal.SIGBUS), ""))
+                checked = self.started(self.root / "main", str(case))
+                said, told = (re.search(rb"main\.pylos:\d+: runtime error: invalid memory access", report) for report in (plain.stderr, checked.stderr))
+                self.assertTrue(said, plain)
+                self.assertEqual((checked.stdout, told and told[0]), (plain.stdout, said[0]))
+
     def test_optimized_checks_name_the_line_of_wild_text(self):
         self.same_wild_reports([f"let t = text(view(p as *byte, 3))\nprintln(k)\n{use}" for use in (
             "println(t.to_int() else 1)", "let _ = t.to_int()", "println(t.to_float() else 1.0)", 'println(t == "abc")', 'let e = t < "abc"\nprintln(e)', "println(t)", "println(char(t[1]))", "println(t.trim())", "println(hash_of(t))")])

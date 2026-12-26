@@ -49,6 +49,8 @@ extern PY_OWN const py_place *py_site;
 #define py_note_site(file, line, start) \
     PY_AT(PY_BARRIER; *(const py_place *volatile *)&py_site = site; PY_BARRIER, file, line, start)
 #define PY_BARRIER __asm__ volatile("" ::: "memory")
+/* The heap takes memory in spans of this size. */
+#define PY_SPAN ((size_t)1 << 20)
 
 /* A freed block waits in a queue before its address can come back, so an old pointer does
  * not reach new data. In the range that starts at py_base and has py_extent bytes, one mark
@@ -203,14 +205,35 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
  * what malloc gives, which can end, so pointers to these go through PY_APART. No function of
  * the heap may have the attribute alloc_size. */
 #define PY_WITHIN(p) (__builtin_object_size(p, 2) >= sizeof(*(p)))
+/* Whether a record is so large that an access can start in the heap and end behind the part of
+ * it that is ready for use, where a write faults. The heap keeps a span free there. */
+#define PY_LARGE(p) (sizeof(*(p)) > PY_SPAN)
 /* Each of these gets a variable that holds a pointer, and the access after it has to use that
- * variable. far then says whether the pointer is outside of the heap. */
-#define py_live_far(p, far, file, line, start) PY_AT(if ((far = !PY_WITHIN(p) && py_fast_live(p, site))) PY_FOLLOW(p, site), file, line, start)
+ * variable. far then says whether the access can fault: the pointer is outside of the heap, or
+ * the record is large. */
+#define py_live_far(p, far, file, line, start) PY_AT(if ((far = !PY_WITHIN(p) && (py_fast_live(p, site) | PY_LARGE(p)))) PY_FOLLOW(p, site), file, line, start)
 #define py_live_item(p, slice, seen, far, file, line, start) \
-    PY_AT(if ((far = !PY_WITHIN(p) && py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, site))) PY_FOLLOW(p, site), file, line, start)
-/* Read a place outside of the heap, also if the program does not use what is there. The check
- * before it has said where that is. */
-#define PY_TOUCH(p) ((void)*(const volatile uint8_t *)(p))
+    PY_AT(if ((far = !PY_WITHIN(p) && (py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, site) | PY_LARGE(p)))) PY_FOLLOW(p, site), file, line, start)
+/* Read a place that can fault, also if the program does not use what is there: all of a small
+ * value, and of a larger one the last byte and one of each page. The check before it has said
+ * where that is. */
+#define PY_TOUCH(p) py_touch(p, sizeof(*(p)))
+static inline __attribute__((always_inline)) void py_touch(const volatile void *p, size_t size) {
+    // One read for a number, a pointer, a text or a slice, wherever it lies.
+    typedef uint64_t __attribute__((aligned(1), may_alias)) py_eight;
+    typedef uint8_t __attribute__((vector_size(16), aligned(1), may_alias)) py_sixteen;
+    const volatile uint8_t *bytes = p;
+    if (size == 8) {
+        (void)*(const volatile py_eight *)p;
+        return;
+    }
+    if (size == 16) {
+        (void)*(const volatile py_sixteen *)p;
+        return;
+    }
+    for (size_t i = 0; i < size; i += 4096) (void)bytes[i];
+    if (size > 1) (void)bytes[size - 1];
+}
 #define py_live_text(s, file, line, start) PY_AT(if (py_fast_text(s, site)) PY_FOLLOW((s).data, site), file, line, start)
 /* C may read and write more than the place that the pointer leads to, and how much is not known
  * here. So a pointer to a variable is no exception. */
