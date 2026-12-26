@@ -5860,18 +5860,27 @@ fn give(p *S) -> ?int { return p.x }
                     args = [f"{i}.{j}", "3"]
                     plain = self.invoke("run", "main.pylos", *args, status=dict.fromkeys((-signal.SIGSEGV, -signal.SIGBUS), ""))
                     checked = subprocess.run([self.root / "main", *args], capture_output=True)
-                    told = []
+                    told, at = [], []
                     for report in (plain.stderr, checked.stderr):
                         # A copy or comparison can be a call into C in one and not in the other, and
                         # start with another part of the value.
                         report = re.sub(rb"\n  called from .*", b"", report)
                         report = re.sub(rb"( in C code, often for .* its own|\. Run it with --sanitize to find the cause)", b"", report)
-                        told.append(re.sub(rb" at 0x[0-9a-f]+", b" at 0x", report) if j else report)
+                        address = re.search(rb" at 0x([0-9a-f]+)", report)
+                        at.append(int(address[1], 16) if address else None)
+                        told.append(re.sub(rb" at 0x[0-9a-f]+", b" at 0x", report))
                     self.assertIn(b"invalid memory access", told[0])
                     # For an address that no program can have, x86-64 gives one signal or the other,
                     # depending on the register that the C compiler took.
                     self.assertIn(checked.returncode, (-signal.SIGSEGV, -signal.SIGBUS))
                     self.assertEqual((checked.stdout, told[1]), (plain.stdout, told[0]))
+                    if j == 0:
+                        # At a small address both runs name a byte of the same value. Which byte is
+                        # up to the C compiler: the hash of a short text reads three of its bytes in
+                        # one expression, and GCC for arm64 reads the middle one first. No value here
+                        # is larger than an S, which has 64 bytes.
+                        self.assertNotIn(None, at, (plain.stderr, checked.stderr))
+                        self.assertLess(abs(at[1] - at[0]), 64, (plain.stderr, checked.stderr))
 
     def test_optimized_checks_name_the_line_of_a_wild_access(self):
         # The C compiler may move an access away from the note of its line, if it is let.
