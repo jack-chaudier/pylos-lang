@@ -1763,7 +1763,7 @@ println(len(s))''')
             code = "\n".join(re.findall("^#(?:define _X|include).*", rest, re.M)) + "\n" + code
         # Give each structure a second name and compare the layouts.
         pattern = re.compile(r"^(?:typedef )?struct (\w*) ?\{ (.*) \} ?(\w*);\n", re.M)
-        self.assertEqual(len(pattern.findall(declared)), 9)
+        self.assertEqual(len(pattern.findall(declared)), 11)
         for tag, fields, alias in pattern.findall(declared):
             real, copy = alias or f"struct {tag}", f"struct mine_{alias or tag}"
             names = [a or b for a, b in re.findall(r"\b(\w+)(?:\[\d+\])?;|\(\*(\w+)\)", fields)]
@@ -6836,6 +6836,259 @@ println("done")
             with self.subTest(mode=mode):
                 result = self.invoke("run", *mode, "main.pylos", status=1)
                 self.assertEqual(result.stderr, b"main.pylos:8: runtime error: the thread was joined before. Join each one once\n")
+
+    def test_a_second_join_is_reported_at_its_line_in_every_mode(self):
+        work = "fn work(n int) { assert(n >= 0) }\n"
+        slow = "fn slow() {\n    sleep(0.3)\n    println(\"slow thread ends\")\n}\n"
+        joiner = "fn joiner(t thread) {\n    join(t)\n}\n"
+        programs = {
+            "twice": (5, "let t = spawn work(1)\njoin(t)\nprintln(\"once\")\njoin(t)\n"),
+            # The system has given the handle of the first thread to the second by then.
+            "reuse": (10, slow + "let t = spawn work(1)\njoin(t)\nlet u = spawn slow()\nprintln(\"once\")\njoin(t)\njoin(u)\n"),
+            # Here it is the address of memory of the program.
+            "remap": (8, "var ts List[thread] = List.new()\nfor i in 0..40 { ts.push(spawn work(i)) }\nfor t in ts { join(t) }\nvar keep List[[]int] = List.new()\n"
+                         "for i in 0..64 { let block = alloc(int, 1 << 18); for j in 0..len(block) { block[j] = 7 }; keep.push(block) }\n"
+                         "println(\"once\")\nfor t in ts { join(t) }\n"),
+            "record": (6, "struct Job { t thread }\nlet t = spawn work(1)\nlet job = Job { t: t }\njoin(t); println(\"once\")\njoin(job.t)\n"),
+            "list": (6, "var ts List[thread] = List.new()\nts.push(spawn work(1))\nlet t = ts[0]\njoin(ts[0]); println(\"once\")\njoin(t)\n"),
+            "map": (6, "var m Map[int, thread] = Map.new()\nm.set(1, spawn work(1))\nlet t = m.get(1) else die(\"none\")\njoin(t); println(\"once\")\nif let again = m.get(1) { join(again) }\n"),
+            "in a thread": (3, joiner + "let t = spawn work(1)\njoin(t)\nprintln(\"once\")\njoin(spawn joiner(t))\n"),
+            "after a thread": (8, joiner + "let t = spawn work(1)\njoin(spawn joiner(t))\nprintln(\"once\")\njoin(t)\n"),
+        }
+        for name, (line, code) in programs.items():
+            self.source.write_text(work + code)
+            found = f"main.pylos:{line}: runtime error: the thread was joined before. Join each one once\n".encode()
+            for mode in ((), ("run", "--checked"), ("run", "--release"), ("run", "--sanitize"), ("run", "--leaks"), ("build",), ("build", "--checked"), ("build", "--sanitize")):
+                with self.subTest(name, mode=mode):
+                    if mode[:1] == ("build",):
+                        self.invoke(*mode, "main.pylos", "-o", "main")
+                        result = subprocess.run([self.root / "main"], cwd=self.root, capture_output=True, timeout=45)
+                        self.assertEqual(result.returncode, 1)
+                    else:
+                        result = self.invoke(*mode, "main.pylos", status=1)
+                    self.assertEqual(result.stdout, b"once\n")
+                    # A debug run also says what called a function.
+                    self.assertEqual(result.stderr.split(b"  called from")[0], found)
+        self.source.write_text(work + 'test "t" {\n    let t = spawn work(1)\n    join(t)\n    join(spawn work(2))\n    join(t)\n}\n')
+        for mode in ((), ("--release",), ("--sanitize",), ("--checked",)):
+            with self.subTest("test", mode=mode):
+                result = self.invoke("test", *mode, "main.pylos", status=1)
+                self.assertIn(b"main.pylos:6: the thread was joined before. Join each one once", result.stdout + result.stderr)
+
+    def test_joins_at_once_and_of_many_threads(self):
+        # Of two joins at once one waits, and the other is told at once.
+        self.source.write_text("fn work() { sleep(0.0001) }\nfn joiner(t thread) {\n    join(t)\n}\nlet t = spawn work()\nlet u = spawn joiner(t)\njoin(t)\njoin(u)\nprintln(\"end\")\n")
+        self.invoke("build", "main.pylos", "-o", "main")
+        for _ in range(200):
+            result = subprocess.run([self.root / "main"], capture_output=True, text=True, timeout=45)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertRegex(result.stderr, r"^main.pylos:[37]: runtime error: the thread was joined before. Join each one once\n$")
+        # One after another, and many that run together, joined in any order. Then the first again.
+        self.source.write_text("""fn work(out *int) { *out += 1 }
+fn wait(go *int, out *int) {
+    while *go == 0 { sleep(0.02) }
+    *out += 1
+}
+let count = arg(1).to_int() else 1
+let out = alloc(int, count)
+let ts = alloc(thread, count)
+var at = 0
+if arg(0) == "after" {
+    for i in 0..count {
+        ts[i] = spawn work(&out[i])
+        join(ts[i])
+        at = max(i - 60, 0)
+    }
+} else {
+    var go = 0
+    for i in 0..count { ts[i] = spawn wait(&go, &out[i]) }
+    go = 1
+    for i in 0..count {
+        at = match arg(0) {
+            "order" => i
+            "reverse" => count - 1 - i
+            _ => i * 1009 % count
+        }
+        join(ts[at])
+    }
+}
+for n in out { assert(n == 1) }
+println("joined")
+join(ts[at])
+""")
+        together = (("order", 2000), ("reverse", 2000), ("random", 2000))
+        for flags, runs in (((), (("after", 10000), *together)), (("--debug",), together[2:])):
+            self.invoke("build", *flags, "main.pylos", "-o", "main")
+            for order, count in runs:
+                with self.subTest(order, flags=flags):
+                    result = subprocess.run([self.root / "main", order, str(count)], capture_output=True, text=True, timeout=120)
+                    self.assertEqual((result.returncode, result.stdout), (1, "joined\n"), result.stderr)
+                    self.assertIn("main.pylos:31: runtime error: the thread was joined before", result.stderr)
+        # A program from build keeps the last 64 joined threads, and so nobody gets their handles.
+        self.source.write_text("""fn work() {}
+let t = spawn work()
+join(t)
+for i in 0..63 {
+    let u = spawn work()
+    assert(not same(t, u))
+    join(u)
+}
+println("joined")
+let last = spawn work()
+join(t)
+join(last)
+extern fn pthread_equal(t thread, u thread) -> i32
+fn same(t thread, u thread) -> bool => pthread_equal(t, u) != 0
+""")
+        for flags in ((), ("--release",), ("--checked",), ("--sanitize",)):
+            with self.subTest("kept", flags=flags):
+                self.invoke("build", *flags, "main.pylos", "-o", "main")
+                result = subprocess.run([self.root / "main"], cwd=self.root, capture_output=True, text=True, timeout=45)
+                self.assertEqual((result.stdout, result.stderr), ("joined\n", "main.pylos:11: runtime error: the thread was joined before. Join each one once\n"))
+        # Those in the way of a new thread are given back.
+        self.source.write_text("fn work(n *int) { *n += 1 }\nvar n = 0\nfor i in 0..300 { join(spawn work(&n)) }\nprintln(n)\n")
+        self.invoke("build", "main.pylos", "-o", "main")
+        if sys.platform == "linux":
+            for size in (400 << 20, 1 << 30, 20 << 30):
+                with self.subTest("limit", size=size):
+                    result = subprocess.run([self.root / "main"], capture_output=True, text=True, timeout=45,
+                                            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (size, size)))
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "300\n", ""))
+
+    def test_a_thread_is_the_pthread_t_of_c(self):
+        (self.root / "helper.c").write_text("""#define _GNU_SOURCE
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static pthread_t last;
+static long ended;
+static int64_t show(pthread_t t) { return pthread_equal(t, last) ? 1 : 0; }
+static void *work(void *p) { usleep(1000); return p; }
+static void *slow(void *p) { usleep(100000); __atomic_add_fetch(&ended, 1, __ATOMIC_SEQ_CST); return p; }
+pthread_t start_one(void) { pthread_create(&last, 0, work, 0); return last; }
+pthread_t last_one(void) { return last; }
+pthread_t no_one(void) { return 0; }
+void keep(pthread_t t) { last = t; }
+void fill(pthread_t *t) { pthread_create(t, 0, work, 0); }
+struct pair { pthread_t t; int64_t n; };
+struct pair make(void) { struct pair p = {0, 7}; pthread_create(&p.t, 0, work, 0); return p; }
+int64_t same_direct(pthread_t t) { return show(t); }
+int64_t same_pointer(pthread_t *t) { return show(*t); }
+int64_t same_slice(pthread_t *t, int64_t n) { return n == 2 && show(t[0]) && show(t[1]); }
+int64_t same_record(struct pair p) { return p.n == 3 && show(p.t); }
+int64_t alive(pthread_t t) { return pthread_kill(t, 0); }
+int64_t name(pthread_t t) {
+#ifdef __linux__
+    return pthread_setname_np(t, "w");
+#else
+    return t != pthread_self();
+#endif
+}
+void c_join(pthread_t t) { pthread_join(t, 0); }
+void quit(void) { pthread_exit(0); }
+int64_t split(void) { return fork(); }
+int64_t await(void) { int status; wait(&status); return status; }
+// The end of a thread, as a library of C sees it. It takes a second round.
+static pthread_key_t key;
+static __thread int left;
+static void bye(void *p) {
+    if (left-- > 0) { pthread_setspecific(key, p); return; }
+    usleep(20000);
+    __atomic_add_fetch(&ended, 1, __ATOMIC_SEQ_CST);
+}
+void mark(void) { if (!key) pthread_key_create(&key, bye); left = 1; pthread_setspecific(key, &left); }
+int64_t ends(void) { return __atomic_load_n(&ended, __ATOMIC_SEQ_CST); }
+// A thread of C with the handle of an old one, where the system gives it out again.
+pthread_t again(pthread_t old) {
+    pthread_t t[8];
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, (size_t)1 << 28);
+    pthread_create(t, &a, slow, 0);
+    return t[0];
+}
+""")
+        cc = os.environ.get("CC", "cc")
+        subprocess.run([*cc.split(), "-shared", "-fPIC", "helper.c", "-o", "helper.so", "-lpthread"], cwd=self.root, check=True)
+        script = self.root / "cc-helper"
+        script.write_text(f'#!/bin/sh\ncase " $* " in\n*" -c "* | *" --version "*) exec {cc} "$@" ;;\nesac\nexec {cc} "$@" {self.root}/helper.so\n')
+        script.chmod(0o755)
+        head = """struct Pair { t thread, n int }
+extern fn start_one() -> thread
+extern fn last_one() -> thread
+extern fn no_one() -> thread
+extern fn keep(t thread)
+extern fn fill(t *thread)
+extern fn make() -> Pair
+extern fn same_direct(t thread) -> int
+extern fn same_pointer(t *thread) -> int
+extern fn same_slice(t []thread) -> int
+extern fn same_record(p Pair) -> int
+extern fn alive(t thread) -> int
+extern fn name(t thread) -> int
+extern fn c_join(t thread)
+extern fn quit()
+extern fn split() -> int
+extern fn await() -> int
+extern fn mark()
+extern fn ends() -> int
+extern fn again(old thread) -> thread
+extern fn pthread_self() -> thread
+fn quick(n *int) { *n += 1 }
+fn later() { sleep(0.1) }
+fn joiner(t thread) {
+    join(t)
+}
+fn mine(t *thread) {
+    *t = pthread_self()
+    keep(*t)
+    sleep(0.03)
+    assert(name(pthread_self()) == 0 and alive(pthread_self()) == 0)
+}
+fn marked() { mark() }
+fn leaves(n *int) {
+    *n += 1
+    quit()
+    *n += 100
+}
+var n = 0
+"""
+        first = head.count("\n") + 1
+        before = "the thread was joined before. Join each one once"
+        programs = {
+            "started by C": (None, "for i in 0..30 { join(start_one()) }\nlet t = start_one()\nassert(alive(t) == 0)\njoin(t)\n"),
+            "written by C": (None, "var t = spawn quick(&n)\njoin(t)\nfill(&t)\njoin(t)\n"),
+            "in a record of C": (None, "let p = make()\nassert(p.n == 7)\njoin(p.t)\n"),
+            "read by C": (None, "var t = spawn later()\nkeep(t)\nvar two = [t, t]\nassert(same_direct(t) == 1)\nassert(same_pointer(&t) == 1)\nassert(same_slice(two[..]) == 1)\n"
+                                "assert(same_record(Pair { t: t, n: 3 }) == 1)\njoin(t)\n"),
+            "named in a join": (None, "var t = no_one()\nfor i in 0..5 { join(spawn mine(&t)) }\n"),
+            "asked in a join": (None, "let t = spawn later()\nlet w = spawn joiner(t)\nsleep(0.03)\nassert(alive(t) == 0)\njoin(w)\n"),
+            "ended by C": (None, "join(spawn leaves(&n))\nassert(n == 1)\n"),
+            "the end in C": (None, "for i in 0..5 {\n    join(spawn marked())\n    assert(ends() == i + 1)\n}\n"),
+            "joined by C, then of C": (None, "let t = spawn quick(&n)\nc_join(t)\njoin(again(t))\nassert(ends() == 1)\n"),
+            "in a new process": (None, "for i in 0..20 { join(spawn quick(&n)) }\nlet t = spawn later()\nif split() == 0 {\n    for i in 0..80 { join(spawn quick(&n)) }\n    exit(if n == 100 { 0 } else { 3 })\n}\n"
+                                       "assert(await() == 0)\njoin(t)\njoin(spawn quick(&n))\n"),
+            "its name joined": ((3, before), "var t = no_one()\njoin(spawn mine(&t))\nprintln(0); join(t)\n"),
+            "kept by C": ((5, before), "var t = no_one()\nlet s = spawn mine(&t)\nsleep(0.02)\njoin(last_one())\nprintln(0); join(s)\n"),
+            "during a join": ((4, before), "let t = spawn later()\nlet w = spawn joiner(t)\nsleep(0.03)\nprintln(0); join(t)\njoin(w)\n"),
+            "itself": ((1, "Resource deadlock avoided"), "println(0); join(pthread_self())\n"),
+            "none": ((1, "this thread was never started. Join what spawn returned"), "println(0); join(no_one())\n"),
+        }
+        if sys.platform == "linux":
+            programs["joined by C"] = ((3, before), "let t = spawn quick(&n)\nc_join(t)\nprintln(0); join(t)\n")
+        for name, (report, code) in programs.items():
+            self.source.write_text(head + code + ("" if report else "println(0)\n"))
+            for mode in ((), ("run", "--release"), ("run", "--sanitize"), ("run", "--leaks"), ("run", "--checked"), ("build",)):
+                with self.subTest(name, mode=mode):
+                    if mode == ("build",):
+                        self.invoke("build", "main.pylos", "-o", "main", CC=str(script))
+                        result = subprocess.run([self.root / "main"], cwd=self.root, capture_output=True, timeout=45)
+                    else:
+                        result = self.invoke(*mode, "main.pylos", status=1 if report else 0, CC=str(script))
+                    line, text = report or (0, "")
+                    self.assertEqual((result.stdout, result.stderr.decode()), (b"0\n", f"main.pylos:{first + line - 1}: runtime error: {text}\n" if report else ""))
 
     def test_a_join_of_an_empty_handle_is_reported(self):
         self.source.write_text("fn f() {}\nlet ts = alloc(thread, 2)\nts[0] = spawn f()\njoin(ts[0])\njoin(ts[1])")
