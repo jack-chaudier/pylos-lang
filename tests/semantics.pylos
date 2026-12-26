@@ -17,10 +17,10 @@ test "left-to-right evaluation and lazy branches" {
     assert(not (false and next(&n) > 0))
     assert(true or next(&n) > 0)
     assert(match n {
-            3 => true,
-            next(&n) => false,
-            _ => false
-        })
+        3 => true,
+        next(&n) => false,
+        _ => false
+    })
     assert(n == 3)
 }
 
@@ -52,9 +52,9 @@ test "a variable is read in its turn, whatever a later operand does to it" {
     }
     assert(total == 147 and n == 6)
     assert(match n {
-            next(&n) - 1 => n,
-            _ => 0
-        } == 7)
+        next(&n) - 1 => n,
+        _ => 0
+    } == 7)
     let ys = [n, next(&n), next(&n)]
     assert(ys[0] == 7 and ys[1] == 8 and ys[2] == 9)
 }
@@ -76,6 +76,88 @@ fn fill_map(m *Map[int, int]) -> int {
 fn at(xs []int, calls *int) -> *int {
     *calls += 1
     return &xs[*calls]
+}
+
+struct Pack {
+    n int
+    items [3]int
+}
+
+enum Parcel {
+    Empty,
+    Full(size int, weight int)
+}
+
+// The view that the program wrote changes the pack.
+struct Watched {
+    items List[int]
+    pack *Pack
+}
+
+fn Watched.view(w *Watched) -> []int {
+    w.pack.n += 100
+    return w.items[..]
+}
+
+fn refill(p *Pack) -> int {
+    p.n += 10
+    p.items[0] += 10
+    return 1
+}
+
+fn Pack.total(p Pack, more int) -> int => p.n + p.items[0] + more
+
+fn total_after(more int, p Pack) -> int => p.total(more)
+
+fn total_between(at *int, more int, p Pack) -> int => p.total(more) + *at
+
+fn overwrite(p Pack, original *Pack) -> int {
+    original.n = 70
+    original.items[0] = 70
+    return p.total(0)
+}
+
+fn overwrite_items(items [3]int, original *[3]int) -> int {
+    *original = [0; 3]
+    return items[0]
+}
+
+fn overwrite_parcel(p Parcel, original *Parcel) -> int {
+    *original = Parcel.Empty
+    return match p {
+        Parcel.Full => p.size + p.weight,
+        Parcel.Empty => 0
+    }
+}
+
+fn overwrite_list(p Pack, packs *List[Pack]) -> int {
+    for i in 0..100 {
+        packs.push(Pack { n: i, items: [i; 3] })
+    }
+    packs[0].n = 0
+    return p.total(0)
+}
+
+test "a function has its own copy of a record, as it was in its turn" {
+    var p = Pack { n: 1, items: [2, 3, 4] }
+    assert(p.total(refill(&p)) == 4)
+    assert(p.total(0) == 23 and total_after(refill(&p), p) == 44)
+    assert(overwrite(p, &p) == 43 and p.n == 70)
+    assert(overwrite_items(p.items, &p.items) == 70 and p.items[0] == 0)
+    var parcel = Parcel.Full(3, 4)
+    assert(overwrite_parcel(parcel, &parcel) == 7 and parcel == Parcel.Empty)
+    var packs List[Pack] = List.new()
+    defer packs.free()
+    packs.push(Pack { n: 5, items: [6; 3] })
+    assert(overwrite_list(packs[0], &packs) == 11 and packs[0].n == 0)
+    var w = Watched { items: List.new(), pack: &p }
+    defer w.items.free()
+    w.items.push(5)
+    p = Pack { n: 1, items: [2, 3, 4] }
+    // The view for an address runs last if a later argument calls something.
+    assert(total_between(&w[0], refill(&p), p) == 29 and p.n == 111)
+    assert(total_between(&w[0], 1, p) == 229 and p.n == 211)
+    assert(p.total(w[0]) == 228 and p.n == 311)
 }
 
 enum Side {
@@ -629,10 +711,10 @@ test "a character is a byte unless another integer is expected" {
     }
     assert(text(text_bytes[..]) == "xyz")
     assert(match s[2] {
-            'a' => 1,
-            'z' => 2,
-            _ => 3
-        } == 2)
+        'a' => 1,
+        'z' => 2,
+        _ => 3
+    } == 2)
 }
 
 test "a shift count is any integer and the result has the type of the left side" {
@@ -667,6 +749,17 @@ test "text takes mixed values, places and widths" {
     assert(len(twice) == 1202 and twice[..601] == wide and twice[601..] == wide)
     free(wide)
     free(twice)
+}
+
+test "a NaN has no sign as text" {
+    let zero = 0.0
+    let x = zero / zero
+    let s = concat(x, " ", -x, " ", x as f32, " ", fixed(x, 2), " ", fixed(-x, 90), pad(-x, 5))
+    assert(s == "nan nan nan nan nan  nan")
+    free(s)
+    let t = concat(1.0 / zero, " ", -1.0 / zero, " ", fixed(-1.0 / zero, 1), " ", -zero, " ", fixed(-zero, 1))
+    assert(t == "inf -inf -inf -0 -0.0")
+    free(t)
 }
 
 enum Leaf {
@@ -786,6 +879,25 @@ enum Code {
     Add(op Op, line int, left *Code, right *Code)
 }
 
+test "alloc clears memory of every size that was used before" {
+    for size in 1..1200 {
+        for round in 0..2 {
+            let bytes = alloc(byte, size)
+            for i in 0..size {
+                assert(bytes[i] == 0)
+                bytes[i] = 255
+            }
+            free(bytes)
+        }
+    }
+    for round in 0..2 {
+        let words = alloc([4]int, 1)
+        assert(words[0][0] == 0 and words[0][1] == 0 and words[0][2] == 0 and words[0][3] == 0)
+        words[0] = [-1, -1, -1, -1]
+        free(words)
+    }
+}
+
 test "zeroed storage holds the first case with zeroed fields" {
     let slots = alloc(Slot, 4)
     defer free(slots)
@@ -811,7 +923,7 @@ fn made(c Code) -> Code => c
 
 test "fields share storage, and one that every case has needs no test" {
     // The tag and op share a word, then line and the widest case follow.
-    assert(sizeof(Code) == 32 and sizeof(Slot) == 40 and sizeof(Leaf) == 32)
+    assert(sizeof(Code) == 32 and sizeof(Slot) == 40 and sizeof(Leaf) == 40)
     var a = Code.Name(1, "n")
     var c = Code.Add(Op.Stop, 5, &a, &a)
     assert(line_of(&a) == 1 and line_of(&c) == 5 and c.op == Op.Stop and c.right.name == "n")
@@ -929,14 +1041,14 @@ test "cases of any match can share an arm" {
     assert(log == 121210)
     let side = Side.Right
     assert(match side {
-            Side.Left, Side.Right => true
-        })
+        Side.Left, Side.Right => true
+    })
     let word = "no"
     assert(match word {
-            "yes", "y" => 1,
-            "no", "n" => 2,
-            _ => 3
-        } == 2)
+        "yes", "y" => 1,
+        "no", "n" => 2,
+        _ => 3
+    } == 2)
 }
 
 struct Counter {
@@ -980,4 +1092,1058 @@ test "brackets with nothing inside are an empty slice" {
     owned = []
     free(owned)
     assert(sum_of([]) == 0)
+}
+
+// Adds its number to a log when it is freed.
+struct Ticket {
+    number int,
+    log *List[int]
+}
+
+fn Ticket.free(t *Ticket) {
+    t.log.push(t.number)
+}
+
+fn log_number(log *List[int], number int) {
+    log.push(number)
+}
+
+// The numbers in a log, which it clears, as the digits of one number.
+fn drain(log *List[int]) -> int {
+    var all = 0
+    for number in log {
+        all = all * 10 + number
+    }
+    log.clear()
+    return all
+}
+
+enum Leave {
+    End,
+    Break,
+    Continue,
+    Return,
+    Else,
+    Match
+}
+
+fn leave_blocks(log *List[int], how Leave) -> int {
+    own first = Ticket { number: 1, log: log }
+    defer log_number(log, 2)
+    own second ?Ticket = Ticket { number: 3, log: log }
+    own absent ?Ticket = none
+    for i in 0..2 {
+        own outer = Ticket { number: 4, log: log }
+        if how != Leave.End {
+            own inner = Ticket { number: 5, log: log }
+            defer log_number(log, 6)
+            match how {
+                Leave.Break => break
+                Leave.Continue => continue
+                Leave.Return => return first.number + inner.number
+                Leave.Match => {
+                    own arm = Ticket { number: 7, log: log }
+                    arm.number += i
+                }
+                _ => {}
+            }
+            let missing ?int = none
+            let n = missing else return 9
+            log.push(n)
+        }
+        outer.number = 8
+    }
+    own last = Ticket { number: 9, log: log }
+    return last.number - 9
+}
+
+test "own frees its value on each way out of the block" {
+    own log List[int] = List.new()
+    assert(leave_blocks(&log, Leave.End) == 0 and drain(&log) == 889321)
+    assert(leave_blocks(&log, Leave.Break) == 0 and drain(&log) == 6549321)
+    assert(leave_blocks(&log, Leave.Continue) == 0 and drain(&log) == 6546549321)
+    assert(leave_blocks(&log, Leave.Return) == 6 and drain(&log) == 654321)
+    assert(leave_blocks(&log, Leave.Else) == 9 and drain(&log) == 654321)
+    assert(leave_blocks(&log, Leave.Match) == 9 and drain(&log) == 7654321)
+}
+
+struct Halves {
+    left str,
+    right ?str
+}
+
+struct Nested {
+    halves Halves,
+    size int
+}
+
+enum Outcome[T] {
+    Done(value T),
+    Nothing,
+    Failed(message str)
+}
+
+fn hand_over(how int) -> Outcome[Nested] {
+    own a = concat("a", how)
+    own b ?str = concat("b", how)
+    own c = concat("c", how)
+    if how == 0 {
+        return Outcome.Failed(a)
+    } else if how == 1 {
+        return Outcome.Done(Nested { halves: Halves { left: a, right: c }, size: len(c) })
+    } else if how == 2 {
+        own a = concat("inner")
+        return Outcome.Done(Nested { halves: Halves { left: a, right: b }, size: len(a) })
+    } else if how == 3 {
+        return Outcome.Failed(concat(a, c[1..]))
+    }
+    return Outcome.Nothing
+}
+
+fn maybe_owned(give bool) -> ?str {
+    own s = concat("given")
+    own t ?str = concat("optional")
+    if give {
+        return s
+    }
+    return t
+}
+
+test "a return hands an owned value to the caller" {
+    let texts = ["a0", "a1c1", "innerb2", "a33", ""]
+    for how in 0..5 {
+        let got = hand_over(how)
+        own all = Builder.new()
+        match got {
+            Outcome.Failed => {
+                all.add(got.message)
+                free(got.message)
+            }
+            Outcome.Done => {
+                own left = got.value.halves.left
+                own right = got.value.halves.right else ""
+                all.add(left, right)
+                assert(got.value.size == len(left))
+            }
+            Outcome.Nothing => {}
+        }
+        assert(all.view() == texts[how])
+    }
+    own s = maybe_owned(true) else return
+    own t = maybe_owned(false)
+    assert(s == "given" and t == "optional")
+}
+
+struct Twig {
+    next *Twig,
+    items [2]int
+}
+
+fn owned_copy[T](x T, count int) -> List[T] {
+    own xs List[T] = List.new()
+    own spare []T = alloc(T, 1)
+    own missing ?List[T] = none
+    spare[0] = x
+    for i in 0..count {
+        xs.push(spare[0])
+    }
+    return xs
+}
+
+fn owned_size[T](x T) -> int {
+    own xs List[T] = List.new()
+    xs.push(x)
+    own last = xs.pop() else return 0
+    return sizeof(T)
+}
+
+test "own frees every kind of owned value" {
+    own bytes = alloc(byte, 3)
+    own twig = data(alloc(Twig, 1))
+    own spare *Twig = null
+    own empty []int = []
+    own list = owned_copy("x", 3)
+    own numbers = owned_copy(4, 2)
+    own map Map[str, int] = Map.new()
+    own optional ?List[int] = owned_copy(1, 1)
+    own absent ?[]int = none
+    bytes[0] = 'b'
+    twig.items[1] = 5
+    let middle = twig.items[..]
+    middle[0] = 6
+    map.set("a", 1)
+    *map.at("b") += 2
+    list[0] = "y"
+    list.push("z")
+    let last = &numbers[1]
+    *last = 7
+    assert(text(bytes[..1]) == "b" and twig.items[0] + twig.items[1] == 11 and spare == null)
+    assert(len(empty) == 0 and list[0] == "y" and len(list) == 4 and numbers[1] == 7)
+    assert(*map.at("b") == 2 and optional != none and absent == none)
+    assert(owned_size(concat("text")) == sizeof(str) and owned_size(alloc(int, 1)) == sizeof([]int))
+}
+
+fn picked(n int) -> str {
+    own s = match n {
+        0 => "",
+        1 => maybe_owned(true) else "",
+        _ => concat("n", n)
+    }
+    own none_there = no_text() else ""
+    own last = no_text() else no_text() else concat(none_there, s)
+    own numbers []int = match n {
+        0 => [],
+        _ => alloc(int, n)
+    }
+    own twig *Twig = match n {
+        0 => null,
+        _ => data(alloc(Twig, 1))
+    }
+    return concat(last, len(numbers))
+}
+
+fn no_text() -> ?str => none
+
+test "own takes a value that is safe to free on every path" {
+    for n, want in ["0", "given1", "n22"] {
+        own got = picked(n)
+        assert(got == want)
+    }
+}
+
+fn itself(xs List[int]) -> List[int] => xs
+
+test "own takes a value out of a record or a collection" {
+    var pair = Halves { left: concat("l"), right: concat("r") }
+    own left = pair.left
+    let place = &pair
+    own right = place.right else return
+    var words List[str] = List.new()
+    defer words.free()
+    words.push(concat("a"))
+    words.push(concat("b"))
+    own second = words.remove(1)
+    own first = words.pop() else return
+    var lists Map[str, List[int]] = Map.new()
+    defer lists.free()
+    lists.at("k").push(1)
+    own list = lists.remove("k") else return
+    own same = itself(List.new())
+    own replaced = first.replace("a", "c")
+    assert(left == "l" and right == "r" and first == "a" and second == "b" and list[0] == 1 and replaced == "c" and len(same) == 0)
+}
+
+struct Shorthand[T] {
+    value T,
+    count int
+}
+
+const shorthand = 7
+
+fn short_pair[T](value T, count int) -> Shorthand[T] => Shorthand { value, count }
+
+test "a field without a value takes the variable of its name" {
+    let count = 2
+    let a = Shorthand { value: "a", count }
+    assert(a.value == "a" and a.count == 2)
+    let b = short_pair([shorthand, 8], 3)
+    assert(b.value[1] == 8 and b.count == 3)
+    let value = Shorthand {
+        value: true
+        count
+    }
+    let c = Shorthand { value, count: value.count + 1 }
+    assert(c.value.value and c.count == 3 and Shorthand { value: 1.5, count }.count == 2)
+}
+
+struct Zeroed {
+    name str
+    size int
+    ratio float
+    on bool
+    next *Zeroed
+    found ?int
+    shape Shorthand[int]
+    items []int
+    grid [2]int
+    list List[int]
+}
+
+const all_zero = Shorthand { value: 1, .. }
+
+fn zeroed_as[T](value T) -> Shorthand[T] => Shorthand { value, .. }
+
+test "a record that ends with .. makes the other fields zero" {
+    var z = Zeroed { size: 3, name: "a", .. }
+    assert(z.size == 3 and z.name == "a" and z.ratio == 0.0 and not z.on and z.next == null and z.found == none)
+    assert(z.shape.count == 0 and len(z.items) == 0 and z.grid[1] == 0)
+    z.list.push(4)
+    defer z.list.free()
+    assert(z.list[0] == 4)
+    let none_named = Zeroed { .. }
+    assert(none_named.name == "" and none_named.size == 0)
+    let expected Shorthand[str] = Shorthand {
+        count: 2
+        ..
+    }
+    assert(expected.value == "" and expected.count == 2)
+    assert(all_zero.value == 1 and all_zero.count == 0 and zeroed_as("b").count == 0)
+    // Every field may be named too.
+    assert(Shorthand { value: 1, count: 2, .. }.count == 2)
+}
+
+fn second_at(xs []str, want int) -> str {
+    let x = "literal"
+    for x, item in xs {
+        if x == want {
+            return item
+        }
+    }
+    return x
+}
+
+test "a loop with two names counts its items" {
+    let grid = [5, 6, 7]
+    var sum = 0
+    for i, x in grid {
+        if i == 1 {
+            continue
+        }
+        sum += i * 100 + x
+    }
+    assert(sum == 212)
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i, c in "ab" {
+        xs.push(i * 1000 + c as int)
+    }
+    assert(xs[1] == 1098)
+    // The first name can index what the loop reads, and shadows an outer one.
+    let i = 9
+    for i, x in xs {
+        assert(xs[i] == x)
+        for i, y in xs[1..] {
+            assert(i == 0 and y == 1098)
+        }
+        xs[i] += 1
+    }
+    assert(i == 9 and xs[0] == 98)
+    for i, _ in &xs {
+        assert(i < 2)
+    }
+    for _, x in xs[..] {
+        assert(x > 0)
+    }
+    for i, x in xs[..0] {
+        assert(false, i, x)
+    }
+    assert(second_at(["a", "b"], 1) == "b")
+}
+
+test "a loop with two names counts what an iterator gives" {
+    var seen = 0
+    for i, left in (Countdown { left: 3 }) {
+        if left == 1 {
+            continue
+        }
+        assert(i + left == 2)
+        seen += 1
+    }
+    assert(seen == 2)
+    for i, left in (Rocket { stages: 2 }) {
+        assert(i + left == 1)
+    }
+    var words = "a b c".words()
+    let first = words.next() else ""
+    var at = -1
+    for i, word in words {
+        at = i
+        assert(word == match i {
+            0 => "b",
+            _ => "c"
+        })
+    }
+    assert(first == "a" and at == 1)
+}
+
+test "a loop with two names over a map gives keys and values" {
+    var m Map[str, List[int]] = Map.new()
+    defer m.free()
+    for i, word in ["a", "b", "c", "d"] {
+        m.at(word).push(i)
+    }
+    var removed = m.remove("a") else return
+    removed.free()
+    var keys = 0
+    for word, xs in m {
+        assert(xs[0] == (word[0] - 'a') as int)
+        keys += 1
+        if word == "b" {
+            var gone = m.remove("c") else return
+            gone.free()
+        }
+        var own = xs
+        own.free()
+        let _ = m.remove(word)
+    }
+    assert(keys == 2 and len(m) == 0)
+    // The view of a map gives the same.
+    m.at("d").push(3)
+    m.at("e").push(4)
+    var it = m.view()
+    let oldest = it.next() else return
+    assert(oldest.key == "d")
+    for word, xs in it {
+        assert(word == "e" and xs[0] == 4)
+    }
+    keys = 0
+    for word, xs in m.view() {
+        assert(xs[0] == (word[0] - 'a') as int)
+        keys += 1
+    }
+    assert(keys == 2)
+    for _, xs in m {
+        var own = xs
+        own.free()
+    }
+}
+
+fn blocks(log *List[int], how int) -> int {
+    for i in 0..3 {
+        {
+            defer log.push(i)
+            let i = 10 * i
+            if how == 1 { continue }
+            if how == 2 and i == 10 { break }
+            if how == 3 and i == 10 { return i }
+            {}
+        }
+        log.push(100)
+    }
+    {
+        return 1
+    }
+}
+
+fn sign(n int) -> int => if n < 0 { -1 } else if n == 0 { 0 } else { 1 }
+
+fn noted(cond bool, calls *int) -> bool {
+    *calls += 1
+    return cond
+}
+
+fn noted_value(calls *int, result int) -> int {
+    *calls += 1
+    return result
+}
+
+fn as_item[T](first bool, a T, b T) -> T => if first { a } else { b }
+
+test "an if gives a value" {
+    assert(sign(-7) == -1 and sign(0) == 0 and sign(7) == 1)
+    var calls = 0
+    // The condition runs once, and then only the branch that is taken.
+    let x = if noted(true, &calls) { noted_value(&calls, 5) } else { noted_value(&calls, 6) }
+    assert(x == 5 and calls == 2)
+    let n = 3
+    assert(1 + if n > 2 { 10 } else { 20 } + 100 == 111)
+    assert((if n > 5 { 1 } else { 2 }) * 3 == 6)
+    let xs = [if n == 3 { 7 } else { 8 }, sign(if n < 0 { n } else { -n })]
+    assert(xs[0] == 7 and xs[1] == -1)
+    let small u8 = if n == 3 { 200 } else { 100 }
+    assert(small == 200)
+    let some ?int = if n == 3 { none } else { n }
+    assert(some == none)
+    let deep = if n > 0 {
+        if n > 5 { "far" } else { "near" }
+    } else {
+        "back"
+    }
+    assert(deep == "near")
+    let name = match n {
+        1 => "one",
+        _ => if n % 2 == 0 { "even" } else { "odd" }
+    }
+    assert(name == "odd")
+    assert(as_item(true, "a", "b") == "a" and as_item(false, 1.5, 2.5) == 2.5)
+    let o ?int = 4
+    assert((o else if n == 1 { 1 } else { 2 }) == 4)
+    let p = Pair_item { a: if n == 3 { 1 } else { 2 }, b: n }
+    assert(p.a == 1)
+    var turns = 0
+    for c in if n == 3 { "abc" } else { "d" } { turns += (c == 'c') as int + 1 }
+    while if turns < 9 { true } else { false } { turns += 1 }
+    if if turns == 9 { true } else { false } { turns = 0 }
+    assert(turns == 0)
+    let long = if n > 5 {
+        // A branch can be on lines of its own.
+        "big"
+    } else {
+        "small"
+    }
+    assert(long == "small")
+}
+
+struct Pair_item {
+    a int,
+    b int
+}
+
+test "a block is a statement with its own scope" {
+    own log List[int] = List.new()
+    assert(blocks(&log, 0) == 1 and len(log) == 6 and log[0] == 0 and log[1] == 100 and log[5] == 100)
+    log.clear()
+    assert(blocks(&log, 1) == 1 and len(log) == 3 and log[2] == 2)
+    log.clear()
+    assert(blocks(&log, 2) == 1 and len(log) == 3 and log[2] == 1)
+    log.clear()
+    assert(blocks(&log, 3) == 10 and len(log) == 3)
+    var n = 1
+    {
+        own n = concat(n, "x")
+        assert(n == "1x")
+        {
+            own n = concat(n, "y")
+            assert(n == "1xy")
+        }
+    }
+    match n {
+        1 => {
+            {
+                n += 1
+            }
+        }
+        _ => {}
+    }
+    if n == 1 {} else {
+        {
+            n += 1
+        }
+    }
+    assert(n == 3)
+}
+
+struct Deck {}
+
+struct Card[T] {
+    at Trio,
+    name str,
+    size f32,
+    op Lamp,
+    next *int,
+    item T,
+    ok bool,
+    deck Deck
+}
+
+enum Lamp {
+    Off,
+    On
+}
+
+fn card(name str, next *int, item byte) -> Card[byte] {
+    let at = Trio { a: 1, b: 2, c: 3 }
+    return Card { at, name, size: 0.5, op: Lamp.On, next, item, ok: true, deck: Deck {} }
+}
+
+fn find_same[T](xs []T, x T) -> int {
+    for i, item in xs {
+        if item == x { return i }
+    }
+    return -1
+}
+
+test "records are equal when every field is" {
+    var n = 1
+    own name = concat("a", "b")
+    let a = card("ab", &n, 3)
+    var b = card(name, &n, 3)
+    assert(a == b and not (a != b))
+    b.at.c = 4
+    assert(a != b and not (a == b) and a.at != b.at)
+    b = card("ac", &n, 3)
+    assert(a != b)
+    b = card("ab", &n, 4)
+    assert(a != b)
+    var other = 1
+    b = card("ab", &other, 3)
+    assert(a != b)
+    b = a
+    b.op = Lamp.Off
+    assert(a != b)
+    b = a
+    b.ok = false
+    assert(a != b)
+    b = a
+    b.size = 0.0 / b.size
+    assert(b == b)
+    b.size /= 0.0
+    assert(b != b)
+    assert(Deck {} == Deck {})
+    // Each side is read once and in its turn.
+    var t = Trio { a: 0, b: 0, c: 0 }
+    let before = Trio { a: 0, b: 0, c: 0 }
+    assert(t == before and t != Trio { a: next(&t.a), b: 0, c: 0 })
+    t = before
+    assert(t == Trio { a: next(&t.a) - 1, b: 0, c: 0 } and t.a == 1)
+    let maybe ?Trio = before
+    assert(maybe == before and maybe != t and before == maybe)
+    assert(find_same([t, before], before) == 1 and find_same([t], before) == -1)
+    assert(match t {
+        Trio { a: 0, b: 0, c: 0 } => 0,
+        Trio { a: 1, b: 0, c: 0 } => 1,
+        _ => 2
+    } == 1)
+}
+
+fn seen(n *int, x int) -> int {
+    *n += 1
+    return x
+}
+
+test "the patterns of an arm run in order until one is equal" {
+    for subject in 1..=5 {
+        var calls = 0
+        let n = &calls
+        let found = match subject {
+            seen(n, 1), seen(n, 2), 3, seen(n, 4) => 1,
+            _ => 2
+        }
+        assert(calls == [1, 2, 2, 3, 3][subject - 1])
+        assert(found == 1 + (subject == 5) as int)
+        calls = 0
+        let t = Trio { a: subject, b: 0, c: 0 }
+        match t {
+            Trio { a: seen(n, 1), b: 0, c: 0 }, Trio { a: seen(n, 2), b: seen(n, 0), c: 0 } => assert(subject < 3)
+            Trio { a: 10 / (subject - 1), b: 0, c: 0 }, Trio { a: seen(n, 5), .. } => assert(subject == 5)
+            _ => assert(subject == 3 or subject == 4)
+        }
+        assert(calls == [1, 3, 4, 4, 4][subject - 1])
+    }
+    let word = "b"
+    let zero = len(word) - 1
+    assert(match zero {
+        0, 1 / zero => true,
+        _ => false
+    })
+    var calls = 0
+    match word {
+        "a", ["b", "c"][seen(&calls, 0)], ["b", "c"][seen(&calls, 1)] => assert(calls == 1)
+        _ => assert(false)
+    }
+}
+
+struct Link {
+    value int
+    next *Link
+}
+
+fn chain(n int) -> *Link {
+    var head *Link = null
+    for i in 0..n {
+        let link = data(alloc(Link, 1))
+        assert(link.value == 0 and link.next == null)
+        *link = Link { value: i, next: head }
+        head = link
+    }
+    return head
+}
+
+fn total(first *Link) -> int {
+    var sum = 0
+    var link = first
+    while link != null {
+        sum += link.value
+        link = link.next
+    }
+    return sum
+}
+
+fn leave_arena(log *int, how int) -> int {
+    for i in 0..3 {
+        arena {
+            defer trace(log, 1)
+            let p = data(alloc(int, 1))
+            *p = how
+            defer trace(log, *p)
+            if how == 2 {
+                continue
+            }
+            if how == 3 {
+                break
+            }
+            if how == 4 {
+                return *p + total(chain(10))
+            }
+            let value = upto(how - 5) else return -1
+            trace(log, len(value))
+        }
+        trace(log, 9)
+    }
+    return 0
+}
+
+test "every way out of an arena runs its deferred calls first" {
+    var log = 0
+    assert(leave_arena(&log, 2) == 0 and log == 212121)
+    log = 0
+    assert(leave_arena(&log, 3) == 0 and log == 31)
+    log = 0
+    assert(leave_arena(&log, 4) == 49 and log == 41)
+    log = 0
+    assert(leave_arena(&log, 1) == -1 and log == 11)
+    log = 0
+    assert(leave_arena(&log, 7) == 0 and log == 271927192719)
+}
+
+fn nested(n int) -> int {
+    if n == 0 {
+        return 0
+    }
+    arena {
+        let xs = alloc(int, 10)
+        xs[9] = n
+        let rest = nested(n - 1)
+        let ys = alloc(int, 10)
+        assert(xs[9] == n and ys[9] == 0)
+        return rest + xs[9]
+    }
+}
+
+test "arenas nest, also through calls and recursion" {
+    assert(nested(1000) == 500500)
+    arena {
+        let kept = chain(100)
+        for i in 0..100 {
+            arena {
+                assert(total(chain(i)) == i * (i - 1) / 2)
+            }
+            assert(total(kept) == 4950)
+        }
+        assert(total(chain(100)) + total(kept) == 9900)
+    }
+}
+
+test "an arena holds blocks of any size, zeroed again on each pass" {
+    for pass in 0..20 {
+        arena {
+            for size in [0, 1, 7, 100, 5000, 16000, 20000, 70000, 3000000] {
+                let bytes = alloc(byte, size)
+                for i in 0..size by 97 {
+                    assert(bytes[i] == 0)
+                    bytes[i] = 0xff
+                }
+                if size > 0 {
+                    assert(bytes[size - 1] == 0 or (size - 1) % 97 == 0)
+                    bytes[size - 1] = 0xff
+                }
+                if pass % 2 == 0 {
+                    free(bytes)
+                }
+            }
+            let long = concat(pad("x", 3000), pass)
+            let short = concat("a", pass, "b")
+            assert(long[2999] == 'x' and len(short) >= 3)
+            free(short)
+        }
+    }
+}
+
+fn arena_worker(out *int, from []int) {
+    let own = alloc(int, 1)
+    arena {
+        own[0] = from[0]
+        *out = total(chain(own[0])) + alloc(int, 1)[0]
+    }
+    *out += own[0]
+    free(own)
+}
+
+test "threads have arenas of their own" {
+    arena {
+        let from = alloc(int, 1)
+        from[0] = 1000
+        var out = [0; 4]
+        var workers [4]thread = [spawn arena_worker(&out[0], from); 4]
+        for i in 1..4 {
+            workers[i] = spawn arena_worker(&out[i], from)
+        }
+        for worker in workers {
+            join(worker)
+        }
+        assert(out[0] == 500500 and out[3] == 500500)
+    }
+}
+
+struct arena {
+    arena int
+}
+
+fn arena.twice(arena arena) -> int => 2 * arena.arena
+
+fn arena_named(arena int) -> int {
+    let xs = [arena, 1]
+    return match arena {
+        1 => arena { arena: xs[1] }.twice(),
+        _ => (arena { arena: arena }).twice()
+    }
+}
+
+test "arena is still a name" {
+    var arena = arena { arena: 1 }
+    arena.arena = 3
+    arena = arena { arena: 4 }
+    arena {
+        arena.arena += arena_named(1)
+    }
+    if arena.arena == 6 {
+        arena.arena -= 1
+    }
+    assert(arena.arena == 5 and arena_named(2) == 4)
+}
+
+fn ticket_in_arena(log *List[int], how int) -> int {
+    own outer = Ticket { number: 1, log: log }
+    arena {
+        own first = Ticket { number: 2, log: log }
+        defer log_number(log, 3)
+        own second = alloc(Ticket, 1)
+        second[0] = Ticket { number: 4, log: log }
+        own list List[int] = List.new()
+        list.push(5)
+        defer log_number(log, list[0])
+        if how == 1 {
+            return second[0].number
+        }
+        for i in 0..2 {
+            arena {
+                own inner = Ticket { number: 6 + i, log: log }
+                list.push(inner.number)
+                if how == 2 {
+                    break
+                }
+            }
+        }
+        log.push(len(list))
+    }
+    return 0
+}
+
+test "owned values in an arena are freed before it ends" {
+    own log List[int] = List.new()
+    assert(ticket_in_arena(&log, 0) == 0 and drain(&log) == 6735321)
+    assert(ticket_in_arena(&log, 1) == 4 and drain(&log) == 5321)
+    assert(ticket_in_arena(&log, 2) == 0 and drain(&log) == 625321)
+}
+
+enum Hue {
+    Red,
+    Green
+}
+
+enum Figure {
+    Empty,
+    Circle(radius float),
+    Group(name str, parts List[Figure])
+}
+
+struct Spot {
+    x int,
+    y int
+}
+
+struct Knot {
+    name str,
+    next *Knot,
+    near List[*Knot]
+}
+
+struct Mixed {
+    spot Spot,
+    hue Hue,
+    figure Figure,
+    some ?int,
+    absent ?str,
+    text str,
+    items []int,
+    pair [2]float,
+    names List[str],
+    spots Map[str, Spot],
+    built Builder,
+    bytes []byte,
+    letter byte,
+    follow *Spot,
+    nothing *Spot,
+    _own bool
+}
+
+struct Nothing {}
+
+fn shown(s str, expected str) -> bool {
+    defer free(s)
+    return s == expected
+}
+
+test "a value with parts is written as the source writes it" {
+    assert(shown(concat(Spot { x: 1, y: -2 }), "Spot { x: 1, y: -2 }"))
+    assert(shown(concat(Figure.Empty, " ", Figure.Circle(2.5), Nothing {}), "Figure.Empty Figure.Circle(2.5)Nothing {}"))
+    assert(shown(concat([1, 2], ["a\"\n", ""], [Hue.Red], [true]), "[1, 2][\"a\\\"\\n\", \"\"][Hue.Red][true]"))
+    let some ?str = "a"
+    let missing ?Spot = none
+    let hue ?Hue = Hue.Green
+    let spot ?Spot = Spot { x: 0, y: 0 }
+    assert(shown(concat(some, missing, hue, spot), "anoneGreenSpot { x: 0, y: 0 }"))
+    let no []Spot = []
+    assert(shown(concat(no), "[]"))
+}
+
+test "collections and nested values are written with their items" {
+    own names = List.from(["x", "y"])
+    own spots Map[str, Spot] = Map.new()
+    assert(shown(concat(spots), "{}"))
+    spots.set("k", Spot { x: 1, y: 2 })
+    spots.set("gone", Spot { x: 1, y: 2 })
+    spots.set("l", Spot { x: 3, y: 4 })
+    spots.remove("gone")
+    own built = Builder.new()
+    built.add("hey ", names)
+    assert(shown(concat(names, names[1..], built), "[\"x\", \"y\"][\"y\"]hey [\"x\", \"y\"]"))
+    var items = [1, 2]
+    var bytes [2]byte = [1, 255]
+    var spot = Spot { x: 5, y: 6 }
+    own parts List[Figure] = List.new()
+    parts.push(Figure.Circle(1.0))
+    let all = Mixed {
+        spot,
+        hue: Hue.Green,
+        figure: Figure.Group("g", parts),
+        some: 3,
+        absent: none,
+        text: "q",
+        items: items[..],
+        pair: [1.5, 2.0],
+        names,
+        spots,
+        built,
+        bytes: bytes[..],
+        letter: 'a',
+        follow: &spot,
+        nothing: null,
+        _own: true
+    }
+    let expected = "Mixed { spot: Spot { x: 5, y: 6 }, hue: Hue.Green, figure: Figure.Group(\"g\", [Figure.Circle(1)]), some: 3, absent: none, text: \"q\", items: [1, 2], pair: [1.5, 2], names: [\"x\", \"y\"], spots: {\"k\": Spot { x: 1, y: 2 }, \"l\": Spot { x: 3, y: 4 }}, built: \"hey [\\\"x\\\", \\\"y\\\"]\", bytes: [1, 255], letter: 97, follow: Spot { x: 5, y: 6 }, nothing: null, _own: true }"
+    own text = concat(all)
+    assert(text == expected)
+    assert(shown(concat("|", pad(spot, 21), "|", pad([1], -5), "|"), "|  Spot { x: 5, y: 6 }|[1]  |"))
+}
+
+test "a value that leads back to itself ends" {
+    var a = Knot { name: "a", next: null, near: List.new() }
+    var b = Knot { name: "b", next: &a, near: List.new() }
+    a.next = &b
+    defer a.near.free()
+    let round = "Knot { name: \"b\", next: Knot { name: \"a\", next: ..., near: [] }, near: [] }"
+    own expected = concat("[", round, "]")
+    assert(shown(concat([&b]), expected))
+    // Items that hold their own list.
+    a.near.push(&a)
+    a.next = null
+    assert(shown(concat([&a]), "[Knot { name: \"a\", next: null, near: [...] }]"))
+    // A chain without an end in sight.
+    let chain = alloc(Knot, 200)
+    defer free(chain)
+    for i in 0..199 {
+        chain[i].next = &chain[i + 1]
+    }
+    own text = concat(chain[0])
+    var count = 0
+    for i in 0..len(text) - 4 {
+        if text[i..i + 4] == "Knot" {
+            count += 1
+        }
+    }
+    assert(count == 101 and text.contains("next: ..., near"))
+}
+
+fn equals[T](a T, b T) -> bool {
+    assert((a != b) == not (a == b) and (b == a) == (a == b))
+    return a == b
+}
+
+test "slices, arrays and lists are equal when their items are" {
+    let pair = [1, 2]
+    assert(equals(pair, [1, 2]) and not equals(pair, [2, 1]))
+    var some = [1, 2, 3]
+    assert(equals(some[..2], some[..2]) and not equals(some[..2], some[..]) and not equals(some[..2], some[1..]))
+    let no []int = []
+    assert(no == [] and some[..0] == no and some[..] != [])
+    own xs = List.from([1, 2])
+    own ys = List.from([1, 2])
+    assert(equals(xs, ys))
+    assert(xs == [1, 2] and [1, 2] == xs and xs == pair and pair == xs and xs == some[..2] and some[..2] == xs)
+    assert(xs != [1, 2, 3] and xs != [] and xs != [0; 2])
+    ys.push(3)
+    assert(not equals(xs, ys) and ys == some)
+    assert(["a", "b"] == ["a", "b"] and [[1], [2]] != [[1], [3]] and [Hue.Red] == [Hue.Red])
+    let odd = 0.0 / 0.0
+    assert([odd] != [odd] and [0.0] == [-0.0])
+    own built = Builder.new()
+    built.add("hi")
+    assert(built == "hi" and "h" != built and equals(built, built))
+}
+
+test "optionals and enums with fields are equal when what they hold is" {
+    let five ?int = 5
+    let six ?int = 6
+    let missing ?int = none
+    assert(equals(five, five) and not equals(five, six) and not equals(five, missing) and equals(missing, missing))
+    var some = [1]
+    let items ?[]int = some[..]
+    assert(items == some[..] and items != none and equals(items, items))
+    assert(equals(Figure.Circle(1.0), Figure.Circle(1.0)) and not equals(Figure.Circle(1.0), Figure.Circle(2.0)))
+    assert(equals(Figure.Empty, Figure.Empty) and not equals(Figure.Empty, Figure.Circle(0.0)))
+    let odd = Figure.Circle(0.0 / 0.0)
+    assert(odd != odd)
+    own parts List[Figure] = List.new()
+    parts.push(Figure.Circle(1.0))
+    own others = List.from(parts[..])
+    assert(equals(Figure.Group("g", parts), Figure.Group("g", others)))
+    others.push(Figure.Group("h", parts))
+    assert(not equals(Figure.Group("g", parts), Figure.Group("g", others)) and not equals(parts, others))
+}
+
+test "maps are equal when they hold the same, in any order" {
+    own a Map[str, []int] = Map.new()
+    own b Map[str, []int] = Map.new()
+    assert(equals(a, b))
+    var one = [1]
+    var also = [1]
+    a.set("x", one[..])
+    a.set("y", [])
+    b.set("gone", [])
+    b.set("y", [])
+    b.set("x", also[..])
+    assert(not equals(a, b))
+    b.remove("gone")
+    assert(equals(a, b))
+    b.set("x", [])
+    assert(not equals(a, b))
+    b.remove("x")
+    b.set("z", also[..])
+    assert(not equals(a, b))
+}
+
+test "a record is equal when all its parts are" {
+    own names = List.from(["x"])
+    own same = List.from(["x"])
+    var items = [1]
+    var a = Mixed { spot: Spot { x: 1, y: 2 }, names, items: items[..], some: 1, .. }
+    var b = a
+    b.names = same
+    assert(equals(a, b))
+    b.some = none
+    assert(not equals(a, b))
+    b = a
+    b.pair[1] = 1.0
+    assert(not equals(a, b))
 }

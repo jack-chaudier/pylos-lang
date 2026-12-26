@@ -1,0 +1,14 @@
+// OK twin of free_borrowed_param: the corrected program, no mistake.
+fn show(s str) {
+    println(s)
+}
+
+fn main() {
+    let s = concat("row ", 1)
+    defer free(s)
+    show(s)
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,18 @@
+// MISTAKE: width*height overflows i32 before alloc, and pixels are written by pointer. mistake-line=2 use-line=11
+fn area(w i32, h i32) -> i32 => w * h
+
+fn main() {
+    let w i32 = 65536
+    let h i32 = 65537
+    let pixels = alloc(byte, area(w, h) as int)
+    defer free(pixels)
+    let p = data(pixels)
+    for i in 0..200000 {
+        p[i] = 1
+    }
+    println("filled ", len(pixels))
+}
+
+test "run" {
+    main()
+}

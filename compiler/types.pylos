@@ -5,10 +5,16 @@ import "ast"
 import "core"
 import "decl"
 import "enums"
+import "library"
+import "lifetime"
 import "load"
+import "main"
 import "methods"
 import "parse"
 import "program"
+import "reach"
+import "repair"
+import "warn"
 
 enum T {
     Void,
@@ -38,6 +44,8 @@ struct Type {
     inner *Type
     count int
     fields *Member
+    // The field of a struct that was asked for last. See member.
+    near *Member
     // The cases of an enum, in order.
     variants *Node
     // The struct or enum that declares it, unless that is generic.
@@ -54,10 +62,75 @@ struct Type {
     size int
     align int
     height int
+    // A struct can hold the next one twice at every level, so a look through all that a
+    // type holds must not come to the same type again. These are 1 or 2 once the function
+    // knows the answer for this type, which is no or yes.
+    shares int // shares_items
+    refer int // refers
+    collect int // collects
+    holds int // has_collection
+    // What parts found, or 0.
+    weight int
+    // may_reach said no at every depth up to one below this.
+    apart int
+    // The last look that came here. See passed.
+    walked int
     visiting bool
+    // Twice the number of the look for endless types that came here last, and one more
+    // after it saw everything in this one.
+    looked int
     src *Source
     at int
 }
+
+// Whether a value of this type can refer to storage outside it.
+fn refers(ty *Type) -> bool {
+    if ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Ptr {
+        return true
+    }
+    if ty.kind == T.Option or ty.kind == T.Array {
+        return refers(ty.inner)
+    }
+    // A type without fields may not have got them yet.
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or ty.fields == null {
+        return false
+    }
+    if ty.refer == 0 {
+        var field = ty.fields
+        while field != null and not refers(field.ty) {
+            field = field.next
+        }
+        ty.refer = 1 + (field != null) as int
+    }
+    return ty.refer == 2
+}
+
+// How many values there are in one of this type, counted up to 1000. Code that handles
+// each field of each record in place would double at every level of records that hold two
+// of the next, so a type with more than some_parts gets a function of its own for it.
+fn parts(ty *Type) -> int {
+    if ty.kind == T.Option or ty.kind == T.Array {
+        return 1 + parts(ty.inner)
+    }
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or ty.fields == null {
+        return 1
+    }
+    if ty.weight == 0 {
+        var total = 1
+        var field = ty.fields
+        while field != null and total < 1000 {
+            total += parts(field.ty)
+            field = field.next
+        }
+        if total > 1000 {
+            total = 1000
+        }
+        ty.weight = total
+    }
+    return ty.weight
+}
+
+const some_parts = 64
 
 // The types bound to a generic declaration's parameters, in order.
 struct TypeArg {
@@ -79,6 +152,18 @@ struct Edge {
     user *Decl
     next *Edge
 }
+
+// What a function does to a collection that it reaches through a parameter: the parameter, the
+// fields from there on, as in .a.ids, and whether it changes the collection, frees it, or puts
+// another one there.
+struct Alter {
+    index int
+    path str
+    deed Deeds
+    next *Alter
+}
+
+enum Deeds { Changes, Frees, Replaces }
 
 struct Decl {
     src *Source
@@ -112,11 +197,98 @@ struct Decl {
     // every result is a view of. See returns_parameter.
     traced uint
     returned uint
+    // Whether a result may also be an argument of the program, as from arg(1, x).
+    loose bool
+    // What warn.pylos found out about its effects.
+    effects int
+    // The collections that the function changes through its parameters, and a bit for each
+    // parameter that was looked at. See alters_of.
+    asked uint
+    alters *Alter
+    // A bit for each parameter that was looked at for a variable of its name in a block of the
+    // body, and one for each that has it.
+    looked uint
+    hidden uint
+    // Whether a call may end the program. See may_end.
+    ending Ending
+    // Whether a call never returns. See is_final.
+    finality Finality
+    final_turn int
+    final_next *Decl
+    // Whether no way through it ends. See look_gone.
+    gone Finality
+    gone_turn int
+    gone_next *Decl
     // Set until an instance is complete, along with the body creating it.
     pending bool
     creator *Decl
+    // The declaration whose body or members first needed this instance.
+    within *Decl
+    // For an instance of a library function, the file of the program that calls it, also
+    // through other library functions. See seen_alike.
+    viewer *Source
     site *Source
     site_at int
+}
+
+struct Use {
+    n *Node
+    // The parameter, statement or loop that gives the name its value, or null.
+    bound *Node
+    // For a variable without a type beside its name, the one that its value spells, or null.
+    ty *Node
+    // What study finds about a declaration. The first use of a list that may store in it, whether
+    // that gives it to a call, and whether it is a deferred call that can run too early.
+    stray *Node
+    given bool
+    early bool
+    // Whether some line stores in an item of the list.
+    filled bool
+    // The first statement of the block that declares it.
+    block *Node
+    // The statement that this is or stands in, those that name the variable, and those that
+    // give it a value.
+    step *Step
+    named *Mention
+    set *Mention
+    // Whether a pointer to it is taken, and whether some line has += or -= for it.
+    lent bool
+    grows bool
+    shrinks bool
+    // For the first statement of a function, whether study was there.
+    studied bool
+    // For a loop, whether each pass joins an item, once asked.
+    asked bool
+    joins bool
+    // The threads of a list, a *Group. See threads.pylos.
+    group *byte
+    // The last round that asked for the statements that set it.
+    round int
+    next *Use
+}
+
+// A statement of a function that starts threads. A walk for one variable passes over it if no
+// way leaves from it and the round is not that of the walk.
+struct Step {
+    n *Node
+    up *Step
+    next *Step
+    leaves bool
+    round int
+    // For += or -= with a number, the variable.
+    counts *Node
+}
+
+struct Mention {
+    at *Step
+    next *Mention
+}
+
+struct Binder {
+    name str
+    n *Node
+    next *Binder
+    under *Binder
 }
 
 struct Program {
@@ -128,10 +300,10 @@ struct Program {
     // Whether the program carries a table of its lines, see runtime/trace.h.
     traced bool
     functions Buf
-    function_count int
-    // Whether the program checks its use of memory, and reports leaks at the end.
+    // Whether the program checks its use of memory.
     checked bool
-    leaks bool
+    // Whether a file has an arena block, so that the program needs their runtime.
+    arenas bool
     int_ty *Type
     uint_ty *Type
     byte_ty *Type
@@ -142,6 +314,8 @@ struct Program {
     float_ty *Type
     scalars *Type
     aggregates *Type
+    looks int
+    walks int
     type_id int
     names []*Decl
     instances []*Decl
@@ -157,19 +331,63 @@ struct Program {
     current *Decl
     scripted bool
     scripting bool
+    // Whether the script ends with a status of its own somewhere.
+    script_status bool
     test_id int
-    reports Buf
+    log *Log
     reported *Report
     errors int
+    // Whether to look for legal code that is probably a mistake, and what was found.
+    warns bool
+    warnings *Warning
+    last_warning *Warning
+    // Whether a memory mistake in code that a run may skip is an error. See lifetime.pylos.
+    skipped_fails bool
     attempts int
     making *Decl
+    // The methods that the program declares, by name. See lifetime.pylos.
+    methods []*Methods
+    // What the names in a body are bound to, by node, for the bodies that index_names went
+    // through. While it does, binders are the bindings in scope by name, the last one first.
+    uses []*Use
+    use_count int
+    // The last walk that marked statements. See threads.pylos.
+    round int
+    binders []*Binder
+    binder *Binder
+    // For is_final: the turn, whether it found a function, and the functions without an answer.
+    final_turn int
+    final_found bool
+    final_open *Decl
+    // The same for look_gone.
+    gone_turn int
+    gone_found bool
+    gone_open *Decl
     body_id int
     site *Source
     site_at int
+    // What this run of the compiler is for, to start again with one more import.
+    task *Task
+    // The public names of the library by their hash, once one is looked up. See library_name.
+    library []*LibraryName
+    // Functions that show or compare whole values of one type. See show.pylos.
+    helpers *Helper
+    helper_count int
+    helper_heads Buf
+    helper_code Buf
+}
+
+struct Helper {
+    work str
+    ty *Type
+    number str
+    // Whether it is told where the outermost of its kind began, because it may go deep.
+    deep bool
+    next *Helper
 }
 
 struct Report {
-    src *Source
+    file str
     at int
     next *Report
 }
@@ -186,6 +404,10 @@ fn cat5(mem *Arena, a str, b str, c str, d str, e str) -> str {
 }
 
 fn cat4(mem *Arena, a str, b str, c str, d str) -> str => cat5(mem, a, b, c, d, "")
+
+// Whether this is an optimized program that checks its use of memory. It has no table of
+// its lines, so it says beforehand where it is. See PY_SITES in runtime/trace.h.
+fn sited(p *Program) -> bool => p.checked and not p.traced
 
 fn bucket(name str, slots int) -> int {
     return (hash_of(name) & ((slots - 1) as uint)) as int
@@ -223,6 +445,28 @@ fn in_view(src *Source, d *Decl) -> bool {
     return not private(d.src, d.n) and (item != null or (d.owner != null and d.owner.src == d.src))
 }
 
+// Whether a file sees a declaration only because it uses the module without an import.
+fn implied(src *Source, d *Decl) -> bool {
+    var item = src.imports
+    while item != null and item.file != d.src {
+        item = item.next
+    }
+    return item != null and item.implied
+}
+
+// Whether a file sees a declaration of the library only without an import, and another file
+// of the program declares the name, so that the use has to say which one it means.
+fn elsewhere(p *Program, src *Source, d *Decl) -> bool => d.owner == null and standard(d.src) and implied(src, d) and in_program(p, d.n.name)
+
+// Which of two imported declarations of one name a file means. What it gets without an
+// import comes last, then what a module gained after 1.0.
+fn claim(src *Source, d *Decl) -> int {
+    if implied(src, d) {
+        return 0
+    }
+    return 2 - added_later(d) as int
+}
+
 // Whether a hint in a file may name a declaration.
 fn visible(src *Source, d *Decl) -> bool => d.src == src or (in_view(src, d) and (d.owner == null or visible(src, d.owner)))
 
@@ -230,17 +474,19 @@ fn visible(src *Source, d *Decl) -> bool => d.src == src or (in_view(src, d) and
 // is an error when there are two.
 fn find(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
     var found *Decl = null
+    var held *Decl = null
     var d = p.names[bucket(name, len(p.names))]
     while d != null {
         if d.n.name == name and d.owner == owner {
             if d.src == src {
                 return first_declared(d)
             }
-            if in_view(src, d) {
+            if in_view(src, d) and not (p.task != null and p.task.needs != null and elsewhere(p, src, d)) {
                 let first = first_declared(d)
-                if found == null or added_later(found) {
+                if found == null or claim(src, held) < claim(src, d) or (claim(src, held) < 2 and claim(src, held) == claim(src, d)) {
                     found = first
-                } else if found != first and not added_later(d) and at >= 0 {
+                    held = d
+                } else if found != first and claim(src, held) == claim(src, d) and at >= 0 {
                     let files = cat3(p.mem, file_name(p, found.src), " and ", file_name(p, d.src))
                     reject(src, at, cat5(p.mem, "'", name, "' is in both ", files, ". Rename one"))
                 }
@@ -257,24 +503,41 @@ fn first_declared(d *Decl) -> *Decl => match d.declared == null {
 }
 
 // Find a name for a use. When only an import is missing, say so once and go on
-// as if it were there, so that one check reports every missing import.
-fn use(p *Program, src *Source, name str, owner *Decl, at int) -> *Decl {
+// as if it were there, so that one check reports every missing import. A name of a
+// standard module needs none. A value is a name that is not called.
+fn use(p *Program, src *Source, name str, owner *Decl, at int, value bool) -> *Decl {
     let found = find(p, src, name, owner, at)
     var d = p.names[bucket(name, len(p.names))]
     while found == null and d != null {
-        if d.n.name == name and d.owner == owner and d.src.id != "" and (underscored(name) or not private(d.src, d.n)) {
-            let place = cat4(p.mem, "'", name, "' is in ", file_name(p, d.src))
+        let library = standard(d.src) and not standard(src) and not underscored(name)
+        if d.n.name == name and d.owner == owner and not library and (underscored(name) or not private(d.src, d.n)) {
+            var place = cat4(p.mem, "'", name, "' is in ", file_name(p, d.src))
             if underscored(name) {
                 reject(src, at, cat(p.mem, place, " and stays there, because it starts with _"))
             }
-            if d.src == p.files and p.script != null {
-                reject(src, at, cat(p.mem, place, ", which has top-level statements, so no file can import it"))
+            var instead = ""
+            if not underscored(name) and owner == null and library_name(p, name, value) != null {
+                instead = cat3(p.mem, ", or import \"", library_name(p, name, value).module, "\" for the one of the library")
             }
-            report(src, at, cat4(p.mem, place, ". Add import \"", import_name(p, src, d.src), "\""))
-            add_import(src, d.src)
+            if d.src == p.files and (p.script != null or p.files.id == "") {
+                var why = ", which has top-level statements, so no file can import it"
+                if p.files.id == "" {
+                    place = cat3(p.mem, "'", name, "' is in the program on standard input")
+                    why = ", and no file can import that"
+                }
+                if instead != "" {
+                    instead = cat(p.mem, ". Add", instead[len(", or")..])
+                }
+                reject(src, at, cat3(p.mem, place, why, instead))
+            }
+            report(src, at, cat5(p.mem, place, ". Add import \"", import_name(p, src, d.src), "\"", instead))
+            add_import(src, d.src, false)
             return first_declared(d)
         }
         d = d.chain
+    }
+    if found == null {
+        library_find(p, src, name, owner, at, value)
     }
     return found
 }
@@ -290,7 +553,7 @@ fn global(p *Program, n *Node) -> *Decl {
     if bound != null {
         return find(p, n.src, n.name, null, n.at)
     }
-    let d = use(p, n.src, n.name, null, n.at)
+    let d = use(p, n.src, n.name, null, n.at, n.kind == K.Name)
     n.target = d as *byte
     return d
 }
@@ -323,10 +586,23 @@ fn type_decl(ty *Type) -> *Decl => match ty.generic == null {
     false => ty.generic,
 }
 
+// Look from the field that was asked for last. An expression is asked about several times, and
+// code often goes through the fields in order.
 fn member(ty *Type, name str) -> *Member {
-    var f = ty.fields
+    var f = ty.near
     while f != null and f.name != name {
         f = f.next
+    }
+    if f != null {
+        ty.near = f
+        return f
+    }
+    f = ty.fields
+    while f != null and f.name != name {
+        f = f.next
+    }
+    if ty.kind == T.Record {
+        ty.near = f
     }
     return f
 }
@@ -530,10 +806,113 @@ fn add_instance(p *Program, item *Decl) {
     p.instance_count += 1
 }
 
+// Errors in an instance name the place outside generic code that needs it.
+fn needed_at(p *Program, src *Source, at int) {
+    if p.making != null {
+        return
+    }
+    if p.scripting or p.current == null or p.current.args == null {
+        p.site = src
+        p.site_at = at
+    } else {
+        p.site = p.current.site
+        p.site_at = p.current.site_at
+    }
+}
+
+// Whether d needs itself with ever larger types. A type written out in the
+// program can be as large, but no other instance of d leads to it.
+fn runaway(d *Decl, within *Decl, args *TypeArg) -> bool {
+    var first *Decl = null
+    var item = within
+    while item != null {
+        if item.n == d.n {
+            first = item
+        }
+        item = item.within
+    }
+    if first == null {
+        return false
+    }
+    var depth = 32
+    var size = 2000
+    var a = first.args
+    while a != null {
+        depth += a.ty.depth
+        size += len(a.ty.name)
+        a = a.next
+    }
+    a = args
+    while a != null {
+        size -= len(a.ty.name)
+        if a.ty.depth > depth or size < 0 {
+            return true
+        }
+        a = a.next
+    }
+    return false
+}
+
+// What is wrong when a file sees two methods of one name for a type, or "". find takes one
+// of them when it has no place for the error.
+fn two_methods(p *Program, src *Source, ty *Type, name str) -> str {
+    let found = method_in(p, src, ty, name)
+    if found == null or found.src == src {
+        return ""
+    }
+    var d = p.names[bucket(found.n.name, len(p.names))]
+    while d != null {
+        if d.n.name == found.n.name and d.owner == found.owner and first_declared(d) != found and in_view(src, d) and not standard(d.src) {
+            return cat5(p.mem, "'", d.n.name, "' is in both ", file_name(p, found.src), cat4(p.mem, " and ", file_name(p, d.src), ". Rename one", ""))
+        }
+        d = d.chain
+    }
+    return ""
+}
+
+// What a file sees as the free method of a type, or of the one that it holds or points
+// to, or null.
+fn free_in(p *Program, src *Source, ty *Type) -> *Decl => method_in(p, src, ty, "free")
+
+fn method_in(p *Program, src *Source, ty *Type, name str) -> *Decl {
+    var owner = ty
+    if owner.kind == T.Option {
+        owner = owner.inner
+    }
+    if owner.kind == T.Ptr {
+        owner = owner.inner
+    }
+    return find(p, src, cat3(p.mem, owner_name(owner), ".", name), type_decl(owner), -1)
+}
+
+// Whether own and an order mean the same in an instance of a library function for two files
+// that call it. A type can have the method in a file that only one of them imports.
+fn seen_alike(p *Program, args *TypeArg, a *Source, b *Source) -> bool {
+    var item = args
+    while a != b and item != null {
+        for name in ["free", "before"] {
+            // Of two methods, the file gets an error and never an instance of another file.
+            if method_in(p, a, item.ty, name) != method_in(p, b, item.ty, name) or two_methods(p, a, item.ty, name) != "" or two_methods(p, b, item.ty, name) != "" {
+                return false
+            }
+        }
+        item = item.next
+    }
+    return true
+}
+
 // Each distinct argument list has one instance. Register it before resolving
 // its members, so a record can point to itself. Functions join the program's
 // declaration list, where the lowering loop reaches them.
-fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
+fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl {
+    // Whoever calls a library function decides how it frees what it is given.
+    var viewer *Source = null
+    if d.n.kind == K.Fn and standard(d.src) {
+        viewer = src
+        if standard(src) and p.current != null and p.current.viewer != null {
+            viewer = p.current.viewer
+        }
+    }
     var item *Decl = null
     if p.instance_count > 0 {
         item = p.instances[instance_bucket(d.n, args, len(p.instances))]
@@ -545,7 +924,7 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
             a = a.next
             c = c.next
         }
-        if item.n == d.n and a == null {
+        if item.n == d.n and a == null and seen_alike(p, args, viewer, item.viewer) {
             if item.pending and item.creator != p.current {
                 // An earlier body already reported why this one failed.
                 resume(p)
@@ -554,11 +933,19 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
         }
         item = item.sibling
     }
+    var within = p.making
+    if within == null and not p.scripting {
+        within = p.current
+    }
+    if runaway(d, within, args) {
+        reject(src, at, cat3(p.mem, "'", d.n.name, "' keeps creating larger generic types"))
+    }
     var label = buffer(p.mem)
     var a = args
     while a != null {
-        if a.ty.depth > 32 or label.size + len(a.ty.name) > 2000 {
-            reject(d.src, d.n.at, cat3(p.mem, "'", d.n.name, "' keeps creating larger generic types"))
+        // A name that appears twice doubles at every level.
+        if label.size + len(a.ty.name) > 100000 {
+            reject(src, at, cat3(p.mem, "the type arguments of '", d.n.name, "' are too long. Put a part of them in a struct of its own"))
         }
         if a != args {
             put(&label, ", ")
@@ -569,8 +956,12 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     // A body that makes two larger types doubles them at every level, so it
     // would take ages to reach the limit on depth.
     d.copies += 1
+    if d.copies > 10001 {
+        // Another call already reported this.
+        resume(p)
+    }
     if d.copies > 10000 {
-        reject(d.src, d.n.at, cat3(p.mem, "'", d.n.name, "' is needed for more than 10000 sets of types. It probably calls itself with larger types each time"))
+        reject(src, at, cat3(p.mem, "'", d.n.name, "' is needed for more than 10000 sets of types. It probably calls itself with larger types each time"))
     }
     item = take(p.mem, sizeof(Decl)) as *Decl
     item.src = d.src
@@ -578,6 +969,8 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     item.args = args
     item.pending = true
     item.creator = p.current
+    item.within = within
+    item.viewer = viewer
     item.site = p.site
     item.site_at = p.site_at
     add_instance(p, item)
@@ -603,6 +996,7 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
             a = a.next
         }
         item.ty.fields = members(p, item)
+        item.ty.near = null
     } else {
         p.type_id += 1
         // No source name starts with a digit.
@@ -613,18 +1007,21 @@ fn instantiate(p *Program, d *Decl, args *TypeArg) -> *Decl {
     }
     p.args = saved
     p.making = outer
+    if p.looks > 0 and d.n.kind != K.Fn {
+        reject_endless(p, item.ty)
+    }
     item.pending = false
     return item
 }
 
-fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
+fn generic_type(p *Program, src *Source, n *Node) -> *Type {
     let d = global(p, n)
     if d == null and src != null {
-        unknown_type(p, src, n, at)
+        unknown_type(p, src, n, n.at)
     }
     if d == null or (d.n.kind != K.Struct and d.n.kind != K.Enum) or d.n.d == null {
         if src != null {
-            reject(src, at, cat3(p.mem, "'", n.name, "' is not a generic struct or enum"))
+            reject(src, n.at, cat3(p.mem, "'", n.name, "' is not a generic struct or enum"))
         }
         return null
     }
@@ -632,7 +1029,7 @@ fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
     var param = d.n.d
     var item = n.a
     while param != null and item != null {
-        let t = resolve_at(p, src, item, at)
+        let t = resolve(p, src, item)
         if t == null {
             return null
         }
@@ -642,11 +1039,31 @@ fn generic_type(p *Program, src *Source, n *Node, at int) -> *Type {
     }
     if param != null or item != null {
         if src != null {
-            reject(src, at, cat3(p.mem, "wrong number of type arguments for '", n.name, "'"))
+            var wanted = 0
+            param = d.n.d
+            while param != null {
+                wanted += 1
+                param = param.next
+            }
+            var found = 0
+            item = n.a
+            while item != null {
+                found += 1
+                item = item.next
+            }
+            var takes = cat(p.mem, number(p.mem, wanted), " type arguments")
+            if wanted == 1 {
+                takes = "1 type argument"
+            }
+            reject(src, n.at, cat5(p.mem, "'", n.name, "' takes ", takes, cat(p.mem, ", found ", number(p.mem, found))))
         }
         return null
     }
-    return instantiate(p, d, args).ty
+    if src == null {
+        return instantiate(p, p.site, p.site_at, d, args).ty
+    }
+    needed_at(p, src, n.at)
+    return instantiate(p, src, n.at, d, args).ty
 }
 
 fn valid_length(src *Source, at int, count uint) -> bool {
@@ -690,40 +1107,40 @@ fn intern_array(p *Program, src *Source, at int, count uint, inner *Type) -> *Ty
 
 // A null source denotes a type probe. Return null for an ill-formed type so
 // the ordinary left-to-right check can diagnose the first real error.
-fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
+fn resolve(p *Program, src *Source, n *Node) -> *Type {
     if n.kind == K.Named {
         let bound = type_argument(p.args, n.name)
         if bound != null and n.a == null {
             return bound.ty
         }
         if n.a != null {
-            return generic_type(p, src, n, at)
+            return generic_type(p, src, n)
         }
         var t = builtin_type(p, n.name)
         if t == null {
             let d = global(p, n)
             if d != null and d.n.kind != K.Fn and d.n.d != null {
                 if src != null {
-                    reject(src, at, cat5(p.mem, "'", n.name, "' needs type arguments, such as ", n.name, "[int]"))
+                    reject(src, n.at, cat5(p.mem, "'", n.name, "' needs type arguments, such as ", n.name, "[int]"))
                 }
             } else if d != null and (d.n.kind == K.Struct or d.n.kind == K.Enum) {
                 t = d.ty
             } else if src != null {
-                unknown_type(p, src, n, at)
+                unknown_type(p, src, n, n.at)
             }
         }
         if t == p.void_ty {
             if src != null {
-                reject(src, at, "expected a value type, found void")
+                reject(src, n.at, "expected a value type, found void")
             }
             return null
         }
         return t
     }
-    if n.kind == K.ArrayType and not valid_length(src, at, n.number) {
+    if n.kind == K.ArrayType and not valid_length(src, n.at, n.number) {
         return null
     }
-    let inner = resolve_at(p, src, n.a, at)
+    let inner = resolve(p, src, n.a)
     if inner == null {
         return null
     }
@@ -736,29 +1153,29 @@ fn resolve_at(p *Program, src *Source, n *Node, at int) -> *Type {
     if n.kind == K.OptionType {
         if inner.kind == T.Option {
             if src != null {
-                reject(src, at, "an optional cannot hold another optional")
+                reject(src, n.at, "an optional cannot hold another optional")
             }
             return null
         }
         let t = option_type(p, inner)
         if t.src == null {
             t.src = src
-            t.at = at
+            t.at = n.at
         }
         return t
     }
-    return intern_array(p, src, at, n.number, inner)
+    return intern_array(p, src, n.at, n.number, inner)
 }
 
-fn try_resolve(p *Program, n *Node) -> *Type => resolve_at(p, null, n, n.at)
+fn try_resolve(p *Program, n *Node) -> *Type => resolve(p, null, n)
 
 // Only a function result can be void. The inner type of a pointer,
 // slice or array is always a value, including inside a result type.
-fn result_type(p *Program, src *Source, n *Node, at int) -> *Type {
+fn result_type(p *Program, src *Source, n *Node) -> *Type {
     if n == null or (n.kind == K.Named and n.name == "void") {
         return p.void_ty
     }
-    return resolve_at(p, src, n, at)
+    return resolve(p, src, n)
 }
 
 // Whether to holds every value of from, give or take the precision of a float.
@@ -809,12 +1226,20 @@ fn convert_inside(mem *Arena, n *Node, from str, to *Type) -> str {
 fn mismatch(src *Source, at int, expected *Type, got *Type, given *Node, shown str) {
     let m = src.mem
     var msg = cat4(m, "expected ", expected.name, ", found ", got.name)
-    if expected.name == got.name {
+    // Two types of one name, such as a List of the program and that of the library.
+    var a = expected
+    var c = got
+    while a.inner != null and c.inner != null and a.kind == c.kind {
+        a = a.inner
+        c = c.inner
+    }
+    let wanted = type_decl(a)
+    let given_decl = type_decl(c)
+    if wanted != null and given_decl != null and wanted != given_decl and wanted.n.name == given_decl.n.name {
+        let p = src.program as *Program
+        msg = cat4(m, "expected ", cat3(m, expected.name, " in ", file_name(p, wanted.src)), ", found ", cat3(m, got.name, " in ", file_name(p, given_decl.src)))
+    } else if expected.name == got.name {
         msg = cat(m, msg, " from another file")
-        if expected.decl != null and got.decl != null {
-            let p = src.program as *Program
-            msg = cat4(m, "expected ", placed(p, expected.decl), ", found ", placed(p, got.decl))
-        }
     }
     if numeric(expected) and numeric(got) {
         let cast = cat3(m, shown, "as ", expected.name)
@@ -826,6 +1251,9 @@ fn mismatch(src *Source, at int, expected *Type, got *Type, given *Node, shown s
         }
         if given != null and wraps(given) {
             reject(src, at, cat(m, msg, convert_inside(m, given, got.name, expected)))
+        }
+        if given != null and given.at == at and given.end > at {
+            offer(src, at, given.end, cast)
         }
         reject(src, at, cat3(m, msg, ". Convert with ", cast))
     }
@@ -841,6 +1269,62 @@ fn layout_error(p *Program, t *Type, msg str) {
     fatal(p.first != null and p.first.src.json, msg)
 }
 
+// Types that hold themselves by value have no size. Everything that walks through what a
+// type holds relies on this having looked first: at the types of all declarations before any body, and
+// at each instance of a generic one that a body makes. The types from the latest one to the
+// last one are the ones to look at.
+fn reject_endless(p *Program, last *Type) {
+    p.looks += 1
+    var found = false
+    var t = p.aggregates
+    while t != null and not found {
+        found = endless(p, t, null)
+        if t == last {
+            break
+        }
+        t = t.next
+    }
+    if not found {
+        return
+    }
+    // Blame a type that holds itself, not one that holds such a type.
+    t = p.aggregates
+    while t != null {
+        p.looks += 1
+        if endless(p, t, t) {
+            // Later bodies can use it too, so leave it without its fields.
+            t.fields = null
+            t.near = null
+            endless_error(p, t, t)
+        }
+        t = t.next
+    }
+}
+
+// Whether a type holds a given one by value, or with null any type that holds itself.
+fn endless(p *Program, t *Type, given *Type) -> bool {
+    if t.looked >= 2 * p.looks {
+        return t.looked == 2 * p.looks and (given == null or t == given)
+    }
+    t.looked = 2 * p.looks
+    var found = false
+    if t.kind == T.Array {
+        found = endless(p, t.inner, given)
+    } else if t.kind == T.Record or t.kind == T.Tagged or t.kind == T.Option {
+        var f = t.fields
+        while f != null and not found {
+            found = endless(p, f.ty, given)
+            f = f.next
+        }
+    }
+    t.looked += 1
+    return found
+}
+
+fn endless_error(p *Program, t *Type, root *Type) {
+    layout_error(p, root, cat3(p.mem, "recursive or excessively nested value type '", t.name, "', use a pointer to break cycles"))
+}
+
 fn too_large(p *Program, t *Type) {
     layout_error(p, t, cat3(p.mem, "type '", t.name, "' is too large for the 64-bit C backend"))
 }
@@ -854,7 +1338,7 @@ fn layout(p *Program, t *Type, depth int, root *Type, out *Buf) {
         return
     }
     if t.visiting or depth > 128 {
-        layout_error(p, root, cat3(p.mem, "recursive or excessively nested value type '", t.name, "', use a pointer to break cycles"))
+        endless_error(p, t, root)
     }
     if t.size != 0 {
         if t.kind == T.Array {
@@ -915,6 +1399,7 @@ fn layout(p *Program, t *Type, depth int, root *Type, out *Buf) {
     if p.checking {
         return
     }
+    part(out, t.c)
     put(out, cat3(p.mem, "struct ", t.c, " {\n"))
     if t.kind == T.Array {
         put(out, cat4(p.mem, t.inner.c, " data[", number(p.mem, t.count), "];\n"))
@@ -940,6 +1425,7 @@ fn definitions(p *Program, out *Buf) {
     var t = p.aggregates
     if not p.checking {
         while t != null {
+            part(out, t.c)
             put(out, cat5(p.mem, "typedef struct ", t.c, " ", t.c, ";\n"))
             t = t.next
         }
@@ -973,7 +1459,7 @@ test "only a function result may be void and failed length probes intern nothing
     let p = new_program(&mem, 2, false, true)
     let src = source(&mem, "example", "fn f() -> void {}\nlet x [0][7]int = 1", false)
     let root = parse(src)
-    assert(result_type(p, src, root.b, root.at) == p.void_ty)
+    assert(result_type(p, src, root.b) == p.void_ty)
     assert(try_resolve(p, root.b) == null)
     assert(try_resolve(p, root.next.a) == null)
     assert(p.aggregates == null)

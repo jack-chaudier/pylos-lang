@@ -1,0 +1,15 @@
+// MISTAKE: owned Map keys are not freed before the map. mistake-line=8 use-line=6
+import "std/map"
+
+fn main() {
+    var m Map[str, int] = Map.new()
+    defer m.free()
+    for i in 0..3 {
+        m.set(concat("k", i), i)
+    }
+    println(len(m))
+}
+
+test "run" {
+    main()
+}

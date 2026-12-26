@@ -1,0 +1,138 @@
+// Leave the C code out that nothing in the program can get to, such as most of an
+// imported module, so that the C compiler does not read it. The names in the finished C
+// decide, so whatever calls a function there also keeps it, however the call came about.
+import "ast"
+import "core"
+import "types"
+
+// The first starts a part. The second stands for the number of a function in the table of
+// functions. Generated C has neither byte, because its strings use escapes.
+const part_start byte = '\x01'
+const part_index byte = '\x02'
+
+struct Part {
+    name str
+    code str
+    // Whether the program can get to it.
+    live bool
+    // The next part in the bucket, in the program and to look at.
+    chain *Part
+    next *Part
+    waiting *Part
+}
+
+// What follows belongs to this name, up to the next part. The program always has the
+// parts without a name.
+fn part(out *Buf, name str) {
+    push_byte(out, part_start)
+    put(out, name)
+    push_byte(out, '\n')
+}
+
+fn in_name(c byte) -> bool => (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '_' or (c >= 'A' and c <= 'Z')
+
+// Take the parts apart, find those that the unnamed ones lead to, and join them. Each
+// part_index becomes the number of the function that has it, in the order of the table.
+fn reached(mem *Arena, code str) -> str {
+    let parts = view(take(mem, 1024 * sizeof(*Part)) as **Part, 1024)
+    var first *Part = null
+    var last *Part = null
+    var waiting *Part = null
+    var i = 0
+    while i < len(code) {
+        // The first byte starts a part, and so does the one where the last part ended.
+        let start = i + 1
+        while code[i] != '\n' {
+            i += 1
+        }
+        let item = take(mem, sizeof(Part)) as *Part
+        item.name = code[start..i]
+        let text = i + 1
+        while i < len(code) and code[i] != part_start {
+            i += 1
+        }
+        item.code = code[text..i]
+        if last == null {
+            first = item
+        } else {
+            last.next = item
+        }
+        last = item
+        if item.name == "" {
+            item.live = true
+            item.waiting = waiting
+            waiting = item
+        } else {
+            let slot = bucket(item.name, len(parts))
+            item.chain = parts[slot]
+            parts[slot] = item
+        }
+    }
+    var size = 0
+    while waiting != null {
+        let text = waiting.code
+        size += len(text)
+        waiting = waiting.waiting
+        var at = 0
+        while at < len(text) {
+            if not in_name(text[at]) {
+                at += 1
+                continue
+            }
+            let start = at
+            while at < len(text) and in_name(text[at]) {
+                at += 1
+            }
+            if at - start < 5 or text[start] != 'p' or text[start + 1] != 'y' {
+                continue
+            }
+            let name = text[start..at]
+            var item = parts[bucket(name, len(parts))]
+            while item != null {
+                if not item.live and item.name == name {
+                    item.live = true
+                    item.waiting = waiting
+                    waiting = item
+                }
+                item = item.chain
+            }
+        }
+    }
+    var out = buffer(mem)
+    reserve(&out, size + size / 16)
+    var count = 0
+    var item = first
+    while item != null {
+        if item.live {
+            var start = 0
+            for j in 0..len(item.code) {
+                if item.code[j] == part_index {
+                    put(&out, item.code[start..j])
+                    count += 1
+                    put(&out, number(mem, count))
+                    start = j + 1
+                }
+            }
+            put(&out, item.code[start..])
+        }
+        item = item.next
+    }
+    return content(&out)
+}
+
+test "only the parts that a name leads to stay" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    var out = buffer(&mem)
+    part(&out, "")
+    put(&out, "a;")
+    part(&out, "pyf_1")
+    put(&out, "pyf_2(\x02);")
+    part(&out, "pyf_2")
+    put(&out, "xpyf_3(\x02);")
+    part(&out, "pyf_3")
+    put(&out, "pyf_1(\x02);")
+    part(&out, "")
+    put(&out, "pyf_1;")
+    assert(reached(&mem, content(&out)) == "a;pyf_2(1);xpyf_3(2);pyf_1;")
+}

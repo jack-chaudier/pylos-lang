@@ -1,0 +1,17 @@
+// MISTAKE: the result of trim (a part of the string) is freed. mistake-line=8 use-line=-
+import "std/text"
+
+fn main() {
+    let raw = concat("  padded  ")
+    let clean = raw.trim()
+    println(clean)
+    drop(clean)
+}
+
+test "run" {
+    main()
+}
+
+fn drop[T](x T) {
+    free(x)
+}

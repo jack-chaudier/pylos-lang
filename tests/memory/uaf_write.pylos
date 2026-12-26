@@ -1,0 +1,14 @@
+// MISTAKE: a write through a freed slice corrupts the next allocation. mistake-line=4 use-line=8
+fn main() {
+    let old = alloc(int, 4)
+    if argc() == 0 { free(old) }
+    let scores = alloc(int, 4)
+    defer free(scores)
+    scores[0] = 10
+    old[0] = -1
+    println(scores[0])
+}
+
+test "run" {
+    main()
+}

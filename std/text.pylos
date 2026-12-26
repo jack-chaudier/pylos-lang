@@ -1,6 +1,8 @@
 // Text is bytes. Character tests and case cover ASCII only.
 // Results borrow the input unless they say otherwise.
 
+import "std/list"
+
 extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 extern fn strtod(s *byte, end **byte) -> float
 extern fn memmem(p *byte, size uint, needle *byte, count uint) -> *byte
@@ -12,7 +14,7 @@ fn byte.is_digit(c byte) -> bool => c >= '0' and c <= '9'
 // Whether c is an ASCII letter, a to z or A to Z.
 fn byte.is_letter(c byte) -> bool => (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
 
-// Whether c is a space, \t, \n, \v, \f or \r.
+// Whether c is ' ', \t, \n, \r, \x0b (vertical tab) or \x0c (form feed).
 fn byte.is_space(c byte) -> bool => c == ' ' or (c >= '\t' and c <= '\r')
 
 // c in lower case when it is A to Z, and c itself otherwise.
@@ -60,6 +62,111 @@ fn str.find(s str, needle str) -> ?int {
             return at
         }
         at += 1
+        if len(needle) > 16 {
+            return _find_long(s, needle, at)
+        }
+    }
+    return none
+}
+
+// Find a needle of more than 16 bytes, comparing all of it only where its start matches.
+fn _find_long(s str, needle str, start int) -> ?int {
+    var at = start
+    var compared = 0
+    while let i = s[at..].find(needle[..16]) {
+        at += i
+        if len(s) - at < len(needle) {
+            break
+        }
+        if s[at..at + len(needle)] == needle {
+            return at
+        }
+        at += 1
+        // Where the start repeats, comparing the rest each time takes too long.
+        compared += len(needle)
+        if compared > 4 * (at + len(needle)) {
+            return _find_repetitive(s, needle, at)
+        }
+    }
+    return none
+}
+
+// Where to cut a needle in two, and the period of the part after the cut.
+struct _Cut {
+    at int
+    period int
+}
+
+// Cut before the last suffix in the order of bytes, or in the opposite order.
+fn _last_suffix(needle str, opposite bool) -> _Cut {
+    var cut = _Cut { at: 0, period: 1 }
+    var other = 1
+    var same = 0
+    while other + same < len(needle) {
+        let a = needle[cut.at + same]
+        let b = needle[other + same]
+        if a == b {
+            same += 1
+            if same == cut.period {
+                other += same
+                same = 0
+            }
+        } else if (a > b) != opposite {
+            other += same + 1
+            same = 0
+            cut.period = other - cut.at
+        } else {
+            cut = _Cut { at: other, period: 1 }
+            other += 1
+            same = 0
+        }
+    }
+    return cut
+}
+
+// Find a needle from start on, in linear time and without storage for any two texts. This
+// is the two-way search of Crochemore and Perrin. The memmem of macOS is not linear.
+fn _find_repetitive(s str, needle str, start int) -> ?int {
+    let size = len(needle)
+    // The later cut is the one where a mismatch after it rules out every start up to there.
+    var cut = _last_suffix(needle, false)
+    let opposite = _last_suffix(needle, true)
+    if opposite.at > cut.at {
+        cut = opposite
+    }
+    // When the whole needle has the period, this much still matches after a step by it.
+    var kept = size - cut.period
+    if needle[..cut.at] != needle[cut.period..cut.period + cut.at] {
+        kept = 0
+        cut.period = size - cut.at + 1
+        if cut.period < cut.at {
+            cut.period = cut.at
+        }
+    }
+    var at = start
+    var known = 0
+    while at <= len(s) - size {
+        var i = cut.at
+        if i < known {
+            i = known
+        }
+        while i < size and s[at + i] == needle[i] {
+            i += 1
+        }
+        if i < size {
+            at += i - cut.at + 1
+            known = 0
+            continue
+        }
+        i = cut.at
+        while i > known and s[at + i - 1] == needle[i - 1] {
+            i -= 1
+        }
+        if i <= known {
+            return at
+        }
+        at += cut.period
+        known = kept
     }
     return none
 }
@@ -67,7 +174,27 @@ fn str.find(s str, needle str) -> ?int {
 // Whether needle occurs in s, which an empty needle always does.
 fn str.contains(s str, needle str) -> bool => s.find(needle) != none
 
-// s without the spaces, tabs, \n, \v, \f and \r at both ends.
+// How many times needle occurs in s, from left to right without overlap.
+// So "aaa".count("aa") is 1, as often as replace would replace it. An empty needle stops
+// the program.
+fn str.count(s str, needle str) -> int {
+    if needle == "" {
+        panic("count needs a text to look for that is not empty")
+    }
+    var n = 0
+    if len(needle) == 1 {
+        for c in s { n += (c == needle[0]) as int }
+        return n
+    }
+    var rest = s
+    while let i = rest.find(needle) {
+        n += 1
+        rest = rest[i + len(needle)..]
+    }
+    return n
+}
+
+// s without the ' ', \t, \n, \r, \x0b and \x0c at both ends.
 // Empty or all-space text gives "". Zero bytes and Unicode spaces stay. The result
 // borrows s.
 fn str.trim(s str) -> str {
@@ -80,6 +207,69 @@ fn str.trim(s str) -> str {
         end -= 1
     }
     return s[start..end]
+}
+
+// The number of characters in s, where len(s) counts bytes.
+// A character is a code point, as pad counts them, so "e" with a combining accent is two
+// and a wide one is one. A byte that is not UTF-8 counts too, unless it is a continuation
+// byte, 0x80 to 0xbf. For the character that starts at a byte offset i, count s[..i].
+fn str.char_count(s str) -> int {
+    var n = 0
+    for c in s { n += ((c & 0xc0) != 0x80) as int }
+    return n
+}
+
+// The byte offset where the first invalid UTF-8 starts, or none when all of s is valid.
+// So if let i = s.utf8_error() { ... } rejects bad input, and s.utf8_error() == none says that
+// it is good. Not valid are a byte that cannot start a character, one that is cut short,
+// a longer form than needed, half of a surrogate pair and a value past U+10FFFF.
+fn str.utf8_error(s str) -> ?int {
+    var at = 0
+    while at < len(s) {
+        // Most text is ASCII, which is quicker to test in blocks.
+        while at + 32 <= len(s) and _is_ascii(s[at..at + 32]) {
+            at += 32
+        }
+        let stop = at + 32
+        while at < stop and at < len(s) {
+            let size = _character(s, at)
+            if size == 0 {
+                return at
+            }
+            at += size
+        }
+    }
+    return none
+}
+
+fn _is_ascii(s str) -> bool {
+    var bits byte = 0
+    for c in s { bits |= c }
+    return bits < 0x80
+}
+
+// The size of the UTF-8 character at a position, or 0 when it is not valid.
+fn _character(s str, at int) -> int {
+    let c = s[at]
+    if c < 0x80 {
+        return 1
+    }
+    let size = 2 + (c >= 0xe0) as int + (c >= 0xf0) as int
+    if c < 0xc2 or c >= 0xf8 or size > len(s) - at {
+        return 0
+    }
+    var code = c as int & (0x7f >> size)
+    for next in s[at + 1..at + size] {
+        if (next & 0xc0) != 0x80 {
+            return 0
+        }
+        code = code << 6 | (next as int & 0x3f)
+    }
+    // A longer form than needed, half of a surrogate pair or past the last character.
+    if code >> (5 * size - 4) == 0 or (code >= 0xd800 and code < 0xe000) or code > 0x10ffff {
+        return 0
+    }
+    return size
 }
 
 // The int that all of s spells in decimal, or none.
@@ -135,8 +325,7 @@ fn str.to_float(s str) -> ?float {
     if digits == 0 {
         return none
     }
-    let copy = alloc(byte, len(s) + 1)
-    defer free(copy)
+    own copy = alloc(byte, len(s) + 1)
     memcpy(data(copy), data(s), len(s) as uint)
     var end = data(copy)
     let value = strtod(data(copy), &end)
@@ -154,9 +343,10 @@ struct _Split {
     _done bool
 }
 
-// The pieces of s between separators, for a for loop or next.
+// The pieces of s between separators, for a for loop, to_list or next.
 // Empty pieces are kept, so ",a," gives "", "a" and "", and an empty s gives one empty
-// piece. An empty separator stops the program. The pieces borrow s.
+// piece. An empty separator stops the program. The separator is one text, so for any of
+// several bytes write s.fields(",;"). The pieces borrow s.
 fn str.split(s str, separator str) -> _Split {
     if separator == "" {
         panic("split needs a separator that is not empty")
@@ -190,14 +380,23 @@ fn _Split.next(it *_Split) -> ?str {
     return s
 }
 
+// The pieces that are left, in a List to index, count and sort, as in s.split(",").to_list().
+// The list is owned, so free it. Its pieces borrow the text being split.
+fn _Split.to_list(it _Split) -> List[str] {
+    var pieces List[str] = List.new()
+    for piece in it { pieces.push(piece) }
+    return pieces
+}
+
 // The words of a str, made by s.words.
 struct _Words {
     _rest str
 }
 
-// The runs of bytes in s that are not space, for a for loop or next.
-// Space is what trim removes. There are no empty words, so empty or all-space text has
-// none. The words borrow s.
+// The pieces of s between any ' ', \t, \n, \r, \x0b and \x0c, for a for loop, to_list or next.
+// The last two are vertical tab and form feed, and trim takes the same six. Where a format
+// has other blanks, write s.fields(" \t"), which splits only on the bytes in its text. There
+// are no empty words, so empty or all-space text has none. The words borrow s.
 fn str.words(s str) -> _Words => _Words { _rest: s }
 
 // The next word, or none after the last.
@@ -215,12 +414,69 @@ fn _Words.next(it *_Words) -> ?str {
     return s[..end]
 }
 
+// The words that are left, in a List to index, count and sort, as in s.words().to_list().
+// The list is owned, so free it. Its words borrow the text being split.
+fn _Words.to_list(it _Words) -> List[str] {
+    var words List[str] = List.new()
+    for word in it { words.push(word) }
+    return words
+}
+
+// The fields of a str, made by s.fields.
+struct _Fields {
+    _rest str
+    _separators str
+}
+
+// The pieces of s between any of the bytes in separators, for a for loop, to_list or next.
+// So s.fields(" \t") splits on spaces and tabs only, where words has a set of its own.
+// There are no empty fields, unlike the pieces of split, so text of separators alone has
+// none, and an empty separators gives all of s. Each byte counts by itself, so give ASCII
+// characters. The fields borrow s, and s.fields(...) borrows separators.
+fn str.fields(s str, separators str) -> _Fields => _Fields { _rest: s, _separators: separators }
+
+// The next field, or none after the last.
+// The field borrows the text being split.
+fn _Fields.next(it *_Fields) -> ?str {
+    let s = it._rest
+    var start = 0
+    while start < len(s) and _among(it._separators, s[start]) {
+        start += 1
+    }
+    var end = start
+    while end < len(s) and not _among(it._separators, s[end]) {
+        end += 1
+    }
+    it._rest = s[end..]
+    if start == end {
+        return none
+    }
+    return s[start..end]
+}
+
+fn _among(set str, c byte) -> bool {
+    for x in set {
+        if x == c {
+            return true
+        }
+    }
+    return false
+}
+
+// The fields that are left, in a List to index, count and sort, as in s.fields(" \t").to_list().
+// The list is owned, so free it. Its fields borrow the text being split.
+fn _Fields.to_list(it _Fields) -> List[str] {
+    var fields List[str] = List.new()
+    for field in it { fields.push(field) }
+    return fields
+}
+
 // The lines of a str, made by s.lines.
 struct _Lines {
     _pieces _Split
 }
 
-// The lines of s without their \n or \r\n, for a for loop or next.
+// The lines of s, which end at \n or \r\n, without that end, for a for loop, to_list or next.
 // A final newline starts no extra line and an empty s has no lines, but "a\n\n" has an
 // empty second line. A \r with no \n after it stays. The lines borrow s.
 fn str.lines(s str) -> _Lines {
@@ -239,6 +495,41 @@ fn _Lines.next(it *_Lines) -> ?str {
         return line[..len(line) - 1]
     }
     return line
+}
+
+// The lines that are left, in a List to index, count and sort, as in s.lines().to_list().
+// The list is owned, so free it. Its lines borrow the text being split.
+fn _Lines.to_list(it _Lines) -> List[str] {
+    var lines List[str] = List.new()
+    for line in it { lines.push(line) }
+    return lines
+}
+
+// A copy of s with its ASCII letters in lower case.
+// The result is owned, so free it. Other bytes stay, so accented letters keep their case.
+fn str.to_lower(s str) -> str {
+    let lower = alloc(byte, len(s))
+    for i, c in s { lower[i] = c.to_lower() }
+    return text(lower)
+}
+
+// A copy of s with its ASCII letters in upper case.
+// The result is owned, so free it. Other bytes stay, so accented letters keep their case.
+fn str.to_upper(s str) -> str {
+    let upper = alloc(byte, len(s))
+    for i, c in s { upper[i] = c.to_upper() }
+    return text(upper)
+}
+
+// The parts in one str, with separator between each two, as in join(names[..], ", ").
+// The result is owned, so free it. No parts give "". Pass a List or array as xs[..].
+fn join(parts []str, separator str) -> str {
+    var b = Builder.new()
+    for i, part in parts {
+        if i > 0 { b.add(separator) }
+        b.add(part)
+    }
+    return b.take()
 }
 
 // A copy of s with each from replaced by to, from left to right.
@@ -262,33 +553,41 @@ fn str.replace(s str, from str, to str) -> str {
 struct Builder {
     _bytes []byte
     _count int
+    // Where the storage belongs, or 0 while that is open. See _enter.
+    _home int
 }
 
 // An empty builder, which allocates nothing until text is added.
 // Release it with free.
 fn Builder.new() -> Builder {
     let empty *byte = null
-    return Builder { _bytes: view(empty, 0), _count: 0 }
+    return Builder { _bytes: view(empty, 0), _count: 0, .. }
 }
 
 // Append text, taking what print takes, including several values, fixed and pad.
-// A lone byte is rejected, so use add_byte for a character. Adding a view of the builder
-// itself is safe. Growing moves the text, so earlier views die.
+// The text is copied, so it can be freed or change afterwards. A lone byte is rejected, so
+// use add_byte for a character. Adding a view of the builder itself is safe. Growing moves
+// the text, so earlier views die.
 fn Builder.add(b *Builder, s str) {
     if len(s) == 0 {
         return
     }
     let old = b._bytes
     if len(s) > len(old) - b._count {
+        let was = _enter(&b._home)
         b._bytes = alloc(byte, 2 * len(old) + len(s) + 32)
         if b._count > 0 {
             memcpy(data(b._bytes), data(old), b._count as uint)
         }
+        _leave(was)
     }
     memcpy(&b._bytes[b._count], data(s), len(s) as uint)
     b._count += len(s)
     if data(old) != data(b._bytes) {
-        free(old)
+        // The text to add can lie in the old storage, so this comes last.
+        let was = _enter(&b._home)
+        _outgrown(old)
+        _leave(was)
     }
     _renew(&b._bytes)
 }
@@ -332,3 +631,15 @@ fn Builder.free(b *Builder) {
 // Internal. A checked run moves storage that the program has a view of here, so that a
 // later use of the view is caught. Other builds leave the call out.
 fn _renew[T](items *[]T) {}
+
+// Internal. Memory that is allocated between these two goes to the home of a collection:
+// the number of an arena, or 1 outside of any. The compiler gives a collection in a
+// variable the home of the variable, with a minus sign. One in other memory has a home of
+// 0 until it first grows, and then gets that of the memory around it. A program without
+// arenas leaves the calls out.
+fn _enter(home *int) -> int => 0
+fn _leave(was int) {}
+
+// Internal. Free the old storage of a collection. Before _leave, so that its arena can use
+// it again.
+fn _outgrown[T](items []T) {}

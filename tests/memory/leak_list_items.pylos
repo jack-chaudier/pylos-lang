@@ -1,0 +1,15 @@
+// MISTAKE: a List of owned strings is freed without freeing the items. mistake-line=8 use-line=6
+import "std/list"
+
+fn main() {
+    var names List[str] = List.new()
+    defer names.free()
+    for i in 0..3 {
+        names.push(concat("user", i))
+    }
+    println(len(names), " ", names[2])
+}
+
+test "run" {
+    main()
+}

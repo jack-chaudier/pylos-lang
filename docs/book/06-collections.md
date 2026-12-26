@@ -1,16 +1,13 @@
 # 6. Lists, maps and generics
 
-A buffer from `alloc` has a fixed length. `List` grows as you add to it. `Map` looks values up by key. Both own their storage, so each needs `free`.
+A buffer from `alloc` has a fixed length. `List` grows as you add to it. `Map` looks values up by key. Both own their storage, so declare them with `own`.
 
 ## Grow a list
 
 The type in brackets says what the list holds. `List.new()` takes it from the declared type.
 
 ```pylos
-import "std/list"
-
-var best List[int] = List.new()
-defer best.free()
+own best List[int] = List.new()
 for n in [3200, 5400, 2800, 7300] {
     if n >= 5000 {
         best.push(n)
@@ -35,18 +32,17 @@ println(len(best))
 
 `best[0]` and `best[..2]` work as they do on a slice. The bounds are those of the items in the list, so after the `pop`, `best[1]` stops the program. `best[..]` passes the items to a function that takes `[]int`. It copies nothing, and neither does `&best[0]`. A later `push` or `remove` ends both, so take a new slice or pointer after a change. Using the old one stops the run with `stale view`.
 
+To count along, write two names: `for i, n in best` gives the position in `i`, from 0, and the item in `n`. It works for arrays, slices and strings too.
+
+The item is a copy, and the compiler rejects a change of it. To change what is in the list, loop over the positions: `for i in 0..len(best) { best[i] += 100 }` raises every number in `best`. For a map, `for key, _ in counts { *counts.at(key) = 0 }` sets every count to 0.
+
 A list passed to a function by value shares its items. The function can read and change them, but only a `*List[int]` lets it add or remove some.
 
 ## Count word frequencies
 
-`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for entry in counts` visits them in that order. `counts.remove(word)` leaves the others in order. The loop may remove keys but not add any.
+`counts.at(word)` returns a pointer to the count, adding a zero for a new word. `counts.get(word)` returns `?int` and adds nothing. A key is not a position, so there is no `counts[word]`. A map keeps its keys in the order they arrived, and `for word, count in counts` visits them in that order. With one name, `for entry in counts` gives `entry.key` and `entry.value`. `counts.remove(word)` leaves the others in order. The loop may remove keys but not add any.
 
 ```pylos
-import "std/io"
-import "std/map"
-import "std/sort"
-import "std/text"
-
 fn count_words(s str, counts *Map[str, int]) {
     for word in s.words() {
         *counts.at(word) += 1
@@ -56,11 +52,9 @@ fn count_words(s str, counts *Map[str, int]) {
 fn more_frequent(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.value > b.value
 
 fn report(s str) {
-    var counts Map[str, int] = Map.new()
-    defer counts.free()
+    own counts Map[str, int] = Map.new()
     count_words(s, &counts)
-    let entries = counts.entries()
-    defer free(entries)
+    own entries = counts.entries()
     sort_by(entries, more_frequent)
     for entry in entries {
         println(pad(entry.key, -5), pad(entry.value, 3))
@@ -72,18 +66,16 @@ fn main() -> int {
         report("to be or not to be\n")
         return 0
     }
-    let input = io_read(arg(0)) else {
+    own input = io_read(arg(0)) else {
         eprintln("cannot read ", arg(0))
         return 2
     }
-    defer free(input)
     report(input)
     return 0
 }
 
 test "repeated words add up" {
-    var counts Map[str, int] = Map.new()
-    defer counts.free()
+    own counts Map[str, int] = Map.new()
     count_words("a b a", &counts)
     assert(counts.get("a") == 2 and counts.get("c") == none)
 }
@@ -98,19 +90,16 @@ not    1
 
 `pad` lines up the columns. A negative width puts the spaces after the text.
 
-`sort_by` takes the name of a function that says whether its first argument comes before its second. Here a word comes first when it has the larger count. Sorting is stable, so words with equal counts keep their order. For plain numbers or strings in ascending order, `sort(xs)` needs no function.
+`sort_by` takes the name of a function that says whether its first argument comes before its second. Here a word comes first when it has the larger count. Sorting is stable, so words with equal counts keep their order. `counts.entries_by_value()` copies and sorts in one call, with equal counts in ascending order of their words. For plain numbers or strings in ascending order, `sort(xs)` needs no function.
 
-The keys are views into `input`. The map does not copy them, so `input` must live at least as long as the map. Here `report` frees the map before `main` frees the text.
+The keys are views into `input`. The map does not copy them, so `input` must live at least as long as the map. Here the map is freed when `report` ends, before `main` frees the text.
 
 ## Build a string
 
 `concat` allocates a new string every time. A `Builder` appends to one buffer. Both take the same values as `print`. `clear` empties a builder and keeps the storage for the next text.
 
 ```pylos
-import "std/text"
-
-var line = Builder.new()
-defer line.free()
+own line = Builder.new()
 for word in ["blue", "green", "red"] {
     if len(line) > 0 {
         line.add(", ")
@@ -157,6 +146,6 @@ println(largest(["pear", "fig"]) else "nothing")
 pear
 ```
 
-Structs take parameters the same way, as in `struct Pair[A, B] { left A, right B }`. `std/math` already has `min` and `max` for two values.
+Structs take parameters the same way, as in `struct Pair[A, B] { left A, right B }`. `std/math` already has `min` and `max` for two values and `sum` for a slice.
 
 [← Memory](05-memory.md) · [Book](README.md) · [Next · Share work between threads →](07-threads.md)

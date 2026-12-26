@@ -1,0 +1,22 @@
+// OK twin of uaf_field_list: the corrected program, no mistake.
+import "std/list"
+
+struct Team {
+    ids List[int]
+}
+
+fn main() {
+    var t = Team { ids: List.new() }
+    defer t.ids.free()
+    t.ids.push(11)
+    t.ids.push(12)
+    let view_ids = t.ids.view()
+    let other = alloc(int, 8)
+    defer free(other)
+    other[0] = 77
+    println(view_ids[0])
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,464 @@
+// Write a whole value as the source does, for print. Each
+// type gets one function in C, which exists only if the program shows a value of it.
+import "ast"
+import "body"
+import "calls"
+import "checked"
+import "core"
+import "enums"
+import "expr"
+import "methods"
+import "reach"
+import "types"
+
+// The way from a value to a part of it that a look through its type came to, backwards.
+struct Way {
+    before *Way
+    field str // empty for an item
+}
+
+fn way_text(mem *Arena, way *Way) -> str {
+    if way == null {
+        return ""
+    }
+    let before = way_text(mem, way.before)
+    if way.field == "" {
+        return cat(mem, before, "[]")
+    }
+    return cat3(mem, before, ".", way.field)
+}
+
+// Start a look through what a type holds. The number marks the types that it comes to.
+fn new_look(b *Body) -> int {
+    b.p.walks += 1
+    return b.p.walks
+}
+
+// Whether the look was here before. Once is enough, because the first reason ends it.
+fn passed(look int, ty *Type) -> bool {
+    let before = ty.walked == look
+    ty.walked = look
+    return before
+}
+
+// Whether a type holds a given one, by value or in storage of its own, or for null a float.
+fn holds_type(b *Body, ty *Type, given *Type, look int) -> bool {
+    if ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option {
+        return ty.inner == given or holds_type(b, ty.inner, given, look)
+    }
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(look, ty) {
+        return given == null and ty.kind == T.Float
+    }
+    var f = ty.fields
+    while f != null {
+        if f.ty == given or holds_type(b, f.ty, given, look) {
+            return true
+        }
+        f = f.next
+    }
+    return false
+}
+
+// Whether a value of this type can be in itself, so that following it may have no end.
+fn holds_itself(b *Body, ty *Type) -> bool {
+    return holds_type(b, ty, ty, new_look(b))
+}
+
+// Stop the program before following the parts of a value uses up the stack.
+fn follow(b *Body, ty *Type, start str, message str) {
+    if holds_itself(b, ty) {
+        line(b, cat5(b.mem, "py_deep(", start, ", ", loc(b, 0), cat3(b.mem, ", ", c_quote(b.mem, message), ");")))
+    }
+}
+
+// A List, Builder or other collection of the library, which stands for its elements.
+fn has_elements(b *Body, ty *Type) -> bool {
+    if ty.kind != T.Record or not standard(type_decl(ty).src) {
+        return false
+    }
+    let d = elements(b, ty).method
+    return d != null and standard(d.src)
+}
+
+fn is_map(ty *Type) -> bool => ty.generic != null and ty.generic.n.name == "Map" and standard(ty.generic.src)
+
+// What the library keeps to itself says nothing to the program.
+fn internal(ty *Type, name str) -> bool => underscored(name) and standard(type_decl(ty).src)
+
+fn is_json(ty *Type) -> bool => ty.kind == T.Tagged and ty.decl != null and ty.decl.n.name == "Json" and standard(ty.decl.src)
+
+// The name to show for a type. One that only the library can write is left out.
+fn shown_name(ty *Type) -> str {
+    let name = owner_name(ty)
+    if internal(ty, name) {
+        return ""
+    }
+    return name
+}
+
+// What a record starts with.
+fn record_head(b *Body, ty *Type) -> str {
+    let name = shown_name(ty)
+    if name == "" {
+        return "{ "
+    }
+    return cat(b.mem, name, " { ")
+}
+
+// Whether a pointer leads to something with parts. Any other pointer shows its address.
+fn followed(b *Body, ty *Type) -> bool {
+    let to = ty.inner
+    return (to.kind == T.Record or to.kind == T.Tagged or to.kind == T.Slice or to.kind == T.Array) and unshown(b, to) == ""
+}
+
+// Why a value of this type has no text, or "" if it has one. The path leads to it
+// from the value that the program prints.
+fn unshown(b *Body, ty *Type) -> str {
+    return unshown_part(b, ty, null, new_look(b))
+}
+
+fn unshown_part(b *Body, ty *Type, way *Way, look int) -> str {
+    let m = b.mem
+    if ty.kind == T.Thread {
+        if way == null {
+            return ". It has no text. Wait for it with join"
+        }
+        return cat3(m, ". Its part '", way_text(m, way)[1..], "' is a thread, which has no text")
+    }
+    if ty.kind == T.Slice or ty.kind == T.Array or ty.kind == T.Option {
+        return unshown_part(b, ty.inner, way, look)
+    }
+    if (ty.kind != T.Record and ty.kind != T.Tagged) or passed(look, ty) {
+        return ""
+    }
+    if is_map(ty) {
+        return unshown_part(b, ty.args.next.ty, way, look)
+    }
+    if has_elements(b, ty) {
+        return unshown_part(b, elements(b, ty).result, way, look)
+    }
+    var f = ty.fields
+    while f != null {
+        if not internal(ty, f.name) {
+            var next = Way { before: way, field: f.name }
+            let reason = unshown_part(b, f.ty, &next, look)
+            if reason != "" {
+                return reason
+            }
+        }
+        f = f.next
+    }
+    return ""
+}
+
+// A body for a function that belongs to a type. A failure in it names the line that the
+// function is given.
+fn body_for(mem *Arena, b *Body, file_line str) -> *Body {
+    let h = new_body(mem, b.p, b.src, b.p.void_ty)
+    h.viewer = b.viewer
+    h.needs_at = b.needs_at
+    h.where = file_line
+    return h
+}
+
+// The function for this kind of work on a type, as "show" or "same". The flag says
+// that it is new, so the caller has to write it.
+struct Found {
+    name str
+    number str
+    fresh bool
+    deep bool
+}
+
+fn helper(b *Body, work str, ty *Type) -> Found {
+    let p = b.p
+    var item = p.helpers
+    while item != null and (item.ty != ty or item.work != work) {
+        item = item.next
+    }
+    let fresh = item == null
+    if fresh {
+        p.helper_count += 1
+        item = take(p.mem, sizeof(Helper)) as *Helper
+        *item = Helper { work: work, ty: ty, number: number(p.mem, p.helper_count), deep: work == "same" and holds_itself(b, ty), next: p.helpers }
+        p.helpers = item
+    }
+    return Found { name: cat4(p.mem, "py", work, "_", item.number), number: item.number, fresh: fresh, deep: item.deep }
+}
+
+fn finish_helper(p *Program, name str, header str, h *Body) {
+    part(&p.helper_heads, name)
+    part(&p.helper_code, name)
+    put(&p.helper_heads, cat(h.mem, header, ";\n"))
+    put(&p.helper_code, cat3(h.mem, header, " {\n", ""))
+    put(&p.helper_code, content(&h.out))
+    put(&p.helper_code, "}\n\n")
+}
+
+// Where a value starts, for the functions that show its parts.
+fn showing(b *Body, at int) -> str {
+    return cat3(b.mem, "&(py_around){.all = &(py_showing){PY_FOLLOWED, ", loc(b, at), ", (uintptr_t)__builtin_frame_address(0), NULL, 0}}")
+}
+
+fn say(b *Body, out str, words str) {
+    line(b, cat5(b.mem, "py_out_str(", out, ", py_text_of(", c_quote(b.mem, words), "));"))
+}
+
+// An array as a slice of its items.
+fn as_slice(b *Body, v Value) -> Value {
+    let m = b.mem
+    let ty = slice_type(b.p, v.ty.inner)
+    return plain(ty, cat5(m, "((", ty.c, "){(", v.code, cat3(m, ").data, ", number(m, v.ty.count), "})")))
+}
+
+// Show a value as a part of another. The code seen gives what is around it.
+fn show(b *Body, out str, v Value, seen str) {
+    let m = b.mem
+    let ty = v.ty
+    if ty == null {
+        say(b, out, "none")
+    } else if ty.kind == T.Option {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+        show(b, out, plain(ty.inner, cat3(m, "(", v.code, ").f_value")), seen)
+        line(b, "} else {")
+        say(b, out, "none")
+        line(b, "}")
+    } else if ty.kind == T.Str {
+        line(b, cat5(m, "py_show_text(", out, ", ", v.code, cat3(m, ", ", seen, ");")))
+    } else if ty.kind == T.Enum {
+        say(b, out, cat(m, owner_name(ty), "."))
+        print_value(b, cat3(m, "(*", out, ")"), v)
+    } else if ty.kind == T.Array {
+        show(b, out, as_slice(b, v), seen)
+    } else if ty.kind == T.Slice or ty.kind == T.Record or ty.kind == T.Tagged or (ty.kind == T.Ptr and followed(b, ty)) {
+        if b.emit {
+            line(b, cat5(m, shower(b, ty, false), "(", out, ", ", cat4(m, v.code, ", ", seen, ");")))
+        }
+    } else if ty.kind == T.Ptr {
+        line(b, cat5(m, "py_show_address(", out, ", ", v.code, ");"))
+    } else {
+        print_value(b, cat3(m, "(*", out, ")"), v)
+    }
+}
+
+fn show_fields(b *Body, out str, v Value, head str, tail str, seen str) {
+    let m = b.mem
+    var before = head
+    var hidden_part = false
+    var f = v.ty.fields
+    if f == null {
+        before = cat(m, owner_name(v.ty), " {")
+    }
+    while f != null {
+        if internal(v.ty, f.name) {
+            hidden_part = true
+        } else {
+            say(b, out, cat3(m, before, f.name, ": "))
+            show(b, out, plain(f.ty, cat4(m, "(", v.code, ").f_", f.name)), seen)
+            before = ", "
+        }
+        f = f.next
+    }
+    var end = tail
+    if hidden_part {
+        end = cat3(m, before, "..", tail)
+    }
+    if v.ty.fields == null {
+        end = cat(m, before, "}")
+    }
+    say(b, out, end)
+}
+
+// The function that shows a type. The entries of a JSON object have one of their own.
+fn shower(b *Body, ty *Type, object bool) -> str {
+    let p = b.p
+    var work = "show"
+    if object {
+        work = "object"
+    }
+    let found = helper(b, work, ty)
+    if not found.fresh {
+        return found.name
+    }
+    var mem = arena()
+    let m = &mem
+    let h = body_for(m, b, "up->all->file, up->all->line")
+    let v = plain(ty, "v")
+    if ty.kind == T.Slice or is_map(ty) {
+        show_items(h, v, found.number, object or is_map(ty))
+    } else if ty.kind == T.Ptr {
+        line(h, "if (!v) {\npy_show_address(out, v);\nreturn;\n}")
+        line(h, cat3(m, "if (py_shown_around(up, v, 0, ", found.number, ") || !up->all->left) {\npy_show_more(out);\nreturn;\n}"))
+        check_live(h, "v", 0)
+        line(h, "--up->all->left;")
+        if ty.inner.kind == T.Record and ty.inner.fields == null {
+            // This stands for a type of C, whose fields the program does not know.
+            say(h, "out", cat(m, record_head(h, ty.inner), ".. }"))
+        } else {
+            line(h, cat3(m, "py_around now = {up, v, 0, ", found.number, ", up->all};\npy_go_in(&now);"))
+            show(h, "out", plain(ty.inner, "(*v)"), "&now")
+            line(h, "py_go_out(&now);")
+        }
+    } else if has_elements(h, ty) {
+        show(h, "out", viewed(h, v), "up")
+    } else if ty.kind == T.Tagged {
+        show_case(h, v)
+    } else {
+        show_fields(h, "out", v, record_head(h, ty), " }", "up")
+    }
+    finish_helper(p, found.name, cat5(m, "static void ", found.name, "(py_out *out, ", ty.c, " v, py_around *up)"), h)
+    drop_arena(&mem)
+    return found.name
+}
+
+// What a collection stands for.
+fn viewed(b *Body, v Value) -> Value {
+    return call_accessor(b, node(b.src, K.Name, 0), elements(b, v.ty), v)
+}
+
+// The entry at i of a map, unless it was removed.
+fn map_entry(b *Body, map str) -> str {
+    let m = b.mem
+    line(b, cat5(m, "if (", map, ".f__slots.data[2 * ", map, ".f__entries.len + i]) continue;"))
+    return cat(m, map, ".f__entries.data[i]")
+}
+
+fn map_entries(ty *Type) -> *Type => member(ty, "_entries").ty
+
+// The items of a slice in brackets, or the entries of a map or a JSON object in braces.
+fn show_items(h *Body, v Value, id str, braces bool) {
+    let m = h.mem
+    let map = is_map(v.ty)
+    var items = "v"
+    var size = "v.len"
+    if map {
+        check_map(h, "v")
+        items = "v.f__entries"
+        size = "v.f__end"
+    }
+    let cells = cat(m, items, ".data")
+    follow(h, v.ty, "up->all->start", "this value is nested too deeply to print")
+    line(h, cat3(m, "py_showing *all = up->all;\nint64_t i = 0, end = ", size, ", count = 0;"))
+    line(h, cat5(m, "if (end > 0 && py_shown_around(up, ", cells, ", end, ", id, ")) {\npy_show_more(out);\nreturn;\n}"))
+    line(h, cat5(m, "py_around now = {up, ", cells, ", end, ", id, ", all};\npy_go_in(&now);"))
+    if braces {
+        line(h, "py_out_byte(out, '{');")
+    } else {
+        line(h, "py_out_byte(out, '[');")
+    }
+    line(h, "for (; i < end; ++i) {")
+    var cell = cat(m, cells, "[i]")
+    var item = v.ty.inner
+    if map {
+        cell = map_entry(h, "v")
+        item = map_entries(v.ty).inner
+    }
+    line(h, "if (count++) py_out_str(out, py_text_of(\", \"));")
+    if h.p.checked {
+        line(h, cat5(m, "(py_live)(&", cell, ", ", h.where, ");"))
+    }
+    if braces {
+        let key = item.fields
+        show(h, "out", plain(key.ty, cat3(m, cell, ".f_", key.name)), "&now")
+        say(h, "out", ": ")
+        show(h, "out", plain(key.next.ty, cat3(m, cell, ".f_", key.next.name)), "&now")
+    } else {
+        show(h, "out", plain(item, cell), "&now")
+    }
+    line(h, "}\npy_go_out(&now);")
+    if braces {
+        line(h, "py_out_byte(out, '}');")
+    } else {
+        line(h, "py_out_byte(out, ']');")
+    }
+}
+
+// A case of an enum with its fields in order, as the program makes one.
+fn show_case(h *Body, v Value) {
+    let m = h.mem
+    let json = is_json(v.ty)
+    line(h, "switch (v.tag) {")
+    var variant = v.ty.variants
+    while variant != null {
+        line(h, cat3(m, "case ", decimal(m, variant.number), ":"))
+        if json {
+            show_json(h, v, variant)
+        } else {
+            var before = cat5(m, owner_name(v.ty), ".", variant.name, "(", "")
+            var any = false
+            var hidden_part = false
+            var item = variant.a
+            while item != null {
+                let f = member(v.ty, item.name)
+                if not internal(v.ty, f.name) {
+                    say(h, "out", before)
+                    show(h, "out", plain(f.ty, cat(m, "v.f_", f.name)), "up")
+                    before = ", "
+                    any = true
+                } else {
+                    hidden_part = true
+                }
+                item = item.next
+            }
+            if hidden_part {
+                say(h, "out", cat(m, before, ".."))
+                any = true
+            }
+            if any {
+                say(h, "out", ")")
+            } else {
+                say(h, "out", cat3(m, owner_name(v.ty), ".", variant.name))
+            }
+        }
+        line(h, "break;")
+        variant = variant.next
+    }
+    line(h, "}")
+}
+
+// A Json is written as JSON.
+fn show_json(h *Body, v Value, variant *Node) {
+    let m = h.mem
+    if variant.a == null {
+        say(h, "out", "null")
+        return
+    }
+    let f = member(v.ty, variant.a.name)
+    let part = plain(f.ty, cat(m, "v.f_", f.name))
+    if variant.name == "Number" {
+        print_value(h, "(*out)", check_text(h, part, 0))
+    } else if variant.name == "Object" {
+        line(h, cat5(m, shower(h, f.ty, true), "(out, ", part.code, ", up);", ""))
+    } else {
+        show(h, "out", part, "up")
+    }
+}
+
+// Whether the values that a program prints need more than one write for each.
+fn whole(b *Body, ty *Type) -> bool => printer(ty) == ""
+
+// Print a value that has parts. An optional counts as what it holds.
+fn print_whole(b *Body, out str, v Value, at int) {
+    let m = b.mem
+    let ty = v.ty
+    if ty.kind == T.Option {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+        let held = plain(ty.inner, cat3(m, "(", v.code, ").f_value"))
+        if whole(b, ty.inner) {
+            print_whole(b, out, held, at)
+        } else {
+            print_value(b, out, check_text(b, held, at))
+        }
+        line(b, "} else {")
+        say(b, cat(m, "&", out), "none")
+        line(b, "}")
+        return
+    }
+    if has_elements(b, ty) and elements(b, ty).result.kind == T.Str {
+        let text = viewed(b, v)
+        print_value(b, out, check_text(b, text, at))
+        return
+    }
+    note_place(b, at)
+    show(b, cat(m, "&", out), v, showing(b, at))
+}

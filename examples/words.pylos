@@ -8,23 +8,18 @@ fn words(s str) -> int {
     var inside = false
     for b in s {
         let space = b.is_space()
-        if not inside and not space {
-            count += 1
-        }
+        if not inside and not space { count += 1 }
         inside = not space
     }
     return count
 }
 
-var input = ""
-if argc() == 0 {
-    input = stdin()
-} else {
-    input = io_read(arg(0)) else {
-        panic("cannot read the file")
-    }
+fn read_input() -> ?str {
+    if argc() == 0 { return stdin() }
+    return io_read(arg(0))
 }
-defer free(input)
+
+own input = read_input() else die("cannot read ", arg(0))
 println(words(input))
 
 test "count runs of non-whitespace bytes" {

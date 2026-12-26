@@ -1,0 +1,19 @@
+// MISTAKE: one path returns a literal, and the caller frees every result. mistake-line=13 use-line=4
+fn label(n int) -> str {
+    if n == 0 {
+        return "none"
+    }
+    return concat("n=", n)
+}
+
+fn main() {
+    for i in 0..3 {
+        let s = label(2 - i)
+        println(s)
+        free(s)
+    }
+}
+
+test "run" {
+    main()
+}

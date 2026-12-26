@@ -1,32 +1,69 @@
-// Growable arrays.
+// Growable arrays, and functions for any slice: fill, clone, count and free_all.
 
 extern fn memmove(dst *byte, src *byte, n uint) -> *byte
+extern fn py_grow(old int, count int, size int) -> *byte
 
 // A growable array that owns its storage, so release it with free.
 // xs[i], xs[a..b], len(xs) and for x in xs work on it. A copy of the value shares its items.
 struct List[T] {
     _items []T
     _count int
+    // Where the storage belongs, or 0 while that is open. See _enter.
+    _home int
 }
 
 // An empty list, which allocates nothing until an item is added.
 // Release it with free.
 fn List.new[T]() -> List[T] {
     let empty *T = null
-    return List { _items: view(empty, 0), _count: 0 }
+    return List { _items: view(empty, 0), _count: 0, .. }
+}
+
+// A list with a copy of the items of a slice, as in own xs = List.from([1, 2, 3]).
+// Release it with free. Pass an array in a var as xs[..]. A str, slice or pointer in the
+// list still borrows what it did before.
+fn List.from[T](items []T) -> List[T] {
+    var xs List[T] = List.new()
+    if len(items) > 0 {
+        _grow(&xs, len(items))
+        memmove(data(xs._items) as *byte, data(items) as *byte, (len(items) * sizeof(T)) as uint)
+        xs._count = len(items)
+    }
+    return xs
 }
 
 // Make room for capacity items without changing len.
-// It never shrinks. Growing moves the items, so earlier views and pointers into them die.
+// It never shrinks. A list that has storage at least doubles it, so this can also come
+// before every batch. Growing moves the items, so earlier views and pointers into them die.
 fn List.reserve[T](xs *List[T], capacity int) {
+    let size = len(xs._items)
+    if capacity > size and capacity < 2 * size {
+        // Asking for a little more each time must not copy the items each time.
+        _grow(xs, 2 * size)
+    } else {
+        _grow(xs, capacity)
+    }
+}
+
+// Move the items to storage of this size unless there is room already.
+fn _grow[T](xs *List[T], capacity int) {
     if capacity <= len(xs._items) {
+        return
+    }
+    let was = _enter(&xs._home)
+    // The room after the last item is not cleared, because nothing can read it.
+    let grown = py_grow(data(xs._items) as int, capacity, sizeof(T))
+    if grown != null {
+        _leave(was)
+        xs._items = view(grown as *T, capacity)
         return
     }
     let bigger = alloc(T, capacity)
     for i in 0..xs._count {
         bigger[i] = xs._items[i]
     }
-    free(xs._items)
+    _outgrown(xs._items)
+    _leave(was)
     xs._items = bigger
 }
 
@@ -35,7 +72,7 @@ fn List.reserve[T](xs *List[T], capacity int) {
 // slice in it still borrows its bytes.
 fn List.push[T](xs *List[T], item T) {
     if xs._count == len(xs._items) {
-        xs.reserve(2 * xs._count + 8)
+        _grow(xs, 2 * xs._count + 8)
     }
     _renew(&xs._items)
     xs._items[xs._count] = item
@@ -52,8 +89,19 @@ fn List.pop[T](xs *List[T]) -> ?T {
     return xs._items[xs._count]
 }
 
+// A copy of the last item, or none when the list is empty.
+// The item stays in the list, so a str, slice or pointer in it is still borrowed. To change
+// the last item, write xs[len(xs) - 1].
+fn List.last[T](xs List[T]) -> ?T {
+    if xs._count == 0 {
+        return none
+    }
+    return xs._items[xs._count - 1]
+}
+
 // Put an item before position at, or at the end when at equals len.
-// Any other position stops the program. Earlier views and pointers into the list die.
+// Any other position stops the program. The time grows with the number of items after it.
+// Earlier views and pointers into the list die.
 fn List.insert[T](xs *List[T], at int, item T) {
     assert(at >= 0 and at <= len(xs))
     xs.push(item)
@@ -63,7 +111,8 @@ fn List.insert[T](xs *List[T], at int, item T) {
 
 // Take out and return the item at a position, shifting later items down.
 // A position outside 0..len stops the program. Nothing is freed, so what the item owns is
-// now yours. Earlier views and pointers into the list die.
+// now yours. The time grows with the number of items after it. Earlier views and pointers
+// into the list die.
 fn List.remove[T](xs *List[T], at int) -> T {
     assert(at >= 0 and at < len(xs))
     let item = xs._items[at]
@@ -81,8 +130,9 @@ fn _shift[T](xs *List[T], from int, to int, count int) {
     }
 }
 
-// Drop the items after the first count and keep the storage for the next ones.
-// A count outside 0..=len stops the program. It does not free what the items own.
+// Drop the items after the first count, which stops the program if it is more than len(xs).
+// Where the list can be shorter, write xs.truncate(min(count, len(xs))). The storage stays for
+// the next items. It does not free what the items own.
 fn List.truncate[T](xs *List[T], count int) {
     assert(count >= 0 and count <= len(xs))
     xs._count = count
@@ -100,12 +150,62 @@ fn List.clear[T](xs *List[T]) {
 fn List.view[T](xs List[T]) -> []T => xs._items[..xs._count]
 
 // Release the storage and leave an empty list that can be used again.
-// It does not free what the items own.
+// It does not free what the items own, so do that first, as in for s in xs { free(s) }.
 fn List.free[T](xs *List[T]) {
     free(xs._items)
     *xs = List.new()
 }
 
+// Set every item of a slice to one value.
+// Pass a List or array as xs[..]. Each item is a copy of value, so when that is a str,
+// slice or pointer, all items share what it points to.
+fn fill[T](xs []T, value T) {
+    for i in 0..len(xs) {
+        xs[i] = value
+    }
+}
+
+// A new slice with the same items, to keep or change while the first one changes.
+// The result is owned, so free it. Pass a List or array as xs[..]. A str, slice or pointer
+// in it still borrows what it did before. For a copy of a str, write concat(s).
+fn clone[T](xs []T) -> []T {
+    let copy = alloc(T, len(xs))
+    if len(xs) > 0 {
+        memmove(data(copy) as *byte, data(xs) as *byte, (len(xs) * sizeof(T)) as uint)
+    }
+    return copy
+}
+
+// How many items of a slice are equal to x.
+// The items need ==, as numbers, str and records of these have. Pass a List or array as
+// xs[..].
+fn count[T](xs []T, x T) -> int {
+    var found = 0
+    for item in xs { found += (item == x) as int }
+    return found
+}
+
+// Free every item of a slice, but not the slice itself.
+// Each item is freed as own would, with its free method or else with free(item). Pass a
+// List as xs[..], as in defer free_all(xs[..]) after own xs. Do not use the items after it.
+fn free_all[T](xs []T) {
+    for x in xs {
+        own item = x
+    }
+}
+
 // Internal. A checked run moves storage that the program has a view of here, so that a
 // later use of the view is caught. Other builds leave the call out.
 fn _renew[T](items *[]T) {}
+
+// Internal. Memory that is allocated between these two goes to the home of a collection:
+// the number of an arena, or 1 outside of any. The compiler gives a collection in a
+// variable the home of the variable, with a minus sign. One in other memory has a home of
+// 0 until it first grows, and then gets that of the memory around it. A program without
+// arenas leaves the calls out.
+fn _enter(home *int) -> int => 0
+fn _leave(was int) {}
+
+// Internal. Free the old storage of a collection. Before _leave, so that its arena can use
+// it again.
+fn _outgrown[T](items []T) {}

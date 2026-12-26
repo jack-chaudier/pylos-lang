@@ -1,0 +1,16 @@
+// MISTAKE: p[i] with a bad index lands inside a different live block. mistake-line=10 use-line=-
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    let b = alloc(int, 4)
+    defer free(b)
+    b[0] = 1
+    let p = data(a)
+    let gap = (data(b) as int - data(a) as int) / 8
+    p[gap] = 999
+    println(b[0])
+}
+
+test "run" {
+    main()
+}

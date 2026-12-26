@@ -1,0 +1,18 @@
+// OK twin of enum_wrong_field: the corrected program, no mistake.
+enum Shape {
+    Circle(radius float),
+    Box(width float, height float)
+}
+
+fn area(s Shape) -> float => match s {
+    Shape.Circle => s.radius * s.radius,
+    Shape.Box => s.width * s.height
+}
+
+fn main() {
+    println(area(Shape.Box(2.0, 3.0)))
+}
+
+test "run" {
+    main()
+}

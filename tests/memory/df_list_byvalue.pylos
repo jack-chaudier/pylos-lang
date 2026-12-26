@@ -1,0 +1,24 @@
+// MISTAKE: a List passed by value is freed by the callee and again by the caller. mistake-line=16 use-line=10
+import "std/list"
+
+fn total(xs List[int]) -> int {
+    var mine = xs
+    var n = 0
+    for x in mine {
+        n += x
+    }
+    mine.free()
+    return n
+}
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.push(1)
+    xs.push(2)
+    println(total(xs))
+}
+
+test "run" {
+    main()
+}

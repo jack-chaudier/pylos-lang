@@ -1,0 +1,15 @@
+// OK twin of oob_far_index: the corrected program, no mistake.
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    let b = alloc(int, 4)
+    defer free(b)
+    b[0] = 1
+    let p = data(a)
+    p[3] = 999
+    println(b[0])
+}
+
+test "run" {
+    main()
+}

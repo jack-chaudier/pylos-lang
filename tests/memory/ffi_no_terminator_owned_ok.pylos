@@ -1,0 +1,14 @@
+// OK twin of ffi_no_terminator_owned: the corrected program, no mistake.
+extern fn strlen(s *byte) -> uint
+
+fn main() {
+    let id = concat("0123456789abcdef\0")
+    let next = concat("0123456789abcdef")
+    println(strlen(data(id)))
+    free(id)
+    free(next)
+}
+
+test "run" {
+    main()
+}

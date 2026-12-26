@@ -1,12 +1,21 @@
 // A function owns temporary code strings, lexical scopes and local names.
 // Only canonical types and declarations outlive that function's arena.
 import "ast"
+import "calls"
 import "core"
 import "enums"
 import "expr"
+import "families"
+import "habits"
+import "library"
+import "lifetime"
 import "parse"
 import "program"
+import "stmt"
+import "threads"
+import "repair"
 import "types"
+import "warn"
 
 enum Storage {
     Expression,
@@ -28,8 +37,23 @@ struct Value {
     code str
     storage Storage
     origin Origin
+    // For a place in memory, the C variable that says whether its address is outside of the
+    // heap, or empty. See touch.
+    far str
     // The integer that a constant expression makes, as its 64 bits.
     exact ?int
+}
+
+// What the advice about the item of a loop says. The item is a copy, so this is about what
+// the program can change instead.
+struct Original {
+    // The element, as in xs[i], or a pointer to the value of a Map, as in m.at(k).
+    place str
+    // The collection, and what has to be done before the program can change it, or "".
+    from str
+    first str
+    // The loop that has such an index, or "" if this one does.
+    loop str
 }
 
 struct Binding {
@@ -37,19 +61,160 @@ struct Binding {
     v Value
     // What to do instead of changing a name that var cannot make mutable.
     advice str
+    // Counts the names of a function, so that a name declared earlier has less.
+    order int
+    // For a name that own declared, the call that frees it.
+    release *Cleanup
+    // The owned name whose storage this one is known to refer to. An owned name has itself.
+    keeper *Binding
+    // An owned value that this variable is known to have stored, or null.
+    holds *Hold
+    // Whether a pointer to the variable may exist, through which its contents can change.
+    exposed bool
+    // Whether it is one of two names that a loop over a Map gives.
+    pair bool
+    // The arena that holds its memory, or 0, and whether it keeps one value in the arena
+    // block that was looked through last. See arena.pylos.
+    held int
+    settled bool
+    settled_in *Node
+    // What its value may refer to, the statement that declared it, and the last searches
+    // that came here, for the variable itself and for what it holds. See threads.pylos.
+    links *Link
+    made *Node
+    direct int
+    inner int
+    // For warn.pylos: whether its name was used, and the next variable with a thread.
+    used bool
+    also *Binding
+    // For a var that starts as a copy of a list, map, heap or builder.
+    copy *Copy
+    // The last place that names it, if it was copied that way.
+    copied bool
+    last int
+    // Whether it is an item of something that is there after the loop, and how to change that.
+    part bool
+    original Original
+    // Where it is declared, for let and var, and what its first value refers to. See
+    // lifetime.pylos.
+    at int
+    link Bond
+    // Whether it is known to be null or empty for as long as it lives.
+    hollow bool
+    // Whether shared has an answer yet, and the answer.
+    sharing bool
+    is_shared bool
+    // What ended its value, or that of something it is the root of, latest first, what
+    // changed it if it is a collection, and when it last got a new value.
+    marks *Mark
+    altered *Mark
+    renewed int
+    // What freed all its items, and the item of another variable that its first value is.
+    spent *Mark
+    picked *Mark
+    // How many deferred calls will free the memory that it refers to, and the other
+    // deferred calls that name it or a view of it, latest first.
+    cleanups int
+    users *User
+    // The calls being lowered that got it by value. See check_passed.
+    passed *Passed
+    // The local variable that every value so far refers to, the one that a thread in it
+    // was given, and its declaration.
+    framed *Binding
+    lent *Binding
+    declared *Node
     next *Binding
+}
+
+// A var that starts as a copy of a place that is or holds a collection. See warn_copies.
+struct Copy {
+    item *Binding
+    // The place, the variable that it starts with, whether that is a parameter, and whether
+    // the place is part of the parameter itself, not of memory that it refers to.
+    root *Binding
+    from *Node
+    param bool
+    inside bool
+    // Whether a loop makes the copy again.
+    again bool
+    // The let that has to become a var before the original can change, or "".
+    fixed str
+    // The first call that changes the copy so that the original is no longer right, and the
+    // collection that it changes.
+    resized *Node
+    ty *Type
+    next *Copy
+}
+
+struct Hold {
+    of *Binding
+    // Whether it is a key of a Map, which stays when the value of that key changes.
+    keyed bool
+}
+
+// What a variable held before and after a statement, the latest change first.
+struct Change {
+    item *Binding
+    before *Hold
+    after *Hold
+    next *Change
 }
 
 // An argument as written and its value.
 struct Witness {
     n *Node
     v Value
+    // How a library function read the text that it is, as in py_claim_read, or "".
+    read str
     next *Witness
+}
+
+// A collection that a call got by value, as it was when that argument was evaluated. item is
+// null once a later argument was found that changes it.
+struct Passed {
+    item *Node
+    root *Binding
+    path str
+    // The first argument of the call, and the entry before this one.
+    call *Node
+    prev *Passed
+    // The entry that the root had before.
+    outer *Passed
 }
 
 struct Cleanup {
     code str
+    // Whether the return being lowered hands the value to the caller instead.
+    skip bool
+    // Where the call is, what it frees, whether own made it, and whether it runs a
+    // function of the program.
+    at int
+    link Bond
+    owned bool
+    user bool
+    // Whether it frees what its variable holds by then, and not a copy from before.
+    direct bool
+    // The call and the whole statement, or null for own.
+    call *Node
+    statement *Node
     next *Cleanup
+}
+
+// A deferred call that names a variable, and the block at whose end it runs.
+struct User {
+    item *Cleanup
+    scope *Scope
+    next *User
+}
+
+// A call of a library function that could change a collection, and whether it surely ends
+// all views of it.
+struct Turn {
+    call *Node
+    name str
+    root *Binding
+    sure bool
+    next *Turn
 }
 
 struct Scope {
@@ -63,12 +228,61 @@ struct Scope {
     start str
     stop str
     forward str
+    ahead *Ahead
+    // How many arena blocks of the function are around it, and what stands for the arena if
+    // this is the scope of one. It has no name.
+    arena int
+    owner *Binding
+    // For a loop, how many names of C are older than it, and the slices that it uses again
+    // and again. See check_item.
+    older int
+    seen *Seen
+    // The statement of this block that is being lowered, and the marks to forget at its end.
+    now *Node
+    marks *Mark
+    // Whether it is a block of its own or an arena block, which always runs.
+    plain bool
+    // How the statements after the current one go on, and up to where that is known.
+    rest Rest
+    rest_until int
+    // Whether one of them may leave a loop or stop, and up to where that is known.
+    astray bool
+    astray_until int
+    // Whether they surely never come to the end of the block, and up to where that is known.
+    endless bool
+    endless_until int
+    // The first statement of the block, and where the last one is that may have left it, as
+    // long as deferred calls have users.
+    first *Node
+    left int
+}
+
+// A slice that does not change in a loop, and the C variable that says since when all of it
+// is known to be in use.
+struct Seen {
+    slice str
+    name str
+    next *Seen
+}
+
+// A loop over a range that can check its indexes before it starts. See foresee in
+// expr.pylos.
+struct Ahead {
+    name str
+    index str
+    low str
+    high str
+    // The code that calculates the offsets, and the condition that every index fits.
+    steps Buf
+    fits Buf
 }
 
 struct Body {
     mem *Arena
     p *Program
     src *Source
+    // The file whose free methods own calls: src, or the caller's in a library function.
+    viewer *Source
     ret *Type
     scope *Scope
     out Buf
@@ -79,27 +293,110 @@ struct Body {
     emit bool
     constant bool
     script bool
+    // Whether the function never returns, as is_final says, and the C code relies on it.
+    never bool
+    // What stands for the function that the script is. See outer_of.
+    top *Decl
     serial int
+    // How many names this function has bound.
+    bound int
     // How many times this function has started a print, concat or Builder.add.
     writes int
+    // How many statements called a function of the program that never returns.
+    finals int
     id int
     path str
+    // Where the program asks for what is being written: the statement or the operator, also
+    // in a function that belongs to a type.
+    needs_at int
+    // Code for the file and line of every report, in a function that is told them.
+    where str
+    // The line that the last mark names, see site_of.
+    starts_on int
+    // Whether that function is told where the outermost comparison began on the stack.
+    deep bool
     // Where the next call lists its arguments, for a failed assertion.
     witness *Witness
     // Where the latest memory check is in out, the slice that the latest place
     // is in, whether nothing keeps the next result, and a call whose result
     // is kept. See checked.pylos.
+    // Whether the next value is a place that the program only takes a part or the address of.
+    placing bool
     check_start int
     check_end int
     borrowed str
     brief bool
     kept *Node
+    changes *Change
+    // For warn.pylos: the first statement of the function, and variables to look at again
+    // at its end.
+    first *Node
+    begun *Binding
+    copies *Copy
+    // How many conditions around the current code say that it never runs. See constant_of.
+    dead int
+    // The statements of the outermost arena block around this one.
+    arena *Node
+    // The statement being lowered, and what threads.pylos notes on the way.
+    statement *Node
+    // Whether an arena can start after a variable was declared.
+    nests bool
+    threads *Thread
+    // The same threads by where they start, so that one is found quickly.
+    places []*Thread
+    placed int
+    // 2 if a report about threads would only follow from an earlier error, 1 if not, 0 if
+    // nothing asked.
+    spoiled int
+    handed *Handed
+    search int
+    // What the function does to its variables, once something asks. See lifetime.pylos.
+    tracks []*Track
+    track_count int
+    gathered bool
+    // Whether each name of the function has its track too. See fresh_name.
+    named bool
+    // Counts the calls and assignments so far that could change something through a pointer.
+    epoch int
+    // Counts the calls of library functions that could change the items of a collection.
+    stirs int
+    // How many marks there are.
+    marked int
+    // Whether some variable is a view of a collection, and how many loops around this go
+    // through a collection.
+    viewed bool
+    // 2 if an error was reported in this function in an earlier round, 1 if not, and 0 if
+    // nothing asked yet.
+    after_error int
+    watched int
+    // What the call got that advice is about, or null for the advice of a checked run, which
+    // notices any collection that was taken.
+    about *Passed
+    // What the statement changes, the last change first.
+    turns *Turn
+    // Whether the part of a statement that is looked at may be skipped by a run of it.
+    apart bool
+    // Whether the uses of a deferred call are looked at. If that is because of what a later
+    // statement ends, the call and the block with the statement.
+    deferring bool
+    // Whether a deferred call has been remembered with a variable that it uses.
+    deferred bool
+    against *Cleanup
+    ending *Scope
+    // Whether the function may not come to that deferred call.
+    unsure bool
+    // One more than the place of the cause of the last warning about a skipped path.
+    blamed int
 }
 
 fn enter(b *Body, loop bool) {
     let s = take(b.mem, sizeof(Scope)) as *Scope
     s.prev = b.scope
     s.loop = loop
+    s.older = b.serial
+    if s.prev != null {
+        s.arena = s.prev.arena
+    }
     b.scope = s
 }
 
@@ -110,26 +407,28 @@ fn new_body(mem *Arena, p *Program, src *Source, ret *Type) -> *Body {
     p.body_id += 1
     b.id = p.body_id
     b.src = src
+    b.viewer = src
     b.ret = ret
     b.out = buffer(mem)
     b.storage = buffer(mem)
     b.emit = not p.checking
+    b.nests = src.arenas
     enter(b, false)
     return b
 }
 
 fn plain(ty *Type, code str) -> Value {
-    return Value { ty: ty, code: code, storage: Storage.Expression, origin: Origin.Unknown, exact: none }
+    return Value { ty: ty, code: code, storage: Storage.Expression, origin: Origin.Unknown, far: "", exact: none }
 }
 
 // Only a literal boolean or an enum variant proves coverage of a case.
 // A temporary holding the same type may compute either value at runtime.
 fn discriminant(ty *Type, code str) -> Value {
-    return Value { ty: ty, code: code, storage: Storage.Discriminant, origin: Origin.Unknown, exact: none }
+    return Value { ty: ty, code: code, storage: Storage.Discriminant, origin: Origin.Unknown, far: "", exact: none }
 }
 
 fn temporary(ty *Type, name str) -> Value {
-    return Value { ty: ty, code: name, storage: Storage.Temporary, origin: Origin.Unknown, exact: none }
+    return Value { ty: ty, code: name, storage: Storage.Temporary, origin: Origin.Unknown, far: "", exact: none }
 }
 
 fn writable(v Value) -> bool => v.storage == Storage.Local or v.storage == Storage.Indirect
@@ -166,6 +465,8 @@ fn bind_fixed(b *Body, name str, v Value, advice str) {
     item.name = name
     item.v = v
     item.advice = advice
+    b.bound += 1
+    item.order = b.bound
     link_binding(s.bindings, item)
     s.count += 1
 }
@@ -179,6 +480,103 @@ fn local(s *Scope, name str) -> *Binding {
         item = item.next
     }
     return item
+}
+
+fn find_binding(b *Body, name str) -> *Binding {
+    var s = b.scope
+    while s != null {
+        let item = local(s, name)
+        if item != null {
+            item.used = true
+            return item
+        }
+        s = s.prev
+    }
+    return null
+}
+
+// The binding of an expression that is only a name that own declared, or null.
+fn owned(b *Body, n *Node) -> *Binding {
+    if n.kind != K.Name {
+        return null
+    }
+    let item = find_binding(b, n.name)
+    if item != null and item.release != null {
+        return item
+    }
+    return null
+}
+
+fn set_hold(b *Body, item *Binding, now *Hold) {
+    if item.holds == now or (now != null and item.exposed) {
+        return
+    }
+    let change = take(b.mem, sizeof(Change)) as *Change
+    change.item = item
+    change.before = item.holds
+    change.after = now
+    change.next = b.changes
+    b.changes = change
+    item.holds = now
+}
+
+// A variable may have lost what it held. So may a copy, which shares its storage.
+fn forget(b *Body, item *Binding) {
+    if item == null or item.holds == null {
+        return
+    }
+    let lost = item.holds
+    var change = b.changes
+    while change != null {
+        let other = change.item
+        if other.holds != null and other.holds.of == lost.of {
+            set_hold(b, other, null)
+        }
+        change = change.next
+    }
+}
+
+// Go back to what the variables held at an earlier point. Give the changes since
+// then in the order in which they were made.
+fn take_changes(b *Body, start *Change) -> *Change {
+    var list *Change = null
+    while b.changes != start {
+        let change = b.changes
+        b.changes = change.next
+        change.item.holds = change.before
+        change.next = list
+        list = change
+    }
+    return list
+}
+
+fn repeat_changes(b *Body, list *Change) {
+    var change = list
+    while change != null {
+        set_hold(b, change.item, change.after)
+        change = change.next
+    }
+}
+
+// Any owned name in an expression, directly or through a let, or null.
+fn keeper_in(b *Body, first *Node) -> *Binding {
+    var n = first
+    while n != null {
+        if n.kind == K.Name {
+            let item = find_binding(b, n.name)
+            if item != null and item.keeper != null {
+                return item.keeper
+            }
+        }
+        for inner in [n.a, n.b, n.c, n.d] {
+            let found = keeper_in(b, inner)
+            if found != null {
+                return found
+            }
+        }
+        n = n.next
+    }
+    return null
 }
 
 // Explain how to change the place an expression names. The advice follows the
@@ -198,12 +596,21 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     if root.kind != K.Name {
         advice = "Store it in a var first"
     }
+    let direct = n.kind == K.Name or n.kind == K.Call or n.kind == K.Method
+    if what == "assignment" and direct {
+        let ty = probe(b, n).ty
+        if ty != null and ty.kind == T.Ptr {
+            // The pointer stays, and what it points to changes.
+            offer(b.src, n.at, n.at, "*")
+            reject(b.src, at, glue(b.mem, [what, " requires a mutable place, and this is a pointer to one. Write *", source_of(b, n), " to change what it points to"]))
+        }
+    }
     var s = b.scope
     while root.kind == K.Name and s != null {
         let item = local(s, root.name)
         if item != null {
             if item.advice != "" {
-                advice = cat4(b.mem, "'", root.name, "' is ", item.advice)
+                advice = cat4(b.mem, "'", root.name, "' is ", named_items(b, at, item.advice))
             }
             break
         }
@@ -211,18 +618,23 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     }
     if s == null and root.kind == K.Name {
         advice = cat3(b.mem, "'", root.name, "' is a const. Copy it into a var")
+        let copy = free_name(b, root.at, "copy")
+        if what == "slicing an array" and n == root {
+            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, " before this, and slice ", copy, " here"])
+        } else if has_part(what, "Slicing it with") and n == root {
+            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, " before this, and ", copy, "[..] here"])
+        }
     }
     reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))
 }
 
 fn lookup(b *Body, n *Node) -> Value {
-    var s = b.scope
-    while s != null {
-        let item = local(s, n.name)
-        if item != null {
-            return item.v
+    let item = find_binding(b, n.name)
+    if item != null {
+        if item.copied and n.at > item.last {
+            item.last = n.at
         }
-        s = s.prev
+        return item.v
     }
     let d = global(b.p, n)
     if d != null and d.n.kind == K.Const and d.ty != null {
@@ -313,11 +725,19 @@ fn unknown_name(b *Body, n *Node) {
         }
         item = item.next
     }
+    if n.flag {
+        let named = global(b.p, n)
+        if named != null and named.n.kind == K.Fn {
+            reject(b.src, n.at, cat5(m, prefix, ", functions are not values. Write ", n.name, ": and the value", ""))
+        }
+        reject(b.src, n.at, cat5(m, prefix, ". A field without a value takes the variable of its name. Write ", n.name, ": and the value", ""))
+    }
     var file = b.src.imports
     while file != null and n.end < len(b.src.text) and b.src.text[n.end] == '.' {
         let path = cat(m, "/", import_name(b.p, b.src, file.file))
         let end = cat(m, "/", n.name)
         if len(path) >= len(end) and path[len(path) - len(end)..] == end {
+            offer(b.src, n.at, n.end + 1, "")
             reject(b.src, n.at, cat5(m, "'", n.name, "' is a file. Write its names alone, as in f(x) and not ", n.name, ".f(x)"))
         }
         file = file.next
@@ -332,11 +752,29 @@ fn unknown_name(b *Body, n *Node) {
     if has_fields(d) {
         reject(b.src, n.at, cat5(m, prefix, ", it is a type. Name a case, as in ", n.name, ".", d.n.a.name))
     }
-    if d != null and d.n.kind == K.Fn {
-        reject(b.src, n.at, cat(m, prefix, ", functions are not values. Call it with parentheses"))
+    // What the program did not import is no more likely than a variable that is missing.
+    if d != null and d.n.kind == K.Fn and not implied(b.src, d) {
+        reject(b.src, n.at, cat3(m, prefix, ", functions are not values. Call it, as in ", cat(m, n.name, "(...). To choose one while the program runs, match on an enum")))
     }
-    let habit = foreign(n.name)
+    let module = foreign_module(n.name, member_after(b, n))
+    if module != "" and d == null {
+        reject(b.src, n.at, cat3(m, prefix, ". ", undecided(m, module)))
+    }
+    let habit = undecided(m, foreign(n.name))
     if habit != "" {
+        let word = match n.name {
+            "None" => "none",
+            "True" => "true",
+            "False" => "false",
+            _ => ""
+        }
+        if word != "" {
+            offer_word(b.src, n.at, n.name, word)
+            // None can also stand for null.
+            if word != "none" {
+                certain(b.src)
+            }
+        }
         reject(b.src, n.at, cat3(m, prefix, ", ", habit))
     }
     var g = guess(n.name)
@@ -357,10 +795,15 @@ fn unknown_name(b *Body, n *Node) {
             consider(&g, other.n.name)
         }
         if other.n.kind == K.Enum and visible(b.src, other) and find_variant(other.n.a, n.name) != null {
+            offer_word(b.src, n.at, n.name, cat3(m, other.n.name, ".", n.name))
             reject(b.src, n.at, cat5(m, prefix, ". It is a case of ", other.n.name, ", written ", cat3(m, other.n.name, ".", n.name)))
         }
         other = other.next
     }
+    if g.best == "" and library_function(b.p, n.name) {
+        reject(b.src, n.at, cat(m, prefix, ". The library has a function of that name, but functions are not values. Call it with parentheses"))
+    }
+    suggest_name(b.src, n.at, n.name, g.best)
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
@@ -404,20 +847,25 @@ fn c_quote(mem *Arena, s str) -> str {
     var out = buffer(mem)
     reserve(&out, len(s) + 2)
     push_byte(&out, '"')
-    for c in s {
+    var start = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        if c >= ' ' and c <= '~' and c != '?' and c != '"' and c != '\\' {
+            continue
+        }
+        put(&out, s[start..i])
+        start = i + 1
+        push_byte(&out, '\\')
         if c == '"' or c == '\\' {
-            push_byte(&out, '\\')
-            push_byte(&out, c)
-        } else if c >= ' ' and c <= '~' and c != '?' {
             push_byte(&out, c)
         } else {
             // Three octal digits cannot swallow the next source digit.
-            push_byte(&out, '\\')
             push_byte(&out, '0' + (c >> 6))
             push_byte(&out, '0' + ((c >> 3) & 7))
             push_byte(&out, '0' + (c & 7))
         }
     }
+    put(&out, s[start..])
     push_byte(&out, '"')
     return content(&out)
 }
@@ -442,7 +890,25 @@ fn loc(b *Body, at int) -> str {
     if not b.emit {
         return ""
     }
+    if b.where != "" {
+        return b.where
+    }
     return cat3(b.mem, source_name(b), ", ", number(b.mem, location(b.src, at)))
+}
+
+// The same for what can stop the program by a signal or in the library. An optimized program
+// also notes the line that the statement starts on, which is the one that a program with a
+// table of its lines finds.
+fn site_of(b *Body, at int) -> str {
+    let place = loc(b, at)
+    if not sited(b.p) or place == "" or b.where != "" {
+        return place
+    }
+    var start = b.starts_on
+    if start == 0 {
+        start = location(b.src, at)
+    }
+    return cat3(b.mem, place, ", ", number(b.mem, start))
 }
 
 fn line_directive(b *Body, at int) -> str {
@@ -459,6 +925,9 @@ fn line_directive(b *Body, at int) -> str {
 // the table for errors. Do so wherever the line changes, also back to an outer
 // statement, because an error finds the last mark before it.
 fn mark(b *Body, at int) {
+    if b.emit and b.p.checked {
+        b.starts_on = location(b.src, at)
+    }
     if b.emit and b.p.lines {
         put(&b.out, line_directive(b, at))
     }

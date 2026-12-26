@@ -1,0 +1,15 @@
+// MISTAKE: a function frees its borrowed parameter and the caller frees it too. mistake-line=9 use-line=4
+fn show(s str) {
+    println(s)
+    free(s)
+}
+
+fn main() {
+    let s = concat("row ", 1)
+    defer free(s)
+    show(s)
+}
+
+test "run" {
+    main()
+}

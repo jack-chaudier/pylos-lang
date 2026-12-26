@@ -1,5 +1,7 @@
 // File and environment access that reports failure instead of stopping.
 
+import "std/text"
+
 extern fn fopen(path *byte, mode *byte) -> *byte
 extern fn fclose(file *byte) -> i32
 extern fn fread(bytes *byte, size uint, count uint, file *byte) -> uint
@@ -8,6 +10,9 @@ extern fn ferror(file *byte) -> i32
 extern fn fflush(file *byte) -> i32
 extern fn fseek(file *byte, offset int, whence i32) -> i32
 extern fn ftell(file *byte) -> int
+extern fn fileno(file *byte) -> i32
+extern fn read(file i32, bytes *byte, count uint) -> int
+extern fn memchr(p *byte, value i32, size uint) -> *byte
 extern fn getchar_unlocked() -> i32
 extern fn rename(from *byte, to *byte) -> i32
 extern fn remove(path *byte) -> i32
@@ -33,10 +38,9 @@ fn _io_name(s str) -> ?[]byte {
 
 // Open a file for reading or writing bytes, or none.
 fn _io_open(path str, mode byte) -> ?*byte {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return none
     }
-    defer free(name)
     var flags = [mode, 'b', 0]
     let file = fopen(data(name), data(flags[..]))
     if file == null {
@@ -89,6 +93,85 @@ fn io_read(path str) -> ?str {
         return none
     }
     return text(bytes[..count])
+}
+
+// An open file that is read line by line, so that memory holds one line and not all of them.
+// Make it with io_lines and release it with free.
+struct FileLines {
+    _file *byte,
+    // What was read and not given yet, from start to end.
+    _bytes []byte,
+    _start int,
+    _end int,
+    _line Builder,
+    _failed bool
+}
+
+// Open a file to read it line by line, for one too large for io_read, or none if it cannot be opened.
+// Write own lines = io_lines(path) else { ... }, then for line in lines { ... }. The lines are
+// those of s.lines(): they end at \n or \r\n, without that end, and the last needs none.
+// A line lasts until the next one is read, so keep it with concat(line). It must fit in
+// memory, or the program stops. A read error ends the lines, so ask lines.failed() after them.
+fn io_lines(path str) -> ?FileLines {
+    // Opening a directory works, and only reading it fails.
+    own inside = concat(path, "/.")
+    if io_exists(inside) {
+        return none
+    }
+    let file = _io_open(path, 'r') else {
+        return none
+    }
+    return FileLines { _file: file, _bytes: alloc(byte, 1 << 16), .. }
+}
+
+// The next line, or none after the last and at a read error.
+// It is borrowed and gone when the next one is read. A part of a line that a read error
+// cut off is not given.
+fn FileLines.next(lines *FileLines) -> ?str {
+    // Each line has its own storage, so a run with checks notices one that is used too late.
+    lines._line.free()
+    while lines._file != null {
+        let held = lines._bytes[lines._start..lines._end]
+        if len(held) > 0 {
+            let found = memchr(data(held), '\n' as i32, len(held) as uint)
+            if found != null {
+                let size = (found as int) - (data(held) as int)
+                lines._start += size + 1
+                lines._line.add(text(held[..size]))
+                let line = lines._line.view()
+                if len(line) > 0 and line[len(line) - 1] == '\r' {
+                    return line[..len(line) - 1]
+                }
+                return line
+            }
+            lines._line.add(text(held))
+        }
+        let got = read(fileno(lines._file), data(lines._bytes), len(lines._bytes) as uint)
+        lines._start = 0
+        lines._end = if got > 0 { got } else { 0 }
+        if got <= 0 {
+            fclose(lines._file)
+            lines._file = null
+            lines._failed = got < 0
+        }
+    }
+    if lines._failed or len(lines._line) == 0 {
+        return none
+    }
+    return lines._line.view()
+}
+
+// Whether a read error ended the lines before the end of the file.
+fn FileLines.failed(lines FileLines) -> bool => lines._failed
+
+// Close the file and release the last line.
+fn FileLines.free(lines *FileLines) {
+    if lines._file != null {
+        fclose(lines._file)
+    }
+    lines._line.free()
+    free(lines._bytes)
+    *lines = FileLines { .. }
 }
 
 // The next line of standard input without its \n or \r\n, or none at the end.
@@ -145,50 +228,44 @@ fn _io_save(path str, s str, mode byte) -> bool {
 // one and never a part. Both paths must be on the same file system. A full folder at to
 // stays and gives false.
 fn io_rename(from str, to str) -> bool {
-    let old = _io_name(from) else {
+    own old = _io_name(from) else {
         return false
     }
-    defer free(old)
-    let new = _io_name(to) else {
+    own new = _io_name(to) else {
         return false
     }
-    defer free(new)
     return rename(data(old), data(new)) == 0
 }
 
 // Delete a file or an empty folder, and report whether that worked.
 // A missing one gives false. A link is deleted and not what it leads to.
 fn io_remove(path str) -> bool {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return false
     }
-    defer free(name)
     return remove(data(name)) == 0
 }
 
 // Whether a file or folder is there.
 // False also for a link that leads nowhere or a path inside a folder you may not enter.
 fn io_exists(path str) -> bool {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return false
     }
-    defer free(name)
     return access(data(name), 0) == 0
 }
 
 // Create a folder, and report whether it is there now, so one that existed gives true.
 // False when the folder around it is missing, a file has the name or you may not enter it.
 fn io_make_dir(path str) -> bool {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return false
     }
-    defer free(name)
     if mkdir(data(name), 0o777) == 0 {
         return true
     }
     // Only a folder can have something inside it.
-    let inside = concat(path, "/.")
-    defer free(inside)
+    own inside = concat(path, "/.")
     return len(path) > 0 and io_exists(inside)
 }
 
@@ -196,10 +273,9 @@ fn io_make_dir(path str) -> bool {
 // The names are not paths, so join them with path. The slice is owned and holds the names
 // too, so one free(names) releases everything.
 fn io_list(path str) -> ?[]str {
-    let name = _io_name(path) else {
+    own name = _io_name(path) else {
         return none
     }
-    defer free(name)
     var count = 0
     let names = py_folder(data(name), &count)
     if names == null {
@@ -220,10 +296,9 @@ fn io_env(name str) -> ?str {
     if not named {
         return none
     }
-    let key = _io_name(name) else {
+    own key = _io_name(name) else {
         return none
     }
-    defer free(key)
     let found = getenv(data(key))
     if found == null {
         return none

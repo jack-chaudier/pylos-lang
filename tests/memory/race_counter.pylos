@@ -1,0 +1,19 @@
+// MISTAKE: two threads add to one counter without a lock. mistake-line=4 use-line=-
+fn bump(n *int) {
+    for i in 0..3000000 {
+        *n += 1
+    }
+}
+
+fn main() {
+    var n = 0
+    let a = spawn bump(&n)
+    let b = spawn bump(&n)
+    join(a)
+    join(b)
+    println(n)
+}
+
+test "run" {
+    main()
+}

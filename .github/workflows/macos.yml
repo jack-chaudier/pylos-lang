@@ -1,17 +1,25 @@
 name: macOS
 
-# The same checks as CI. They are apart because GitHub does not always have a Mac,
-# and this run then fails after 15 minutes without testing anything.
+# The same checks as CI, on a Mac. Start it by hand, under Actions: GitHub does not
+# always have a Mac, and a pull request should not wait for one. When none comes the
+# run is cancelled, and only a failed test makes it red. A release runs these checks too.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  # Not "macOS-", which ci.yml uses here: a group ignores case, and would wait for itself.
+  group: mac-run-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   mac:
     uses: ./.github/workflows/ci.yml
     with:
       os: macos-15
+  wait:
+    uses: ./.github/workflows/wait-for-mac.yml
+    permissions:
+      actions: write

@@ -1,0 +1,26 @@
+// MISTAKE: a slice of a local array is given to a thread and the function returns before join. mistake-line=9 use-line=4
+fn worker(out []int) {
+    sleep(0.05)
+    out[0] += 1
+}
+
+fn start() -> thread {
+    var a [4]int = [1; 4]
+    return spawn worker(a[..])
+}
+
+fn busy() -> int {
+    var b [4]int = [500; 4]
+    sleep(0.2)
+    return b[0]
+}
+
+fn main() {
+    let t = start()
+    println(busy())
+    join(t)
+}
+
+test "run" {
+    main()
+}

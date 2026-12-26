@@ -1,7 +1,10 @@
 // JSON as RFC 8259 defines it. json_parse reads a document and JsonWriter writes one.
 // To add or remove values, write a new document with those that stay.
 import "std/list"
+import "std/sort"
 import "std/text"
+
+extern fn memcpy(dst *byte, src *byte, n uint) -> *byte
 
 // What json_parse found: the root value, or where the text is wrong and why.
 // Lines and columns start at 1, and columns count characters. Do not free the message.
@@ -34,28 +37,29 @@ struct _Storage {
     entries []JsonEntry
 }
 
-// Arrays and objects may nest this deeply, so that no text can overflow the stack.
-const _max_depth = 256
-
 // Read one JSON value from s, which may change or be freed afterwards.
 // Call doc.free() on the result, also after an error. A byte order mark at the start is
-// skipped. More than 256 arrays and objects inside each other are an error.
+// skipped. Arrays and objects nest as deeply as memory allows. All keys are kept, and get
+// finds the last of those that are the same. A number of any size is valid and keeps its
+// text: to_int gives none for one beyond 64 bits, and add of a JsonWriter writes it as read.
+// Invalid UTF-8 is an error.
 fn json_parse(s str) -> JsonDoc {
-    // Every item follows a bracket or a comma, and every key has a colon.
-    let bytes = alloc(byte, len(s) + 1)
-    var items = 0
-    var keys = 0
-    for i in 0..len(s) {
-        let c = s[i]
-        bytes[i] = c
-        items += (c == ',' or c == '[') as int
-        keys += (c == ':') as int
-    }
-    let storage = _Storage { bytes: bytes, items: alloc(Json, items), entries: alloc(JsonEntry, keys) }
+    let storage = _room_for(s)
+    let bytes = storage.bytes
     let start = 3 * (s.starts_with("\xef\xbb\xbf") as int)
-    var r = _Reader { bytes: bytes, at: start, open: List.new(), room: storage, failed: 0, problem: "" }
+    var r = _Reader {
+        bytes: bytes,
+        at: start,
+        invalid: s.utf8_error() else -1,
+        open: List.new(),
+        around: List.new(),
+        room: storage,
+        failed: 0,
+        problem: ""
+    }
     defer r.open.free()
-    let doc = JsonDoc.Ok(r._value(0), storage)
+    defer r.around.free()
+    let doc = JsonDoc.Ok(r._value(), storage)
     if r._next() != 0 or r.at < len(s) {
         r._fail("expected nothing after the value")
     }
@@ -76,6 +80,35 @@ fn json_parse(s str) -> JsonDoc {
     return JsonDoc.Error(line, column, r.problem)
 }
 
+// A copy of s with a zero after it, and room for its items and entries.
+fn _room_for(s str) -> _Storage {
+    // Every item follows a bracket or a comma, and every key has a colon.
+    let bytes = alloc(byte, len(s) + 1)
+    var items = 0
+    var keys = 0
+    for i in 0..len(s) {
+        let c = s[i]
+        bytes[i] = c
+        items += (c == ',' or c == '[') as int
+        keys += (c == ':') as int
+    }
+    // Those in strings count too, which is fast and seldom matters. An array of digits needs
+    // 12 bytes for each byte of text, so leave out the ones in strings when it is more.
+    if items * sizeof(Json) + keys * sizeof(JsonEntry) > 12 * len(s) + 65536 {
+        items = 0
+        keys = 0
+        var inside = false
+        var escaped = false
+        for c in s {
+            items += (not inside and (c == ',' or c == '[')) as int
+            keys += (not inside and c == ':') as int
+            inside = inside != (c == '"' and not escaped)
+            escaped = c == '\\' and not escaped
+        }
+    }
+    return _Storage { bytes: bytes, items: alloc(Json, items), entries: alloc(JsonEntry, keys) }
+}
+
 // Release the document with every value, string and slice read from it.
 // After an error it does nothing.
 fn JsonDoc.free(doc JsonDoc) {
@@ -89,7 +122,7 @@ fn JsonDoc.free(doc JsonDoc) {
 // The value of a key, or Json.Null when the key is missing or v is not an object.
 // So lookups chain, as in root.get("server").get("port").to_int(). When a key is repeated,
 // the last one counts. Each call looks through the keys, so fill a Map for thousands of
-// lookups in one large object.
+// lookups in one large object. The value borrows the document.
 fn Json.get(v Json, key str) -> Json => v._find(key) else Json.Null
 
 // Whether v is an object with this key, also when its value is null.
@@ -107,6 +140,7 @@ fn Json._find(v Json, key str) -> ?Json {
 }
 
 // The item at a position, or Json.Null when there is none or v is not an array.
+// It borrows the document.
 fn Json.at(v Json, i int) -> Json {
     if v == Json.Array and i >= 0 and i < len(v._items) {
         return v._items[i]
@@ -158,10 +192,19 @@ fn Json.to_object(v Json) -> ?[]JsonEntry => match v {
 struct _Reader {
     bytes []byte
     at int
+    invalid int // where the first invalid UTF-8 starts, or -1
     open List[JsonEntry] // what the arrays and objects around at hold so far
+    around List[_Around]
     room _Storage // the part that finished arrays and objects have not used
     failed int
     problem str
+}
+
+// An array or object that waits for the end of the one inside it.
+struct _Around {
+    first int // where its values start in open
+    close byte
+    key str // of the one inside it
 }
 
 // Record the first problem, at r.at, and go to the end, which stops every loop.
@@ -187,9 +230,81 @@ fn _Reader._next(r *_Reader) -> byte {
     return r.bytes[at]
 }
 
-fn _Reader._value(r *_Reader, depth int) -> Json => match r._next() {
-    '{' => r._container('}', depth),
-    '[' => r._container(']', depth),
+// Read a value with all that is in it. The arrays and objects around the current one are in
+// a list and not on the stack, so that no text can overflow it.
+fn _Reader._value(r *_Reader) -> Json {
+    var first = 0
+    var close byte = 0
+    var key = ""
+    // How many arrays and objects are around the value. The outermost has nothing to keep.
+    var depth = 0
+    while true {
+        let c = r._next()
+        if c == '{' or c == '[' {
+            r.at += 1
+            if depth > 0 {
+                r.around.push(_Around { first, close, key })
+            }
+            depth += 1
+            first = len(r.open)
+            close = c + 2 // ASCII has the closing bracket there
+            if r._next() != close {
+                key = r._key(close)
+                continue
+            }
+        } else {
+            let value = r._scalar(c)
+            if depth == 0 {
+                return value
+            }
+            r.open.push(JsonEntry { key, value })
+            if r._next() == ',' {
+                r.at += 1
+                key = r._key(close)
+                continue
+            }
+        }
+        // The innermost ends here, and perhaps those around it.
+        while true {
+            if r._next() != close {
+                r._fail("expected ',' or the closing bracket")
+                return Json.Null
+            }
+            r.at += 1
+            let value = r._collect(first, close)
+            depth -= 1
+            let outer = r.around.pop() else return value
+            first = outer.first
+            close = outer.close
+            r.open.push(JsonEntry { key: outer.key, value })
+            if r._next() == ',' {
+                r.at += 1
+                key = r._key(close)
+                break
+            }
+        }
+    }
+}
+
+// The key and the colon before a value in an object, or "" in an array.
+fn _Reader._key(r *_Reader, close byte) -> str {
+    if close != '}' {
+        return ""
+    }
+    if r._next() != '"' {
+        r._fail("expected a key in double quotes")
+        return ""
+    }
+    let key = r._string()
+    if r._next() != ':' {
+        r._fail("expected ':' after the key")
+        return ""
+    }
+    r.at += 1
+    return key
+}
+
+fn _Reader._scalar(r *_Reader, c byte) -> Json => match c {
     '"' => Json.String(r._string()),
     't' => r._word("true", Json.Bool(true)),
     'f' => r._word("false", Json.Bool(false)),
@@ -208,38 +323,7 @@ fn _Reader._word(r *_Reader, word str, value Json) -> Json {
 
 // Values wait in open until their array or object ends. Then they move into storage,
 // side by side.
-fn _Reader._container(r *_Reader, close byte, depth int) -> Json {
-    if depth == _max_depth {
-        r._fail("more than 256 arrays and objects are inside each other")
-        return Json.Null
-    }
-    r.at += 1
-    let first = len(r.open)
-    var more = r._next() != close
-    while more {
-        var key = ""
-        if close == '}' {
-            if r._next() != '"' {
-                r._fail("expected a key in double quotes")
-                break
-            }
-            key = r._string()
-            if r._next() != ':' {
-                r._fail("expected ':' after the key")
-                break
-            }
-            r.at += 1
-        }
-        let value = r._value(depth + 1)
-        r.open.push(JsonEntry { key: key, value: value })
-        more = r._next() == ','
-        r.at += more as int
-    }
-    if r._next() != close {
-        r._fail("expected ',' or the closing bracket")
-        return Json.Null
-    }
-    r.at += 1
+fn _Reader._collect(r *_Reader, first int, close byte) -> Json {
     defer r.open.truncate(first)
     let count = len(r.open) - first
     if close == '}' {
@@ -262,9 +346,10 @@ fn _Reader._container(r *_Reader, close byte, depth int) -> Json {
 // its place.
 fn _Reader._string(r *_Reader) -> str {
     let bytes = r.bytes
+    let invalid = r.invalid
     let start = r.at + 1
     var at = start
-    while bytes[at] >= ' ' and bytes[at] < 0x80 and bytes[at] != '"' and bytes[at] != '\\' {
+    while bytes[at] >= ' ' and bytes[at] != '"' and bytes[at] != '\\' and at != invalid {
         at += 1
     }
     var end = at
@@ -275,20 +360,17 @@ fn _Reader._string(r *_Reader) -> str {
             at = r.at
             continue
         }
+        if at == invalid {
+            r._fail("invalid UTF-8")
+            return ""
+        }
         if bytes[at] < ' ' {
             r._fail("a control character in a string needs an escape")
             return ""
         }
-        let size = _utf8(text(bytes), at)
-        if size == 0 {
-            r._fail("invalid UTF-8")
-            return ""
-        }
-        for i in 0..size {
-            bytes[end + i] = bytes[at + i]
-        }
-        end += size
-        at += size
+        bytes[end] = bytes[at]
+        end += 1
+        at += 1
     }
     r.at = at + 1
     return text(bytes[start..end])
@@ -324,9 +406,9 @@ fn _Reader._escape(r *_Reader) -> int {
             r.at = start
         }
         r._fail(match code {
-                -1 => "invalid escape in a string",
-                _ => "the escape is half of a surrogate pair"
-            })
+            -1 => "invalid escape in a string",
+            _ => "the escape is half of a surrogate pair"
+        })
         return 0
     }
     return code
@@ -354,30 +436,6 @@ fn _encode(bytes []byte, at int, code int) -> int {
     // The first byte says how many there are.
     bytes[at] = "\0\xc0\xe0\xf0"[size - 1] | rest as byte
     return at + size
-}
-
-// The size of the UTF-8 character at a position, or 0 when it is not valid.
-fn _utf8(s str, at int) -> int {
-    let c = s[at]
-    if c < 0x80 {
-        return 1
-    }
-    let size = 2 + (c >= 0xe0) as int + (c >= 0xf0) as int
-    if c < 0xc2 or c >= 0xf8 or size > len(s) - at {
-        return 0
-    }
-    var code = c as int & (0x7f >> size)
-    for next in s[at + 1..at + size] {
-        if (next & 0xc0) != 0x80 {
-            return 0
-        }
-        code = code << 6 | (next as int & 0x3f)
-    }
-    // A longer form than needed, half of a surrogate pair or past the last character.
-    if code >> (5 * size - 4) == 0 or (code >= 0xd800 and code < 0xe000) or code > 0x10ffff {
-        return 0
-    }
-    return size
 }
 
 // Check how a number is written. It is converted when the program asks for it.
@@ -417,25 +475,60 @@ fn _Reader._digits(r *_Reader, start int, problem str) -> int {
 
 // Writes one JSON value from a program's own data. Release it with free.
 // The result is always valid JSON, because a call in the wrong place stops the program.
+// Arrays and objects nest as deeply as memory allows. In strings and keys, " and \ are
+// written \" and \\, and the control characters \b, \f, \n, \r and \t like this, other bytes
+// below 0x20 as \u001f with small hex digits, and a byte that is not UTF-8 as U+FFFD. All else is
+// written as it is, also /, 0x7f and characters that are not ASCII.
 struct JsonWriter {
     // The end of the text tells what may follow, because only a key leaves a colon there.
     _out Builder
     _open List[byte] // the brackets still to write
     _pretty bool
+    _sorted bool
+    _members List[_Member] // with _sorted, those of the objects that are still open
+    _around List[_Rest] // for a Json value, what is left of the arrays and objects around it
 }
 
-// A writer for the shortest form, without spaces and line breaks.
-// Release it with free.
+// A key and its value in the text of a writer that sorts keys.
+struct _Member {
+    depth int // how many arrays and objects were open
+    before int // where the comma and line break before it start
+    start int
+    end int // of the key
+    key str // as written, without its quotes. It is set when the object ends.
+    text str // the key and its value, also set then
+    plain bool // whether the key has no escapes
+}
+
+// A writer for the shortest form, without spaces and line breaks, as {"a":[1,2],"b":{}}.
+// Release it with free. pylos doc JsonWriter says how strings are written.
 fn JsonWriter.new() -> JsonWriter {
-    return JsonWriter { _out: Builder.new(), _open: List.new(), _pretty: false }
+    return JsonWriter { .. }
 }
 
 // A writer that puts each item and key on a line, indented by two spaces for each level.
-// Release it with free.
+// A key is followed by ": ", as in "a": 1, and a comma stands at the end of the line. An empty
+// array is [] and an empty object {}. There is no line break after the end. In strings and
+// keys, " and \ are written \" and \\, and the control characters \b, \f, \n, \r and \t like
+// this, other bytes below 0x20 as \u001f with small hex digits, and a byte that is not UTF-8 as
+// U+FFFD. All else is written as it is. Release it with free.
 fn JsonWriter.pretty() -> JsonWriter {
     var w = JsonWriter.new()
     w._pretty = true
     return w
+}
+
+// Write the keys of every object in byte order, whatever order they are added in.
+// Call it before writing. It covers objects at every depth, also those in a Json value, and
+// lasts after take and free. A repeated key stays there each time, in the order added. An
+// object whose keys come out of order is rearranged when it ends, which copies its text.
+// Escapes sort as what they stand for, and bytes that are not UTF-8 as the U+FFFD written
+// for them.
+fn JsonWriter.sort_keys(w *JsonWriter) {
+    if len(w._out) > 0 {
+        panic("w.sort_keys() belongs before the first value")
+    }
+    w._sorted = true
 }
 
 // Start an object. Give each value in it a key first, and close it with w.end().
@@ -459,6 +552,9 @@ fn JsonWriter.end(w *JsonWriter) {
     let close = w._open.pop() else {
         panic("w.end() without an open array or object")
     }
+    if w._sorted and close == '}' {
+        w._arrange(len(w._open) + 1)
+    }
     if last != '[' and last != '{' {
         w._line()
     }
@@ -466,20 +562,26 @@ fn JsonWriter.end(w *JsonWriter) {
 }
 
 // Write a key and return w for its value, as in w.key("name").add(name).
-// Also w.key("rows").array(). It borrows w. It does not notice a repeated key.
+// Also w.key("rows").array(). It borrows w and copies the name. It does not notice a
+// repeated key.
 fn JsonWriter.key(w *JsonWriter, name str) -> *JsonWriter {
     if _last(text(w._open[..])) != '}' or _last(w._out.view()) == ':' {
         panic("w.key() belongs in an object, once before each value")
     }
-    w._item()
-    _quote(&w._out, name)
+    if w._sorted {
+        w._member(name)
+    } else {
+        w._item()
+        _quote(&w._out, name)
+    }
     w._out.add_byte(':')
     return w
 }
 
 // Write a str, number, bool or Json value, but not a byte. Json.Null writes null.
-// Numbers keep every digit, also those that were read, and a float reads back as the same
-// value. NaN and infinity become null, and bytes that are not UTF-8 become U+FFFD.
+// The value is copied, so it can be freed or change afterwards. Numbers keep every digit,
+// also those that were read, and a float reads back as the same value. NaN and infinity
+// become null, and bytes that are not UTF-8 become U+FFFD.
 fn JsonWriter.add[T](w *JsonWriter, x T) => x._write(w)
 
 // The finished text, borrowed from the writer.
@@ -504,6 +606,103 @@ fn JsonWriter.take(w *JsonWriter) -> str {
 fn JsonWriter.free(w *JsonWriter) {
     w._out.free()
     w._open.free()
+    w._members.free()
+    w._around.free()
+}
+
+// Write a key and note where it is.
+fn JsonWriter._member(w *JsonWriter, name str) {
+    let before = len(w._out)
+    w._item()
+    let start = len(w._out)
+    _quote(&w._out, name)
+    let end = len(w._out)
+    // An escape or U+FFFD is always longer than what it replaces.
+    let plain = end - start == len(name) + 2
+    w._members.push(_Member {
+        depth: len(w._open),
+        before: before,
+        start: start,
+        end: end,
+        key: "",
+        text: "",
+        plain: plain
+    })
+}
+
+// Put the members of the object that ends in the order of their keys. What separates two
+// of them is the same everywhere in an object, so the text keeps its length.
+fn JsonWriter._arrange(w *JsonWriter, depth int) {
+    var first = len(w._members)
+    while first > 0 and w._members[first - 1].depth == depth {
+        first -= 1
+    }
+    defer w._members.truncate(first)
+    let members = w._members[first..]
+    let out = w._out.view()
+    var sorted = true
+    for i in 0..len(members) {
+        let m = &members[i]
+        m.key = out[m.start + 1..m.end - 1]
+        sorted = sorted and (i == 0 or not _key_before(*m, members[i - 1]))
+    }
+    if sorted {
+        return
+    }
+    let count = len(members)
+    let start = members[0].start
+    let separator = out[members[1].before..members[1].start]
+    for i in 0..count {
+        var end = len(out)
+        if i + 1 < count {
+            end = members[i + 1].before
+        }
+        members[i].text = out[members[i].start..end]
+    }
+    sort_by(members, _key_before)
+    var moved = Builder.new()
+    defer moved.free()
+    for i in 0..count {
+        if i > 0 {
+            moved.add(separator)
+        }
+        moved.add(members[i].text)
+    }
+    memcpy(data(out[start..]), data(moved.view()), len(moved) as uint)
+}
+
+// Whether a key comes first by the bytes that its text stands for.
+fn _key_before(a _Member, b _Member) -> bool {
+    if a.plain and b.plain {
+        return a.key < b.key
+    }
+    var i = 0
+    var j = 0
+    while i < len(a.key) and j < len(b.key) {
+        let c = _written(a.key, &i)
+        let d = _written(b.key, &j)
+        if c != d {
+            return c < d
+        }
+    }
+    return i == len(a.key) and j < len(b.key)
+}
+
+// The byte at a position in a string that _quote wrote, which may be an escape. Move the
+// position past it.
+fn _written(s str, at *int) -> byte {
+    let i = *at
+    *at = i + 1
+    if s[i] != '\\' {
+        return s[i]
+    }
+    *at = i + 2
+    if let letter = _letters.find(s[i + 1..i + 2]) {
+        return _escaped[letter]
+    }
+    *at = i + 6
+    let low = "0123456789abcdef".find(s[i + 5..i + 6]) else 0
+    return (s[i + 4] - '0') * 16 + low as byte
 }
 
 // The last byte of s, or 0.
@@ -574,37 +773,70 @@ fn str._write(s str, w *JsonWriter) {
 }
 
 fn Json._write(v Json, w *JsonWriter) {
-    match v {
-        Json.Null => w._plain("null")
-        Json.Bool => w._plain(v._flag)
-        Json.Number => w._plain(v._text)
-        Json.String => w.add(v._text)
-        Json.Array => {
-            w.array()
-            for item in v._items {
-                w.add(item)
+    // What is left of the array or object that the current value is in, and how many are around
+    // it. Those further out wait in the writer, which keeps the room for them.
+    var rest = _Rest { items: [], entries: [] }
+    var depth = 0
+    var value = v
+    while true {
+        match value {
+            Json.Null => w._plain("null")
+            Json.Bool => w._plain(value._flag)
+            Json.Number => w._plain(value._text)
+            Json.String => w.add(value._text)
+            Json.Array => {
+                w.array()
+                if depth > 0 {
+                    w._around.push(rest)
+                }
+                depth += 1
+                rest = _Rest { items: value._items, entries: [] }
             }
-            w.end()
+            Json.Object => {
+                w.object()
+                if depth > 0 {
+                    w._around.push(rest)
+                }
+                depth += 1
+                rest = _Rest { items: [], entries: value._entries }
+            }
         }
-        Json.Object => {
-            w.object()
-            for entry in v._entries {
-                w.key(entry.key).add(entry.value)
-            }
+        while depth > 0 and len(rest.items) + len(rest.entries) == 0 {
             w.end()
+            depth -= 1
+            rest = w._around.pop() else return
+        }
+        if depth == 0 {
+            return
+        }
+        if len(rest.items) > 0 {
+            value = rest.items[0]
+            rest.items = rest.items[1..]
+        } else {
+            w.key(rest.entries[0].key)
+            value = rest.entries[0].value
+            rest.entries = rest.entries[1..]
         }
     }
+}
+
+struct _Rest {
+    items []Json
+    entries []JsonEntry
 }
 
 fn _quote(out *Builder, s str) {
     out.add_byte('"')
     var start = 0
     var i = 0
+    var bad = -1 // where the next invalid UTF-8 is, once i has passed the one before
     while i < len(s) {
         let c = s[i]
-        let size = _utf8(s, i)
-        if c >= ' ' and c != '"' and c != '\\' and size > 0 {
-            i += size
+        if c >= 0x80 and i > bad {
+            bad = i + (s[i..].utf8_error() else len(s) - i)
+        }
+        if c >= ' ' and c != '"' and c != '\\' and i != bad {
+            i += 1
             continue
         }
         out.add(s[start..i])

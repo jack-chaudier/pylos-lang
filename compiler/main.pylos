@@ -1,43 +1,30 @@
 import "ast"
 import "body"
 import "core"
+import "fix"
 import "doc"
 import "expr"
 import "fmt"
+import "lex"
 import "load"
 import "native"
 import "program"
+import "repair"
 import "types"
 import "../target/bootstrap/embedded"
 
-const driver_help = "Pylos — scripts and native programs\n\n  pylos guide                      Learn the whole language on one page. Start here\n  pylos doc [NAME|FILE [NAME]]     Look up a signature, its behavior and its import\n  pylos FILE [ARGS...]             Run a script\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
+const driver_help = "Pylos — scripts and native programs\n\n  pylos guide                      Learn the whole language on one page. Start here\n  pylos doc [NAME|FILE [NAME]]     Look up a signature, its behavior and its import\n  pylos FILE [ARGS...]             Run a script\n  pylos -e CODE [ARGS...]          Run the code itself\n  pylos run [OPTION] FILE          Run a script with an option, such as --leaks\n  pylos check [--json] FILE        Check types and imports without a C compiler\n  pylos check --fix FILE           Also make the repairs that are certain\n  pylos build FILE [-o PATH]       Build an optimized executable in build/\n  pylos build --checked FILE       Build one that keeps the memory checks\n  pylos test FILE                  Run tests in the file and its imports\n  pylos fmt [--check] FILE...      Format source or report changes\n  pylos emit-c FILE [-o PATH]      Write self-contained C11\n\nStart with pylos hello.pylos or pipe source to pylos -\nUse pylos COMMAND --help for options or pylos --version for the version."
 
-fn driver_usage(cmd str) -> str {
-    if cmd == "run" {
-        return "pylos [run] [--debug | --release] [--sanitize] [--leaks] FILE [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --release optimizes and does not check. Everything after FILE goes to the script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it."
-    }
-    if cmd == "check" {
-        return "pylos check [--json] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nUse --json for a machine-readable result on stdout."
-    }
-    if cmd == "build" {
-        return "pylos build [--debug | --release] [--sanitize] FILE [-o PATH]\nBuild an optimized native executable at build/<file stem> or PATH. Set CC to override the C compiler."
-    }
-    if cmd == "test" {
-        return "pylos test [--json] [--filter TEXT] [--timeout SECONDS] [--debug | --release] [--sanitize] FILE\nRun the test blocks in the file and its imports, each in a process of its own. Show only what failed.\nA wrong use of memory or a leak fails a test. --release optimizes and does not check memory.\n--filter runs the tests whose name contains TEXT. --timeout limits each test, 10 seconds by default.\nUse --json for a machine-readable result on stdout. The status is 1 when a test fails or there is none."
-    }
-    if cmd == "fmt" {
-        return "pylos fmt [--check] FILE...\nFormat files in place. Use - for stdin and stdout. --check exits 1 if changes are needed."
-    }
-    if cmd == "emit-c" {
-        return "pylos emit-c FILE [-o PATH]\nWrite self-contained C11 to stdout or PATH."
-    }
-    if cmd == "doc" {
-        return "pylos doc [NAME] | FILE [NAME]\nPrint what a function, method, type, std module or built-in does, or the declarations in FILE."
-    }
-    if cmd == "guide" {
-        return "pylos guide\nPrint a one-page guide to the language, library and tools as Markdown."
-    }
-    return ""
+fn driver_usage(cmd str) -> str => match cmd {
+    "run" => "pylos [run] [--checked | --debug | --release] [--sanitize] [--leaks] FILE [ARGS...]\nRun a script without optimizing and check its use of memory. --leaks also reports memory\nthat was never freed. --checked optimizes and checks. --release optimizes and does not check.\nEverything after FILE goes to the script.\nWrite -e CODE in place of FILE to run code. Several -e are lines of one script.\nUnchanged programs start from a cache. Set PYLOS_CACHE to move it or to off to disable it.",
+    "check" => "pylos check [--json] [--fix] [--strict] FILE\nCheck declarations, types and imports, including tests. No C compiler needed.\nA warning is about legal code that is probably a mistake. --strict exits 1 if there is one.\nUse --json for a machine-readable result on stdout.\n--fix changes FILE where nothing else can be meant, prints each change and reports what is left.\nIt does not change imported files.",
+    "build" => "pylos build [--checked | --debug | --release] [--sanitize] FILE [-o PATH]\nBuild an optimized native executable at build/<file stem> or PATH.\n--checked keeps the checks of a run, so the program stops at a wrong use of memory and names the line.\nWithout it nothing checks memory. Set CC to override the C compiler.",
+    "test" => "pylos test [--json] [--filter TEXT] [--timeout SECONDS] [--checked | --debug | --release] [--sanitize] FILE\nRun the test blocks in the file and its imports, each in a process of its own. Show only what failed.\nA wrong use of memory or a leak fails a test. --checked optimizes and still checks both.\n--release optimizes and does not check memory.\n--sanitize looks for wrong uses of memory with the C compiler's sanitizers, but not for leaks.\nOn Linux, ASAN_OPTIONS=detect_leaks=1 in the environment adds leaks.\n--filter runs the tests whose name contains TEXT. --timeout limits each test, 10 seconds by default.\nUse --json for a machine-readable result on stdout. The status is 1 when a test fails or there is none.",
+    "fmt" => "pylos fmt [--check] FILE...\nFormat files in place. Use - for stdin and stdout. --check exits 1 if changes are needed.",
+    "emit-c" => "pylos emit-c FILE [-o PATH]\nWrite self-contained C11 to stdout or PATH.",
+    "doc" => "pylos doc [NAME] | FILE [NAME]\nPrint what a function, method, type, std module or built-in does, or the declarations in FILE.",
+    "guide" => "pylos guide\nPrint a one-page guide to the language, library and tools as Markdown.",
+    _ => ""
 }
 
 fn driver_option(s str) -> bool => len(s) > 1 and s[0] == '-'
@@ -52,15 +39,154 @@ fn driver_error(msg str, usage str) -> int {
     return 1
 }
 
+// The end of the line that starts at a position.
+fn line_end(s str, start int) -> int {
+    var end = start
+    while end < len(s) and s[end] != '\n' {
+        end += 1
+    }
+    return end
+}
+
+// Which line fmt changes first, as it is and as it would be, and the command that does it.
+fn driver_format_change(mem *Arena, file str, input str, formatted str) -> str {
+    var start = 0
+    var line = 1
+    var i = 0
+    while i < len(input) and i < len(formatted) and input[i] == formatted[i] {
+        i += 1
+        if input[i - 1] == '\n' {
+            start = i
+            line += 1
+        }
+    }
+    let first = i - start
+    let old = input[start..line_end(input, start)]
+    let new = formatted[start..line_end(formatted, start)]
+    // What nobody would see in the two lines.
+    var unseen = ""
+    if start == len(formatted) or (is_blank(old) and not is_blank(new)) {
+        unseen = ", an empty line to remove"
+    } else if old == new {
+        unseen = ", which has no line break at its end"
+    } else if len(old) > len(new) and old[..len(new)] == new and is_blank(old[len(new)..]) {
+        unseen = ", which has spaces, tabs or \\r at its end"
+    } else if hides(old) {
+        unseen = ", with \\t for a tab and \\x for another character that does not show"
+    }
+    var out = buffer(mem)
+    put(&out, cat5(mem, "would reformat ", file, ", first at line ", number(mem, line), unseen))
+    put(&out, "\n- ")
+    put_shown(&out, old, first)
+    put(&out, "\n+ ")
+    put_shown(&out, new, first)
+    push_byte(&out, '\n')
+    if file != "-" {
+        put(&out, "Run pylos fmt ")
+        put_argument(&out, file)
+        push_byte(&out, '\n')
+    }
+    return display_text(mem, content(&out))
+}
+
+// Write a file name as a shell reads it, in quotes if it needs them.
+fn put_argument(out *Buf, file str) {
+    var plain = true
+    for c in file {
+        plain = plain and (lex_alpha(c) or lex_decimal(c) or c == '/' or c == '.' or c == '-' or c >= 128)
+    }
+    if plain {
+        put(out, file)
+        return
+    }
+    push_byte(out, '\'')
+    for c in file {
+        if c == '\'' {
+            put(out, "'\\'")
+        }
+        push_byte(out, c)
+    }
+    push_byte(out, '\'')
+}
+
+fn hides(s str) -> bool {
+    for c in s {
+        if c < ' ' or c == 127 {
+            return true
+        }
+    }
+    return false
+}
+
+// Write a line for a terminal, with tabs and control characters as escapes. Of a long one
+// show the part around the first change.
+fn put_shown(out *Buf, line str, change int) {
+    var start = 0
+    var end = len(line)
+    if end > 200 {
+        if change > 80 {
+            start = change - 80
+        }
+        if end > start + 200 {
+            end = start + 200
+        }
+        // Keep the bytes of a character together.
+        while start > 0 and line[start] >> 6 == 2 {
+            start -= 1
+        }
+        while end < len(line) and line[end] >> 6 == 2 {
+            end += 1
+        }
+    }
+    if start > 0 {
+        put(out, "...")
+    }
+    for c in line[start..end] {
+        if c == '\t' {
+            put(out, "\\t")
+        } else if c == '\r' {
+            put(out, "\\r")
+        } else if c < ' ' or c == 127 {
+            put(out, "\\x")
+            put_hex(out, c as uint, 2)
+        } else {
+            push_byte(out, c)
+        }
+    }
+    if end < len(line) {
+        put(out, "...")
+    }
+}
+
+fn is_blank(s str) -> bool {
+    for c in s {
+        if c != ' ' and c != '\t' and c != '\r' {
+            return false
+        }
+    }
+    return true
+}
+
 fn driver_format_file(file str, check bool) -> int {
     var mem = arena()
     defer drop_arena(&mem)
     let input = read_source(&mem, file, false)
-    let formatted = format_source(source(&mem, file, input, false))
+    var formatted = format_source(source(&mem, file, input, false))
+    // A dropped ; can leave a line that is laid out in another way.
+    for i in 0..4 {
+        if formatted == input {
+            break
+        }
+        let again = format_source(source(&mem, file, formatted, false))
+        if again == formatted {
+            break
+        }
+        formatted = again
+    }
     if file == "-" and not check {
         stdout(formatted)
     } else if input != formatted and check {
-        stderr(cat3(&mem, "would reformat ", file, "\n"))
+        stderr(driver_format_change(&mem, file, input, formatted))
         return 1
     } else if input != formatted and not native_replace(&mem, file, formatted) {
         return 1
@@ -106,7 +232,7 @@ fn driver_format(mem *Arena, start int, usage str) -> int {
 }
 
 fn driver_default(mem *Arena, input str) -> str {
-    if input == "-" {
+    if input == "-" or input == "-e" {
         return "build/out"
     }
     var start = 0
@@ -150,6 +276,143 @@ fn has_tests(files *Source) -> bool {
     return false
 }
 
+// What to compile a program for, and what is known when it is loaded again.
+struct Task {
+    mem *Arena
+    // What one load of the program needs. The next one frees it first.
+    work *Arena
+    cmd str
+    input str
+    // The code from the command line, if input is '-e'.
+    code str
+    json bool
+    release bool
+    sanitize bool
+    checked bool
+    leaks bool
+    publish bool
+    output str
+    filter str
+    timeout str
+    // Where the arguments of a script start.
+    rest int
+    needs *Need
+    // How often the program was loaded again for them.
+    loads int
+    files *Source
+    reported *Report
+    log *Log
+    // Whether a warning fails the check.
+    strict bool
+}
+
+fn compile(task *Task) -> int {
+    let mem = task.work
+    let cmd = task.cmd
+    let json = task.json
+    let native = cmd == "run" or cmd == "test" or cmd == "build"
+    let checked = task.checked
+    task.log.task = task
+    let files = load(mem, task.input, task.code, json, task.needs, task.files, task.log)
+    // A cached script has no symbols, so naming lines would only slow it down.
+    let symbols = task.sanitize or (cmd == "build" and not task.release)
+    // Code without optimization can name its lines in an error at no cost.
+    let extras = Extras { lines: symbols, traced: native and not task.release, checked: checked, task: task }
+    let code = lower(mem, files, cmd == "test", cmd == "check", extras)
+    if cmd == "check" {
+        let failed = task.strict and task.log.warnings != ""
+        if task.log.fixing {
+            send_errors(task.log)
+        } else if json {
+            stdout(json_report(mem, not failed, "", task.log.warnings, task.log.unshown, ""))
+        }
+        return failed as int
+    }
+    if cmd == "emit-c" and not task.publish {
+        stdout(code)
+        return 0
+    }
+    if cmd == "build" and not task.publish {
+        task.output = driver_default(mem, task.input)
+        task.publish = true
+    }
+    if cmd == "test" {
+        if not has_tests(files) {
+            fatal(json, cat(mem, task.input, " has no tests. Add one, as in test \"adds\" { assert(1 + 1 == 2) }"))
+        }
+        var format = "text"
+        if json {
+            format = "json"
+        }
+        return native_stage(mem, files, code, false, task.release, task.sanitize, false, "", [task.filter, task.timeout, format], json)
+    }
+    let args = view(take(mem, (argc() - task.rest + 1) * sizeof(str)) as *str, argc() - task.rest)
+    for j in 0..len(args) {
+        args[j] = arg(task.rest + j)
+    }
+    native_leaks(mem, task.leaks)
+    return native_stage(mem, files, code, cmd == "emit-c", task.release, task.sanitize, task.publish, task.output, args, false)
+}
+
+// What a process of its own wrote on standard output, and how it ended.
+struct Child {
+    status i32
+    written str
+}
+
+// Compile in another process, or give none where that cannot start. What the compiler
+// itself does wrong ends only that one.
+fn driver_child(task *Task) -> ?Child {
+    let mem = task.mem
+    var ends [2]i32 = [0; 2]
+    if pipe(&ends[0]) != 0 {
+        return none
+    }
+    let child = fork()
+    if child == 0 {
+        close(ends[0])
+        dup2(ends[1], 1)
+        close(ends[1])
+        exit(compile(task) as i32)
+    }
+    close(ends[1])
+    defer close(ends[0])
+    if child < 0 {
+        return none
+    }
+    var out = buffer(mem)
+    while true {
+        reserve(&out, 4096)
+        let space = out.bytes[out.size..]
+        let n = read(ends[0], data(space), len(space) as uint)
+        if n <= 0 {
+            break
+        }
+        out.size += n
+    }
+    var ended i32 = 0
+    if waitpid(child, &ended, 0) < 0 {
+        return none
+    }
+    return Child { status: ended, written: content(&out) }
+}
+
+const unfinished = "the compiler could not finish this check. Standard error says why"
+
+// check --json writes one object whatever happens, so it looks at what the process wrote.
+fn driver_json(task *Task) -> int {
+    let child = driver_child(task) else {
+        return compile(task)
+    }
+    let s = child.written
+    if len(s) > 2 and s[len(s) - 2..] == "}\n" {
+        stdout(s)
+        return (child.status >> 8) as int & 0xff
+    }
+    fatal(true, unfinished)
+    return 1
+}
+
 fn driver(mem *Arena) -> int {
     if argc() == 0 {
         stdout(cat(mem, driver_help, "\n"))
@@ -171,6 +434,10 @@ fn driver(mem *Arena) -> int {
     if first == "version" or first == "--version" or first == "-V" {
         stdout("pylos 1.0.1\n")
         return 0
+    }
+    // For the Makefile. See native_pack.
+    if first == "--pack-heap" and argc() == 2 {
+        return native_pack(mem, arg(1))
     }
     var cmd = first
     var i = 1
@@ -207,10 +474,14 @@ fn driver(mem *Arena) -> int {
     var release = cmd == "build"
     var profile = false
     var sanitize = false
+    var keep = false
     var leaks = false
     var json = false
+    var fix = false
+    var strict = false
     var has_input = false
     var input = ""
+    var given = buffer(mem)
     var publish = false
     var output = ""
     var filter = ""
@@ -220,6 +491,10 @@ fn driver(mem *Arena) -> int {
         i += 1
         if (cmd == "check" or cmd == "test") and a == "--json" {
             json = true
+        } else if cmd == "check" and a == "--fix" {
+            fix = true
+        } else if cmd == "check" and a == "--strict" {
+            strict = true
         } else if cmd == "test" and (a == "--filter" or a == "--timeout") {
             if i == argc() {
                 return driver_error(cat(mem, "expected a value after ", a), usage)
@@ -235,6 +510,8 @@ fn driver(mem *Arena) -> int {
             i += 1
         } else if native and a == "--sanitize" {
             sanitize = true
+        } else if native and a == "--checked" {
+            keep = true
         } else if cmd == "run" and a == "--leaks" {
             leaks = true
         } else if native and (a == "--release" or a == "--debug") {
@@ -253,6 +530,17 @@ fn driver(mem *Arena) -> int {
             publish = true
             output = arg(i)
             i += 1
+        } else if a == "-e" and (not has_input or input == "-e") {
+            if i == argc() {
+                return driver_error("expected code after -e", usage)
+            }
+            has_input = true
+            input = "-e"
+            put(&given, cat(mem, arg(i), "\n"))
+            i += 1
+            if cmd == "run" and (i == argc() or arg(i) != "-e") {
+                break
+            }
         } else if driver_option(a) {
             return driver_error(cat3(mem, "unknown option '", a, "'"), usage)
         } else if has_input {
@@ -269,45 +557,59 @@ fn driver(mem *Arena) -> int {
     if not has_input {
         return driver_error("expected a source file", usage)
     }
-    let checked = native and cmd != "build" and not release and not sanitize
+    if keep {
+        // It says all of what to build, so any other choice contradicts it.
+        if profile {
+            var other = "--debug"
+            if release {
+                other = "--release"
+            }
+            return driver_error(cat(mem, "choose --checked or ", other), usage)
+        }
+        if sanitize {
+            return driver_error("choose --checked or --sanitize", usage)
+        }
+        release = true
+    }
+    let checked = keep or (native and cmd != "build" and not release and not sanitize)
     if leaks and not checked {
         return driver_error("--leaks needs an ordinary run, without --release or --sanitize", usage)
     }
-    let files = load(mem, input, json)
-    // A cached script has no symbols, so naming lines would only slow it down.
-    let symbols = sanitize or (cmd == "build" and not release)
-    // Code without optimization can name its lines in an error at no cost.
-    let extras = Extras { lines: symbols, traced: native and not release, checked: checked, leaks: leaks or cmd == "test" }
-    let code = lower(mem, files, cmd == "test", cmd == "check", extras)
-    if cmd == "check" {
-        if json {
-            stdout("{\"ok\":true,\"diagnostics\":[]}\n")
-        }
-        return 0
+    if fix and (input == "-" or input == "-e") {
+        return driver_error("--fix changes a file, so it cannot take standard input or -e", usage)
     }
-    if cmd == "emit-c" and not publish {
-        stdout(code)
-        return 0
+    var work = arena()
+    defer drop_arena(&work)
+    var task = Task {
+        mem: mem,
+        work: &work,
+        cmd: cmd,
+        input: input,
+        code: content(&given),
+        json: json,
+        release: release,
+        sanitize: sanitize,
+        checked: checked,
+        leaks: leaks,
+        publish: publish,
+        output: output,
+        filter: filter,
+        timeout: timeout,
+        rest: i,
+        needs: null,
+        loads: 0,
+        files: null,
+        reported: null,
+        log: new_log(mem, json),
+        strict: strict
     }
-    if cmd == "build" and not publish {
-        output = driver_default(mem, input)
-        publish = true
+    if fix {
+        return driver_fix(&task)
     }
-    if cmd == "test" {
-        if not has_tests(files) {
-            fatal(json, cat(mem, input, " has no tests. Add one, as in test \"adds\" { assert(1 + 1 == 2) }"))
-        }
-        var format = "text"
-        if json {
-            format = "json"
-        }
-        return native_stage(mem, files, code, false, release, sanitize, false, "", [filter, timeout, format])
+    if cmd == "check" and json {
+        return driver_json(&task)
     }
-    let args = view(take(mem, (argc() - i + 1) * sizeof(str)) as *str, argc() - i)
-    for j in 0..len(args) {
-        args[j] = arg(i + j)
-    }
-    return native_stage(mem, files, code, cmd == "emit-c", release, sanitize, publish, output, args)
+    return compile(&task)
 }
 
 fn main() -> int {

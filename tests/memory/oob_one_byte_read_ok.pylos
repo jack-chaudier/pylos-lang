@@ -1,0 +1,15 @@
+// OK twin of oob_one_byte_read: the corrected program, no mistake.
+fn main() {
+    let a = alloc(byte, 5)
+    defer free(a)
+    let p = data(a)
+    var total = 0
+    for i in 0..5 {
+        total += p[i] as int
+    }
+    println(total)
+}
+
+test "run" {
+    main()
+}

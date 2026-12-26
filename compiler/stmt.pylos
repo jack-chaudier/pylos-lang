@@ -1,3 +1,4 @@
+import "arena"
 import "ast"
 import "body"
 import "calls"
@@ -5,11 +6,22 @@ import "checked"
 import "core"
 import "enums"
 import "expr"
+import "families"
+import "habits"
+import "lifetime"
 import "methods"
+import "parse"
 import "program"
+import "reach"
+import "threads"
+import "repair"
+import "trace"
 import "types"
+import "warn"
 
 fn leave(b *Body) {
+    declare_seen(b)
+    drop_marks(b)
     b.scope = b.scope.prev
     line(b, "}")
 }
@@ -26,19 +38,385 @@ fn defer_call(b *Body, n *Node) {
     mark(b, n.at)
     run_call(b, n.a, true)
     line(b, "}")
+    let item = add_cleanup(b, content(&b.out))
+    b.out = saved
+    note_defer(b, item, n.a)
+    check_defer(b, item, n.a)
+}
+
+fn add_cleanup(b *Body, code str) -> *Cleanup {
     let item = take(b.mem, sizeof(Cleanup)) as *Cleanup
-    item.code = content(&b.out)
+    item.code = code
     item.next = b.scope.defers
     b.scope.defers = item
+    return item
+}
+
+// The method that frees a value, or null.
+fn free_method(b *Body, ty *Type) -> *Decl {
+    let d = free_in(b.p, b.viewer, ty)
+    if d == null or d.n.kind != K.Fn or expr_count(d.n.a) != 1 or not takes_owner(d.n, owner_name(ty)) {
+        return null
+    }
+    return d
+}
+
+// Whether free(x) can release a value of this type.
+fn allocation(ty *Type) -> bool => ty.kind == T.Str or ty.kind == T.Slice or ty.kind == T.Ptr
+
+// Reject freeing the items of a collection in the library, which are of type ty. The
+// program sees neither the own nor its name there, so say what it can write instead.
+fn reject_items(b *Body, n *Node, ty *Type, dropped str) {
+    let m = b.mem
+    let caller = public_name(b.p)
+    let owner = owner_name(ty)
+    let values = n.name == "value"
+    let loop = match values {
+        true => "loop, as in for key, _ in m { m.at(key).free(...) }",
+        false => "loop, as in for i, _ in xs { xs[i].free(...) }"
+    }
+    if dropped != "" {
+        reject(b.src, n.at, cat5(m, caller, " would drop the ", dropped, cat3(m, " that ", owner, ".free returns"), cat4(m, ". Free each ", n.name, " and test the result in a ", loop)))
+    }
+    if free_in(b.p, b.viewer, ty) != null {
+        reject(b.src, n.at, cat5(m, caller, " frees with a method that takes only the ", n.name, cat3(m, ", and ", owner, ".free is declared with other parameters"), cat4(m, ". Free each ", n.name, " in a ", loop)))
+    }
+    if owner == "MapEntry" and standard(type_decl(ty).src) {
+        reject(b.src, n.at, cat(m, caller, " cannot free the entries of a Map. For the values, write m.free_values()"))
+    }
+    var repair = "Remove this call"
+    if (ty.kind == T.Record or ty.kind == T.Tagged) and not standard(type_decl(ty).src) {
+        repair = cat3(m, "Declare fn ", owner, ".free, or remove this call")
+    }
+    reject(b.src, n.at, cat5(m, caller, " has nothing to do, because ", ty.name, " has nothing to free. ", repair))
+}
+
+// own x = value frees x as defer x.free() on the same line would if its type, or the
+// type that it points to, has that method, and else as defer free(x) would.
+fn release(b *Body, n *Node, v Value) -> *Cleanup {
+    let m = b.mem
+    var ty = v.ty
+    var code = v.code
+    if ty.kind == T.Option {
+        ty = ty.inner
+        code = cat3(m, "(", code, ").f_value")
+    }
+    let place = take(m, sizeof(Value)) as *Value
+    *place = plain(ty, code)
+    place.storage = Storage.Local
+    let held = node(b.src, K.Held, n.at)
+    held.call = place as *Node
+    let call = node(b.src, K.Call, n.at)
+    call.name = "free"
+    call.a = held
+    let owner = pointee(ty)
+    let own_method = free_method(b, owner) != null
+    if own_method or not allocation(ty) {
+        call.kind = K.Method
+        call.src = b.viewer
+        let twice = two_methods(b.p, b.viewer, owner, "free")
+        if twice != "" {
+            // In the library this names the call in the program.
+            reject(b.src, n.at, twice)
+        }
+        if standard(b.src) and not own_method {
+            reject_items(b, n, ty, "")
+        }
+        if not own_method and free_in(b.p, b.viewer, ty) != null {
+            reject(b.src, n.at, cat5(m, "own frees a value with ", owner_name(ty), ".free, which must take only the value. Write let ", n.name, ", and free it yourself"))
+        }
+        if not own_method {
+            var repair = cat(m, ". Write let ", n.name)
+            if (ty.kind == T.Record or ty.kind == T.Tagged) and not standard(type_decl(ty).src) {
+                repair = cat4(m, repair, ", or declare fn ", owner_name(ty), ".free")
+            }
+            reject(b.src, n.at, cat4(m, "own frees a value at the end of its block, and ", v.ty.name, " has nothing to free", repair))
+        }
+    }
+    let saved = b.out
+    b.out = buffer(m)
+    line(b, "{")
+    mark(b, n.at)
+    if v.ty.kind == T.Option {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+    }
+    let result = expr(b, call, null).ty
+    if result.kind == T.Option or result.kind == T.Enum or result.kind == T.Tagged {
+        if standard(b.src) {
+            reject_items(b, n, owner, result.name)
+        }
+        reject(b.src, n.at, cat5(m, "nothing would use the ", result.name, " that ", owner_name(owner), cat3(m, ".free returns. Write let ", n.name, ", and defer a function of your own that tests it")))
+    }
+    if v.ty.kind == T.Option {
+        line(b, "}")
+    }
+    line(b, "}")
+    let item = add_cleanup(b, content(&b.out))
     b.out = saved
+    return item
+}
+
+// The functions of the library whose result, or what it holds, belongs to the caller.
+fn gives_owned(name str) -> bool => match name {
+    "io_read", "io_lines", "io_read_line", "io_list", "json_parse", "clone", "str.replace", "str.to_lower", "str.to_upper", "join" => true,
+    "Heap.new", "Heap.pop", "List.new", "List.from", "List.pop", "List.remove", "Map.new", "Map.remove" => true,
+    "Map.entries", "Map.entries_by_key", "Map.entries_by_value" => true,
+    "_Split.to_list", "_Words.to_list", "_Fields.to_list", "_Lines.to_list" => true,
+    "Builder.new", "Builder.take", "JsonWriter.new", "JsonWriter.pretty", "JsonWriter.take" => true,
+    _ => false
+}
+
+// The part of a value that own may not free, or null. An empty string or slice, null and
+// none are harmless to free.
+fn borrowed_part(b *Body, n *Node) -> *Node {
+    let k = n.kind
+    if k == K.Default {
+        let found = borrowed_part(b, n.a)
+        if found != null {
+            return found
+        }
+        return borrowed_part(b, n.b)
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null {
+            let found = borrowed_part(b, arm.b)
+            if found != null {
+                return found
+            }
+            arm = arm.next
+        }
+        return null
+    }
+    let empty = (k == K.Str and n.name == "") or (k == K.Array and n.a == null) or k == K.Null or k == K.None
+    if empty or k == K.Record or k == K.Alloc or k == K.Held {
+        return null
+    }
+    if k == K.Cast {
+        return borrowed_part(b, n.a)
+    }
+    if k == K.Spawn or k == K.Binary or (k == K.Unary and n.name != "*" and n.name != "&") or k == K.Bool or only_literals(n) {
+        // A new thread, number or bool.
+        return null
+    }
+    if k == K.Field and leaves_field(b, n) {
+        return null
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call or not gives_away(b, call) {
+        return n
+    }
+    return null
+}
+
+// Whether own may free the result of a call.
+fn gives_away(b *Body, call *Node) -> bool {
+    let name = call.name
+    if built_in(b, call) {
+        if name == "text" or name == "data" or name == "view" {
+            return borrowed_part(b, call.a) == null
+        }
+        return match name {
+            "concat", "stdin", "panic", "die", "exit", "len", "argc", "time", "hash_of" => true,
+            _ => false
+        }
+    }
+    let d = global(b.p, call)
+    if d == null or constructed(d.n) != null {
+        return true
+    }
+    if standard(d.src) and not standard(b.src) {
+        return gives_owned(d.n.name)
+    }
+    if returns_borrowed(b.p, d) {
+        return false
+    }
+    var item = call.a
+    var index = 0
+    while item != null {
+        if returns_parameter(b.p, d, index) and borrowed_part(b, item) != null {
+            return false
+        }
+        item = item.next
+        index += 1
+    }
+    return true
+}
+
+// Whether a field is one that own may take out of a record of the program. The case of
+// an enum that takes no values is written like a field.
+fn leaves_field(b *Body, n *Node) -> bool {
+    var x = n.a
+    while true {
+        let ty = probe(b, x).ty
+        if ty == null {
+            return x.kind == K.Name and named_type(b, x) != null
+        }
+        let owner = pointee(ty)
+        if (owner.kind != T.Record and owner.kind != T.Tagged) or standard(type_decl(owner).src) {
+            return false
+        }
+        if x.kind != K.Field {
+            break
+        }
+        x = x.a
+    }
+    if x.kind != K.Name {
+        return borrowed_part(b, x) == null
+    }
+    let item = find_binding(b, x.name)
+    // The method that frees an owned record may free the field too.
+    return item != null and (item.keeper == null or free_method(b, pointee(item.v.ty)) == null)
+}
+
+// Reject an own whose value the block must not free. from is that value as written.
+fn check_owned(b *Body, n *Node, from *Node, v Value) {
+    let m = b.mem
+    if n.name == "_" {
+        reject(b.src, n.at, "own needs a name, as in own x = value. To drop a value that needs no free, write let _ = value")
+    }
+    var ty = v.ty
+    if ty.kind == T.Option {
+        ty = ty.inner
+    }
+    // free_all and Map.free_values own items, as their caller asks.
+    if standard(b.src) or (not allocation(ty) and free_in(b.p, b.viewer, ty) == null) {
+        return
+    }
+    var part = borrowed_part(b, from)
+    if part == null {
+        if v.origin == Origin.Unknown {
+            return
+        }
+        part = from
+    }
+    // The value before an else is an optional, which only the whole can copy.
+    var last = from
+    var whole = part == from
+    while last.kind == K.Default {
+        whole = whole or last.a == part
+        last = last.b
+    }
+    let repair = match whole {
+        true => borrowed_repair(b, n, from, part, v.ty.kind == T.Str and not n.flag),
+        false => part_repair(b, n, part, last == part and from != last, ty.kind == T.Str)
+    }
+    reject(b.src, part.at, cat(m, "own frees a value at the end of its block, and this one is borrowed. ", repair))
+}
+
+// What to write for a fallback or an arm that own cannot free.
+fn part_repair(b *Body, n *Node, part *Node, fallback bool, copied bool) -> str {
+    let m = b.mem
+    var repair = cat(m, "Write let ", n.name)
+    if copied {
+        repair = cat3(m, "Write concat(", source_of(b, part), ")")
+    }
+    if fallback {
+        return match copied {
+            true => cat(m, repair, ", or leave there, as in else return"),
+            false => "Leave there, as in else return, or give a new value"
+        }
+    }
+    if copied {
+        return repair
+    }
+    return cat(m, "Give a new value there. If nothing here has to be freed, write let ", n.name)
+}
+
+// What to write for a value that own cannot free.
+fn borrowed_repair(b *Body, n *Node, from *Node, part *Node, copied bool) -> str {
+    let m = b.mem
+    let keep = cat(m, "Write let ", n.name)
+    if part.kind == K.Index or (part.kind == K.Method and part.name == "get") {
+        let place = probe(b, part.a).ty
+        var key = part.b
+        if part.kind == K.Method {
+            key = part.a.next
+        }
+        let owner = match place == null {
+            true => "",
+            false => owner_name(pointee(place))
+        }
+        let removes = (owner == "List" and part.kind == K.Index) or owner == "Map"
+        if key != null and removes and standard(type_decl(pointee(place)).src) {
+            return cat5(m, keep, ". If this block has to free the item, take it out with ", source_of(b, part.a), cat3(m, ".remove(", source_of(b, key), ")"), "")
+        }
+    }
+    if part.kind == K.Name {
+        let item = find_binding(b, part.name)
+        if item != null and item.keeper == null {
+            if is_parameter(item) {
+                var call = cat3(m, "free(", part.name, ")")
+                if free_method(b, pointee(item.v.ty)) != null {
+                    call = cat(m, part.name, ".free()")
+                }
+                return cat5(m, keep, ". If the function is to free its parameter, write defer ", call, "", "")
+            }
+            if item.advice == "" and item.v.origin == Origin.Unknown {
+                return cat5(m, keep, ". If this block has to free the value, declare ", part.name, " with own", "")
+            }
+        }
+    }
+    if copied and later_uses(b, b.src, from.end, n.name, true).reads {
+        return cat5(m, keep, ", or own a copy, as in own ", n.name, cat3(m, " = concat(", source_of(b, from), ")"), "")
+    }
+    if copied {
+        return cat5(m, keep, ", or make a copy with concat(", source_of(b, from), "), which something has to free after the last use", "")
+    }
+    return keep
+}
+
+// A returned value that is an owned name, or that a record or an enum case takes one
+// into, belongs to the caller. Its release is skipped while this return is lowered.
+fn hand_over(b *Body, n *Node, skip bool) {
+    let item = owned(b, n)
+    if item != null {
+        item.release.skip = skip
+    }
+    var part = first_part(b, n)
+    while part != null {
+        hand_over(b, part_value(n, part), skip)
+        part = part.next
+    }
+}
+
+// The release goes through the same list as deferred calls. It is the first in the
+// block's own scope, so it runs last.
+fn begin_arena(b *Body, n *Node) {
+    let m = b.mem
+    let name = fresh(b)
+    line(b, cat4(m, "py_arena ", name, ";\npy_arena_begin(&", cat5(m, name, ", ", loc(b, n.at), ");", "")))
+    let saved = b.out
+    b.out = buffer(m)
+    mark(b, n.at)
+    line(b, cat3(m, "py_arena_end(&", name, ");"))
+    let owner = take(m, sizeof(Binding)) as *Binding
+    b.bound += 1
+    owner.order = b.bound
+    owner.release = add_cleanup(b, content(&b.out))
+    b.scope.owner = owner
+    b.out = saved
+    b.scope.arena += 1
+    if b.scope.arena == 1 {
+        b.arena = n.b
+    }
 }
 
 fn cleanup(b *Body, stop *Scope) {
+    if not b.emit {
+        // Without code to write, no return has to go through all of them.
+        return
+    }
     var s = b.scope
     while s != stop {
         var item = s.defers
         while item != null {
-            put(&b.out, item.code)
+            if not item.skip {
+                put(&b.out, item.code)
+            }
             item = item.next
         }
         s = s.prev
@@ -61,10 +439,13 @@ fn type_parameter(f *Node, ty *Node) -> bool {
 // from xs.pop(), like the ?T of a method next. Not wanting it hides nothing.
 fn run_call(b *Body, n *Node, deferred bool) {
     if n.kind == K.Call and n.name == "concat" {
-        reject(b.src, n.at, "concat returns an owned str, which this drops. Write let s = concat(...) and free(s)")
+        reject(b.src, n.at, cat(b.mem, "concat returns an owned str, which this drops. Write s = concat(...)", either))
     }
     let ty = expr(b, n, null).ty
     if ty.kind != T.Bool and ty.kind != T.Option and ty.kind != T.Enum and ty.kind != T.Tagged {
+        if not deferred and warns(b) {
+            warn_dropped(b, n, ty)
+        }
         return
     }
     let m = b.mem
@@ -81,25 +462,47 @@ fn run_call(b *Body, n *Node, deferred bool) {
         _ => d.n.b.name == owner_name(ty) and not type_parameter(d.n, d.n.b)
     }
     if not declared {
+        if not deferred and warns(b) {
+            warn_dropped(b, n, ty)
+        }
         return
     }
     let msg = cat5(m, "nothing uses the ", ty.name, " that ", shown, " returns. ")
     let source_text = source_of(b, n)
     var advice = match ty.kind {
         T.Bool => cat3(m, "Write if not ", source_text, " { ... }"),
-        T.Option => cat3(m, "Write if let x = ", source_text, " { ... }"),
-        _ => cat3(m, "Write let result = ", source_text, " and test it")
+        // Nothing kept what this drops, so the block can free it.
+        T.Option => match surely_new(b, n) {
+            true => glue(m, ["Write if own x = ", source_text, " { ... }"]),
+            false => glue(m, ["Write if let x = ", source_text, " { ... }", or_own(b, n, ty.inner)])
+        },
+        _ => cat5(m, "Write let ", free_name(b, n.at, "result"), " = ", source_text, " and test it")
     }
     var ignore = ", or let _ = "
     if deferred {
         advice = "Defer a function of your own that tests it"
         ignore = ", or has let _ = "
     }
+    if not deferred and (ty.kind == T.Record or ty.kind == T.Tagged) and free_in(b.p, b.viewer, ty) != null {
+        reject(b.src, n.at, cat3(m, msg, advice, or_own(b, n, ty)))
+    }
     // What the optional holds may be owned, and ignoring it would leak.
     if ty.kind == T.Option and not numeric(ty.inner) and ty.inner.kind != T.Bool and ty.inner.kind != T.Enum {
         reject(b.src, n.at, cat(m, msg, advice))
     }
     reject(b.src, n.at, cat5(m, msg, advice, ignore, source_text, " to ignore it"))
+}
+
+// The parser reads else panic(...) and the like as a default. In a binding or
+// an assignment they leave as in a block.
+fn leave_by_call(b *Body, n *Node) {
+    let given = n.b
+    if given.kind == K.Default and no_return(b, given.b) {
+        n.flag = true
+        n.c = node(b.src, K.Expr, given.b.at)
+        n.c.a = given.b
+        n.b = given.a
+    }
 }
 
 // let x = value else { leave }
@@ -113,7 +516,7 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
     }
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) {"))
     enter(b, false)
-    let rule = "this else block must return, break, continue or panic. For a default, write value else other on one line, without braces"
+    let rule = "this else block must return, break, continue, panic, die or exit. For a default, write value else other on one line, without braces"
     var last = n.c
     while last != null and last.next != null {
         last = last.next
@@ -132,24 +535,72 @@ fn unwrap_or_leave(b *Body, n *Node, hint *Type) -> Value {
 
 fn bind_unwrapped(b *Body, n *Node, v Value) {
     var item = unwrapped(b, v)
-    item.storage = Storage.Immutable
-    bind_fixed(b, n.name, item, found_advice(b, n.a))
+    let held = arena_of(b, n.a)
+    if n.number == 1 {
+        check_owned(b, n, n.a, v)
+        item.storage = Storage.Local
+        give_home(b, item.ty, item.code, "-py_home_out(0)", "")
+        bind_owned(b, n, item)
+        let owned = local(b.scope, n.name)
+        owned.at = n.at
+        if owned.release != null {
+            note_own(b, owned.release, n, owned.v.ty)
+        }
+    } else {
+        item.storage = Storage.Immutable
+        bind_kept(b, n.name, item, found_advice(b, n.a), n.a)
+    }
+    local(b.scope, n.name).held = held
+    link_name(b, n.name, n.a, false)
+}
+
+// Bind a name that cannot change. If its value refers to an owned one, remember which.
+fn bind_kept(b *Body, name str, v Value, advice str, from *Node) {
+    var keeper *Binding = null
+    if v.origin == Origin.Local {
+        keeper = refers_to(b, from)
+    }
+    bind_fixed(b, name, v, advice)
+    local(b.scope, name).keeper = keeper
+}
+
+// Bind a name whose value is freed when its block is left.
+fn bind_owned(b *Body, n *Node, v Value) {
+    let release = release(b, n, v)
+    var place = v
+    // A number, bool or thread has no declaration, and only a program gives it a free method.
+    let declared = type_decl(v.ty)
+    if v.ty.kind == T.Option or allocation(v.ty) or (declared != null and standard(declared.src)) {
+        // A view of it dies with the block, like one of local storage. A copy of
+        // a record that the program declares may still be good for something.
+        place.origin = Origin.Local
+    }
+    bind(b, n.name, place)
+    let item = local(b.scope, n.name)
+    item.release = release
+    item.keeper = item
 }
 
 // The name _ drops the value, so a block can use it again.
 fn binding(b *Body, n *Node) {
     if n.name != "_" and local(b.scope, n.name) != null {
-        reject(b.src, n.at, cat3(b.mem, "duplicate local '", n.name, "'"))
+        reject(b.src, n.at, cat4(b.mem, "duplicate local '", n.name, "'. ", second_value(b, n)))
     }
     var hint *Type = null
     if n.a != null {
-        hint = resolve_at(b.p, b.src, n.a, n.at)
+        hint = resolve(b.p, b.src, n.a)
     }
     var v = plain(null, "")
+    var settled = false
     if n.flag {
         v = unwrap_or_leave(b, n, hint)
     } else {
-        v = value(b, n.b, hint)
+        let read = value(b, n.b, hint)
+        v = carried(b, read)
+        settled = v.storage != read.storage
+    }
+    if owning(n) {
+        check_owned(b, n, n.b, v)
     }
     var place = v
     if v.storage != Storage.Temporary {
@@ -167,13 +618,66 @@ fn binding(b *Body, n *Node) {
     if n.name == "_" {
         return
     }
+    if not settled and (n.kind == K.Var or b.nests) {
+        give_home(b, place.ty, place.code, "-py_home_out(0)", "")
+    }
+    var held = arena_of(b, n.b)
+    if new_collection(b, n.b) {
+        held = b.scope.arena
+    }
+    var link = unlinked(b)
+    var framed *Binding = null
+    var lent *Binding = null
+    if not n.flag {
+        if allocation(place.ty) {
+            link = link_of(b, n.b)
+        }
+        framed = frame_of(b, n.b)
+        if n.b.kind == K.Spawn {
+            lent = lent_to(b, n.b)
+        }
+    }
     let from = n.b.kind
     if n.kind == K.Let and not n.flag and (place.ty.kind == T.Record or place.ty.kind == T.Tagged or place.ty.kind == T.Array) and (from == K.Index or from == K.Field or (from == K.Unary and n.b.name == "*")) {
         bind_fixed(b, n.name, place, copy_advice(b, n, place.ty.kind))
     } else if n.kind == K.Let {
-        bind_fixed(b, n.name, place, found_advice(b, n.b))
+        bind_kept(b, n.name, place, found_advice(b, n.b), n.b)
     } else {
-        bind(b, n.name, place)
+        if owning(n) {
+            bind_owned(b, n, place)
+        } else {
+            bind(b, n.name, place)
+        }
+    }
+    let kept = local(b.scope, n.name)
+    kept.held = held
+    kept.made = n
+    link_name(b, n.name, n.b, false)
+    if n.kind == K.Var and not owning(n) and warns(b) {
+        note_copy(b, n, kept)
+    }
+    if warns(b) and (n.b.kind == K.Spawn and not owning(n) or place.ty.kind != T.Thread and keeps_threads(place.ty)) {
+        kept.used = false
+        kept.also = b.begun
+        b.begun = kept
+    }
+    let other = stored(b, n.b)
+    if other != null and kept.keeper == null and not n.flag {
+        hold_value(b, kept, other, false)
+    }
+    let item = local(b.scope, n.name)
+    item.at = n.at
+    item.link = link
+    b.viewed = b.viewed or of_items(&link)
+    item.framed = framed
+    item.lent = lent
+    item.declared = n
+    if allocation(place.ty) and not n.flag {
+        item.picked = pick(b, n.b)
+    }
+    item.hollow = allocation(place.ty) and not n.flag and hollow(b, n.b) and keeps_first(b, item)
+    if item.release != null {
+        note_own(b, item.release, n, item.v.ty)
     }
 }
 
@@ -186,6 +690,10 @@ fn copy_advice(b *Body, n *Node, kind T) -> str {
     var shared = cat(m, "&", place)
     if kind == T.Array {
         shared = cat(m, operand(b, n.b), "[..]")
+    }
+    let ty = probe(b, n.b).ty
+    if ty != null and shares_items(ty) {
+        return cat5(m, cat3(m, "a copy of ", place, ", which shares its items. Write let "), n.name, " = ", shared, cat(m, " to change ", place))
     }
     let own = cat5(m, "a copy of ", place, ". Write var ", n.name, cat(m, " = ", place))
     return cat5(m, own, " to change only the copy, or let ", n.name, cat3(m, " = ", shared, " to change "), place)
@@ -206,6 +714,10 @@ fn found_advice(b *Body, n *Node) -> str {
     }
     let m = b.mem
     let at = cat5(m, source_of(b, n.a), ".at(", source_of(b, n.a.next), ")", "")
+    let found = probe(b, n).ty
+    if found != null and shares_items(found) {
+        return cat3(m, "a copy of the value in the map, which shares its items. Write ", at, " for a pointer to the value itself")
+    }
     return cat3(m, "a copy of the value in the map. Write ", at, " for a pointer to the value itself, or copy it into a var to change only the copy")
 }
 
@@ -241,12 +753,17 @@ fn inert(b *Body, n *Node) -> bool {
 // names. Lower the place first, because the value needs its type, and hold its
 // code back until the value is complete.
 fn assign(b *Body, n *Node) {
+    if owned(b, n.a) != null {
+        reject(b.src, n.a.at, cat5(b.mem, "'", n.a.name, "' keeps its first value, which is freed at the end of its block. Write another own, or declare ", n.a.name, " with var and free each value"))
+    }
+    check_declared(b, n)
     var steps = buffer(b.mem)
     let place = lower_late(b, n.a, null, &steps)
     if not writable(place) {
         need_mutable(b, n.a.at, n.a, "assignment")
     }
     var rhs = plain(null, "")
+    var moves = false
     if n.flag {
         var hint = place.ty
         if hint.kind == T.Option {
@@ -268,35 +785,178 @@ fn assign(b *Body, n *Node) {
             want = null
         }
         rhs = value(b, n.b, want)
+        // When the library moves an item, it stays in the collection.
+        moves = standard(b.src) and rhs.storage == Storage.Indirect
+        if not moves {
+            rhs = carried(b, rhs)
+        }
     }
     if not inert(b, n.a) {
         rhs = freeze(b, rhs)
     }
     put(&b.out, content(&steps))
+    // The C compiler leaves out p.n += 0 and p.n = p.n, so read there for certain.
+    touch(b, rhs)
     if n.name != "=" {
+        touch(b, place)
         rhs = binary(b, n.at, n.name[..len(n.name) - 1], freeze(b, place), rhs)
     }
+    var home = ""
+    var old = ""
+    let gathers = not moves and collects(b, place.ty)
+    if gathers {
+        home = home_of(b, n.a)
+        if home == "" {
+            old = temp(b, place.ty, place.code).code
+        }
+    }
     line(b, cat4(b.mem, place.code, " = ", rhs.code, ";"))
+    if gathers {
+        give_home(b, place.ty, place.code, home, old)
+    }
+    let stays = n.flag or n.name != "="
+    store(b, n.a, place.ty, match stays {
+        true => null,
+        false => n.b
+    })
+    if n.name == "=" {
+        link_place(b, n.a, n.b, false, null)
+    }
+    let item = match n.a.kind == K.Name {
+        true => find_binding(b, n.a.name),
+        false => null
+    }
+    if item == null or not (allocation(item.v.ty) or numeric(item.v.ty)) {
+        b.epoch += 1
+    }
+    if item != null and item.framed != null {
+        item.framed = match n.flag or n.name != "=" {
+            true => null,
+            false => frame_of(b, n.b)
+        }
+    }
 }
 
 // A caller sees only eight bits of a status, so 256 would look like success.
 fn check_status(b *Body, n *Node, v Value) {
     let m = b.mem
     let status = v.exact else {
-        line(b, cat5(m, "py_status(", v.code, ", ", loc(b, n.at), ");"))
+        line(b, cat5(m, "py_status(", v.code, cat3(m, ", ", number(m, (n.kind == K.Call) as int), ", "), loc(b, n.at), ");"))
         return
     }
     if status < 0 or status > 255 {
-        reject(b.src, n.a.at, cat3(m, "exit status ", number(m, status), " is outside 0..=255. Return 1 for a failure"))
+        let failure = match n.kind {
+            K.Call => ". Write exit(1) for a failure",
+            _ => ". Return 1 for a failure"
+        }
+        reject(b.src, n.a.at, cat4(m, "exit status ", number(m, status), " is outside 0..=255", failure))
     }
 }
 
+fn reject_return(b *Body, n *Node, item *Binding) {
+    let m = b.mem
+    if not is_whole(b, n, item) {
+        reject(b.src, n.at, cat4(m, "this refers to '", item.name, "', which is freed here. Return ", copy_of(b, n)))
+    }
+    var instead = "a copy"
+    if item.v.ty == b.ret or (b.ret.kind == T.Option and b.ret.inner == item.v.ty) {
+        instead = cat(m, item.name, " itself or a copy")
+    }
+    reject(b.src, n.at, cat5(m, "this refers to '", item.name, "', which is freed here. Return ", instead, cat3(m, ", or declare ", item.name, " with let")))
+}
+
+// Whether a value can be an owned name or a record with one, by a path of its own.
+fn may_hand_over(b *Body, n *Node) -> bool {
+    if n.kind == K.Default {
+        return may_hand_over(b, n.a) or may_hand_over(b, n.b)
+    }
+    if n.kind == K.Match {
+        var arm = n.b
+        while arm != null and not may_hand_over(b, arm.b) {
+            arm = arm.next
+        }
+        return arm != null
+    }
+    var part = first_part(b, n)
+    while part != null and not may_hand_over(b, part_value(n, part)) {
+        part = part.next
+    }
+    return part != null or owned(b, n) != null
+}
+
+// A statement that returns a value, or calls what never does.
+fn return_of(b *Body, n *Node) -> *Node {
+    let item = node(b.src, K.Return, n.at)
+    if no_return(b, n) {
+        item.kind = K.Expr
+    }
+    item.a = n
+    return item
+}
+
+// Return each arm of a match, or each side of an else, on its own. So each path hands
+// over its own value and frees the others.
+fn return_each(b *Body, n *Node) {
+    if n.a.kind == K.Default {
+        let first = node(b.src, K.If, n.a.at)
+        first.name = " "
+        first.a = n.a.a
+        let item = node(b.src, K.Name, n.a.a.at)
+        item.name = first.name
+        first.b = return_of(b, item)
+        branches(b, first)
+        let outer = b.apart
+        b.apart = true
+        return_value(b, return_of(b, n.a.b))
+        b.apart = outer
+        return
+    }
+    let all = node(b.src, K.Switch, n.a.at)
+    all.a = n.a.a
+    all.end = n.a.end
+    var last = &all.b
+    var arm = n.a.b
+    while arm != null {
+        let item = node(b.src, K.Case, arm.at)
+        item.a = arm.a
+        item.b = return_of(b, arm.b)
+        item.c = arm.c
+        *last = item
+        last = &item.next
+        arm = arm.next
+    }
+    match_statement(b, all)
+}
+
+// Whether an expression is a call that has no value, or none that is known.
+fn returns_nothing(b *Body, n *Node) -> bool {
+    let ty = probe(b, n).ty
+    return (n.kind == K.Call or n.kind == K.Method) and (ty == null or ty.kind == T.Void)
+}
+
 fn return_value(b *Body, n *Node) {
+    note_return(b, n)
+    let paths = n.a != null and (n.a.kind == K.Match or (n.a.kind == K.Default and not is_die(b, n.a.b)))
+    if paths and may_hand_over(b, n.a) {
+        return_each(b, n)
+        return
+    }
     var code = "return;"
-    if b.ret.kind == T.Void {
+    if b.script and n.a != null and not returns_nothing(b, n.a) {
+        // The status of the program, which the C function of the script leaves in a variable.
+        let status = freeze(b, value(b, n.a, b.p.int_ty))
+        check_status(b, n, status)
+        if not b.p.script_status {
+            b.p.script_status = true
+            part(b.p.prototypes, "py_script_status")
+            put(b.p.prototypes, "static int py_script_status;\n")
+        }
+        code = cat3(b.mem, "py_script_status = (int)", status.code, ";\nreturn;")
+    } else if b.ret.kind == T.Void {
         if n.a != null {
             let v = expr(b, n.a, null)
             if v.ty != b.ret {
+                reject_result(b, n, v.ty)
                 mismatch(b.src, n.a.at, b.ret, v.ty, null, "")
             }
         }
@@ -304,9 +964,14 @@ fn return_value(b *Body, n *Node) {
         if n.a == null {
             reject(b.src, n.at, cat(b.mem, "expected a return value of type ", b.ret.name))
         }
-        let v = value(b, n.a, b.ret)
-        if v.origin == Origin.Local {
-            reject(b.src, n.a.at, "cannot return a reference to local storage")
+        let v = carried(b, value(b, n.a, b.ret))
+        check_arena(b, n)
+        if v.origin == Origin.Local and owned(b, n.a) == null {
+            let keeper = refers_to(b, n.a)
+            if keeper != null {
+                reject_return(b, n.a, keeper)
+            }
+            reject(b.src, n.a.at, cat(b.mem, "cannot return a reference to local storage", whenever(b, -1)))
         }
         let result = freeze(b, v)
         if b.p.current != null and b.p.current.n.name == "main" and find(b.p, b.p.files, "main", null, -1) == b.p.current {
@@ -314,9 +979,34 @@ fn return_value(b *Body, n *Node) {
         }
         code = cat3(b.mem, "return ", result.code, ";")
     }
+    if n.a != null {
+        hand_over(b, n.a, true)
+        let found = stored(b, n.a)
+        if found != null {
+            let name = found.name
+            reject(b.src, n.a.at, cat5(b.mem, "this refers to '", name, "', which is freed here. Store a copy of ", name, cat3(b.mem, " instead, or declare ", name, " with let")))
+        }
+        if b.ret.kind != T.Void {
+            check_returned(b, n.a)
+        }
+    }
     cleanup(b, null)
+    if n.a != null {
+        hand_over(b, n.a, false)
+    }
     mark(b, n.at)
-    line(b, code)
+    leave_function(b, n.at, code)
+}
+
+// Write the C code that leaves the function, the only place that does. One that never returns
+// is declared so in C, where a return would run into whatever comes after the function. So if
+// that was a mistake, the program stops there.
+fn leave_function(b *Body, at int, code str) {
+    if b.never {
+        line(b, cat3(b.mem, "py_returned(", loc(b, at), ");"))
+    } else {
+        line(b, code)
+    }
 }
 
 // Compute distance and stride in unsigned arithmetic, even for INT_MIN.
@@ -360,6 +1050,41 @@ fn stepped(b *Body, n *Node, index str, lo Value, hi Value, step Value) -> str {
     return dir
 }
 
+// Whether a block only calculates and stores values.
+fn plain_block(first *Node) -> bool {
+    var n = first
+    while n != null and (n.kind == K.Let or n.kind == K.Var or n.kind == K.Assign) and not owning(n) {
+        n = n.next
+    }
+    return n == null
+}
+
+fn holds(s str, part str) -> bool {
+    for i in 0..=len(s) - len(part) {
+        if s[i..i + len(part)] == part {
+            return true
+        }
+    }
+    return false
+}
+
+// Write a loop twice if foresee could move all of its checks out. What is left must
+// not branch or call the runtime. The loop could not use vectors then, and GCC
+// makes slower code for a branch that counts once the check beside it is gone.
+fn write_loop(b *Body, start int, ahead *Ahead) {
+    let m = b.mem
+    let code = content(&b.out)[start..]
+    b.out.size = start
+    let bare = loop_code(m, code, false)
+    let checked = loop_code(m, code, true)
+    if holds(bare, "if (") or holds(bare, "py_") {
+        put(&b.out, checked)
+        return
+    }
+    put(&b.out, cat4(m, content(&ahead.steps), "if (", content(&ahead.fits), ") {\n"))
+    put(&b.out, cat4(m, bare, "} else {\n", checked, "}\n"))
+}
+
 fn range_loop(b *Body, n *Node) {
     let m = b.mem
     var hint *Type = null
@@ -374,7 +1099,11 @@ fn range_loop(b *Body, n *Node) {
         reject(b.src, n.a.at, "range bounds must be integers")
     }
     let hi = freeze(b, value(b, n.b, lo.ty))
+    if warns(b) {
+        warn_range(b, n, lo, hi)
+    }
     let i = fresh(b)
+    let start = b.out.size
     var dir = ""
     if n.c != null {
         // A step has a type of its own, so one down through bytes can be negative.
@@ -406,18 +1135,214 @@ fn range_loop(b *Body, n *Node) {
         b.scope.stop = hi.code
         b.scope.forward = dir
     }
+    var ahead *Ahead = null
+    if b.emit and not b.p.traced and not b.p.checked and n.c == null and not n.flag and lo.ty == b.p.int_ty and plain_block(n.d) {
+        ahead = take(m, sizeof(Ahead)) as *Ahead
+        *ahead = Ahead { name: n.name, index: i, low: lo.code, high: hi.code, steps: buffer(m), fits: buffer(m) }
+        b.scope.ahead = ahead
+    }
     var index = plain(lo.ty, i)
     index.storage = Storage.Immutable
     bind_fixed(b, n.name, index, "a loop variable. Copy it into a var, or use while")
     statements(b, n.d)
     mark(b, n.at)
     leave(b)
+    if ahead != null and ahead.fits.size > 0 {
+        write_loop(b, start, ahead)
+    }
+}
+
+// Whether this is a variable or a part of one that advice can write again.
+fn named_place(n *Node) -> bool {
+    if n.kind == K.Index {
+        return (n.b.kind == K.Name or n.b.kind == K.Int) and named_place(n.a)
+    }
+    return n.kind == K.Name or ((n.kind == K.Field or (n.kind == K.Unary and n.name == "*")) and named_place(n.a))
+}
+
+// What a loop goes over, how to name it and what makes it one that can change.
+fn collection_advice(b *Body, n *Node, map bool) -> Original {
+    let m = b.mem
+    var place = n.a
+    if map and place.kind == K.Method and place.name == "view" {
+        place = place.a
+    }
+    if map and place.kind == K.Unary and place.name == "*" {
+        // A pointer to a Map has its methods.
+        place = place.a
+    }
+    let ty = probe(b, place).ty
+    let let_name = let_around(b, place)
+    var result = Original { place: "", from: operand(b, place), first: "", loop: "" }
+    // The items of a slice or a List can change in one that cannot.
+    let whole = map or ty.kind == T.Array
+    if named_place(place) {
+        if not whole or ty.kind == T.Ptr or has_place(b, place) {
+            return result
+        }
+        if let_name != "" {
+            result.first = cat3(m, "declare ", let_name, " with var")
+            return result
+        }
+        let root = root_of(b, place)
+        if root != null and is_parameter(root) and map and place.kind == K.Name {
+            result.first = cat4(m, "take ", root.name, " as a *", ty.name)
+            return result
+        }
+        if root != null and not is_parameter(root) {
+            // The item of a loop around this one is a copy too.
+            result.from = ""
+            result.first = cat4(m, "a part of '", root.name, "', which is ", root.advice)
+            return result
+        }
+    }
+    // The message gets the name, because few loops need one. See named_items.
+    result.from = "\x01"
+    if ty.kind != T.Array and not array_literal(place) and borrowed_part(b, place) == null {
+        // Only the reader knows whether it is new, and whether the loop keeps a part of it.
+        result.first = glue(m, ["give ", source_of(b, place), " a variable ", result.from, " before the loop, with own if this block has to free it and with let if not"])
+        return result
+    }
+    var word = "let "
+    if whole {
+        word = "var "
+    }
+    result.first = cat5(m, "write ", word, result.from, " = ", cat(m, source_of(b, place), " before the loop"))
+    return result
+}
+
+// The element of an array, slice or list that the item of a loop is a copy of, with an index
+// that nothing else uses.
+fn element_advice(b *Body, n *Node) -> Original {
+    let m = b.mem
+    var result = collection_advice(b, n, false)
+    if result.from == "" {
+        return result
+    }
+    if n.c != null and n.c.name != "_" {
+        result.place = cat4(m, result.from, "[", n.c.name, "]")
+        return result
+    }
+    var index = "i"
+    for name in ["i", "j", "k", "at"] {
+        if find_binding(b, name) == null and name != n.name and not occurs(n.b, name) {
+            index = name
+            break
+        }
+    }
+    result.place = cat4(m, result.from, "[", index, "]")
+    var list = result.from
+    if list[0] == '(' {
+        list = source_of(b, n.a)
+    }
+    result.loop = cat5(m, "for ", index, " in 0..len(", list, ")")
+    return result
+}
+
+// The advice for a loop with the name that its items get.
+fn named_items(b *Body, at int, text str) -> str {
+    if not has_part(text, "\x01") {
+        return text
+    }
+    let name = free_name(b, at, "items")
+    var out = buffer(b.mem)
+    for i in 0..len(text) {
+        put(&out, match text[i] == '\x01' {
+            true => name,
+            false => text[i..i + 1]
+        })
+    }
+    return content(&out)
+}
+
+// The step that has to come first, as a sentence.
+fn first_step(b *Body, found Original) -> str {
+    if found.first == "" {
+        return ""
+    }
+    return cat3(b.mem, "First ", found.first, ". ")
+}
+
+fn element_text(b *Body, found Original) -> str {
+    let m = b.mem
+    if found.from == "" {
+        return found.first
+    }
+    if found.loop == "" {
+        return cat4(m, "a copy of the element. ", first_step(b, found), "Change ", found.place)
+    }
+    return cat5(m, "a copy of the element. ", first_step(b, found), "Loop over the indexes with ", found.loop, cat(m, " and change ", found.place))
+}
+
+// The same for the value of a Map, in a loop over its entries or over keys and values.
+fn value_advice(b *Body, n *Node) -> Original {
+    let m = b.mem
+    var result = collection_advice(b, n, true)
+    if result.from == "" {
+        return result
+    }
+    var key = cat(m, n.name, ".key")
+    if n.c != null {
+        key = n.c.name
+    }
+    if key == "_" {
+        key = match n.name {
+            "key" => "k",
+            _ => "key"
+        }
+        result.loop = cat5(m, "for ", key, ", ", n.name, cat(m, " in ", source_of(b, n.a)))
+    }
+    result.place = cat4(m, result.from, ".at(", key, ")")
+    return result
+}
+
+fn value_text(b *Body, n *Node, found Original) -> str {
+    let m = b.mem
+    if found.from == "" {
+        return found.first
+    }
+    var what = "a copy of the entry. "
+    var change = "Change its value"
+    if n.c != null {
+        what = "a copy of the value. "
+        change = "Change it"
+    }
+    if found.loop != "" {
+        change = cat3(m, "Name its key, as in ", found.loop, ". Then change it")
+    }
+    let key = found.place[len(found.from) + 4..]
+    let set = cat4(m, found.from, ".set(", key[..len(key) - 1], ", value)")
+    return cat5(m, what, first_step(b, found), change, " with ", cat3(m, set, " or through the pointer ", found.place))
+}
+
+// The first name of a loop with two.
+fn bind_first(b *Body, n *Node, ty *Type, code str) {
+    if n.c == null or n.c.name == "_" {
+        return
+    }
+    var v = temp(b, ty, code)
+    v.storage = Storage.Immutable
+    bind_fixed(b, n.c.name, v, "a loop variable. Copy it into a var")
+}
+
+// Remember that the names of a loop are the key and the value of a Map.
+fn mark_pair(b *Body, n *Node, pair bool) {
+    if not pair {
+        return
+    }
+    for name in [n.c.name, n.name] {
+        let item = local(b.scope, name)
+        if item != null {
+            item.pair = true
+        }
+    }
 }
 
 // Call next before each pass, until it returns none. An iterator in a var moves
 // along with the loop. Any other is copied first.
 fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     var it = source
+    var first = ""
     // The body can move the storage or change the case of an enum, so find the
     // iterator again for each pass.
     let again = writable(source) and source.ty.kind != T.Ptr
@@ -428,7 +1353,14 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
         it = temp(b, source.ty, source.code)
         it.storage = Storage.Local
     }
-    line(b, "for (;;) {")
+    if n.c == null {
+        line(b, "for (;;) {")
+    } else {
+        // The count goes up on the way to the next pass, also after continue.
+        let count = fresh(b)
+        line(b, cat5(b.mem, "for (int64_t ", count, " = 0;; ++", count, ") {"))
+        first = count
+    }
     enter(b, true)
     if again {
         it = value(b, place, null)
@@ -436,8 +1368,26 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
     let v = call_accessor(b, n.a, next, it)
     line(b, cat3(b.mem, "if (!(", v.code, ").f_some) break;"))
     var item = unwrapped(b, v)
+    var fixed = "a loop variable. Copy it into a var"
+    if shares_items(item.ty) {
+        fixed = "a loop variable and a copy, which shares its items. Change the value where it is stored"
+    }
+    let pair = n.c != null and standard(next.method.src) and owner_name(item.ty) == "MapEntry"
+    if pair {
+        // The view of a Map gives what a loop over the Map does.
+        bind_first(b, n, member(item.ty, "key").ty, cat(b.mem, item.code, ".f_key"))
+        item = temp(b, member(item.ty, "value").ty, cat(b.mem, item.code, ".f_value"))
+        fixed = value_text(b, n, value_advice(b, n))
+    } else {
+        bind_first(b, n, b.p.int_ty, first)
+    }
     item.storage = Storage.Immutable
-    bind_fixed(b, n.name, item, "a loop variable. Copy it into a var")
+    bind_fixed(b, n.name, item, fixed)
+    mark_pair(b, n, pair)
+    link_name(b, n.name, n.a, true)
+    if n.c != null and n.c.name != "_" {
+        link_name(b, n.c.name, n.a, true)
+    }
     statements(b, n.b)
     mark(b, n.at)
     leave(b)
@@ -445,6 +1395,8 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
 
 fn each_loop(b *Body, n *Node) {
     let m = b.mem
+    // Set for a Map, whose first name is a key and not a position.
+    n.number = 0
     var from = n.a
     if not inert(b, from) {
         from = settle(b, from)
@@ -457,11 +1409,14 @@ fn each_loop(b *Body, n *Node) {
         lend_result(b, found.method, seq)
     }
     var gone = ""
-    var fixed = "a copy of the element. Loop over the indexes with for i in 0..len(xs) and change xs[i]"
+    var advice = Original { place: "", from: "", first: "", loop: "" }
+    var fixed = ""
     if found.method != null and seq.ty.kind == T.Record and standard(found.method.src) {
         // The view of a Map. Its next would take a call for each entry.
         gone = seq.code
-        fixed = cat5(m, "a copy of the entry. Change its value with set(", n.name, ".key, value) or through the pointer at(", n.name, ".key)")
+        n.number = 1
+        advice = value_advice(b, n)
+        fixed = value_text(b, n, advice)
         seq = plain(seq.ty.fields.ty, cat(m, gone, ".f__entries"))
     }
     let next = accessor(b, seq.ty, "next")
@@ -482,27 +1437,65 @@ fn each_loop(b *Body, n *Node) {
     var size = cat3(m, "(", seq.code, ").len")
     if ty.kind == T.Str {
         elem = b.p.byte_ty
+        fixed = "a copy of a byte, and a str is read-only. Copy it into bytes from alloc, or build a new one with Builder from std/text"
     } else if ty.kind == T.Array {
         size = number(m, ty.count)
     } else if ty.kind != T.Slice {
-        reject(b.src, n.at, cat(m, "cannot iterate over ", ty.name))
+        var repair = ""
+        if integer(ty) {
+            repair = cat4(m, ". Write for ", n.name, " in ", loop_over(b, n.a, cat(m, "0..", bound(b, n.a))))
+        }
+        if ty.kind == T.Ptr and (ty.inner.kind == T.Array or ty.inner.kind == T.Slice) {
+            repair = cat4(m, ". Write for ", n.name, " in ", loop_over(b, n.a, match n.a.kind == K.Unary and n.a.name == "&" {
+                true => source_of(b, n.a.a),
+                false => cat(m, "*", operand(b, n.a))
+            }))
+        }
+        reject(b.src, n.a.at, cat3(m, "cannot iterate over ", ty.name, repair))
+    }
+    if fixed == "" {
+        advice = element_advice(b, n)
+        fixed = element_text(b, advice)
     }
     let i = fresh(b)
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
     line(b, cat5(m, head, size, "; ++", i, ") {"))
     enter(b, true)
-    let item = cat5(m, "(", seq.code, ").data[", i, "]")
+    var item = cat5(m, "(", seq.code, ").data[", i, "]")
     if gone != "" {
         // Go to the last one of the removed entries in a row.
         let other = cat5(m, "(", gone, ").f__gone.data[", i, "]")
         line(b, cat5(m, "if (", other, ") {", cat5(m, "if (", other, " > ", i, cat5(m, ") ", i, " = ", other, " - 1;")), " continue; }"))
     }
     if ty.kind != T.Array {
-        check_live(b, cat(m, "&", item), n.at)
+        let place = check_item(b, plain(elem, item), seq.code, n.at)
+        item = place.code
+        touch_at(b, place.far, item)
     }
-    var v = temp(b, elem, item)
+    var own = item
+    let pair = gone != "" and n.c != null
+    if pair {
+        // The two names are the fields of an entry.
+        bind_first(b, n, member(elem, "key").ty, cat(m, item, ".f_key"))
+        elem = member(elem, "value").ty
+        own = cat(m, item, ".f_value")
+    } else {
+        bind_first(b, n, b.p.int_ty, i)
+    }
+    var read = plain(elem, own)
+    read.storage = Storage.Indirect
+    var v = carried(b, read)
+    if v.storage == Storage.Indirect {
+        v = temp(b, elem, own)
+    }
     v.storage = Storage.Immutable
     bind_fixed(b, n.name, v, fixed)
+    mark_pair(b, n, pair)
+    note_item(b, n, elem, advice)
+    link_name(b, n.name, n.a, true)
+    if n.c != null and n.c.name != "_" {
+        link_name(b, n.c.name, n.a, true)
+    }
     statements(b, n.b)
     mark(b, n.at)
     leave(b)
@@ -515,9 +1508,16 @@ fn branches(b *Body, first *Node) -> bool {
     var n = first
     var exits = true
     var jumps = false
+    let dead = b.dead
+    // Each block starts from what the variables held before the first.
+    var changes *Change = null
     while true {
+        var holds ?int = none
         if n.name == "" {
             let cond = value(b, n.a, b.p.bool_ty)
+            if warns(b) {
+                holds = constant_of(b, n.a)
+            }
             line(b, cat3(b.mem, "if (", cond.code, ") {"))
             enter(b, false)
         } else {
@@ -526,7 +1526,12 @@ fn branches(b *Body, first *Node) -> bool {
             enter(b, false)
             bind_unwrapped(b, n, v)
         }
+        let start = b.changes
+        let around = b.dead
+        b.dead += (holds == 0) as int
         let left = statements(b, n.b)
+        b.dead = around + (holds == 1) as int
+        add_changes(&changes, take_changes(b, start))
         let chained = n.c != null and n.c.kind == K.If and n.c.next == null
         if chained and not left {
             jumps = true
@@ -545,10 +1550,14 @@ fn branches(b *Body, first *Node) -> bool {
     } else {
         line(b, "else {")
         enter(b, false)
+        let start = b.changes
         let right = statements(b, n.c)
+        add_changes(&changes, take_changes(b, start))
         leave(b)
         exits = exits and right
     }
+    b.dead = dead
+    repeat_changes(b, changes)
     if jumps {
         line(b, cat(b.mem, done, ":;"))
     }
@@ -558,56 +1567,137 @@ fn branches(b *Body, first *Node) -> bool {
 // True means every arm leaves the enclosing block. Each arm ends with a jump, so
 // break and continue still belong to the loop around the match.
 fn match_statement(b *Body, n *Node) -> bool {
-    let cases = match_cases(b, n)
-    let subject = match_subject(b, n.a, cases)
+    var cases = match_cases(b, n)
+    var subject = match_subject(b, n.a, null, cases)
     let done = fresh(b)
     var exits = true
+    var changes *Change = null
     var arm = n.b
+    var arms = first_arm(b, n)
     while arm != null {
+        next_arm(b, &arms, arm)
+        if arm.c != null {
+            subject = next_condition(b, arm, &cases)
+        }
         match_arm(b, subject, arm, cases)
+        begin_arm(b, &arms, arm, cases.ty)
         enter(b, false)
+        let start = b.changes
         if not statements(b, arm.b) {
             exits = false
             line(b, cat3(b.mem, "goto ", done, ";"))
         }
+        add_changes(&changes, take_changes(b, start))
         leave(b)
         arm = arm.next
     }
+    b.dead = arms.around
     match_end(b, n, cases)
+    repeat_changes(b, changes)
     if not exits {
         line(b, cat(b.mem, done, ":;"))
     }
     return exits
 }
 
+// Whether a break or continue can leave a block, to code that runs after its changes.
+fn jumps(first *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Break or n.kind == K.Continue or jumps(n.b) or jumps(n.c) or jumps(n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn add_changes(all **Change, more *Change) {
+    var last = all
+    while *last != null {
+        last = &(*last).next
+    }
+    *last = more
+}
+
 // True means every path leaves this block.
 fn statements(b *Body, first *Node) -> bool {
+    let changes = b.changes
+    let since = b.threads
+    b.scope.first = first
     var n = first
     var exits = false
     // Code after an endless loop is allowed, but a result is not required.
     var endless = false
+    // So is code after a call of a function of the program that never returns.
+    var final = false
     while n != null {
         if exits {
             reject(b.src, n.at, "unreachable statement")
         }
         let k = n.kind
         mark(b, n.at)
+        b.statement = n
+        b.needs_at = n.at
         let start = b.out.size
+        let finals = b.finals
         let outer = b.storage
         b.storage = buffer(b.mem)
+        if (k == K.Let or k == K.Var or k == K.Assign) and not n.flag {
+            leave_by_call(b, n)
+        }
+        b.scope.now = n
+        b.turns = null
+        if b.marked > 0 or b.viewed or b.watched > 0 {
+            check_uses(b, n)
+        }
+        let turns = b.turns
         if k == K.Let or k == K.Var {
             binding(b, n)
         } else if k == K.Assign {
             assign(b, n)
+            check_arena(b, n)
         } else if k == K.Expr {
+            if n.a.kind == K.Default and no_return(b, n.a.b) {
+                let call = cat(b.mem, n.a.b.name, "(...)")
+                reject(b.src, n.a.b.at, cat4(b.mem, "else ", call, " needs a use for the value, as in let x = value else ", call))
+            }
             if not call_like(n.a) {
-                if n.next == null and b.ret != b.p.void_ty {
+                let inner = n.a.a
+                if n.a.kind == K.Unary and inner.kind == K.Unary and inner.name == n.a.name and inner.at == n.a.at + 1 and (inner.name == "+" or inner.name == "-") {
+                    let step = rewrite(b, n.a, cat4(b.mem, source_of(b, inner.a), " ", inner.name, "= 1"))
+                    // -- starts a comment elsewhere, also right before a word.
+                    let place = inner.a.kind == K.Name or inner.a.kind == K.Field or inner.a.kind == K.Index
+                    if place and inner.name == "+" and inner.a.at == inner.at + 1 {
+                        certain(b.src)
+                    }
+                    reject(b.src, n.a.at, cat5(b.mem, "there is no ", inner.name, inner.name, ". Write ", step))
+                }
+                if n.a.kind == K.Name and n.a.name == "pass" {
+                    rewrite(b, n.a, "")
+                    reject(b.src, n.a.at, "expected a call or assignment. There is no pass, and an empty body is { }")
+                }
+                let last = b.p.current != null and ends_with(b.p.current.n.c, n) and b.ret != b.p.void_ty
+                if n.a.kind == K.Binary and n.a.name == "==" {
+                    let result = match last and b.ret == b.p.bool_ty {
+                        true => cat(b.mem, ", or return ", source_of(b, n.a)),
+                        false => ""
+                    }
+                    reject(b.src, n.a.at, cat5(b.mem, "== compares. To assign, write ", source_of(b, n.a.a), " = ", source_of(b, n.a.b), result))
+                }
+                if last {
+                    offer(b.src, n.a.at, n.a.at, "return ")
                     reject(b.src, n.a.at, "expected a call or assignment. Write return before a result")
                 }
                 reject(b.src, n.a.at, "expected a call or assignment")
             }
             run_call(b, n.a, false)
-            exits = n.a.kind == K.Call and n.a.name == "panic"
+            check_arena(b, n)
+            if n.a.kind == K.Spawn and warns(b) {
+                warn_spawn(b, n.a)
+            }
+            exits = no_return(b, n.a)
+            b.finals += (exits and not never(b, n.a)) as int
         } else if k == K.Defer {
             defer_call(b, n)
         } else if k == K.Return {
@@ -615,11 +1705,26 @@ fn statements(b *Body, first *Node) -> bool {
             exits = true
         } else if k == K.If {
             exits = branches(b, n)
+        } else if k == K.Block or k == K.Arena {
+            line(b, "{")
+            enter(b, false)
+            b.scope.plain = true
+            if k == K.Arena {
+                begin_arena(b, n)
+            }
+            exits = statements(b, n.b)
+            mark(b, n.at)
+            keep_marks(b)
+            leave(b)
         } else if k == K.While {
             line(b, "for (;;) {")
             enter(b, true)
+            let dead = b.dead
             if n.name == "" {
                 let cond = value(b, n.a, b.p.bool_ty)
+                if warns(b) and constant_of(b, n.a) == 0 {
+                    b.dead += 1
+                }
                 line(b, cat3(b.mem, "if (!(", cond.code, ")) break;"))
             } else {
                 let v = optional(b, n.a, null)
@@ -627,6 +1732,7 @@ fn statements(b *Body, first *Node) -> bool {
                 bind_unwrapped(b, n, v)
             }
             statements(b, n.b)
+            b.dead = dead
             mark(b, n.at)
             endless = endless or (n.name == "" and n.a.kind == K.Bool and n.a.flag and not b.scope.broken)
             leave(b)
@@ -635,7 +1741,10 @@ fn statements(b *Body, first *Node) -> bool {
         } else if k == K.Range {
             range_loop(b, n)
         } else if k == K.Each {
+            let over = (n.a.kind == K.Name and library_collection(b, n.a) != null) as int
+            b.watched += over
             each_loop(b, n)
+            b.watched -= over
         } else {
             var s = b.scope
             while s != null and not s.loop {
@@ -658,10 +1767,29 @@ fn statements(b *Body, first *Node) -> bool {
             insert(&b.out, start, content(&b.storage))
         }
         b.storage = outer
+        if exits and b.finals != finals {
+            exits = false
+            final = true
+        }
+        note_done(b, n, turns)
+        if b.deferred and leaves_alone(n) {
+            b.scope.left = n.at
+        }
         n = n.next
+    }
+    if b.threads != since {
+        check_threads(b, first, since)
     }
     if not exits {
         cleanup(b, b.scope.prev)
     }
-    return exits or endless
+    if exits or endless {
+        // What follows runs only when this block did not.
+        var change = take_changes(b, changes)
+        while change != null and jumps(first) {
+            set_hold(b, change.item, null)
+            change = change.next
+        }
+    }
+    return exits or endless or final
 }

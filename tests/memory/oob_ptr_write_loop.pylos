@@ -1,0 +1,13 @@
+// MISTAKE: a loop writes one element past a block through p[i]. mistake-line=6 use-line=-
+fn main() {
+    let p = data(alloc(int, 4))
+    defer free(p)
+    for i in 0..=4 {
+        p[i] = i + 1
+    }
+    println(p[0] + p[3])
+}
+
+test "run" {
+    main()
+}

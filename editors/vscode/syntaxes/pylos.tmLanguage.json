@@ -180,8 +180,16 @@
           "match": "\\b(?:if|else|for|while|in|by|return|defer|break|continue|match|as|spawn|alloc|sizeof|try|yield)\\b"
         },
         {
+          "name": "keyword.control.pylos",
+          "match": "\\barena\\b(?=\\s*\\{)"
+        },
+        {
           "name": "storage.type.variable.pylos",
           "match": "\\b(?:let|var)\\b|:="
+        },
+        {
+          "name": "storage.type.variable.pylos",
+          "match": "(?:(?:^|(?<=[{;]))\\s*|(?<=\\bif )|(?<=\\bwhile ))own(?=[ \\t]+(?!(?:and|or|as|else|in|by)\\b)[A-Za-z_][^=\\n]*=(?!=))"
         },
         {
           "name": "keyword.operator.logical.pylos",
@@ -201,7 +209,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.pylos",
-          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|join|free|arg|argc|stdin|concat|fixed|pad|time|sleep|data|view|text)\\b(?=\\s*\\()"
+          "match": "\\b(?:print|println|eprint|eprintln|hash_of|len|assert|panic|die|exit|char|join|free|arg|argc|stdin|concat|fixed|pad|time|sleep|data|view|text)\\b(?=\\s*\\()"
         }
       ]
     },

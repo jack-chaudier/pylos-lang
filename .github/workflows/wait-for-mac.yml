@@ -1,0 +1,30 @@
+name: Wait for a Mac
+
+# GitHub offers a job to its Macs when it starts and after 5 and 10 minutes. After 15
+# it gives up and marks the run as failed, although nothing was tested. Cancel the run
+# before that. This ends as soon as a Mac takes the job.
+on:
+  workflow_call:
+
+permissions:
+  actions: write
+
+jobs:
+  wait:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mac='[.jobs[] | select(.labels[0] // "" | startswith("macos"))][0]'
+          for _ in $(seq 26); do
+            state=$(gh api "$RUN/jobs" --jq "$mac"' | if . == null then "waiting" elif .status == "completed" or (.runner_name // "") != "" then "taken" else "waiting" end' || echo unknown)
+            if [ "$state" = taken ]; then exit; fi
+            sleep 30
+          done
+          echo "::warning::GitHub did not provide a Mac, so nothing was tested on macOS."
+          # The token of a pull request from a fork cannot do this.
+          gh api --method POST "$RUN/cancel" || exit 0
+          sleep 120

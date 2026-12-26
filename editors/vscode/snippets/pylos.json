@@ -167,12 +167,28 @@
     ],
     "description": "Declare a mutable binding"
   },
+  "Owned value": {
+    "prefix": "own",
+    "body": [
+      "own ${1:name} = ${0:value}"
+    ],
+    "description": "Declare a value that its block frees"
+  },
   "Deferred call": {
     "prefix": "defer",
     "body": [
       "defer ${1:cleanup}($0)"
     ],
     "description": "Call a function at scope exit"
+  },
+  "Arena": {
+    "prefix": "arena",
+    "body": [
+      "arena {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Release everything a block allocates at its end"
   },
   "Array": {
     "prefix": "array",

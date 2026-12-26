@@ -1,0 +1,17 @@
+// OK twin of uaf_loop: the corrected program, no mistake.
+fn main() {
+    var prev = ""
+    for i in 0..4 {
+        let cur = concat("item-", i)
+        if i > 0 {
+            println("previous ", prev)
+            free(prev)
+        }
+        prev = cur
+    }
+    free(prev)
+}
+
+test "run" {
+    main()
+}

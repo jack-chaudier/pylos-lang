@@ -1,12 +1,7 @@
 #!/usr/bin/env pylos
 fn square(x int) -> int => x * x
 
-let name = match argc() {
-    0 => "world",
-    _ => arg(0),
-}
-
-println("Hello, ", name, "!")
+println("Hello, ", arg(0, "world"), "!")
 for i in 1..=5 {
     println(i, " squared is ", square(i))
 }

@@ -1,0 +1,10 @@
+// MISTAKE: a string literal is freed directly. mistake-line=5 use-line=-
+fn main() {
+    let name = "pylos"
+    println(name)
+    free(name)
+}
+
+test "run" {
+    main()
+}

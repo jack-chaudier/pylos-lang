@@ -10,8 +10,6 @@
 #if defined(__SANITIZE_ADDRESS__) || defined(PY_ASAN)
 const char *__asan_default_options(void);
 const char *__asan_default_options(void) { return "detect_leaks=0:detect_stack_use_after_return=1"; }
-void *__asan_region_is_poisoned(void *, __SIZE_TYPE__);
-#define PY_FREED(p, size) __asan_region_is_poisoned((void *)(p), (size_t)(size))
 #define PY_SANITIZED 1
 #endif
 
@@ -52,6 +50,7 @@ struct sigaction { void (*sa_sigaction)(int, siginfo_t *, void *); uint32_t sa_m
 #define INT64_MIN (-INT64_MAX - 1)
 #define SIZE_MAX 18446744073709551615UL
 #define EOF (-1)
+#define ESRCH 3
 #define EINTR 4
 #define _IOFBF 0
 #define CLOCK_MONOTONIC 6
@@ -82,6 +81,7 @@ char *getenv(const char *);
 double strtod(const char *, char **);
 float strtof(const char *, char **);
 void *memcpy(void *, const void *, size_t);
+void *memset(void *, int, size_t);
 void *memchr(const void *, int, size_t);
 int memcmp(const void *, const void *, size_t);
 size_t strlen(const char *);
@@ -121,6 +121,9 @@ size_t pthread_get_stacksize_np(pthread_t);
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE 1
 #endif
+#ifdef PY_ARENAS
+#define _DEFAULT_SOURCE 1 // for the flags of mmap
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -130,6 +133,7 @@ size_t pthread_get_stacksize_np(pthread_t);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -143,6 +147,7 @@ static char **py_argv;
 /* How much stack each thread may use. It takes memory only once a program needs
  * it. On macOS native.pylos also tells the linker, for the main thread. */
 #define PY_STACK_SIZE ((size_t)1 << 28)
+#define PY_SMALL_STACK ((size_t)1 << 23)
 static size_t py_thread_stack = PY_STACK_SIZE;
 
 /* Using up the stack raises SIGSEGV or SIGBUS with no room to handle it, so
@@ -153,9 +158,15 @@ typedef struct { uintptr_t top; uint64_t size; _Alignas(16) char stack[1 << 15];
 
 /* A failure, as it is written on stderr or handed to the test runner. Code
  * without optimization also knows the calls that led to it, from
- * runtime/trace.h. When the library stops, the error names the program's line
+ * runtime/trace.h. An optimized program that checks its use of memory (PY_SITES)
+ * knows only the call into the library. When the library stops, the error names the program's line
  * that called it. */
+#ifdef PY_TRACED
+// GCC without optimization compiles unused static functions, but not inline ones.
+#define PY_COLD static inline __attribute__((noinline, cold))
+#else
 #define PY_COLD static __attribute__((noinline, cold))
+#endif
 typedef struct { const char *function, *file; int line; } py_place;
 enum { PY_CALLERS = 8 };
 typedef struct {
@@ -309,7 +320,11 @@ static void py_fault(int number, siginfo_t *info, void *context) {
         // Nothing else faults in the stack or just below it. A function with
         // large arrays can skip over the guard page.
         overflow = memory && at < spare->top && spare->size && spare->top - at < spare->size + (1 << 23);
-#ifdef PY_TRACED
+#ifdef PY_SITES
+        // Neither tells where the program was: a stack that is used up, and a signal from
+        // another process, which has the code 0.
+        if (!overflow && info->si_code) own = py_trace_signal(&f, context, at, spare->top);
+#elif defined(PY_TRACED)
         own = py_trace_signal(&f, context, memory ? at : 0, spare->top);
 #endif
     }
@@ -382,6 +397,16 @@ static inline void py_catch_overflow(void *top) {
         getrlimit(RLIMIT_STACK, &limit);
     }
     py_use_spare(&spare, top, limit.rlim_cur);
+    // A limit on addresses with room for only a few large stacks would run out.
+    if (!getrlimit(RLIMIT_AS, &limit) && limit.rlim_cur / 32 < PY_STACK_SIZE) {
+        py_thread_stack = PY_SMALL_STACK;
+#ifdef __GLIBC__
+        // So would glibc, which sets 64 MB of addresses aside for each of the
+        // first threads that allocate, 8 for each core. One heap serves them all.
+        int mallopt(int, int);
+        mallopt(-8 /* M_ARENA_MAX */, 1);
+#endif
+    }
 #endif
     action.sa_sigaction = py_fault;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
@@ -403,8 +428,14 @@ static inline py_spare *py_enter(void *top) {
 #endif
     return spare;
 }
+#ifdef PY_ARENAS
+static void py_arena_rest(void);
+#endif
 static inline void py_leave(py_spare *spare) {
     stack_t none = {0};
+#ifdef PY_ARENAS
+    py_arena_rest();
+#endif
     if (!spare) return;
     none.ss_size = sizeof(spare->stack);
     none.ss_flags = SS_DISABLE;
@@ -446,9 +477,13 @@ static _Noreturn void py_panic(py_str msg, const char *file, int line) {
     py_failure f = {.kind = "panic: ", .message = msg};
     py_stop(&f, file, line);
 }
-PY_COLD _Noreturn void py_bad_status(int64_t status, const char *file, int line) {
+/* The end of a function that never returns, so nothing gets here unless the compiler is wrong. */
+PY_COLD _Noreturn void py_returned(const char *file, int line) {
+    py_fail(file, line, "a call that never returns has returned");
+}
+PY_COLD _Noreturn void py_bad_status(int64_t status, bool called, const char *file, int line) {
     char text[96];
-    snprintf(text, sizeof(text), "exit status %lld is outside 0..=255. Return 1 for a failure", (long long)status);
+    snprintf(text, sizeof(text), "exit status %lld is outside 0..=255. %s for a failure", (long long)status, called ? "Write exit(1)" : "Return 1");
     py_fail(file, line, text);
 }
 PY_COLD _Noreturn void py_bad_index(const char *what, int64_t i, int64_t len, const char *file, int line) {
@@ -466,21 +501,123 @@ PY_COLD _Noreturn void py_bad_slice(int64_t start, int64_t end, int64_t len, con
 /* A checked run has its own of these, in heap.c. */
 #ifdef PY_CHECKED
 bool py_usable(const void *p);
-#define PY_FREED(p, size) !py_usable(p)
 void *py_alloc(size_t size, int64_t count, const char *file, int line);
 void *py_resize(void *old, size_t size, const char *file, int line);
 void py_free(void *p, const char *file, int line);
+void *py_alloc_packet(size_t size, const char *file, int line);
+#define py_alloc_text(size, file, line) py_alloc(1, size, file, line)
+#else
+/* A program with an arena block also gets runtime/arena.h, which defines these. New
+ * memory comes from the arena py_now, or from C while that is null. */
+#ifdef PY_ARENAS
+struct py_arena;
+static _Thread_local struct py_arena *py_now;
+static inline bool py_in_arena(const void *p);
+static void *py_arena_take(size_t bytes, bool clear, const char *file, int line);
+static inline bool py_arena_extend(struct py_arena *a, const void *p, size_t bytes);
+static inline void py_free(void *p, const char *file, int line);
+static inline void *py_resize(void *old, size_t size, const char *file, int line);
 #else
 #define py_free(p, file, line) free(p)
 #define py_resize(old, size, file, line) realloc(old, size)
+#endif
+/* Up to this size, malloc and memset are faster than glibc's calloc, which does not
+ * reuse the blocks that a thread has just freed. A larger block can come from the
+ * system, already zeroed. */
+#ifdef __GLIBC__
+#define PY_SMALL 1024
+#else
+#define PY_SMALL 0
+#endif
+static inline void *py_clear_small(size_t bytes) {
+    void *p = malloc(bytes);
+    __asm__("" : "+r"(p)); // Without this, cc makes a calloc of the pair.
+    return p ? memset(p, 0, bytes) : p;
+}
+/* A call of its own keeps programs small, and cc knows that nothing else points there. */
+__attribute__((noinline, malloc)) static void *py_clear(size_t bytes) {
+    return bytes <= PY_SMALL ? py_clear_small(bytes) : calloc(1, bytes);
+}
 static inline void *py_alloc(size_t size, int64_t count, const char *file, int line) {
     if (count < 0 || (size && (uint64_t)count > SIZE_MAX / size))
         py_fail(file, line, "invalid allocation size");
+#ifdef PY_ARENAS
+    if (__builtin_expect(py_now != NULL, 0)) return py_arena_take(size * (size_t)count, true, file, line);
+#endif
+#ifdef PY_SANITIZED
+    // A sanitizer has its own allocator, where the rest gains nothing.
     void *p = calloc(count ? (size_t)count : 1, size);
+#else
+    size_t bytes = size * (count ? (size_t)count : 1);
+    void *p = __builtin_constant_p(bytes) && bytes <= PY_SMALL ? py_clear_small(bytes) : py_clear(bytes);
+#endif
     if (!p) py_fail(file, line, "out of memory");
     return p;
 }
+/* Room for text that is written at once, so there is no need to clear it. */
+static inline void *py_alloc_text(int64_t size, const char *file, int line) {
+#ifdef PY_ARENAS
+    if (__builtin_expect(py_now != NULL, 0)) return py_arena_take((size_t)size, false, file, line);
 #endif
+    void *p = malloc(size ? (size_t)size : 1);
+    if (!p) py_fail(file, line, "out of memory");
+    return p;
+}
+/* The arguments of a new thread, which can outlive the arena that starts it. */
+static inline void *py_alloc_packet(size_t size, const char *file, int line) {
+#ifdef PY_ARENAS
+    struct py_arena *now = py_now;
+    py_now = NULL;
+    void *p = py_alloc(size, 1, file, line);
+    py_now = now;
+    return p;
+#else
+    return py_alloc(size, 1, file, line);
+#endif
+}
+#endif
+/* The home of a collection that was stored in a place says where its storage belongs. One
+ * with storage keeps its home. One without a home takes that of the place: the id of an
+ * arena with a minus sign for a variable, and 0 for memory, where the first growth decides.
+ * The minus sign tells later that this is a variable. An empty one that has a home was
+ * copied from another place, and gets the home that lasts longer, which has the lower id. */
+#if defined(PY_ARENAS) || defined(PY_CHECKED)
+#ifdef PY_CHECKED
+__attribute__((pure)) int64_t py_home_at(const int64_t *home);
+#else
+static inline int64_t py_home_at(const int64_t *home);
+#endif
+static inline void py_home_set(int64_t *home, int64_t room, int64_t place) {
+    int64_t id = *home < 0 ? -*home : *home;
+    if (id > 1 && !room) {
+        int64_t other = place < 0 ? -place : py_home_at(home);
+        if (id >= other) id = 0;
+    }
+    *home = !id ? place : place < 0 ? -id : id;
+}
+/* The same for the copy of one that lies in memory. */
+static inline void py_home_from(int64_t *home, const int64_t *from) {
+    if (!*home) *home = -py_home_at(from);
+}
+static inline int64_t py_home_kept(int64_t old) { return old < 0 ? old : 0; }
+#endif
+/* List.reserve calls this to grow its storage in place. Null means that it has to
+ * move the items itself: always in a checked run, which has to notice old views, and when
+ * there is no memory, so that the program ends at the alloc of List.reserve. */
+void *py_grow(int64_t old, int64_t count, int64_t size) {
+#ifndef PY_CHECKED
+#ifdef PY_ARENAS
+    if (py_now) {
+        if (!size || count > INT64_MAX / size) return NULL;
+        if (!old) return py_arena_take((size_t)(count * size), false, NULL, 0);
+        return py_arena_extend(py_now, (void *)old, (size_t)(count * size)) ? (void *)old : NULL;
+    }
+#endif
+    if (size && count <= INT64_MAX / size) return realloc((void *)old, (size_t)(count * size));
+#endif
+    (void)old, (void)count, (void)size;
+    return NULL;
+}
 static inline uint64_t py_load64(const uint8_t *p) {
     uint64_t x;
     memcpy(&x, p, 8);
@@ -559,6 +696,8 @@ static inline void py_out_open(py_out *out, const char *path, int line) {
 #else
 #define PY_CALL
 #endif
+/* The output code says __builtin_memcpy, because some Linux distributions define
+ * _FORTIFY_SOURCE, which makes memcpy a call that checks the size again. */
 /* Kept out of line, so that printing a short line stays as small as it was. */
 __attribute__((noinline)) static void py_out_send(py_out *out, const void *text, size_t size) {
     if (out->file) {
@@ -568,11 +707,16 @@ __attribute__((noinline)) static void py_out_send(py_out *out, const void *text,
     }
     if (out->room - out->spilled < size) {
         out->room = 2 * (out->spilled + size);
+#ifdef PY_CHECKED
         uint8_t *grown = py_resize(out->spill, out->room, out->path, out->line);
+#else
+        // Never from an arena, which would keep each size until it ends.
+        uint8_t *grown = realloc(out->spill, out->room);
+#endif
         if (!grown) py_fail(out->path, out->line, "out of memory");
         out->spill = grown;
     }
-    memcpy(out->spill + out->spilled, text, size);
+    __builtin_memcpy(out->spill + out->spilled, text, size);
     out->spilled += size;
 }
 static inline void py_out_room(py_out *out, size_t need) {
@@ -591,7 +735,7 @@ static inline void py_out_str(py_out *out, py_str s) {
     if (size > sizeof(out->text)) {
         py_out_send(out, s.data, size);
     } else {
-        memcpy(out->text + out->len, s.data, size);
+        __builtin_memcpy(out->text + out->len, s.data, size);
         out->len += size;
     }
 }
@@ -641,11 +785,11 @@ static inline char *py_digits(char *end, uint64_t n, bool neg) {
         "8081828384858687888990919293949596979899";
     for (; n >= 100; n /= 100) {
         end -= 2;
-        memcpy(end, pairs + n % 100 * 2, 2);
+        __builtin_memcpy(end, pairs + n % 100 * 2, 2);
     }
     if (n >= 10) {
         end -= 2;
-        memcpy(end, pairs + n * 2, 2);
+        __builtin_memcpy(end, pairs + n * 2, 2);
     } else {
         *--end = (char)('0' + n);
     }
@@ -657,7 +801,7 @@ static inline void py_out_digits(py_out *out, uint64_t n, bool neg) {
     char *start = py_digits(buf + sizeof(buf), n, neg);
     size_t size = (size_t)(buf + sizeof(buf) - start);
     py_out_room(out, size);
-    memcpy(out->text + out->len, start, size);
+    __builtin_memcpy(out->text + out->len, start, size);
     out->len += size;
 }
 static inline void py_out_int(py_out *out, int64_t n) {
@@ -742,6 +886,11 @@ static inline void py_out_float(py_out *out, double x, bool narrow) {
         py_out_str(out, (py_str){(const uint8_t *)start, buf + sizeof(buf) - start});
         return;
     }
+    // The sign of a NaN depends on the C compiler.
+    if (x != x) {
+        py_out_str(out, (py_str){(const uint8_t *)"nan", 3});
+        return;
+    }
     for (; digits <= last; ++digits) {
         size = snprintf(buf, sizeof(buf), "%.*g", digits, x);
         if (narrow ? strtof(buf, NULL) == (float)x : strtod(buf, NULL) == x) break;
@@ -780,13 +929,6 @@ PY_COLD void py_show_part(py_out *out, py_str s, int64_t start, int64_t end) {
 enum { PY_SHOWN = 120 };
 PY_COLD void py_show_str(py_out *out, py_str s) {
     int64_t end = s.len < PY_SHOWN ? s.len : PY_SHOWN;
-#ifdef PY_FREED
-    // The call that failed may have freed its argument.
-    if (s.len > 0 && PY_FREED(s.data, end)) {
-        py_out_str(out, py_text_of("freed memory"));
-        return;
-    }
-#endif
     while (end < s.len && end > 0 && (s.data[end] & 0xc0) == 0x80) --end;
     py_show_part(out, s, 0, end);
 }
@@ -794,6 +936,70 @@ PY_COLD void py_claim_value(py_out *out, const char *before, py_str name) {
     py_out_str(out, py_text_of(before));
     py_out_str(out, name);
     py_out_str(out, py_text_of(" = "));
+}
+/* How a library function reads its first argument s: up to a zero byte, or, if s is long
+ * enough to hold the other text, its start or end, all up to where it found the other, or
+ * all places where the other could start. */
+enum { PY_READ_NAME, PY_READ_START, PY_READ_END, PY_READ_FOUND, PY_READ_SEARCHED };
+/* The end of the first part in s, which is there. A comparison at each place could take minutes
+ * in a repetitive text, so compare a remainder that takes each byte once, and then the bytes. */
+PY_COLD int64_t py_found_end(py_str s, py_str part) {
+    const uint64_t prime = 2147483629;
+    uint64_t wanted = 0, seen = 0, first = 1;
+    for (int64_t i = 0; i < part.len; ++i) {
+        wanted = (wanted * 256 + part.data[i]) % prime;
+        seen = (seen * 256 + s.data[i]) % prime;
+        if (i) first = first * 256 % prime;
+    }
+    int64_t end = part.len;
+    while (part.len && end < s.len && (seen != wanted || memcmp(s.data + end - part.len, part.data, (size_t)part.len) != 0)) {
+        seen = ((seen + (prime - first) * s.data[end - part.len]) % prime * 256 + s.data[end]) % prime;
+        ++end;
+    }
+    return end;
+}
+/* Write the name of s and what was read of it. If nothing was, the lengths gave the answer. */
+PY_COLD void py_claim_read(py_out *out, const char *before, py_str name, py_str s, py_str part, py_str part_name, int read) {
+    int64_t start = 0, end = s.len;
+    if (read != PY_READ_NAME && s.len < part.len) {
+        char digits[24];
+        py_out_str(out, py_text_of(before));
+        for (int side = 0; side < (part_name.len ? 2 : 1); ++side) {
+            py_out_str(out, py_text_of(side ? ", len(" : "len("));
+            py_out_str(out, side ? part_name : name);
+            py_out_str(out, py_text_of(") = "));
+            int size = snprintf(digits, sizeof(digits), "%lld", (long long)(side ? part.len : s.len));
+            py_out_str(out, (py_str){(const uint8_t *)digits, size});
+        }
+        return;
+    }
+    if (read == PY_READ_NAME) {
+        const uint8_t *zero = s.len ? memchr(s.data, 0, (size_t)s.len) : NULL;
+        if (zero) end = zero - s.data + 1;
+    } else if (read == PY_READ_START) {
+        end = part.len;
+    } else if (read == PY_READ_END) {
+        start = s.len - part.len;
+    } else if (read == PY_READ_SEARCHED) {
+        end = s.len - part.len + 1;
+    } else {
+        end = py_found_end(s, part);
+    }
+    // The end of what a search read or of a suffix matters most, otherwise the start.
+    if (end - start > PY_SHOWN) {
+        if (read == PY_READ_END || read == PY_READ_FOUND) start = end - PY_SHOWN;
+        else end = start + PY_SHOWN;
+    }
+    // Leave out a character that is cut. A byte that was not read does not say that it is.
+    while (start && start < end && (s.data[start] & 0xc0) == 0x80) ++start;
+    int64_t last = end;
+    while (last > start && end - last < 3 && (s.data[last - 1] & 0xc0) == 0x80) --last;
+    if (end < s.len && last > start) {
+        uint8_t lead = s.data[last - 1];
+        if (end - last + 1 < (lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1)) end = last - 1;
+    }
+    py_claim_value(out, before, name);
+    py_show_part(out, s, start, end);
 }
 // Both sides of a comparison follow its source.
 PY_COLD void py_claim_strings(py_out *out, py_str a, const char *op, py_str b) {
@@ -818,7 +1024,7 @@ PY_COLD void py_claim_strings(py_out *out, py_str a, const char *op, py_str b) {
         py_show_part(out, s, start, end);
     }
     py_out_byte(out, ')');
-    char note[96];
+    char note[128];
     int size = snprintf(note, sizeof(note), ". They differ from byte %lld on, and have %lld and %lld bytes",
                         (long long)same, (long long)a.len, (long long)b.len);
     if (same < a.len || same < b.len) py_out_str(out, (py_str){(const uint8_t *)note, size});
@@ -827,33 +1033,60 @@ PY_COLD _Noreturn void py_claim_fail(py_out *out, const char *file, int line) {
     py_failure f = {.kind = "runtime error: ", .message = py_out_text(out)};
     py_stop(&f, file, line);
 }
+#ifdef PY_SANITIZED
+// The sanitizer's search for leaks takes any word on the stack that points to a
+// block for a use of it. It also reads what finished calls left below the ones
+// still running, as far down as its own calls go, and a pointer left there hid
+// the leak. Nothing below this call is in use, so it can be cleared.
+__attribute__((noinline, no_sanitize("address"))) static void py_forget_calls(void) {
+    volatile uintptr_t left[1 << 13];
+    for (size_t i = 0; i < sizeof(left) / sizeof(*left); ++i) left[i] = 0;
+}
+#endif
 // A short fwrite can set the error flag before the final flush. A small
 // buffered write can instead fail only at exit. Check both before success.
 static inline int py_finish(int status) {
+#ifdef PY_SANITIZED
+    py_forget_calls();
+#endif
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fputs("cannot write standard output\n", stderr);
         return status ? status : 1;
     }
     return status;
 }
-static inline void py_status(int64_t status, const char *file, int line) {
-    if ((uint64_t)status > 255) py_bad_status(status, file, line);
+static inline void py_status(int64_t status, bool called, const char *file, int line) {
+    if ((uint64_t)status > 255) py_bad_status(status, called, file, line);
 }
-static inline py_str py_arg(int64_t i, const char *file, int line) {
-    if (i < 0 || i >= py_argc - 1) py_bad_index("argument", i, py_argc - 1, file, line);
+static inline py_str py_arg_or(int64_t i, py_str other) {
+    if (i < 0 || i >= py_argc - 1) return other;
     const char *s = py_argv[i + 1];
     return (py_str){(const uint8_t *)s, (int64_t)strlen(s)};
 }
+static inline py_str py_arg(int64_t i, const char *file, int line) {
+    if (i < 0 || i >= py_argc - 1) py_bad_index("argument", i, py_argc - 1, file, line);
+    return py_arg_or(i, (py_str){0});
+}
+/* The text of one byte, which nobody has to free. */
+static inline py_str py_char(uint8_t c) {
+#define PY_4(n) n, n + 1, n + 2, n + 3
+#define PY_32(n) PY_4(n), PY_4(n + 4), PY_4(n + 8), PY_4(n + 12), PY_4(n + 16), PY_4(n + 20), PY_4(n + 24), PY_4(n + 28)
+    static const uint8_t bytes[256] = {PY_32(0), PY_32(32), PY_32(64), PY_32(96), PY_32(128), PY_32(160), PY_32(192), PY_32(224)};
+#undef PY_32
+#undef PY_4
+    return (py_str){&bytes[c], 1};
+}
 static inline py_str py_concat(py_str a, py_str b, const char *file, int line) {
     if (a.len > INT64_MAX - b.len) py_fail(file, line, "string too long");
-    uint8_t *buf = py_alloc(1, a.len + b.len, file, line);
+    uint8_t *buf = py_alloc_text(a.len + b.len, file, line);
     if (a.len) memcpy(buf, a.data, (size_t)a.len);
     if (b.len) memcpy(buf + a.len, b.data, (size_t)b.len);
     return (py_str){buf, a.len + b.len};
 }
 static inline py_str py_copy(const char *start, const char *end, const char *file, int line) {
-    char *buf = py_alloc(1, end - start + 1, file, line);
+    char *buf = py_alloc_text(end - start + 1, file, line);
     memcpy(buf, start, (size_t)(end - start));
+    buf[end - start] = 0;
     return (py_str){(uint8_t *)buf, end - start};
 }
 /* The longest result has a sign, 309 digits, a point and 100 places. */
@@ -866,6 +1099,7 @@ static inline py_str py_fixed(char *buf, double x, int64_t places, const char *f
         char *start = py_decimal(end, py_scale(parts.m, parts.e, (int)places), (int)places, parts.neg);
         return (py_str){(const uint8_t *)start, end - start};
     }
+    if (x != x) return (py_str){(const uint8_t *)"nan", 3};
     return (py_str){(const uint8_t *)buf, snprintf(buf, PY_FIXED, "%.*f", (int)places, x)};
 }
 static inline void py_out_fixed(py_out *out, double x, int64_t places, const char *file, int line) {
@@ -886,6 +1120,13 @@ static inline py_str py_concat_int(int64_t n, const char *file, int line) {
 /* Text on the heap already belongs to the caller. */
 static inline py_str py_out_take(py_out *out) {
     py_str s = py_out_text(out);
+#ifdef PY_ARENAS
+    if (out->spill && py_now) {
+        uint8_t *own = memcpy(py_alloc_text(s.len, out->path, out->line), s.data, (size_t)s.len);
+        free(out->spill);
+        return (py_str){own, s.len};
+    }
+#endif
     if (out->spill) {
         uint8_t *fit = py_resize(out->spill, (size_t)s.len, out->path, out->line);
         return (py_str){fit ? fit : s.data, s.len};
@@ -958,7 +1199,37 @@ static inline void py_sleep(double seconds, const char *file, int line) {
     struct timespec t = {whole, (long)((seconds - (double)whole) * 1e9)};
     while (nanosleep(&t, &t)) if (errno != EINTR) py_fail(file, line, "sleep failed");
 }
-static inline py_thread py_spawn(void *(*fn)(void *), void *arg) {
+#ifdef PY_SANITIZED
+// A sanitizer ends the program in its own words when a thread is joined a second
+// time, before pthread_join can answer. These are the threads not yet joined.
+static struct {
+    pthread_t *threads;
+    size_t len, room;
+    char lock;
+} py_unjoined;
+// Adds a thread, or takes one out and says whether it was there.
+static bool py_unjoined_change(pthread_t t, bool add) {
+    bool found = false, grown = true;
+    while (__atomic_test_and_set(&py_unjoined.lock, __ATOMIC_ACQUIRE)) nanosleep(&(struct timespec){0, 1000}, NULL);
+    if (add) {
+        if (py_unjoined.len == py_unjoined.room) {
+            size_t room = py_unjoined.room ? py_unjoined.room * 2 : 16;
+            pthread_t *threads = realloc(py_unjoined.threads, room * sizeof(*threads));
+            grown = threads != NULL;
+            if (grown) py_unjoined.threads = threads, py_unjoined.room = room;
+        }
+        if (grown) py_unjoined.threads[py_unjoined.len++] = t;
+    } else {
+        for (size_t i = py_unjoined.len; i-- > 0 && !found;) {
+            found = py_unjoined.threads[i] == t;
+            if (found) py_unjoined.threads[i] = py_unjoined.threads[--py_unjoined.len];
+        }
+    }
+    __atomic_clear(&py_unjoined.lock, __ATOMIC_RELEASE);
+    return add ? grown : found;
+}
+#endif
+static inline py_thread py_spawn(void *(*fn)(void *), void *arg, const char *file, int line) {
     pthread_t t;
     pthread_attr_t attributes;
     int error = pthread_attr_init(&attributes);
@@ -967,18 +1238,35 @@ static inline py_thread py_spawn(void *(*fn)(void *), void *arg) {
         error = pthread_create(&t, &attributes, fn, arg);
         if (error) {
             // A limit on address space can leave room for smaller stacks only.
-            __atomic_store_n(&py_thread_stack, (size_t)1 << 23, __ATOMIC_RELAXED);
-            pthread_attr_setstacksize(&attributes, (size_t)1 << 23);
+            __atomic_store_n(&py_thread_stack, PY_SMALL_STACK, __ATOMIC_RELAXED);
+            pthread_attr_setstacksize(&attributes, PY_SMALL_STACK);
             error = pthread_create(&t, &attributes, fn, arg);
         }
         pthread_attr_destroy(&attributes);
     }
-    if (error) py_fail("spawn", 0, strerror(error));
+    if (error) {
+        char text[160];
+        snprintf(text, sizeof(text), "cannot start a thread: %s", strerror(error));
+        py_fail(file, line, text);
+    }
+#ifdef PY_SANITIZED
+    if (!py_unjoined_change(t, true)) py_fail(file, line, "out of memory");
+#endif
     return t;
 }
 static inline void py_join(py_thread t, const char *file, int line) {
+    if (!t) py_fail(file, line, "this thread was never started. Join what spawn returned");
+#if defined(PY_SANITIZED)
+    int error = py_unjoined_change(t, false) ? pthread_join(t, NULL) : ESRCH;
+#elif defined(__linux__)
+    // The handle points into the thread's stack, which goes back to the system
+    // after the first join. Looking there again would end the program without a word.
+    uintptr_t page = (uintptr_t)t & -(uintptr_t)sysconf(_SC_PAGESIZE);
+    int error = msync((void *)page, 1, MS_ASYNC) && errno == ENOMEM ? ESRCH : pthread_join(t, NULL);
+#else
     int error = pthread_join(t, NULL);
-    if (error) py_fail(file, line, strerror(error));
+#endif
+    if (error) py_fail(file, line, error == ESRCH ? "the thread was joined before. Join each one once" : strerror(error));
 }
 /* Checks used by generated code. */
 #if defined(__APPLE__)
@@ -994,6 +1282,11 @@ static inline void py_nonnull(const void *p, const char *file, int line) {
 static inline int64_t py_index(int64_t i, int64_t len, const char *file, int line) {
     if ((uint64_t)i >= (uint64_t)len) py_bad_index("index", i, len, file, line);
     return i;
+}
+/* Whether i + offset is an index for each i from low up to high. */
+static inline bool py_fits(int64_t low, int64_t high, int64_t offset, int64_t len) {
+    int64_t first, end;
+    return !__builtin_add_overflow(low, offset, &first) && !__builtin_add_overflow(high, offset, &end) && first >= 0 && end <= len;
 }
 static inline void py_bounds(int64_t start, int64_t end, int64_t len, const char *file, int line) {
     if (start < 0 || end < start || end > len) py_bad_slice(start, end, len, file, line);

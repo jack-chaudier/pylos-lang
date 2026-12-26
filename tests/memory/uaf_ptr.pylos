@@ -1,0 +1,19 @@
+// MISTAKE: a node is read through a *T after free. mistake-line=10 use-line=14
+struct Node {
+    value int,
+    next *Node
+}
+
+fn main() {
+    let p = data(alloc(Node, 1))
+    p.value = 5
+    if argc() == 0 { free(p) }
+    let q = data(alloc(Node, 1))
+    defer free(q)
+    q.value = 1000
+    println(p.value)
+}
+
+test "run" {
+    main()
+}

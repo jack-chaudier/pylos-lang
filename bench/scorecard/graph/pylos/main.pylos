@@ -1,0 +1,284 @@
+import "std/list"
+import "std/text"
+
+const lcg_mul uint = 6364136223846793005
+const lcg_add uint = 1442695040888963407
+const modulus int = 1_000_000_007
+const unreached int = -1
+
+struct Rng {
+    state uint
+}
+
+fn Rng.next(r *Rng) -> uint {
+    r.state = r.state * lcg_mul + lcg_add
+    return r.state >> 33
+}
+
+fn Rng.below(r *Rng, n int) -> int => (r.next() % n as uint) as int
+
+struct Item {
+    dist int
+    node int
+}
+
+fn Item.before(a Item, b Item) -> bool => a.dist < b.dist or (a.dist == b.dist and a.node < b.node)
+
+struct Heap {
+    items List[Item]
+}
+
+fn Heap.push(h *Heap, item Item) {
+    h.items.push(item)
+    var i = len(h.items) - 1
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if not item.before(h.items[parent]) {
+            break
+        }
+        h.items[i] = h.items[parent]
+        i = parent
+    }
+    h.items[i] = item
+}
+
+fn Heap.pop(h *Heap) -> ?Item {
+    let last = h.items.pop() else return none
+    let n = len(h.items)
+    if n == 0 {
+        return last
+    }
+    let top = h.items[0]
+    var i = 0
+    while true {
+        var child = 2 * i + 1
+        if child >= n {
+            break
+        }
+        if child + 1 < n and h.items[child + 1].before(h.items[child]) {
+            child += 1
+        }
+        if not h.items[child].before(last) {
+            break
+        }
+        h.items[i] = h.items[child]
+        i = child
+    }
+    h.items[i] = last
+    return top
+}
+
+fn Heap.free(h *Heap) {
+    h.items.free()
+}
+
+struct Graph {
+    offsets []i32
+    targets []i32
+    weights []i32
+}
+
+fn Graph.random(n int, m int, seed uint) -> Graph {
+    var rng = Rng { state: seed }
+    let from = alloc(i32, m)
+    let to = alloc(i32, m)
+    let cost = alloc(i32, m)
+    defer free(from)
+    defer free(to)
+    defer free(cost)
+    for e in 0..m {
+        from[e] = rng.below(n) as i32
+        to[e] = rng.below(n) as i32
+        cost[e] = (rng.below(1000) + 1) as i32
+    }
+    let g = Graph { offsets: alloc(i32, n + 1), targets: alloc(i32, m), weights: alloc(i32, m) }
+    for e in 0..m {
+        g.offsets[from[e] as int + 1] += 1
+    }
+    for v in 0..n {
+        g.offsets[v + 1] += g.offsets[v]
+    }
+    let at = alloc(i32, n)
+    defer free(at)
+    for v in 0..n {
+        at[v] = g.offsets[v]
+    }
+    for e in 0..m {
+        let slot = at[from[e] as int] as int
+        g.targets[slot] = to[e]
+        g.weights[slot] = cost[e]
+        at[from[e] as int] += 1
+    }
+    return g
+}
+
+fn Graph.free(g Graph) {
+    free(g.offsets)
+    free(g.targets)
+    free(g.weights)
+}
+
+fn dijkstra(g Graph, source int, dist []int, heap *Heap) {
+    for v in 0..len(dist) {
+        dist[v] = unreached
+    }
+    dist[source] = 0
+    heap.push(Item { dist: 0, node: source })
+    while let item = heap.pop() {
+        if item.dist > dist[item.node] {
+            continue
+        }
+        let first = g.offsets[item.node] as int
+        let last = g.offsets[item.node + 1] as int
+        for e in first..last {
+            let v = g.targets[e] as int
+            let d = item.dist + g.weights[e] as int
+            if dist[v] == unreached or d < dist[v] {
+                dist[v] = d
+                heap.push(Item { dist: d, node: v })
+            }
+        }
+    }
+}
+
+fn graph_part(n int) {
+    let g = Graph.random(n, 5 * n, 12345)
+    defer g.free()
+    let dist = alloc(int, n)
+    defer free(dist)
+    var heap = Heap { items: List.new() }
+    defer heap.free()
+    for k in 0..4 {
+        let source = k * (n / 4)
+        dijkstra(g, source, dist, &heap)
+        var reachable = 0
+        var farthest = 0
+        var sum = 0
+        for d in dist {
+            if d != unreached {
+                reachable += 1
+                if d > farthest {
+                    farthest = d
+                }
+                sum = (sum + d) % modulus
+            }
+        }
+        println("source ", source, " reachable ", reachable, " max ", farthest, " sum ", sum)
+    }
+}
+
+struct Node {
+    value int
+    left *Node
+    right *Node
+}
+
+fn build(depth int, rng *Rng) -> *Node {
+    let node = data(alloc(Node, 1))
+    node.value = rng.next() as int >> 7
+    if depth > 0 {
+        node.left = build(depth - 1, rng)
+        node.right = build(depth - 1, rng)
+    }
+    return node
+}
+
+fn checksum(node *Node) -> int {
+    if node == null {
+        return 0
+    }
+    return node.value + checksum(node.left) + checksum(node.right)
+}
+
+fn destroy(node *Node) {
+    if node == null {
+        return
+    }
+    destroy(node.left)
+    destroy(node.right)
+    free(node)
+}
+
+fn tree_part(depth int) {
+    var rng = Rng { state: 67890 }
+    let big = build(depth, &rng)
+    println("depth ", depth, " checksum ", checksum(big))
+    destroy(big)
+    for d in 4..=depth by 4 {
+        let trees = 1 << (depth - d + 4)
+        var sum = 0
+        for _ in 0..trees {
+            let tree = build(d, &rng)
+            sum += checksum(tree)
+            destroy(tree)
+        }
+        println("trees ", trees, " depth ", d, " checksum ", sum)
+    }
+}
+
+fn main() -> int {
+    if argc() < 2 {
+        eprintln("usage: graph N D [1|2|both]")
+        return 2
+    }
+    let n = arg(0).to_int() else return 2
+    let depth = arg(1).to_int() else return 2
+    var part = "both"
+    if argc() > 2 {
+        part = arg(2)
+    }
+    if part == "1" or part == "both" {
+        graph_part(n)
+    }
+    if part == "2" or part == "both" {
+        tree_part(depth)
+    }
+    return 0
+}
+
+test "heap pops in order" {
+    var heap = Heap { items: List.new() }
+    defer heap.free()
+    var rng = Rng { state: 1 }
+    for i in 0..500 {
+        heap.push(Item { dist: rng.below(50), node: i })
+    }
+    var previous = Item { dist: -1, node: -1 }
+    var count = 0
+    while let item = heap.pop() {
+        assert(previous.before(item))
+        previous = item
+        count += 1
+    }
+    assert(count == 500)
+}
+
+test "tree build, walk and free" {
+    var rng = Rng { state: 67890 }
+    var same = Rng { state: 67890 }
+    let tree = build(5, &rng)
+    var expected = 0
+    for _ in 0..63 {
+        expected += same.next() as int >> 7
+    }
+    assert(checksum(tree) == expected)
+    destroy(tree)
+}
+
+test "small graph" {
+    let g = Graph.random(100, 500, 12345)
+    defer g.free()
+    assert(g.offsets[100] == 500)
+    let dist = alloc(int, 100)
+    defer free(dist)
+    var heap = Heap { items: List.new() }
+    defer heap.free()
+    dijkstra(g, 0, dist, &heap)
+    for v in 0..100 {
+        if dist[v] != unreached {
+            for e in g.offsets[v] as int..g.offsets[v + 1] as int {
+                assert(dist[g.targets[e] as int] <= dist[v] + g.weights[e] as int)
+            }
+        }
+    }
+}

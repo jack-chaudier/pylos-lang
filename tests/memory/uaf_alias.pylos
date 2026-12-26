@@ -1,0 +1,15 @@
+// MISTAKE: a slice is read through a second name after free of the first. mistake-line=6 use-line=10
+fn main() {
+    let a = alloc(int, 4)
+    a[0] = 7
+    let b = a
+    if argc() == 0 { free(a) }
+    let c = alloc(int, 4)
+    defer free(c)
+    c[0] = 99
+    println(b[0])
+}
+
+test "run" {
+    main()
+}

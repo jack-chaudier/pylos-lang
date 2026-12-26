@@ -1,12 +1,17 @@
 // A failed assertion shows the part of its condition that did not hold, as
 // written and with the values in it. Everything is evaluated once. The code
-// that explains runs only after a failure.
+// that explains runs only after a failure, and reads no memory that the condition did not use.
 import "ast"
 import "body"
 import "calls"
+import "checked"
 import "core"
+import "differ"
+import "equal"
 import "expr"
+import "methods"
 import "program"
+import "show"
 import "types"
 
 fn call_assert(b *Body, n *Node) -> Value {
@@ -29,13 +34,14 @@ fn assert_part(b *Body, call *Node, shown *Node, wanted bool) {
         n = n.a
         want = not want
     }
+    n = ordered(b, n)
     if n.kind == K.Binary and ((want and n.name == "&&") or (not want and n.name == "||")) {
         assert_part(b, call, n.a, want)
         assert_part(b, call, n.b, want)
         return
     }
     var sides = Comparison { op: "", left: none_yet(), right: none_yet(), holds: none_yet() }
-    var arguments = Witness { n: null, v: none_yet(), next: null }
+    var arguments = Witness { n: null, v: none_yet(), read: "", next: null }
     if n.kind == K.Binary and expr_compare(n.name) {
         sides = comparison(b, n, true)
     } else {
@@ -54,7 +60,7 @@ fn assert_part(b *Body, call *Node, shown *Node, wanted bool) {
     if not want and shown == n {
         source_text = cat3(m, "not (", source_text, ")")
     }
-    explain(b, call, source_text, sides, arguments.next)
+    explain(b, call, n, source_text, sides, arguments.next, want)
     line(b, "}")
 }
 
@@ -68,22 +74,8 @@ fn showable(ty *Type) -> bool {
     return printer(ty) != ""
 }
 
-fn show(b *Body, out str, v Value) {
-    let m = b.mem
-    if v.ty == null {
-        line(b, cat3(m, "py_out_str(", out, ", py_text_of(\"none\"));"))
-    } else if v.ty.kind == T.Option {
-        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
-        show(b, out, plain(v.ty.inner, cat3(m, "(", v.code, ").f_value")))
-        line(b, "} else {")
-        show(b, out, none_yet())
-        line(b, "}")
-    } else if v.ty.kind == T.Str {
-        line(b, cat5(m, "py_show_str(", out, ", ", v.code, ");"))
-    } else {
-        print_value(b, cat3(m, "(*", out, ")"), v)
-    }
-}
+// Whether a side of a comparison can be shown.
+fn comparable(b *Body, ty *Type) -> bool => ty == null or unshown(b, ty) == ""
 
 // A value that the source shows already.
 fn literal_node(n *Node) -> bool {
@@ -94,8 +86,81 @@ fn literal_node(n *Node) -> bool {
     return k == K.Int or k == K.Float or k == K.Str or k == K.Bool or k == K.Null or k == K.None
 }
 
-fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Witness) {
+// A literal, or an array of them.
+fn literal_value(n *Node) -> bool {
+    if not array_literal(n) {
+        return literal_node(n)
+    }
+    var item = n.a
+    while item != null {
+        if not literal_node(item) {
+            return false
+        }
+        item = item.next
+    }
+    return true
+}
+
+// Write one side of a comparison, up to where it differs from the other. A side by itself is
+// not a part of a value, so an enum has only its case.
+fn show_side(b *Body, out str, v Value, other Value, n *Node, how str) {
     let m = b.mem
+    if v.ty == null or other.ty == null {
+        show_held(b, out, v, n)
+    } else if v.ty.kind == T.Option and other.ty.kind != T.Option {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+        show_side(b, out, plain(v.ty.inner, cat3(m, "(", v.code, ").f_value")), other, n, how)
+        line(b, "} else {")
+        say(b, out, "none")
+        line(b, "}")
+    } else if other.ty.kind == T.Option and v.ty.kind != T.Option {
+        line(b, cat3(m, "if ((", other.code, ").f_some) {"))
+        show_side(b, out, v, plain(other.ty.inner, cat3(m, "(", other.code, ").f_value")), n, how)
+        line(b, "} else {")
+        show_held(b, out, v, n)
+        line(b, "}")
+    } else if items_of(b, v.ty) != null and items_of(b, other.ty) != null {
+        // Only an array holds its items itself, so it has them all if the lengths differ.
+        let x = items_in(b, v)
+        let y = items_in(b, other)
+        if v.ty.kind == T.Array {
+            line(b, cat5(m, "if (", x.code, ".len != ", y.code, ".len) {"))
+            show_held(b, out, v, n)
+            line(b, "} else {")
+        }
+        tell(b, out, x, y, how)
+        if v.ty.kind == T.Array {
+            line(b, "}")
+        }
+    } else if numeric(v.ty) or v.ty.kind == T.Enum or v.ty.kind == T.Bool or v.ty.kind == T.Ptr {
+        show_held(b, out, v, n)
+    } else if v.ty.kind == T.Option and v.ty.inner.kind == T.Enum {
+        show_held(b, out, v, n)
+    } else {
+        tell(b, out, v, other, how)
+    }
+}
+
+// Write a value that the comparison or the call may not have looked into.
+fn show_held(b *Body, out str, v Value, n *Node) {
+    let m = b.mem
+    if v.ty != null and v.ty.kind == T.Enum {
+        print_value(b, cat3(m, "(*", out, ")"), v)
+    } else if v.ty != null and v.ty.kind == T.Option and v.ty.inner.kind == T.Enum {
+        line(b, cat3(m, "if ((", v.code, ").f_some) {"))
+        print_value(b, cat3(m, "(*", out, ")"), plain(v.ty.inner, cat3(m, "(", v.code, ").f_value")))
+        line(b, "} else {")
+        say(b, out, "none")
+        line(b, "}")
+    } else {
+        tell_held(b, out, v, literal_value(n))
+    }
+}
+
+fn explain(b *Body, call *Node, n *Node, source_text str, sides Comparison, arguments *Witness, want bool) {
+    let m = b.mem
+    let left = sides.left
+    let right = sides.right
     let message = pieces(b, call.a.next)
     let out = fresh(b)
     let add = cat3(m, "py_out_str(", out, ", ")
@@ -107,26 +172,42 @@ fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Wi
         line(b, cat(m, add, "py_text_of(\": \"));"))
     }
     line(b, cat3(m, add, literal(m, source_text), ");"))
-    let left = sides.left
-    let right = sides.right
-    if sides.op != "" and showable(left.ty) and showable(right.ty) {
+    if sides.op != "" and comparable(b, left.ty) and comparable(b, right.ty) {
         let op = c_quote(m, cat3(m, " ", sides.op, " "))
-        if left.ty == b.p.str_ty and right.ty == b.p.str_ty {
-            line(b, cat5(m, cat4(m, "py_claim_strings(", out, ", ", left.code), ", ", op, ", ", cat(m, right.code, ");")))
+        if left.ty != null and right.ty != null and stands_for_text(b, left.ty) and stands_for_text(b, right.ty) {
+            line(b, cat5(m, cat4(m, "py_claim_strings(", out, ", ", text_of(b, left).code), ", ", op, ", ", cat(m, text_of(b, right).code, ");")))
         } else {
             line(b, cat(m, add, "py_text_of(\" (\"));"))
-            show(b, out, left)
+            let how = fresh(b)
+            line(b, cat3(m, "py_telling ", how, " = {0, false};"))
+            show_side(b, out, left, right, n.a, how)
             line(b, cat4(m, add, "py_text_of(", op, "));"))
-            show(b, out, right)
+            line(b, cat(m, how, ".turned = true;"))
+            show_side(b, out, right, left, n.b, how)
             line(b, cat3(m, "py_out_byte(", out, ", ')');"))
+            let item = items_of(b, left.ty)
+            if item != null and item == items_of(b, right.ty) {
+                // Long slices that are nearly equal differ somewhere in the middle.
+                let x = items_in(b, left).code
+                let y = items_in(b, right).code
+                line(b, cat5(m, "if (", x, ".len == ", y, cat3(m, ".len && ", x, ".len > PY_TOLD) {")))
+                line(b, cat5(m, "py_tell_note(", out, ", ", first_difference(b, item, x, y, call.at), cat3(m, ", ", x, ".len);\n}")))
+            }
         }
     }
     var before = "\" (\""
     var item = arguments
     while item != null {
-        if item.n.end > 0 and not literal_node(item.n) and item.v.ty.kind != T.Ptr and showable(item.v.ty) {
-            line(b, cat5(m, "py_claim_value(", out, ", ", before, cat3(m, ", ", literal(m, source_of(b, item.n)), ");")))
-            show(b, out, item.v)
+        // A function of the program may not look at its text, or free it.
+        let unread = item.v.ty.kind == T.Str and item.read == ""
+        if item.n.end > 0 and not literal_node(item.n) and item.v.ty.kind != T.Ptr and showable(item.v.ty) and not unread {
+            let name = literal(m, source_of(b, item.n))
+            if item.v.ty.kind == T.Str {
+                show_read(b, cat5(m, out, ", ", before, ", ", name), item, want)
+            } else {
+                line(b, cat5(m, "py_claim_value(", out, ", ", before, cat3(m, ", ", name, ");")))
+                show_held(b, out, item.v, item.n)
+            }
             before = "\", \""
         }
         item = item.next
@@ -135,4 +216,40 @@ fn explain(b *Body, call *Node, source_text str, sides Comparison, arguments *Wi
         line(b, cat3(m, "py_out_byte(", out, ", ')');"))
     }
     line(b, cat5(m, "py_claim_fail(", out, ", ", loc(b, call.at), ");"))
+}
+
+// Write the first argument of a library function, but only the bytes that the function
+// surely read, given its answer. The others may be freed by now.
+fn show_read(b *Body, start str, item *Witness, want bool) {
+    let m = b.mem
+    var read = item.read
+    var other = "py_text_of(\"\")"
+    var other_name = other
+    let part = item.next
+    if part != null and part.v.ty.kind == T.Str {
+        other = part.v.code
+        if not literal_node(part.n) {
+            other_name = literal(m, source_of(b, part.n))
+        }
+    }
+    if read == "PY_READ_FOUND" and want {
+        read = "PY_READ_SEARCHED"
+    }
+    line(b, cat5(m, cat3(m, "py_claim_read(", start, ", "), item.v.code, ", ", other, cat5(m, ", ", other_name, ", ", read, ");")))
+}
+
+// How a library function reads its first argument, or "" if it may not. Only a function that
+// gives a bool is shown with its arguments, and it goes here once it is known which bytes
+// it reads whatever the answer. starts_with, for one, answers from the lengths if it can.
+fn part_read(d *Decl, param *Member) -> str {
+    if param != d.params or not standard(d.src) {
+        return ""
+    }
+    return match d.n.name {
+        "str.starts_with" => "PY_READ_START",
+        "str.ends_with" => "PY_READ_END",
+        "str.contains" => "PY_READ_FOUND",
+        "io_write", "io_append", "io_rename", "io_remove", "io_exists", "io_make_dir" => "PY_READ_NAME",
+        _ => ""
+    }
 }

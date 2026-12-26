@@ -1,0 +1,16 @@
+// MISTAKE: memset in C writes more bytes than the block holds. mistake-line=8 use-line=-
+extern fn memset(p *byte, value i32, size uint) -> *byte
+
+fn main() {
+    let a = alloc(byte, 16)
+    let b = alloc(int, 4)
+    b[0] = 1
+    memset(data(a), 65, 96)
+    println(b[0])
+    free(a)
+    free(b)
+}
+
+test "run" {
+    main()
+}

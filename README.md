@@ -6,7 +6,7 @@
 </h1>
 
 [![Release](https://img.shields.io/github/v/release/jack-chaudier/pylos-lang?label=release&color=a4431f)](https://github.com/jack-chaudier/pylos-lang/releases/latest)
-[![CI](https://github.com/jack-chaudier/pylos-lang/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jack-chaudier/pylos-lang/actions/workflows/ci.yml)
+[![Nightly](https://github.com/jack-chaudier/pylos-lang/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/jack-chaudier/pylos-lang/actions/workflows/release.yml)
 [![License](https://img.shields.io/badge/license-MIT-a4431f)](LICENSE)
 
 Pylos is a small, statically typed language that runs like a script and compiles to native code. It is easy for a coding agent to learn: `pylos guide` prints the whole language on one page.
@@ -39,11 +39,11 @@ for line in ["3,4,8", "3,x,8"] {
 3,x,8 has a bad number
 ```
 
-- **Quick to run.** An unchanged script starts in about 5 ms. The first run after an edit compiles in about 100 ms.
+- **Quick to run.** On Linux x86-64 with GCC 13, an unchanged small script starts in about 5 ms. After an edit it first compiles, which takes about 100 ms.
 - **Fast when built.** Nine small programs run between 0.87 and 1.41 times the time of their Rust versions. [See the measurements](bench/README.md).
 - **Failure is a value.** A function that can fail returns an optional such as `?int`, or an enum with the reason. The compiler rejects a result that you ignore.
-- **Memory mistakes have a line.** Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines, and a test that leaks fails. Optimized builds carry no checks.
-- **Errors that help.** `pylos check --json` reports every broken function in a few milliseconds and often gives the code to write.
+- **Memory mistakes have a line.** Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines, and a test that leaks fails. Optimized builds leave these checks out, unless you ask for them with `build --checked`.
+- **Errors that help.** `pylos check --json` needs no C compiler and answers in a few milliseconds. It reports up to three errors in each broken function or test and in the top-level statements, up to 20 in all, and often gives the code to write. A syntax error does not hide the errors in other declarations.
 - **Self-hosted.** The compiler is written in Pylos and emits C11. There is no VM or garbage collector.
 
 The checks find most memory mistakes in the code that runs, not all of them. [Memory checks](docs/tooling.md#memory-checks) lists what they miss.
@@ -81,9 +81,11 @@ sudo make install   # optional, copies it to /usr/local/bin
 | Command | Purpose |
 | --- | --- |
 | `pylos FILE [ARGS...]` | Run a script |
-| `pylos check [--json] FILE` | Find errors without running or compiling |
+| `pylos -e CODE [ARGS...]` | Run the code itself |
+| `pylos run [OPTION] FILE` | Run a script with an option, such as `--leaks` |
+| `pylos check [--json] [--fix] FILE` | Find errors without running or compiling, and make the repairs that are certain |
 | `pylos test FILE` | Run the `test` blocks in a file and its imports, each in its own process |
-| `pylos build FILE [-o PATH]` | Write an optimized executable |
+| `pylos build FILE [-o PATH]` | Write an optimized executable. `--checked` keeps the memory checks |
 | `pylos fmt [--check] FILE...` | Format source |
 | `pylos emit-c FILE [-o PATH]` | Write self-contained C11 |
 | `pylos guide` | Print the language on one page |

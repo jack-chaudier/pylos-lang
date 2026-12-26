@@ -1,0 +1,17 @@
+// OK twin of thread_free_before_join: the corrected program, no mistake.
+fn read_later(xs []int) {
+    sleep(0.05)
+    println(xs[0])
+}
+
+fn main() {
+    let buf = alloc(int, 4)
+    buf[0] = 7
+    let t = spawn read_later(buf)
+    join(t)
+    free(buf)
+}
+
+test "run" {
+    main()
+}

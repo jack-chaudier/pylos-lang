@@ -1,0 +1,16 @@
+// MISTAKE: a popped item is read through a slice saved before the pop. mistake-line=10 use-line=11
+import "std/list"
+
+fn main() {
+    var stack List[int] = List.new()
+    defer stack.free()
+    stack.push(1)
+    stack.push(2)
+    let top = &stack[1]
+    stack.pop()
+    println(*top)
+}
+
+test "run" {
+    main()
+}

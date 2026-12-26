@@ -1,0 +1,16 @@
+// MISTAKE: a pointer into reserved storage is kept across insert(0). mistake-line=10 use-line=11
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.reserve(64)
+    xs.push(5)
+    let five = &xs[0]
+    if argc() == 0 { xs.insert(0, 1) }
+    println(*five)
+}
+
+test "run" {
+    main()
+}

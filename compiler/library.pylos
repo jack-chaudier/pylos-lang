@@ -1,0 +1,298 @@
+// A name of a standard module works without its import. When nothing in the program
+// has a name that the check meets, and a module has it, the program is loaded again with
+// that import, so everything after that is as if its line were written.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "expr"
+import "load"
+import "main"
+import "program"
+import "repair"
+import "types"
+
+struct LibraryName {
+    name str
+    module str
+    function bool
+    // Another module with the same name.
+    other str
+    next *LibraryName
+}
+
+fn library_add(p *Program, name str, module str, function bool) {
+    let slot = bucket(name, len(p.library))
+    var item = p.library[slot]
+    while item != null {
+        if item.name == name {
+            item.other = module
+            return
+        }
+        item = item.next
+    }
+    item = take(p.mem, sizeof(LibraryName)) as *LibraryName
+    item.name = name
+    item.module = module
+    item.function = function
+    item.next = p.library[slot]
+    p.library[slot] = item
+}
+
+// Every declaration of the library starts a line. A C function is for the module alone,
+// unless it is a method.
+fn library_index(p *Program) {
+    p.library = view(take(p.mem, 256 * sizeof(*LibraryName)) as **LibraryName, 256)
+    for module in standard_modules {
+        let code = standard_source(module)
+        for i in 1..len(code) {
+            let c = code[i]
+            if code[i - 1] != '\n' or (c != 'f' and c != 's' and c != 'e' and c != 'c') {
+                continue
+            }
+            var size = 0
+            for word in ["fn ", "struct ", "enum ", "const ", "extern fn "] {
+                if i + len(word) < len(code) and code[i..i + len(word)] == word {
+                    size = len(word)
+                }
+            }
+            if size > 0 {
+                let start = i + size
+                var end = start
+                while code[end] != '(' and code[end] != '[' and code[end] != ' ' {
+                    end += 1
+                }
+                let name = code[start..end]
+                if not underscored(name) and (size < len("extern fn ") or method_dot(name) > 0) {
+                    library_add(p, name, module, c == 'f' or size == len("extern fn "))
+                }
+            }
+        }
+    }
+}
+
+// Offer the functions of the library, or the methods it has on a type, as what was meant.
+fn library_function(p *Program, name str) -> bool {
+    if len(p.library) == 0 {
+        library_index(p)
+    }
+    var item = p.library[bucket(name, len(p.library))]
+    while item != null and not (item.function and item.name == name) {
+        item = item.next
+    }
+    return item != null
+}
+
+fn library_consider(p *Program, g *Guess, owner str) {
+    if len(p.library) == 0 {
+        library_index(p)
+    }
+    for first in p.library {
+        var item = first
+        while item != null {
+            let dot = method_dot(item.name)
+            if item.function and ((dot < 0 and owner == "") or (dot > 0 and item.name[..dot] == owner)) {
+                consider(g, item.name[dot + 1..])
+            }
+            item = item.next
+        }
+    }
+}
+
+// Load the module that has a function or, without one, a method of this name, before an error
+// that can only say how to write the call when the module is there. Then the error is the one
+// of a file that has the import. Return if there is none, or if the file has it already.
+fn library_advise(p *Program, src *Source, name str, method bool) {
+    if len(p.library) == 0 {
+        library_index(p)
+    }
+    if standard(src) {
+        return
+    }
+    for module in standard_modules {
+        for first in p.library {
+            var item = first
+            while item != null {
+                if item.module == module and item.function and ((method and method_named(item.name, name)) or (not method and item.name == name)) {
+                    if not has_module(src, module) {
+                        library_load(p, src, module)
+                    }
+                    return
+                }
+                item = item.next
+            }
+        }
+    }
+}
+
+fn has_module(src *Source, module str) -> bool {
+    var item = src.imports
+    while item != null and not (standard(item.file) and item.file.id[1..len(item.file.id) - 1] == module) {
+        item = item.next
+    }
+    return item != null
+}
+
+// The entry for a public name, or null. A value cannot be a function.
+fn library_name(p *Program, name str, value bool) -> *LibraryName {
+    if len(p.library) == 0 {
+        library_index(p)
+    }
+    var item = p.library[bucket(name, len(p.library))]
+    while item != null and (item.name != name or (value and item.function)) {
+        item = item.next
+    }
+    return item
+}
+
+// Whether some file of the program declares a name for other files.
+fn in_program(p *Program, name str) -> bool {
+    var d = p.names[bucket(name, len(p.names))]
+    while d != null and (d.n.name != name or standard(d.src)) {
+        d = d.chain
+    }
+    return d != null
+}
+
+fn needs(first *Need, src *Source, module str) -> bool {
+    var item = first
+    while item != null and (item.file != file_id(src) or item.module != module) {
+        item = item.next
+    }
+    return item != null
+}
+
+fn library_need(p *Program, src *Source, module str) {
+    if not needs(p.task.needs, src, module) {
+        let item = take(p.log.mem, sizeof(Need)) as *Need
+        item.file = file_id(src)
+        item.module = text_copy(p.log.mem, module)
+        item.next = p.task.needs
+        p.task.needs = item
+    }
+}
+
+fn method_named(name str, method str) -> bool => method_dot(name) > 0 and name[method_dot(name) + 1..] == method
+
+// Whether a type in reach of the file has a method of this name, so that a call of it need
+// not mean the one of a built-in type.
+fn has_method(p *Program, src *Source, name str) -> bool {
+    var d = p.first
+    while d != null {
+        if d.n.kind == K.Fn and d.owner != null and method_named(d.n.name, name) {
+            return true
+        }
+        d = d.next
+    }
+    for first in p.library {
+        var item = first
+        while item != null {
+            if method_named(item.name, name) and builtin_type(p, item.name[..method_dot(item.name)]) == null and needs(p.task.needs, src, item.module) {
+                return true
+            }
+            item = item.next
+        }
+    }
+    return false
+}
+
+// Collect every module that some name in a file could need, whatever else has the name.
+fn library_visit_wide(p *Program, src *Source, first *Node) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.Call or k == K.Named or k == K.Name or k == K.Record or k == K.Method {
+            for slot in p.library {
+                var item = slot
+                while item != null {
+                    if item.name == n.name or method_named(item.name, n.name) {
+                        library_need(p, src, item.module)
+                    }
+                    item = item.next
+                }
+            }
+        }
+        library_visit_wide(p, src, n.a)
+        library_visit_wide(p, src, n.b)
+        library_visit_wide(p, src, n.c)
+        library_visit_wide(p, src, n.d)
+        n = n.next
+    }
+}
+
+// Collect what else a file needs, first by its names and then by its methods.
+fn library_visit(p *Program, src *Source, first *Node, methods bool) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        var found *LibraryName = null
+        // join of one argument waits for a thread.
+        if not methods and (k == K.Call or k == K.Named or k == K.Name or k == K.Record) and (n.name != "join" or expr_count(n.a) > 1) {
+            found = library_name(p, n.name, k == K.Name)
+            if found != null and (in_program(p, n.name) or find(p, src, n.name, null, -1) != null) {
+                found = null
+            }
+        } else if methods and k == K.Method {
+            for owner in ["str", "byte", "int", "float"] {
+                let name = cat3(p.mem, owner, ".", n.name)
+                let entry = library_name(p, name, false)
+                if entry != null and not in_program(p, name) and find(p, src, name, null, -1) == null {
+                    found = entry
+                }
+            }
+            if found != null and has_method(p, src, n.name) {
+                found = null
+            }
+        }
+        if found != null and found.other == "" {
+            library_need(p, src, found.module)
+        }
+        library_visit(p, src, n.a, methods)
+        library_visit(p, src, n.b, methods)
+        library_visit(p, src, n.c, methods)
+        library_visit(p, src, n.d, methods)
+        n = n.next
+    }
+}
+
+// Go on with the module that has a name of the library. Return only when there is none,
+// so that the caller reports the name.
+fn library_find(p *Program, src *Source, name str, owner *Decl, at int, value bool) {
+    if standard(src) or (owner != null and not standard(owner.src)) or underscored(name) or (intrinsic(name) and name != "join") or builtin_type(p, name) != null {
+        return
+    }
+    let found = library_name(p, name, value)
+    if found == null or needs(p.task.needs, src, found.module) {
+        return
+    }
+    if found.other != "" {
+        reject(src, at, cat5(p.mem, cat3(p.mem, "'", name, "' is in both "), found.module, " and ", found.other, ". Add the import of the one that you mean"))
+    }
+    library_load(p, src, found.module)
+}
+
+// Load the program again with a module for a file, and with what else its files need. The
+// first time collects the modules that they are likely to need, and it is nearly always
+// enough. The second time takes each that they could need, and the third takes all, so
+// there are at most four loads whatever the program declares.
+fn library_load(p *Program, src *Source, module str) {
+    library_need(p, src, module)
+    p.task.loads += 1
+    var file = p.files
+    while file != null {
+        if not standard(file) and p.task.loads == 1 {
+            library_visit(p, file, file.root, false)
+            library_visit(p, file, file.root, true)
+        } else if not standard(file) and p.task.loads == 2 {
+            library_visit_wide(p, file, file.root)
+        } else if not standard(file) {
+            for name in standard_modules {
+                library_need(p, file, name)
+            }
+        }
+        file = file.next
+    }
+    p.task.files = p.files
+    p.task.reported = p.reported
+    exit(compile(p.task) as i32)
+}

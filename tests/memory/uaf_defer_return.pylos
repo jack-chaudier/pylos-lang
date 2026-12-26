@@ -1,0 +1,20 @@
+// MISTAKE: a function returns a view of a string it frees with defer. mistake-line=4 use-line=11
+fn key_of(n int) -> str {
+    let line = concat("user", n, "=on")
+    defer drop(line)
+    return line[0..5]
+}
+
+fn main() {
+    let a = key_of(1)
+    let b = key_of(2)
+    println(a, " ", b)
+}
+
+test "run" {
+    main()
+}
+
+fn drop[T](x T) {
+    free(x)
+}

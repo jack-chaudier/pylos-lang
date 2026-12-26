@@ -1,0 +1,34 @@
+// MISTAKE: a loop changes the values of a Map after a copy of it got another key. mistake-line=17 use-line=10
+import "std/map"
+
+struct Trader {
+    id int
+    cash int
+}
+
+fn pay(traders *Map[int, Trader], more int) {
+    for e in traders {
+        traders.at(e.key).cash += more
+    }
+}
+
+fn join(all Map[int, Trader]) {
+    var copy = all
+    copy.set(20, Trader { id: 20, cash: 0 })
+}
+
+fn main() {
+    var traders Map[int, Trader] = Map.new()
+    defer traders.free()
+    for i in 0..20 {
+        traders.set(i, Trader { id: i, cash: 0 })
+    }
+    pay(&traders, 3)
+    join(traders)
+    pay(&traders, 4)
+    println(traders.at(19).cash, " ", len(traders))
+}
+
+test "run" {
+    main()
+}

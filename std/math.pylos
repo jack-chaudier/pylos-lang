@@ -1,4 +1,4 @@
-// Numbers: min, max, clamp, gcd, abs and C math functions as methods on float.
+// Numbers: min, max, sum, clamp, gcd, abs and C math functions as methods on float.
 
 // The square root of x, or NaN when x is negative.
 extern fn float.sqrt(x float) -> float
@@ -35,7 +35,8 @@ fn int.abs(n int) -> int {
 }
 
 // The smaller of a and b, or a when neither is smaller.
-// For numbers and str, which compares by bytes. A str result borrows the argument. With
+// For numbers, str, which compares by bytes, and types with a method before, as in sort,
+// where it is the one that comes first. A str result borrows the argument. With
 // floats, a NaN in a gives NaN and a NaN in b gives a.
 fn min[T](a T, b T) -> T {
     if b < a {
@@ -45,13 +46,25 @@ fn min[T](a T, b T) -> T {
 }
 
 // The larger of a and b, or a when neither is larger.
-// For numbers and str, which compares by bytes. A str result borrows the argument. With
+// For numbers, str, which compares by bytes, and types with a method before, as in sort,
+// where it is the one that comes last. A str result borrows the argument. With
 // floats, a NaN in a gives NaN and a NaN in b gives a.
 fn max[T](a T, b T) -> T {
     if a < b {
         return b
     }
     return a
+}
+
+// The numbers of a slice added up from left to right, or 0 when it is empty.
+// The result has the type of the items and overflows like +, so bytes wrap at 256. Pass a
+// List or array as xs[..].
+fn sum[T](xs []T) -> T {
+    var total = 0 as T
+    for x in xs {
+        total += x
+    }
+    return total
 }
 
 // x limited to the range from low to high, both included.

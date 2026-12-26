@@ -1,0 +1,3595 @@
+// What to write instead of what other languages write, once an error is certain. A
+// message quotes the program where that makes the repair complete.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "enums"
+import "equal"
+import "expr"
+import "families"
+import "lex"
+import "library"
+import "lifetime"
+import "methods"
+import "parse"
+import "program"
+import "recover"
+import "repair"
+import "show"
+import "types"
+
+fn glue(mem *Arena, parts []str) -> str {
+    var out = buffer(mem)
+    for part in parts {
+        put(&out, part)
+    }
+    return content(&out)
+}
+
+fn kind_at(p *Parser, i int) -> TK {
+    if i < 0 or i >= len(p.tokens) {
+        return TK.Eof
+    }
+    return p.tokens[i].kind
+}
+
+// Say that text belongs in place of the tokens from one up to another.
+fn swap(p *Parser, from int, to int, text str) -> str {
+    p.src.fix = null
+    if from < to and from >= 0 and to <= len(p.tokens) and not p.loose {
+        offer(p.src, p.tokens[from].start, p.tokens[to - 1].end, text)
+    }
+    return text
+}
+
+// Say that a word goes, with the space after it.
+fn drop(p *Parser, i int) {
+    if kind_at(p, i + 1) != TK.Eof {
+        offer(p.src, p.tokens[i].start, p.tokens[i + 1].start, "")
+    }
+}
+
+// Say that text belongs in place of an expression.
+fn rewrite(b *Body, n *Node, text str) -> str {
+    b.src.fix = null
+    if n.end > n.at {
+        offer(b.src, n.at, n.end, text)
+    }
+    return text
+}
+
+// The same for one with an operator, in parentheses where something beside it could take
+// a part of it.
+fn fitted(b *Body, n *Node, text str) -> str => match alone(b.src, n.at, n.end) {
+    true => rewrite(b, n, text),
+    false => rewrite(b, n, glue(b.mem, ["(", text, ")"]))
+}
+
+// Say how to write a value that has to be freed, with the own that does it.
+fn owned_value(b *Body, n *Node, text str, name str) -> str => write_owned(b, n, "", text, name)
+
+// The same for a value that needs a declaration before it, which ends in " and ".
+fn write_owned(b *Body, n *Node, before str, text str, name str) -> str {
+    let form = owned_form(b, n, before, text, name)
+    if form == "" {
+        return lone_memory(b, n, text)
+    }
+    return cat(b.mem, "Write ", form)
+}
+
+// What to say where no line is right for text that stands for an expression.
+fn lone_memory(b *Body, n *Node, text str) -> str {
+    let part = new_part(b, n, text)
+    if part.first == null {
+        return new_memory(b.mem, text)
+    }
+    let how = match surely_new(b, part.first) {
+        true => " is new memory too, and needs a name of its own and a free. ",
+        false => " can be new memory too. Then it needs a name of its own and a free. "
+    }
+    return glue(b.mem, [source_of(b, part.first), how, new_memory(b.mem, text)])
+}
+
+// The new memory that an expression needs only on the way to its value. No own could free it.
+struct NewPart {
+    first *Node
+    count int
+    // How many calls there are that may do more than give a value.
+    calls int
+}
+
+// The parts of an expression that stand in the text for it and can be new memory. There are
+// none where the value may keep one of them, because then nothing may free it on the way.
+fn new_part(b *Body, n *Node, text str) -> NewPart {
+    var found = NewPart { first: null, count: 0, calls: 0 }
+    if gives_new_bytes(b, text) {
+        find_new(b, n, n, text, &found)
+    }
+    return found
+}
+
+// Whether text is a call of the library that writes a new str and keeps no pointer to what it
+// takes. A literal, List.from, clone and a function of the program can keep it. Other functions
+// of the library that write a str are not here, because no message writes them.
+fn gives_new_bytes(b *Body, text str) -> bool {
+    // Outside of brackets it is one operand, and last_name is what stands before the last (.
+    var last_name = ""
+    var from = 0
+    var whole = false
+    var i = 0
+    while i < len(text) {
+        let c = text[i]
+        whole = false
+        if c == '(' or c == '[' or c == '{' {
+            let end = closing(text, i, len(text))
+            if end < i or c == '{' {
+                return false
+            }
+            last_name = text[from..i]
+            whole = c == '('
+            i = end + 1
+            from = i
+        } else if c == '"' or c == '\'' {
+            i = max_end(token_end(text, i), i + 1)
+            from = i
+        } else if c == '.' {
+            from = i
+            i += 1
+        } else if wordy(c) {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    if not whole {
+        return false
+    }
+    return match last_name {
+        "concat" => true,
+        "join" => not may_replace(b, last_name),
+        ".to_upper", ".to_lower" => not may_have_method(b, b.src, last_name[1..]),
+        _ => false
+    }
+}
+
+// Where a text has a part, or -1.
+fn offset_in(s str, part str) -> int {
+    for i in 0..len(s) - len(part) + 1 {
+        if s[i..i + len(part)] == part {
+            return i
+        }
+    }
+    return -1
+}
+
+fn find_new(b *Body, whole *Node, n *Node, text str, found *NewPart) {
+    if n.kind == K.Call or n.kind == K.Method or n.kind == K.Alloc {
+        let source = source_of(b, n)
+        let ty = probe(b, n).ty
+        let made = ty != null and refers(ty) and (n.kind == K.Alloc or may_be_new(b, n)) and source != text and has_part(text, source)
+        if made {
+            found.count += 1
+            if found.first == null {
+                found.first = n
+            }
+        } else if n != whole {
+            found.calls += 1
+        }
+    }
+    for part in [n.a, n.b, n.c, n.d] {
+        var item = part
+        while item != null {
+            find_new(b, whole, item, text, found)
+            item = item.next
+        }
+    }
+}
+
+// What to say where no single line is right, because what keeps the value is not known.
+fn new_memory(m *Arena, text str) -> str {
+    // The name ends at the ( of the last call.
+    var end = 0
+    var depth = 0
+    var i = 0
+    while i < len(text) {
+        let c = text[i]
+        if c == '"' or c == '\'' {
+            i = max_end(token_end(text, i), i + 1)
+            continue
+        }
+        if c == '(' and depth == 0 {
+            end = i
+        }
+        depth += has_part("([{", text[i..i + 1]) as int - has_part(")]}", text[i..i + 1]) as int
+        i += 1
+    }
+    return glue(m, [text[..end], " makes it in new memory, which something has to free after the last use"])
+}
+
+// What a message adds where only the reader knows how long the new memory is needed. It
+// names no declaration, because a wrong one compiles and then leaks or reads freed memory.
+const either = ". Put own before it if nothing needs it after this block, or let if something keeps it and has to free it later"
+
+const either_var = ". Put own before it if nothing needs it after this block, or var if something keeps it and has to free it later"
+
+// The part of an advice before the choice at its end.
+fn unchosen(text str) -> str {
+    for choice in [either, either_var] {
+        if len(text) > len(choice) and text[len(text) - len(choice)..] == choice {
+            return text[..len(text) - len(choice)]
+        }
+    }
+    return text
+}
+
+// Advice of a table that declares something with own, for a program that may keep it.
+fn undecided(m *Arena, text str) -> str {
+    var out = buffer(m)
+    var i = 0
+    while i < len(text) {
+        if (i == 0 or text[i - 1] == ' ') and begins(text[i..], "own ") {
+            i += len("own ")
+        } else {
+            push_byte(&out, text[i])
+            i += 1
+        }
+    }
+    if out.size == len(text) {
+        return text
+    }
+    return cat(m, content(&out), either)
+}
+
+// What the rest of its block does with a variable: whether every use is one that cannot
+// keep the value, whether the block itself frees it on every path, and whether anything does.
+struct Later {
+    reads bool
+    freed bool
+    frees bool
+    // Whether the free is a method, which only a var has.
+    method bool
+}
+
+// The functions that do not keep what they are given, by their source. No other one is
+// known: what it is given can go to a place that lasts longer. A function of the program is
+// never one of them, whatever it does today. While parsing, b is null and the program is not
+// known, so only the built-in functions that no program can replace are left.
+fn call_reads(b *Body, name str) -> bool => reading_call(name) and not may_replace(b, name)
+
+fn reading_call(name str) -> bool => match name {
+    "print", "println", "eprint", "eprintln", "len", "concat", "join", "clone", "count", "sum", "sort", "reverse" => true,
+    "io_read", "io_write", "io_append", "io_exists", "io_remove", "io_make_dir", "io_rename", "io_list", "io_lines", "io_env" => true,
+    _ => false
+}
+
+fn may_replace(b *Body, name str) -> bool {
+    if b != null {
+        return has_own(b, name) or claimed(b, b.src, name)
+    }
+    return not intrinsic(name) or gives_way(name) or name == "join"
+}
+
+// The methods of the library that keep no argument. No type of the program may have one of
+// that name, because the type of the receiver is not known here.
+fn method_reads(b *Body, name str) -> bool => b != null and reading_method(name) and not may_have_method(b, b.src, name)
+
+fn reading_method(name str) -> bool => match name {
+    "find", "contains", "starts_with", "ends_with", "count", "has", "get", "remove", "replace", "add" => true,
+    _ => false
+}
+
+// The methods of the library whose result does not refer to the memory of the receiver.
+fn receiver_reads(b *Body, src *Source, name str) -> bool => reading_receiver(name) and not may_have_method(b, src, name)
+
+fn reading_receiver(name str) -> bool => match name {
+    "find", "contains", "starts_with", "ends_with", "count", "char_count", "to_int", "to_float", "utf8_error", "to_upper", "to_lower", "replace" => true,
+    "has", "get", "set", "remove", "push", "pop", "insert", "last", "clear", "reserve", "truncate", "add", "add_byte" => true,
+    _ => false
+}
+
+// Whether a method can be one of the program, whose name comes before the library's.
+fn may_have_method(b *Body, src *Source, name str) -> bool => (b != null and methods_named(b.p, name) != null) or claimed(b, src, name)
+
+// Whether a header in a file, or in one that it imports, has a name that the program does not
+// know: while parsing, or where an error in syntax took the declaration out.
+fn claimed(b *Body, src *Source, name str) -> bool {
+    if b == null {
+        return claims_of(src).foreign or claims_name(src, name, true)
+    }
+    if src.blind or claims_name(src, name, false) {
+        return true
+    }
+    var item = src.imports
+    while item != null {
+        if not standard(item.file) and (item.file.blind or claims_name(item.file, name, false)) {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
+// Whether the header of a function in a file has a name. Without any, only a header counts
+// that is not in the text that is checked as it was given.
+fn claims_name(src *Source, name str, any bool) -> bool {
+    if not any and data(src.text) == data(src.given) {
+        return false
+    }
+    var item = claims_of(src).first
+    while item != null {
+        if item.name == name and (any or src.text[item.from..item.to] != src.given[item.from..item.to]) {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
+fn library_owner(name str) -> bool => match name {
+    "List", "Map", "Builder", "Heap", "str" => true,
+    _ => false
+}
+
+// Where the memory is that a file keeps when the program is loaded again.
+fn kept_memory(src *Source) -> *Arena {
+    if src.log == null {
+        return src.mem
+    }
+    return src.log.mem
+}
+
+// Every name of the library in a header, in whatever form. A header goes from fn, or the word
+// for it in another language, to the first { or => after its parameters.
+fn claims_of(src *Source) -> *Claims {
+    if src.claims != null {
+        return src.claims
+    }
+    let m = kept_memory(src)
+    let s = src.given
+    let found = take(m, sizeof(Claims)) as *Claims
+    *found = Claims { first: null, foreign: false }
+    src.claims = found
+    // The names of this header, which ends later.
+    var open *Claim = null
+    var from = -1
+    var listed = false
+    // The three tokens before.
+    var first = ""
+    var before = ""
+    var last = ""
+    var i = 0
+    // The text can have what is no token at all, so this does not read it with the Lexer.
+    while i <= len(s) {
+        i = past_gap(s, i)
+        let end = match i < len(s) {
+            true => max_end(token_end(s, i), i + 1),
+            false => i + 1
+        }
+        let word = match i < len(s) {
+            true => s[i..end],
+            false => ""
+        }
+        if from >= 0 and (i >= len(s) or (listed and (word == "{" or word == "=>"))) {
+            while open != null {
+                let next = open.next
+                open.to = min_end(i, len(s))
+                open.next = found.first
+                found.first = open
+                open = next
+            }
+            from = -1
+        } else if word == "fn" or word == "func" or word == "function" or word == "fun" or word == "def" or word == "method" or word == "void" {
+            if from < 0 {
+                from = i
+                listed = false
+            }
+        } else if from >= 0 {
+            listed = listed or word == "("
+            if reading_call(word) or reading_method(word) or reading_receiver(word) or word == "free" {
+                let item = take(m, sizeof(Claim)) as *Claim
+                *item = Claim { name: word, owner: "", from: from, to: i, next: open }
+                if word == "free" and first == "fn" and last == "." {
+                    item.owner = before
+                }
+                open = item
+            }
+        } else if last == "import" and not begins(word, "\"std/") {
+            found.foreign = true
+        } else if (last == "struct" or last == "enum") and word != "" {
+            named_in(src, word, -1, -2).number = 1
+        }
+        first = before
+        before = last
+        last = word
+        i = end
+    }
+    // Most types of a program that own memory have a free, which is not one of the library.
+    var item = &found.first
+    while *item != null {
+        let owner = (*item).owner
+        if owner != "" and not library_owner(owner) and named_in(src, owner, -1, -2).number > 0 {
+            *item = (*item).next
+        } else {
+            item = &(*item).next
+        }
+    }
+    return found
+}
+
+// The next offset where no space, line break or comment stands.
+fn past_gap(s str, at int) -> int {
+    var i = at
+    while i < len(s) {
+        if s[i] == '/' and i + 1 < len(s) and (s[i + 1] == '/' or s[i + 1] == '*') {
+            i = past_comment(s, i)
+        } else if s[i] == ' ' or s[i] == '\t' or line_break(s[i]) {
+            i += 1
+        } else {
+            return i
+        }
+    }
+    return i
+}
+
+fn past_comment(s str, at int) -> int {
+    var i = at + 2
+    if s[at + 1] == '/' {
+        while i < len(s) and not line_break(s[i]) {
+            i += 1
+        }
+        return i
+    }
+    var depth = 1
+    while i + 1 < len(s) and depth > 0 {
+        let step = (s[i] == '/' and s[i + 1] == '*') as int - (s[i] == '*' and s[i + 1] == '/') as int
+        depth += step
+        i += 1 + (step != 0) as int
+    }
+    return i
+}
+
+// Whether the program has its own free for a type of the library. What it frees is not known.
+fn own_free(b *Body, src *Source) -> bool {
+    if claims_name(src, "free", b == null) {
+        return true
+    }
+    if b == null {
+        return false
+    }
+    let methods = methods_named(b.p, "free")
+    if methods == null {
+        return false
+    }
+    var item = methods.first
+    while item != null {
+        let name = item.d.n.name
+        if library_owner(name[..len(name) - 5]) {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
+// Where a bracket that opens at an offset has closed, or -1.
+fn bracket_end(s str, at int) -> int {
+    let last = closing(s, at, len(s))
+    return last + (last >= 0) as int
+}
+
+// The token at an offset or after the spaces there.
+fn sign_at(s str, at int) -> str {
+    let from = after_space(s, at)
+    return s[from..token_end(s, from)]
+}
+
+fn compares(word str) -> bool => match word {
+    "==", "!=", "<", "<=", ">", ">=" => true,
+    _ => false
+}
+
+// Whether what stands between two offsets is used in a way that cannot keep it. last is
+// the token before it, and call the function or .method in whose parentheses it stands. byte
+// says that an index gives a byte. Only the forms named here are known.
+fn passing_use(b *Body, src *Source, call str, last str, to int, bytes bool) -> bool {
+    let s = src.text
+    var gives = bytes
+    var i = to
+    if last == "&" {
+        return false
+    }
+    while sign_at(s, i) == "[" or sign_at(s, i) == "." {
+        let from = after_space(s, i)
+        if s[from] == '[' {
+            i = bracket_end(s, from)
+            if i < 0 {
+                return false
+            }
+            if not has_any(s[from..i], [".."]) {
+                if gives {
+                    return true
+                }
+                gives = false
+            }
+            continue
+        }
+        let word = right_of(s, from + 1)
+        i = after_space(s, from + 1) + len(word)
+        if right_of(s, i) != "(" {
+            gives = false
+            continue
+        }
+        if b == null and from > after_space(s, to) {
+            return false
+        }
+        if (word != "view" and word != "trim") or b == null or may_have_method(b, src, word) {
+            return receiver_reads(b, src, word)
+        }
+        i = bracket_end(s, after_space(s, i))
+        if i < 0 {
+            return false
+        }
+    }
+    let next = sign_at(s, i)
+    if compares(last) or compares(next) or last == "if" or last == "while" or last == "not" or last == "and" or last == "or" or next == "and" or next == "or" {
+        return true
+    }
+    if operates(next) or last == "+" or last == "/" or last == "%" or (last == "in" and next == "{") {
+        return true
+    }
+    if last != "(" and last != "," {
+        return false
+    }
+    var l = Lexer { src: src, s: s, i: i }
+    var t = lex_next(&l)
+    while t.kind == TK.Newline or t.kind == TK.LineComment or t.kind == TK.BlockComment {
+        t = lex_next(&l)
+    }
+    let after = s[t.start..t.end]
+    if after != ")" and after != "," {
+        return false
+    }
+    return len(call) > 0 and match call[0] == '.' {
+        true => method_reads(b, call[1..]),
+        false => call_reads(b, call)
+    }
+}
+
+// The function whose ( follows the last token, with the point before the name of a method.
+fn called_name(s str, from int, last str, before str) -> str {
+    if last == "" or not wordy(last[0]) or before == "spawn" {
+        return ""
+    }
+    if before != "." {
+        return last
+    }
+    return match from > 0 and s[from - 1] == '.' {
+        true => s[from - 1..from + len(last)],
+        false => ""
+    }
+}
+
+// Where free(name) or name.free() at an offset ends, or -1.
+fn free_ends(s str, at int, name str) -> int {
+    var words = ["free", "(", name, ")"]
+    var i = at
+    if right_of(s, at) != "free" or name == "free" {
+        words = [name, ".", "free", "("]
+    }
+    for word in words {
+        if right_of(s, i) != word {
+            return -1
+        }
+        i = after_space(s, i) + len(word)
+    }
+    if words[1] == "." {
+        return match right_of(s, i) == ")" {
+            true => after_space(s, i) + 1,
+            false => -1
+        }
+    }
+    return i
+}
+
+// How the rest of the block uses the variable that is declared before an offset. bytes says
+// that an index of it gives a byte. b is null while parsing.
+fn later_uses(b *Body, src *Source, from int, name str, bytes bool) -> Later {
+    let s = src.text
+    var found = Later { reads: true, freed: false, frees: false, method: false }
+    // The calls and brackets that are open.
+    let open = view(take(src.mem, 64 * sizeof(str)) as *str, 64)
+    var depth = 0
+    let row = row_start(s, from)
+    let within = after_space(s, row) > row
+    // Whether the block can be left or the variable can have another value already.
+    var left = false
+    var gone = false
+    var before = ""
+    var last = "\n"
+    var at = from
+    var l = Lexer { src: src, s: s, i: from }
+    var t = lex_next(&l)
+    while t.kind != TK.Eof {
+        let word = s[t.start..t.end]
+        if t.kind == TK.LineComment or t.kind == TK.BlockComment {
+            t = lex_next(&l)
+            continue
+        }
+        if last == "\n" and declares_at(s, t.start) {
+            if within {
+                break
+            }
+            // A function sees no variable of a script.
+            while t.kind != TK.Eof and t.kind != TK.Newline and s[t.start] != '{' {
+                t = lex_next(&l)
+            }
+            if t.kind == TK.Symbol {
+                l.i = max_end(bracket_end(s, t.start), t.end)
+            }
+            t = lex_next(&l)
+            continue
+        }
+        if (word == name or word == "free") and last != "." and t.kind == TK.Ident {
+            let end = free_ends(s, t.start, name)
+            if end >= 0 {
+                found.frees = true
+                found.method = word == name
+                let whole = depth == 0 and (last == "\n" or last == ";" or (last == "defer" and (before == "\n" or before == ";")))
+                found.freed = whole and not left and not found.freed
+                left = left or not found.freed
+                found.reads = false
+                gone = last != "defer"
+                l.i = end
+                before = last
+                last = ")"
+                t = lex_next(&l)
+                continue
+            }
+        }
+        if word == name and t.kind == TK.Ident and last != "." and not ((last == "{" or last == "," or last == "\n") and right_of(s, t.end) == ":") {
+            let call = match depth > 0 {
+                true => open[depth - 1],
+                false => ""
+            }
+            found.reads = found.reads and passing_use(b, src, call, last, t.end, bytes)
+            if gone or last == "let" or last == "var" or last == "own" or sign_at(s, t.end) == "=" {
+                found.freed = false
+                left = true
+            }
+        }
+        if word == "(" or word == "[" or word == "{" {
+            if depth == len(open) {
+                found.reads = false
+                found.freed = false
+                break
+            }
+            open[depth] = match word == "(" {
+                true => called_name(s, at, last, before),
+                false => ""
+            }
+            depth += 1
+        } else if word == ")" or word == "]" or word == "}" {
+            if depth == 0 {
+                break
+            }
+            depth -= 1
+        } else if word == "return" or word == "break" or word == "continue" {
+            left = true
+        }
+        before = last
+        last = match t.kind {
+            TK.Newline => "\n",
+            _ => word
+        }
+        at = t.start
+        t = lex_next(&l)
+    }
+    left_out_uses(src, from, t.start, name, &found)
+    if own_free(b, src) {
+        // Neither the block nor own surely gives the memory back.
+        found.reads = false
+        found.freed = false
+    }
+    return found
+}
+
+// A statement with an error in syntax is not in the text that is checked. What it does with
+// a variable counts all the same, because it will do that once it is repaired.
+fn left_out_uses(src *Source, from int, to int, name str, found *Later) {
+    if data(src.text) == data(src.given) {
+        return
+    }
+    for i in from..min_end(to, min_end(len(src.text), len(src.given))) {
+        if src.text[i] == ' ' and wordy(src.given[i]) and (i == 0 or not wordy(src.given[i - 1])) {
+            let word = right_of(src.given, i)
+            if word == name {
+                found.reads = false
+            }
+            if word == name or word == "return" or word == "break" or word == "continue" {
+                found.freed = false
+            }
+        }
+    }
+}
+
+// Whether text that makes a value makes a str, so that an index gives a byte.
+fn makes_text(text str) -> bool {
+    for start in ["concat(", "join("] {
+        if begins(text, start) and closing(text, len(start) - 1, len(text)) == len(text) - 1 {
+            return true
+        }
+    }
+    return len(text) > 11 and (text[len(text) - 11..] == ".to_upper()" or text[len(text) - 11..] == ".to_lower()")
+}
+
+// How to write a value that has to be freed where an expression stands, or "" if nothing
+// there would free it. An own alone stands only where every use is one that cannot keep the
+// value, and a let or var alone only where the same block frees it. Otherwise the reader
+// has to choose.
+fn owned_form(b *Body, n *Node, given str, wanted str, name str) -> str {
+    let m = b.mem
+    let s = b.src.text
+    var before = given
+    var text = wanted
+    b.src.fix = null
+    if operates(left_of(s, n.at)) or operates(right_of(s, n.end)) and right_of(s, n.end + 1) != "/" {
+        // What the whole of it means is not known here.
+        return ""
+    }
+    let part = new_part(b, n, text)
+    if part.first != null {
+        // It gets a line of its own, where that is sure to change nothing else.
+        let source = source_of(b, part.first)
+        let at = offset_in(text, source)
+        if part.count > 1 or part.calls > 0 or not surely_new(b, part.first) or not surely_evaluates(n, part.first) or offset_in(text[at + 1..], source) >= 0 {
+            return ""
+        }
+        let made = free_name(b, part.first.at, "made")
+        before = glue(m, [before, "own ", made, " = ", source, " and "])
+        text = glue(m, [text[..at], made, text[at + len(source)..]])
+    }
+    let start = after_space(s, row_start(s, n.at))
+    let word = right_of(s, start)
+    let whole = ends_statement(s, n.end)
+    if whole and left_of(s, n.at) == "=" and (word == "let" or word == "var" or word == "own") and not has_any(s[start..n.at], [";", "{", "(", "=="]) {
+        let later = later_uses(b, b.src, n.end, right_of(s, start + len(word)), makes_text(text))
+        var kind = "own"
+        if later.freed {
+            // The block frees the variable itself and goes on to do so.
+            kind = match word == "var" or later.method {
+                true => "var",
+                false => "let"
+            }
+        } else if not later.reads {
+            return glue(m, [before, s[start + len(word) + 1..n.at], text, match word {
+                        "var" => either_var,
+                        _ => either
+                    }])
+        }
+        let line = glue(m, [before, kind, s[start + len(word)..n.at], text])
+        if n.end > n.at and before == "" {
+            offer(b.src, start, n.end, line)
+        }
+        return line
+    }
+    if whole and (left_of(s, n.at) == "return" or (word == "fn" and has_any(s[start..n.at], ["=> "]) and left_of(s, n.at) == ">")) {
+        if before == "" {
+            return glue(m, [rewrite(b, n, text), ", which the caller has to free"])
+        }
+        return match word {
+            "return" => glue(m, [before, "return ", text, ", which the caller has to free"]),
+            _ => ""
+        }
+    }
+    if whole and before == "" and in_owned_match(s, start, n.at) and later_uses(b, b.src, n.end, right_of(s, start + len(word)), false).reads {
+        return rewrite(b, n, text)
+    }
+    var passes = false
+    let place = place_before(b, n.at, n.end, makes_text(text), before != "" or part.calls > 0 or has_call(b, n), &passes)
+    if place == "" {
+        return ""
+    }
+    let use = free_name(b, n.at, name)
+    let line = glue(m, [use, " = ", text, place, ", and ", use, " here"])
+    return match passes {
+        true => glue(m, [before, "own ", line]),
+        false => match before {
+            "" => cat(m, line, either),
+            _ => ""
+        }
+    }
+}
+
+// Whether something in an expression, apart from itself, is a call.
+fn has_call(b *Body, n *Node) -> bool {
+    for part in [n.a, n.b, n.c, n.d] {
+        var item = part
+        while item != null {
+            if item.kind == K.Call or item.kind == K.Method or item.kind == K.Spawn or has_call(b, item) {
+                return true
+            }
+            item = item.next
+        }
+    }
+    return false
+}
+
+// Whether an expression is an arm of a match on the same line that gives an own variable.
+fn in_owned_match(s str, start int, at int) -> bool =>
+right_of(s, start) == "own" and left_of(s, at) == ">" and has_any(s[start..at], ["= match "]) and not has_any(s[start..at], ["{ {", "=> {"])
+
+fn operates(word str) -> bool => match word {
+    "+", "-", "*", "/", "%" => true,
+    _ => false
+}
+
+fn ends_statement(s str, at int) -> bool => match right_of(s, at) {
+    "", "\n", "\r", ";", "}" => true,
+    "/" => right_of(s, at + 1) == "/",
+    _ => false
+}
+
+// Where a line can stand that makes what the expression between two offsets needs, or "".
+// That is right before the innermost statement, which must evaluate the expression once and
+// in any case, and no call before it, whose effect the line would come before. works says
+// that the expression has calls itself, so the statement may not read anything before it. A
+// branch or arm that is one value is a part of its statement. Say no to every form that is not
+// known. passes is set where the statement only passes it to what cannot keep it.
+fn place_before(b *Body, at int, to int, bytes bool, works bool, passes *bool) -> str {
+    // An error before this one took its statement out of the text, which still stands there.
+    let given = b.src.given
+    let s = b.src.text
+    if b.statement == null or b.statement.src != b.src or b.statement.at > at {
+        return ""
+    }
+    let begin = statement_start(given, b.statement.at)
+    if begin > at or given[begin..at] != s[begin..at] {
+        return ""
+    }
+    let row = row_start(s, begin)
+    let alone = after_space(given, row) == begin
+    var inside = 0
+    var last = last_sign(given, row, begin, &inside)
+    var above = row
+    while alone and last == "" and above > 0 {
+        // Above, past lines that have only a comment.
+        let to = above
+        above = row_start(s, above - 1)
+        last = last_sign(given, above, to, null)
+    }
+    if last == "=>" or last == "else" or (not alone and last != ";" and last != "{") or (alone and runs_on(last)) {
+        // It is the body of an arm or of a function with =>, or a part of what was taken out.
+        return ""
+    }
+    var l = Lexer { src: b.src, s: s, i: begin }
+    var t = lex_next(&l)
+    // The calls and brackets that are open. "" stands for one that is no call.
+    let open = view(take(b.mem, 64 * sizeof(str)) as *str, 64)
+    var depth = 0
+    let first = s[t.start..t.end]
+    // Whether something before the expression calls or only reads.
+    var acts = false
+    var reads = false
+    var before = ""
+    last = ""
+    var last_at = begin
+    while t.kind != TK.Eof and t.start < at {
+        let word = s[t.start..t.end]
+        if t.kind == TK.LineComment or t.kind == TK.BlockComment {
+            t = lex_next(&l)
+            continue
+        }
+        if t.kind == TK.Newline {
+            if depth == 0 and not runs_on(last) {
+                return ""
+            }
+            t = lex_next(&l)
+            continue
+        }
+        match word {
+            "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", ":", "{", "}", ";" => return "",
+            "=" => {
+                if depth > 0 or (first != "let" and first != "var" and first != "own" and first != "if") {
+                    return ""
+                }
+                // What stands before it is declared here.
+                reads = false
+            },
+            "in" => reads = false,
+            "(", "[" => {
+                if depth == len(open) {
+                    return ""
+                }
+                let called = word == "(" and (last == ")" or last == "]" or (last != "" and wordy(last[0]) and not parse_keyword(last)))
+                open[depth] = ""
+                if called {
+                    open[depth] = called_name(s, last_at, last, before)
+                    if open[depth] == "" {
+                        open[depth] = "?"
+                    }
+                }
+                depth += 1
+            },
+            ")", "]" => {
+                if depth == 0 {
+                    return ""
+                }
+                depth -= 1
+                acts = acts or open[depth] != ""
+            },
+            _ => {
+                if t.kind == TK.Ident and not parse_keyword(word) and right_of(s, t.end) != "(" {
+                    reads = true
+                }
+            }
+        }
+        before = last
+        last = word
+        last_at = t.start
+        t = lex_next(&l)
+    }
+    if last == "in" and first != "for" {
+        return ""
+    }
+    let call = match depth > 0 {
+        true => open[depth - 1],
+        false => ""
+    }
+    *passes = not own_free(b, b.src) and passing_use(b, b.src, call, last, to, bytes)
+    if acts or (works and reads) {
+        return ""
+    }
+    if alone {
+        return match row == row_start(s, at) {
+            true => " in a line before this one",
+            false => " in a line before this statement"
+        }
+    }
+    return match inside > 0 {
+        true => " before this statement, inside the same { }",
+        false => " before this statement"
+    }
+}
+
+// The last token between two offsets that is no part of a comment, or "". blocks counts the {
+// that stay open. The first token can stand in a comment, so this does not read the text with
+// the Lexer.
+fn last_sign(s str, from int, to int, blocks *int) -> str {
+    var last = ""
+    var i = from
+    while i < to {
+        if s[i] == '/' and i + 1 < len(s) and (s[i + 1] == '/' or s[i + 1] == '*') {
+            i = past_comment(s, i)
+            continue
+        }
+        let end = max_end(token_end(s, i), i + 1)
+        if s[i] != ' ' and s[i] != '\t' and not line_break(s[i]) {
+            last = s[i..end]
+            if blocks != null {
+                *blocks += (last == "{") as int - (last == "}") as int
+            }
+        }
+        i = end
+    }
+    return last
+}
+
+// Where a statement starts whose node stands at an offset, which can be behind its first word.
+fn statement_start(s str, at int) -> int {
+    let row = row_start(s, at)
+    var from = at
+    while from > row and s[from - 1] != ';' and s[from - 1] != '{' and s[from - 1] != '}' {
+        from -= 1
+    }
+    return after_space(s, from)
+}
+
+// Whether a statement goes on in the next line after a sign.
+fn runs_on(word str) -> bool => match word {
+    "=", ",", "+", "-", "*", "/", "%" => true,
+    _ => compares(word)
+}
+
+// The same where only a whole statement can be replaced.
+fn restate(b *Body, n *Node, text str) -> str {
+    if statement(b.src, n.at, n.end) {
+        return rewrite(b, n, text)
+    }
+    return text
+}
+
+// The same for what a for loop goes over.
+fn loop_over(b *Body, n *Node, text str) -> str {
+    let s = b.src.text
+    var from = n.at
+    var to = n.end
+    // Parentheses around it go too, because a range cannot stand in them.
+    while to > from and left_of(s, from) == "(" and right_of(s, after_space(s, to)) == ")" {
+        from -= 1
+        while s[from] != '(' {
+            from -= 1
+        }
+        to = after_space(s, to) + 1
+    }
+    b.src.fix = null
+    if to > from and left_of(s, from) == "in" {
+        offer(b.src, from, to, text)
+    }
+    return text
+}
+
+// Where the name after the point of a field, a method or a case starts, or -1.
+fn member_at(b *Body, n *Node) -> int {
+    if n.a == null or n.a.end == 0 {
+        return -1
+    }
+    var l = Lexer { src: b.src, s: b.src.text, i: n.a.end }
+    var t = lex_next(&l)
+    while t.kind == TK.Newline {
+        t = lex_next(&l)
+    }
+    if t.kind != TK.Symbol or t.value != "." {
+        return -1
+    }
+    t = lex_next(&l)
+    return match t.kind == TK.Ident and t.value == n.name {
+        true => t.start,
+        false => -1
+    }
+}
+
+// Offer the method that a message names as Use find. The ones listed do the same with the
+// same arguments wherever they are written.
+fn offer_use(b *Body, n *Node, owner str, msg str) -> str {
+    if not begins(msg, "Use ") or not wordy(msg[len(msg) - 1]) or has_part(msg[4..], " ") {
+        return msg
+    }
+    offer_word(b.src, member_at(b, n), n.name, msg[4..])
+    let given = expr_count(n.a) - 1
+    // Elsewhere these can also give a value.
+    let alone_there = statement(b.src, n.at, n.end)
+    let exact = match owner {
+        "str" => given == 1 and match n.name {
+            "startsWith", "startswith", "hasPrefix", "endsWith", "endswith", "hasSuffix", "includes" => true,
+            _ => false
+        },
+        "List" => given == 1 and alone_there and (n.name == "append" or n.name == "add"),
+        "Map" => (given == 1 and (n.name == "contains_key" or n.name == "containsKey")) or (given == 2 and alone_there and n.name == "put"),
+        _ => false
+    }
+    if exact {
+        certain(b.src)
+    }
+    return msg
+}
+
+// The arguments of a call from one on, as they are written.
+fn arguments(b *Body, first *Node) -> str {
+    var out = buffer(b.mem)
+    var item = first
+    while item != null {
+        if item != first {
+            put(&out, ", ")
+        }
+        put(&out, source_of(b, item))
+        item = item.next
+    }
+    return content(&out)
+}
+
+// The source from one token up to another, or other where it would not fit in a message.
+fn between(p *Parser, from int, to int, other str) -> str {
+    if from >= to {
+        p.loose = true
+        return other
+    }
+    let code = p.src.text[p.tokens[from].start..p.tokens[to - 1].end]
+    for c in code {
+        if c == '\n' or c == '\r' {
+            p.loose = true
+            return other
+        }
+    }
+    if len(code) > 80 {
+        p.loose = true
+        return other
+    }
+    return code
+}
+
+// The same, in parentheses unless it is one value, so that an operator can follow.
+fn tight(p *Parser, from int, to int, other str) -> str {
+    let code = between(p, from, to, other)
+    var depth = 0
+    for i in from..to {
+        let word = parse_word_at(p, i)
+        if word == "(" or word == "[" or word == "{" {
+            depth += 1
+        } else if word == ")" or word == "]" or word == "}" {
+            depth -= 1
+        } else if depth == 0 and word != "." and (p.tokens[i].kind == TK.Symbol or (p.tokens[i].kind == TK.Ident and parse_keyword(word)) or word == "and" or word == "or" or word == "as") {
+            return glue(p.src.mem, ["(", code, ")"])
+        }
+    }
+    return code
+}
+
+// Whether two tokens touch.
+fn touches(p *Parser, i int) -> bool => i > 0 and kind_at(p, i) != TK.Eof and p.tokens[i - 1].end == p.tokens[i].start
+
+// Where the value that starts at a token ends: at a comma, a closing bracket, a line
+// break or the given word.
+fn value_end(p *Parser, from int, word str) -> int {
+    var depth = 0
+    var i = from
+    while kind_at(p, i) != TK.Eof {
+        let s = parse_word_at(p, i)
+        if depth == 0 and (kind_at(p, i) == TK.Newline or s == "," or s == ";" or s == ")" or s == "]" or s == "}" or (word != "" and s == word)) {
+            break
+        }
+        if s == "(" or s == "[" or s == "{" {
+            depth += 1
+        } else if s == ")" or s == "]" or s == "}" {
+            depth -= 1
+        }
+        i += 1
+    }
+    return i
+}
+
+// Where the value that ends before a token starts.
+fn value_start(p *Parser, to int) -> int {
+    var depth = 0
+    var i = to
+    while i > 0 {
+        let s = parse_word_at(p, i - 1)
+        if depth == 0 and (kind_at(p, i - 1) == TK.Newline or s == "," or s == ";" or s == "(" or s == "[" or s == "{" or s == "return" or s == "=>" or s == ":=" or parse_assignment(s)) {
+            break
+        }
+        if s == ")" or s == "]" or s == "}" {
+            depth += 1
+        } else if s == "(" or s == "[" or s == "{" {
+            depth -= 1
+        }
+        i -= 1
+    }
+    return i
+}
+
+// The first token of the statement around a token.
+fn line_start(p *Parser, from int) -> int {
+    var i = from
+    while i > 0 and kind_at(p, i - 1) != TK.Newline and parse_word_at(p, i - 1) != ";" and parse_word_at(p, i - 1) != "{" {
+        i -= 1
+    }
+    return i
+}
+
+fn capital(name str) -> bool => len(name) > 0 and name[0] >= 'A' and name[0] <= 'Z'
+
+// value if test else other
+fn python_choice(p *Parser) -> str {
+    let from = value_start(p, p.i)
+    let cond = value_end(p, p.i + 1, "else")
+    if from == p.i or parse_word_at(p, cond) != "else" {
+        return ""
+    }
+    let end = value_end(p, cond + 1, "")
+    let mem = p.src.mem
+    return cat(mem, "write ", swap(p, from, end, glue(mem, ["if ", between(p, p.i + 1, cond, "c"), " { ", between(p, from, p.i, "a"), " } else { ", between(p, cond + 1, end, "b"), " }"])))
+}
+
+// Whether a for stands in brackets as in [x * 2 for x in xs].
+fn comprehends(p *Parser) -> bool {
+    var i = p.i + 1
+    while kind_at(p, i) == TK.Ident and parse_word_at(p, i) != "in" or parse_word_at(p, i) == "," {
+        i += 1
+    }
+    let close = parse_word_at(p, value_end(p, i, ""))
+    return parse_word_at(p, i) == "in" and (close == ")" or close == "]")
+}
+
+// for x in xs else [] { }, found at the else.
+fn header_default(p *Parser) -> str {
+    let mem = p.src.mem
+    var from = p.i
+    while from > 0 and parse_word_at(p, from - 1) != "in" and kind_at(p, from - 1) != TK.Newline {
+        from -= 1
+    }
+    var end = value_end(p, p.i + 1, "{")
+    if from > 0 and parse_word_at(p, from - 1) == "in" and parse_word_at(p, end) == "{" {
+        // Only the bound of a range that the default belongs to.
+        var i = p.i - 1
+        var depth = 0
+        while i > from {
+            let word = parse_word_at(p, i)
+            if word == ")" or word == "]" or word == "}" {
+                depth += 1
+            } else if word == "(" or word == "[" or word == "{" {
+                depth -= 1
+            } else if depth == 0 and (word == ".." or word == "..=" or word == "by") {
+                break
+            }
+            i -= 1
+        }
+        let sign = parse_word_at(p, i)
+        if i > from and (sign == ".." or sign == "..=" or sign == "by") {
+            from = i + 1
+        }
+        for i in p.i..end {
+            if parse_word_at(p, i) == "by" and value_end(p, p.i + 1, "by") == i {
+                end = i
+                break
+            }
+        }
+        return cat(mem, "a default in a header needs parentheses. Write ", swap(p, from, end, glue(mem, ["(", between(p, from, end, "xs else []"), ")"])))
+    }
+    if from == 0 or parse_word_at(p, from - 1) != "in" or parse_word_at(p, end) != "{" {
+        return "a default in a header needs parentheses, as in for x in (xs else [])"
+    }
+    return cat(mem, "a default in a header needs parentheses. Write in ", swap(p, from, end, glue(mem, ["(", between(p, from, end, "xs else []"), ")"])))
+}
+
+// Whether the line that starts at a token goes on with an expression of the line before.
+fn continued(p *Parser, first int) -> bool {
+    var i = first - 1
+    while i > 0 and kind_at(p, i) == TK.Newline {
+        i -= 1
+    }
+    let word = parse_word_at(p, i)
+    return i > 0 and p.tokens[i].kind == TK.Symbol and word != "{" and word != "}" and word != ")" and word != "]" and word != ";"
+}
+
+// The source of a bound of a range in a header, where a default and a brace need parentheses.
+fn bounded(p *Parser, from int, to int, other str) -> str {
+    let text = between(p, from, to, other)
+    let whole = parse_word_at(p, from) == "(" and value_end(p, from + 1, "") == to - 1
+    for i in from..to {
+        let word = parse_word_at(p, i)
+        if not whole and p.tokens[i].kind != TK.Str and (word == "else" or word == "{") {
+            return glue(p.src.mem, ["(", text, ")"])
+        }
+    }
+    return text
+}
+
+// (a..b).rev() and (a..b).step_by(n), found at the .. in the parentheses.
+fn range_value(p *Parser) -> str {
+    let mem = p.src.mem
+    let from = value_start(p, p.i)
+    let end = value_end(p, p.i + 1, "")
+    let low = bounded(p, from, p.i, "a")
+    let high = bounded(p, p.i + 1, end, "b")
+    let dots = parse_word(p)
+    let call = parse_word_at(p, end + 2)
+    let method = parse_word_at(p, end + 1) == "." and parse_word_at(p, end + 3) == "("
+    // The parentheses of the call have to be the last thing in the header of a loop.
+    let close = value_end(p, end + 4, "")
+    let whole = match parse_word_at(p, from - 2) == "in" and parse_word_at(p, close + 1) == "{" {
+        true => close + 1,
+        false => 0
+    }
+    if method and parse_word_at(p, close + 1) == "." {
+        return "a range has no methods. To count down, write the larger bound first and a step below zero, as in for i in 9..=0 by -3"
+    }
+    if method and close == end + 4 and (call == "rev" or call == "reversed" or call == "reverse") {
+        if dots == "..=" {
+            return cat(mem, "to count down, write ", swap(p, from - 1, whole, glue(mem, [high, "..=", low, " by -1"])))
+        }
+        let last = p.tokens[end - 1]
+        if last.kind == TK.Int and end == p.i + 2 and last.number > 0 {
+            return cat(mem, "to count down, write ", swap(p, from - 1, whole, glue(mem, [number(mem, last.number as int - 1), "..=", low, " by -1"])))
+        }
+        var top = tight(p, p.i + 1, end, "b")
+        if begins(high, "(") {
+            top = high
+        }
+        return cat(mem, "to count down, write ", swap(p, from - 1, whole, glue(mem, [top, " - 1..=", low, " by -1"])))
+    }
+    if method and close > end + 4 and (call == "step_by" or call == "step") {
+        return cat(mem, "write ", swap(p, from - 1, whole, glue(mem, [low, dots, high, " by ", between(p, end + 4, close, "n")])))
+    }
+    return glue(mem, ["a range is not a value. It stands alone after in, as in for i in ", low, dots, high])
+}
+
+// Where the header of a loop ends whose last part ends at a token, or 0 where no body
+// in braces follows.
+fn loop_header(p *Parser, last int, wrapped bool) -> int {
+    let end = last + wrapped as int
+    let closed = not wrapped or parse_word_at(p, last) == ")"
+    return match closed and parse_word_at(p, end) == "{" {
+        true => end,
+        false => 0
+    }
+}
+
+// Whether the statements in the braces that open at a token can change a variable, or how
+// many items it has.
+fn can_change(p *Parser, open int, name str) -> bool {
+    var depth = 0
+    for i in open..len(p.tokens) {
+        let word = parse_word_at(p, i)
+        let symbol = p.tokens[i].kind == TK.Symbol
+        if symbol and word == "{" {
+            depth += 1
+        } else if symbol and word == "}" {
+            depth -= 1
+            if depth == 0 {
+                return false
+            }
+        } else if p.tokens[i].kind == TK.Ident and word == name and parse_word_at(p, i - 1) != "." {
+            let after = parse_word_at(p, i + 1)
+            let twice = after == parse_word_at(p, i + 2)
+            if parse_word_at(p, i - 1) == "&" or after == "." or parse_assignment(after) or (twice and (after == "+" or after == "-")) {
+                return true
+            }
+        }
+    }
+    return true
+}
+
+// Whether a token is an int that never changes: a number, or a name whose let shows that it
+// is one. A let cannot be set, and nothing takes its address.
+fn fixed_int(p *Parser, at int) -> bool {
+    if digits(p, at) {
+        return true
+    }
+    if kind_at(p, at) != TK.Ident {
+        return false
+    }
+    let name = parse_word_at(p, at)
+    // The nearest declaration in a block around this one.
+    var depth = 0
+    for i in p.i - 1..=1 by -1 {
+        let word = parse_word_at(p, i)
+        if p.tokens[i].kind == TK.Symbol and (word == "}" or word == "{") {
+            depth += 1 - 2 * (word == "{") as int
+            // Outside a block that was left, the count starts again.
+            depth = max_end(depth, 0)
+        }
+        if p.tokens[i].kind != TK.Ident or word != name or depth > 0 {
+            continue
+        }
+        let before = parse_word_at(p, i - 1)
+        let after = parse_word_at(p, i + 1)
+        if (before == "let" or before == "const") and line_start(p, i) == i - 1 {
+            if before == "let" and leaves_function(p, i) {
+                // A function does not see the variables of a script.
+                return false
+            }
+            let ends = kind_at(p, i + 3) == TK.Newline or parse_word_at(p, i + 3) == ";"
+            return (after == "=" and digits(p, i + 2) and ends) or (after == "int" and parse_word_at(p, i + 2) == "=")
+        }
+        // Any other place that can declare the name, such as a parameter or a loop.
+        let pointed = after == "*" and not touches(p, i + 1) and touches(p, i + 2)
+        let symbol = pointed or p.tokens[i + 1].kind == TK.Symbol and has_any(after, ["=", ":", "[", "?"])
+        if after == "in" or (kind_at(p, i + 1) == TK.Ident and not parse_keyword(after)) or (kind_at(p, i - 1) == TK.Ident and not operator_word(before)) or (symbol and after != "==" and after != "<=" and after != ">=") {
+            return false
+        }
+    }
+    return false
+}
+
+// Whether a function starts between a token and the current one.
+fn leaves_function(p *Parser, at int) -> bool {
+    for i in at..p.i {
+        if parse_word_at(p, i) == "fn" and kind_at(p, i) == TK.Ident and line_start(p, i) == i and kind_at(p, i + 1) == TK.Ident {
+            return true
+        }
+    }
+    return false
+}
+
+fn operator_word(word str) -> bool => word == "and" or word == "or" or word == "not" or word == "in" or word == "if" or word == "while" or word == "return" or word == "else" or word == "by"
+
+// Whether a token is a number written in digits, not a character.
+fn digits(p *Parser, at int) -> bool => kind_at(p, at) == TK.Int and p.src.text[p.tokens[at].start] != '\''
+
+// A for loop as C, Go, JavaScript or Rust write it, found at its first word.
+fn foreign_loop(p *Parser) -> str {
+    let mem = p.src.mem
+    let general = "write for i in 0..n, for item in items, or while for a loop with a condition"
+    var i = p.i
+    if parse_word_at(p, i) == "{" {
+        swap(p, i - 1, i, "while true")
+        certain(p.src)
+        return "write while true { } for a loop without a condition"
+    }
+    let wrapped = parse_word_at(p, i) == "("
+    i += wrapped as int
+    let word = parse_word_at(p, i)
+    let declared = word == "let" or word == "var" or word == "const" or word == "int" or word == "auto"
+    i += declared as int
+    let name = parse_word_at(p, i)
+    if kind_at(p, i) != TK.Ident {
+        return general
+    }
+    if parse_word_at(p, i + 1) == "of" or (wrapped and parse_word_at(p, i + 1) == "in") {
+        let end = value_end(p, i + 2, "{")
+        return cat(mem, "write ", swap(p, p.i - 1, loop_header(p, end, wrapped), glue(mem, ["for ", name, " in ", between(p, i + 2, end, "items")])))
+    }
+    if wrapped and parse_word_at(p, i + 1) == ":" and kind_at(p, value_end(p, i + 2, "")) != TK.Newline {
+        let end = value_end(p, i + 2, "{")
+        return cat(mem, "write ", swap(p, p.i - 1, loop_header(p, end, wrapped), glue(mem, ["for ", name, " in ", between(p, i + 2, end, "items")])))
+    }
+    if wrapped and parse_word_at(p, i + 1) == "," and kind_at(p, i + 2) == TK.Ident and parse_word_at(p, i + 3) == ")" and parse_word_at(p, i + 4) == "in" {
+        var end = value_end(p, i + 5, "{")
+        let header = end
+        // xs.iter().enumerate() counts by itself here.
+        for call in ["enumerate", "iter", "into_iter"] {
+            if end - 4 > i + 5 and parse_word_at(p, end - 4) == "." and parse_word_at(p, end - 3) == call and parse_word_at(p, end - 2) == "(" and parse_word_at(p, end - 1) == ")" {
+                end -= 4
+            }
+        }
+        return cat(mem, "write ", swap(p, p.i - 1, header, glue(mem, ["for ", name, ", ", parse_word_at(p, i + 2), " in ", between(p, i + 5, end, "items")])))
+    }
+    let op = parse_word_at(p, i + 1)
+    if op != "=" and op != ":=" {
+        return general
+    }
+    if parse_word_at(p, i + 2) == "range" {
+        let end = value_end(p, i + 3, "{")
+        let over = between(p, i + 3, end, "n")
+        if end == i + 4 and kind_at(p, i + 3) == TK.Int {
+            return cat(mem, "write ", swap(p, p.i - 1, end, glue(mem, ["for ", name, " in 0..", over])))
+        }
+        return glue(mem, ["there is no range. Write for ", name, " in 0..", over, " to count up to a number, or for ", name, ", _ in ", over, " for each index of a collection"])
+    }
+    // The three parts of a C loop.
+    let first = value_end(p, i + 2, "")
+    let relation = parse_word_at(p, first + 2)
+    let last = value_end(p, first + 3, "")
+    let step = parse_word_at(p, last + 2)
+    let ends = parse_word_at(p, first) == ";" and parse_word_at(p, last) == ";"
+    if not ends or parse_word_at(p, first + 1) != name or (relation != "<" and relation != "<=") or parse_word_at(p, last + 1) != name {
+        return general
+    }
+    var by = ""
+    if step == "+=" {
+        by = between(p, last + 3, value_end(p, last + 3, "{"), "n")
+        by = match by {
+            "1" => "",
+            _ => cat(mem, " by ", by)
+        }
+    } else if step != "+" or parse_word_at(p, last + 3) != "+" {
+        return general
+    }
+    let dots = match relation {
+        "<" => "..",
+        _ => "..="
+    }
+    let start = bounded(p, i + 2, first, "a")
+    let bound = bounded(p, first + 3, last, "b")
+    let header = loop_header(p, value_end(p, last + 1, "{"), wrapped)
+    // A range reads its bounds once, and its variable cannot be set.
+    var moved = ""
+    if header > 0 and can_change(p, header, name) {
+        moved = name
+    }
+    let counted = value_end(p, last + 1, "{")
+    for i in first + 3..counted {
+        if i != last and i != last + 1 and moved == "" and header > 0 and kind_at(p, i) == TK.Ident and parse_word_at(p, i + 1) != "(" and can_change(p, header, parse_word_at(p, i)) {
+            moved = parse_word_at(p, i)
+        }
+    }
+    if moved != "" {
+        let add = between(p, last + 1, value_end(p, last + 1, "{") - (step == "+") as int * 2, "i += n")
+        return glue(mem, ["the body changes ", moved, ", which a range cannot follow. Write var ", name, " = ", start, " before while ", name, " ", relation, " ", bound, " { ... }, with ", add, match step {
+                    "+" => " += 1",
+                    _ => ""
+                }, " at the end of the body and before each continue in it"])
+    }
+    let text = cat(mem, "write ", swap(p, p.i - 1, header, glue(mem, ["for ", name, " in ", start, dots, bound, by])))
+    let fixed_step = step == "+" or (digits(p, last + 3) and p.tokens[last + 3].number > 0 and (counted == last + 4 or parse_word_at(p, last + 4) == ")"))
+    // The variable of a range has the type of its bounds. After var, JavaScript has one
+    // variable for the whole function, also after the loop.
+    let fresh = (declared and word != "var") or op == ":="
+    if fixed_step and fresh and first == i + 3 and last == first + 4 and fixed_int(p, i + 2) and fixed_int(p, first + 3) {
+        certain(p.src)
+    } else if of_other_type(p, i + 2, first) or of_other_type(p, first + 3, last) {
+        // The sentence helps, but the program would need a conversion too.
+        p.src.fix = null
+    }
+    return text
+}
+
+// Whether a bound has a character or a name that the file declares as another number than
+// int, which has to be converted for a range.
+fn of_other_type(p *Parser, from int, to int) -> bool {
+    for i in from..to {
+        if kind_at(p, i) == TK.Int and not digits(p, i) {
+            return true
+        }
+        if kind_at(p, i) != TK.Ident {
+            continue
+        }
+        for j in 0..len(p.tokens) - 1 {
+            if p.tokens[j].kind != TK.Ident or p.tokens[j].value != p.tokens[i].value {
+                continue
+            }
+            let ty = parse_word_at(p, j + 1)
+            if scalar_name(ty) and ty != "int" {
+                return true
+            }
+            // let n = 5 as byte, and let n = 'a'.
+            let last = value_end(p, j + 2, "") - 1
+            let made = parse_word_at(p, last)
+            if ty == "=" and ((scalar_name(made) and made != "int") or (kind_at(p, last) == TK.Int and not digits(p, last))) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// if let Some(v) = x, found at the name of the case.
+fn unwrap_pattern(p *Parser) -> str {
+    let mem = p.src.mem
+    let name = parse_word_at(p, p.i - 1)
+    let some = name == "Some" or name == "Ok"
+    if not some or parse_word(p) != "(" or kind_at(p, p.i + 1) != TK.Ident or parse_word_at(p, p.i + 2) != ")" or parse_word_at(p, p.i + 3) != "=" {
+        return "let here unwraps an optional and has no patterns. Test a case with if v == Value.Text, then read v.text"
+    }
+    var start = "if let "
+    if parse_word_at(p, p.i - 3) == "while" {
+        start = "while let "
+    }
+    let end = value_end(p, p.i + 4, "{")
+    let value = between(p, p.i + 4, end, "value")
+    let inner = parse_word_at(p, p.i + 1)
+    let binding = swap(p, p.i - 3, end, glue(mem, [start, inner, " = ", value]))
+    // Some(None) and Some(_) are patterns, and Ok drops a reason.
+    if name == "Some" and inner[0] >= 'a' and inner[0] <= 'z' and parse_word_at(p, end) == "{" {
+        certain(p.src)
+    }
+    return glue(mem, ["there is no ", name, ". An optional holds a plain value. Write ", binding])
+}
+
+// Where the name of the struct or enum stands whose braces a token is in, or 0.
+fn type_around(p *Parser, at int) -> int {
+    var depth = 0
+    var i = at - 1
+    while i > 0 {
+        let word = parse_word_at(p, i)
+        if kind_at(p, i) == TK.Symbol {
+            if word == "}" or word == ")" {
+                depth += 1
+            } else if word == "(" or word == "{" {
+                if depth == 0 {
+                    break
+                }
+                depth -= 1
+            }
+        }
+        i -= 1
+    }
+    while i > 0 and kind_at(p, i) != TK.Newline and parse_word_at(p, i) != "struct" and parse_word_at(p, i) != "enum" {
+        i -= 1
+    }
+    if kind_at(p, i) == TK.Ident and (parse_word_at(p, i) == "struct" or parse_word_at(p, i) == "enum") {
+        return i + 1
+    }
+    return 0
+}
+
+fn binds(word str) -> bool => word == "let" or word == "var" or word == "const" or word == "own"
+
+// A keyword where a name or a type belongs. It is a name of the program only if no other
+// name follows it, as one does in struct S { var x int }.
+fn keyword_for_name(p *Parser, what str) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    let found = glue(mem, ["expected ", what, ", found keyword '", word, "'"])
+    if kind_at(p, p.i + 1) == TK.Ident and not parse_keyword(parse_word_at(p, p.i + 1)) {
+        let next = parse_word_at(p, p.i + 1)
+        let before = parse_word_at(p, p.i - 1)
+        if binds(word) and before == word {
+            drop(p, p.i)
+            return glue(mem, [found, ". It stands here twice. Write ", word, " ", next])
+        }
+        if binds(word) and p.i > 0 and binds(before) {
+            return glue(mem, [found, ". One word declares a variable. Write ", before, " ", next, " or ", word, " ", next])
+        }
+        let after = parse_word_at(p, p.i + 2)
+        if binds(word) and what == "an identifier" and before != "fn" and before != "struct" and before != "enum" and before != "." {
+            swap(p, p.i, p.i + 2, next)
+            return glue(mem, [found, ". Leave it out here and write only ", next])
+        }
+        if word == "fn" and (after == "(" or after == "[") {
+            let owner = type_around(p, p.i)
+            if owner > 0 {
+                var close = owner + 1
+                if parse_word_at(p, close) == "[" {
+                    close = value_end(p, close + 1, "]") + 1
+                }
+                let of = between(p, owner + 1, close, "")
+                let name = parse_word_at(p, owner)
+                return glue(mem, [found, ". A method stands outside the braces of its type, as in fn ", name, ".", next, of, "(x *", name, of, ")"])
+            }
+        }
+    }
+    if what == "a type" {
+        return found
+    }
+    return cat(mem, found, ". Choose another name")
+}
+
+fn keyword_for(p *Parser, what str) -> str {
+    // yield has no meaning yet, so it can only be a name.
+    if parse_word(p) == "yield" {
+        return keyword_for_name(p, "an identifier")
+    }
+    if what == "a value" {
+        return keyword_for_value(p)
+    }
+    return keyword_for_name(p, what)
+}
+
+// A keyword where a value belongs.
+fn keyword_for_value(p *Parser) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    let found = glue(mem, ["expected a value, found keyword '", word, "'"])
+    return match word {
+        "let", "var", "const" => glue(mem, [found, ". Declare the variable on a line of its own and use its name here"]),
+        "while", "for" => cat(mem, found, ". A loop has no value. Let it change a var that stands before it"),
+        "return", "break", "continue", "defer" => glue(mem, [found, ". ", word, " is a statement and has no value"]),
+        "and", "or", "as" => glue(mem, [found, ", which stands after a value"]),
+        "else" => cat(mem, found, ". It follows the block of an if, or a value that can be none"),
+        "struct", "enum", "import", "extern", "fn" => glue(mem, [found, ". Declare it at the top of the file and use its name here"]),
+        _ => cat(mem, found, ". If it is meant as a name, choose another name")
+    }
+}
+
+// What to say of a line that starts with an operator, because a statement ends with its
+// line, or "".
+fn line_above(p *Parser) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    var at = p.i - 1
+    while at > 0 and kind_at(p, at) == TK.Newline {
+        at -= 1
+    }
+    let joins = match word {
+        "and", "or", "&&", "||", "+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "|", "^", "<<", ">>", "as", ".", "else" => true,
+        _ => false
+    }
+    if not joins or at < 0 or at == p.i - 1 or kind_at(p, p.i) == TK.Str {
+        return ""
+    }
+    // The line above has to end in a value.
+    let before = parse_word_at(p, at)
+    let value = kind_at(p, at) == TK.Int or kind_at(p, at) == TK.Float or kind_at(p, at) == TK.Str or before == ")" or before == "]" or (before == "}" and word == ".") or
+    (kind_at(p, at) == TK.Ident and (not parse_keyword(before) or before == "true" or before == "false" or before == "none" or before == "null"))
+    if not value {
+        return ""
+    }
+    if word == parse_word_at(p, p.i + 1) and word != "&&" and word != "||" {
+        // --n and ++n.
+        return ""
+    }
+    var next = p.i + 1
+    while kind_at(p, next) == TK.Newline {
+        next += 1
+    }
+    let begun = parse_word_at(p, next)
+    if kind_at(p, next) == TK.Eof or begun == "fn" or begun == "struct" or begun == "enum" or begun == "test" or begun == "}" {
+        // Nothing follows that it could take.
+        return ""
+    }
+    if word == "*" or word == "-" or word == "+" {
+        // *p = x is a statement, and so is (*p).f().
+        let end = value_end(p, p.i, "")
+        for i in p.i..end {
+            if parse_assignment(parse_word_at(p, i)) {
+                return ""
+            }
+        }
+        if word == "*" and parse_word_at(p, end - 1) == ")" {
+            return ""
+        }
+    }
+    let from = p.tokens[at].end
+    let gap = p.src.text[from..p.tokens[p.i].start]
+    if word == "." {
+        return "a statement ends with its line, so this one cannot start with a point. End the line above with it, or put the whole value in ( )"
+    }
+    offer(p.src, from, p.tokens[p.i + 1].start, glue(mem, [" ", word, gap]))
+    if (word == "and" or word == "or") and kind_at(p, p.i + 1) != TK.Newline {
+        certain(p.src)
+    }
+    return glue(mem, ["a statement ends with its line, unless that ends in an operator. Move ", word, " to the end of the line above"])
+}
+
+// f"no {name}", found at the text. The parts are the program's own where they are names.
+fn prefixed(p *Parser) -> str {
+    let mem = p.src.mem
+    let text = p.tokens[p.i].value
+    var parts = buffer(mem)
+    var known = true
+    var i = 0
+    var from = 0
+    while i <= len(text) {
+        if i == len(text) or text[i] == '{' {
+            if i > from {
+                if parts.size > 0 {
+                    put(&parts, ", ")
+                }
+                push_byte(&parts, '"')
+                put(&parts, text[from..i])
+                push_byte(&parts, '"')
+            }
+            if i == len(text) {
+                break
+            }
+            var end = i + 1
+            while end < len(text) and (wordy(text[end]) or text[end] == '.') {
+                end += 1
+            }
+            if end == i + 1 or end == len(text) or text[end] != '}' {
+                known = false
+                break
+            }
+            if parts.size > 0 {
+                put(&parts, ", ")
+            }
+            put(&parts, text[i + 1..end])
+            i = end
+            from = end + 1
+        } else if text[i] < ' ' or text[i] == '"' or text[i] == '\\' or text[i] == '}' {
+            known = false
+            break
+        }
+        i += 1
+    }
+    var given = "\"n = \", n"
+    if known and parts.size > 0 {
+        given = content(&parts)
+    }
+    let said = "strings have no prefixes or interpolation. "
+    let prefix = p.tokens[p.i - 1].start
+    if known and not has_part(text, "{") {
+        // Without places for values the text is the same without the prefix, but not
+        // the \ of r"\d" or the type of b"x".
+        let word = p.tokens[p.i - 1].value
+        offer(p.src, prefix, p.tokens[p.i].start, "")
+        if word == "f" {
+            certain(p.src)
+        }
+        return glue(mem, [said, "Leave the ", word, " out"])
+    }
+    if among_values(p.src.text, prefix) {
+        if known and parts.size > 0 {
+            swap(p, p.i - 1, p.i + 1, given)
+        }
+        return glue(mem, [said, "Pass the parts as values of their own, as in println(", given, ")"])
+    }
+    return glue(mem, [said, "concat(", given, ") makes the text in new memory, which something has to free after the last use"])
+}
+
+// if var x = f(), found at var. Whether the block has to free the value is not known
+// before types are, so the message says what each word does and offers no edit.
+fn unwrap_var(p *Parser) -> str {
+    let mem = p.src.mem
+    let head = parse_word_at(p, p.i - 1)
+    let name = parse_word_at(p, p.i + 1)
+    let short = glue(mem, [head, " takes the value of an optional with let or own, not with var"])
+    let first = parse_word_at(p, p.i + 3)
+    if first == "match" or first == "if" or first == "own" {
+        return short
+    }
+    if kind_at(p, p.i + 1) != TK.Ident or parse_word_at(p, p.i + 2) != "=" {
+        return short
+    }
+    let given = glue(mem, [name, " = ", between(p, p.i + 3, value_end(p, p.i + 3, "{"), "value")])
+    return glue(mem, [short, ". Write ", head, " own ", given, " if this block has to free the value, or else ", head, " let ", given, ". To change it, declare a var with another name inside"])
+}
+
+// The value that a type has before anything is stored: 0, "", none, null and a record of
+// them. It is "" where the text of the file does not show one.
+fn empty_value(p *Parser, at int) -> str {
+    let mem = p.src.mem
+    let word = parse_word_at(p, at)
+    if word == "[" {
+        var close = at + 1
+        while kind_at(p, close) != TK.Eof and parse_word_at(p, close) != "]" {
+            close += 1
+        }
+        if close == at + 1 {
+            return "[]"
+        }
+        let item = empty_value(p, close + 1)
+        if item == "" {
+            return ""
+        }
+        return glue(mem, ["[", item, "; ", between(p, at + 1, close, "n"), "]"])
+    }
+    if scalar_name(word) {
+        return match word {
+            "bool" => "false",
+            "str" => "\"\"",
+            "float", "f32", "f64" => "0.0",
+            "void", "thread" => "",
+            _ => "0"
+        }
+    }
+    for i in 1..len(p.tokens) {
+        if kind_at(p, i) != TK.Ident or parse_word_at(p, i) != word {
+            continue
+        }
+        let before = parse_word_at(p, i - 1)
+        if before == "struct" {
+            return cat(mem, word, " { .. }")
+        }
+        if before == "enum" {
+            return first_case(p, i)
+        }
+    }
+    return match word {
+        "?" => "none",
+        "*" => "null",
+        _ => ""
+    }
+}
+
+// The first case of an enum that takes no values, found at its name.
+fn first_case(p *Parser, at int) -> str {
+    var i = at + 1
+    while kind_at(p, i) != TK.Eof and parse_word_at(p, i) != "{" {
+        i += 1
+    }
+    i += 1
+    while kind_at(p, i) != TK.Eof and parse_word_at(p, i) != "}" {
+        let next = parse_word_at(p, i + 1)
+        if kind_at(p, i) == TK.Ident and next != "(" {
+            return glue(p.src.mem, [parse_word_at(p, at), ".", parse_word_at(p, i)])
+        }
+        i = value_end(p, i, "")
+        while parse_word_at(p, i) == "," or kind_at(p, i) == TK.Newline {
+            i += 1
+        }
+    }
+    return ""
+}
+
+// Whether the file declares a struct or an enum of this name.
+fn declared_here(p *Parser, name str, kind str) -> bool {
+    for i in 1..len(p.tokens) {
+        if kind_at(p, i) == TK.Ident and parse_word_at(p, i) == name and parse_word_at(p, i - 1) == kind {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether a type of the library has no value that every program can write for it.
+fn library_type(name str) -> bool => match name {
+    "Json", "JsonDoc", "JsonEntry", "JsonWriter", "MapView", "MapEntry", "Date", "FileLines", "Arena", "Thread", "Mutex", "Atomic" => true,
+    _ => false
+}
+
+// var x T without a value, where the type starts at a token.
+fn first_value(p *Parser, name str, typed int) -> str {
+    let mem = p.src.mem
+    let word = parse_word_at(p, typed)
+    let value = empty_value(p, typed)
+    if value == "" {
+        if declared_here(p, word, "enum") {
+            return glue(mem, ["a variable needs a value. Give ", name, " one of the cases of ", word])
+        }
+        if library_type(word) {
+            return ""
+        }
+        if capital(word) and len(word) > 1 and parse_word_at(p, typed - 1) != "." {
+            return glue(mem, ["a variable needs a value. If ", word, " is a struct, write var ", name, " = ", word, " { .. }, which makes every field zero"])
+        }
+        return ""
+    }
+    var from = typed - 2
+    if parse_word_at(p, typed - 1) == ":" {
+        from -= 1
+    }
+    let ty = between(p, typed, p.i, "")
+    let named = value == cat(mem, word, " { .. }") and ty == word
+    let whole = swap(p, from, p.i, glue(mem, ["var ", name, match named or scalar_name(ty) and (ty == "int" or ty == "float" or ty == "bool" or ty == "str") {
+                    true => "",
+                    false => cat(mem, " ", ty)
+                }, " = ", value]))
+    // An optional can only be none before something gives it a value.
+    if word == "?" and parse_word_at(p, from) == "var" {
+        certain(p.src)
+    }
+    return glue(mem, ["a variable needs a value. Write ", whole, match named {
+                true => ", which makes every field zero",
+                false => ""
+            }])
+}
+
+// Whether a value calls a function of the library that gives new memory. Without types this
+// goes by the names.
+fn names_new(text str) -> bool => has_any(text, ["concat(", "join(", "clone(", ".to_upper(", ".to_lower(", ".replace(", ".new(", ".from(", ".to_list(", ".entries", ".take(", ".pretty(", "io_read", "io_list(", "io_lines(", "json_parse(", "stdin("])
+
+// const, or a name in brackets after let, inside a function.
+fn local_const(p *Parser) -> str {
+    let end = value_end(p, p.i, "")
+    if parse_word_at(p, p.i + 2) == "=" {
+        if names_new(between(p, p.i + 3, end, "")) {
+            return glue(p.src.mem, ["const belongs at the top level of a file. In a function write ", between(p, p.i + 1, end, "s = concat(t)"), either])
+        }
+        swap(p, p.i, p.i + 1, "let")
+        certain(p.src)
+    }
+    return glue(p.src.mem, ["const belongs at the top level of a file. In a function write let ", between(p, p.i + 1, end, "x = 1")])
+}
+
+// let (a, b) = pair, let [a, b] = xs or let { a, b } = p.
+fn several_names(p *Parser) -> str {
+    return match parse_word(p) {
+        "(" => "there are no tuples. Declare each name with a let of its own. A function returns several values in a struct",
+        "[" => "let declares one name. Write let a = xs[0], and the same for each item",
+        "{" => "let declares one name. Write let x = p.x, and the same for each field",
+        _ => ""
+    }
+}
+
+// fn (c *Counter) add(n int), found at the first parenthesis.
+fn go_method(p *Parser) -> str {
+    let mem = p.src.mem
+    let close = value_end(p, p.i + 1, "")
+    let name = close + 1
+    let open = close + 2
+    if parse_word_at(p, close) != ")" or kind_at(p, name) != TK.Ident or parse_word_at(p, open) != "(" or kind_at(p, p.i + 1) != TK.Ident {
+        return ""
+    }
+    var owner = close - 1
+    while owner > p.i and kind_at(p, owner) != TK.Ident {
+        owner -= 1
+    }
+    let receiver = between(p, p.i + 1, close, "value *T")
+    var rest = ")"
+    if parse_word_at(p, open + 1) != ")" {
+        rest = cat(mem, ", ", between(p, open + 1, value_end(p, open + 1, ")"), "..."))
+        rest = cat(mem, rest, match parse_word_at(p, value_end(p, open + 1, ")")) {
+            ")" => ")",
+            _ => ", ...)"
+        })
+    }
+    return cat(mem, "a method starts with the name of its type. Write ", swap(p, p.i - 1, value_end(p, open + 1, ")") + 1, glue(mem, ["fn ", parse_word_at(p, owner), ".", parse_word_at(p, name), "(", receiver, rest])))
+}
+
+// Whether nothing but a place, as x or m.items[k], or a call follows the current word in
+// its statement.
+fn place_alone(p *Parser, call bool) -> bool {
+    let end = value_end(p, p.i + 1, "")
+    var i = p.i + 1
+    var part = "."
+    while i < end {
+        let word = parse_word_at(p, i)
+        if part == "." {
+            if kind_at(p, i) != TK.Ident {
+                return false
+            }
+        } else if word == "[" or word == "(" {
+            // The end of the group.
+            var depth = 1
+            while depth > 0 and i + 1 < end {
+                i += 1
+                let inner = parse_word_at(p, i)
+                depth += (inner == "[" or inner == "(") as int - (inner == "]" or inner == ")") as int
+            }
+        } else if word != "." {
+            return false
+        }
+        part = parse_word_at(p, i)
+        i += 1
+    }
+    return (part == ")") == call and parse_word_at(p, end) != ","
+}
+
+// del m[k] or delete m[k], found at the word.
+fn removal(p *Parser) -> str {
+    let mem = p.src.mem
+    let end = value_end(p, p.i + 1, "")
+    var open = end - 1
+    while open > p.i and parse_word_at(p, open) != "[" {
+        open -= 1
+    }
+    if parse_word_at(p, end - 1) != "]" or open <= p.i + 1 {
+        return "write free(x) for memory you own, m.remove(key) on a Map, or xs.remove(i) on a List"
+    }
+    return cat(mem, "write ", swap(p, p.i, end, glue(mem, [between(p, p.i + 1, open, "m"), ".remove(", between(p, open + 1, end - 1, "key"), ")"])))
+}
+
+// {"a": 1} or { x: 1 } where a value should be.
+fn bare_braces(p *Parser) -> str {
+    let mem = p.src.mem
+    let key = p.tokens[p.i + 1]
+    if parse_word_at(p, p.i + 1) == "}" {
+        return cat(mem, "a value has no { } alone. Write Name { ... } for a record, and xs List[int] = List.new() or m Map[str, int] = Map.new() for an empty collection", either_var)
+    }
+    if parse_word_at(p, p.i + 2) != ":" {
+        return ""
+    }
+    let from = line_start(p, p.i)
+    let declared = p.i - from == 4 and parse_word_at(p, p.i - 1) == "=" and kind_at(p, p.i - 2) == TK.Ident
+    if key.kind == TK.Ident {
+        // A function with one value names the type before its =>.
+        let result = parse_word_at(p, p.i - 1) == "=>" and kind_at(p, p.i - 2) == TK.Ident and parse_word_at(p, p.i - 3) == "->"
+        let ty = match declared or result {
+            true => parse_word_at(p, p.i - 2),
+            false => "Point"
+        }
+        let end = value_end(p, p.i, "")
+        return glue(mem, ["a record starts with its type. Write ", ty, " ", between(p, p.i, end, "{ x: 1, y: 2 }")])
+    }
+    let first = value_end(p, p.i + 3, "")
+    var name = "m"
+    if kind_at(p, from) == TK.Ident and parse_keyword(p.tokens[from].value) and kind_at(p, from + 1) == TK.Ident {
+        name = parse_word_at(p, from + 1)
+    }
+    let given = p.src.text[key.start..key.end]
+    return glue(mem, ["a Map has no literal. Declare it, as in ", name, " Map[str, int] = Map.new(), then write ", name, ".set(", given, ", ", between(p, p.i + 3, first, "1"), ") for each entry. Put own before the declaration if nothing needs the Map after this block, or var if something keeps it and has to free it later"])
+}
+
+// a, b = b, a and v, err := f(), found at the first comma.
+fn several_targets(p *Parser) -> str {
+    let mem = p.src.mem
+    let from = line_start(p, p.i)
+    var i = p.i
+    while parse_word_at(p, i) == "," or kind_at(p, i) == TK.Ident {
+        i += 1
+    }
+    let op = parse_word_at(p, i)
+    if p.i != from + 1 or kind_at(p, from) != TK.Ident or (op != "=" and op != ":=") {
+        return ""
+    }
+    let first = parse_word_at(p, from)
+    let second = parse_word_at(p, p.i + 1)
+    let end = value_end(p, i + 1, "")
+    if parse_word_at(p, end) != "," {
+        let call = between(p, i + 1, end, "f()")
+        return glue(mem, ["a function gives one value. Return a struct, or ?T for one that can be missing, and write let ", first, " = ", call, " else return"])
+    }
+    if op == "=" and parse_word_at(p, i + 1) == second and parse_word_at(p, end + 1) == first {
+        return glue(mem, ["there are no tuples. To swap, write let old = ", first, ", then ", first, " = ", second, " and ", second, " = old"])
+    }
+    return "there are no tuples. Give each name its value in a statement of its own"
+}
+
+// What newcomers from C, Go, Rust, Python and shells write where a word of this language
+// or a brace belongs, or "".
+fn common_words(p *Parser, msg str) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    let before = parse_word_at(p, p.i - 1)
+    let after = match kind_at(p, p.i) {
+        TK.Eof => "",
+        _ => parse_word_at(p, p.i + 1)
+    }
+    let ended = msg == "expected a newline or ';'"
+    if (msg == "expected ',' or ')'" or msg == "expected ',' or '}'") and kind_at(p, p.i - 1) == TK.Ident and (kind_at(p, p.i) == TK.Ident or word == "[" or word == "*" or word == "?") {
+        let owner = parse_word_at(p, p.i - 2)
+        if owner == "mut" or owner == "own" or owner == "let" or owner == "var" or owner == "const" {
+            drop(p, p.i - 2)
+            if msg == "expected ',' or '}'" {
+                return glue(mem, ["a field takes no ", owner, ", because the variable that holds the struct says whether it can change. Write ", before, " and its type alone"])
+            }
+            return glue(mem, ["a parameter takes no ", owner, ". Write ", before, " and its type alone, and copy it into a var to change it"])
+        }
+    }
+    let marker = parse_word_at(p, p.i - 3)
+    if msg == "expected a type" and word == "]" and before == "[" and (marker == "mut" or marker == "own") {
+        drop(p, p.i - 3)
+        return glue(mem, ["a parameter or field takes no ", marker, ". Write ", parse_word_at(p, p.i - 2), " and its type alone"])
+    }
+    if word == "&" and msg == "expected a type" {
+        if after == "str" or after == "[" {
+            drop(p, p.i)
+            return glue(mem, ["a ", match after {
+                        "str" => "str",
+                        _ => "slice"
+                    }, " refers to its memory by itself. Leave the & out"])
+        }
+        swap(p, p.i, p.i + 1, "*")
+        return "a pointer type is written *T"
+    }
+    if ended and p.i > 1 and kind_at(p, p.i) == TK.Ident and kind_at(p, p.i - 2) != TK.Ident and line_start(p, p.i) <= p.i - 1 {
+        if before == "assert" {
+            let end = value_end(p, p.i, "")
+            return cat(mem, "assert is a function. Write ", swap(p, p.i - 1, end, glue(mem, ["assert(", between(p, p.i, end, "x > 1"), ")"])))
+        }
+        if before == "unsigned" or before == "signed" or before == "static" or before == "long" or before == "short" or before == "double" {
+            return "a declaration starts with let, var or own and the type follows the name, as in var count int = 0"
+        }
+    }
+    if ended and line_start(p, p.i) == p.i - 1 and (before == "raise" or before == "throw") {
+        return foreign(before)
+    }
+    if ended and line_start(p, p.i) == p.i - 1 and (before == "unless" or before == "until") {
+        return glue(mem, ["there is no ", before, ". Write ", match before {
+                    "unless" => "if",
+                    _ => "while"
+                }, " not (...) { ... }"])
+    }
+    if msg == "expected '='" and word == ":=" {
+        swap(p, p.i, p.i + 1, "=")
+        return "a declaration has = and no :=. Write let x = value, or var for one that changes"
+    }
+    if msg == "expected ',' or ')'" and kind_at(p, p.i) == TK.Str and kind_at(p, p.i - 1) == TK.Str {
+        return "two texts side by side are not joined. Put a comma between values, as in println(\"a\", \"b\")"
+    }
+    if ended and before == "]" {
+        let open = value_start(p, p.i)
+        if parse_word_at(p, open) == "map" {
+            return "a map type is written as in Map[str, int], and Map.new() makes an empty one"
+        }
+    }
+    if msg == "expected '{'" and (before == ")" and p.src.unit >= 0 and right_of(p.src.text, p.src.unit) == "fn" and line_start(p, p.i) <= p.i and p.tokens[line_start(p, p.i)].start == p.src.unit) {
+        if word == "(" {
+            return "a result follows ->, and there are no tuples. To return several values, use a struct"
+        }
+        if kind_at(p, p.i) == TK.Ident or word == "[" or word == "*" or word == "?" {
+            offer(p.src, p.tokens[p.i].start, p.tokens[p.i].start, "-> ")
+            return "a result follows ->, as in fn name(x int) -> int"
+        }
+    }
+    if msg != "expected '{'" {
+        return ""
+    }
+    if word == "then" or word == "do" {
+        return glue(mem, ["there is no ", word, ". A body needs { }, as in if x > 0 { ... }"])
+    }
+    if word == "not" and after == "in" {
+        return "in belongs to for. To search, use not m.has(key) on a Map, not s.contains(part) on a str or a loop"
+    }
+    if kind_at(p, p.i) == TK.Ident and not parse_keyword(word) and (after == "(" or after == "." or after == "=" or after == "+=" or after == "-=" or after == "++") {
+        return "a body needs { }, as in if x > 0 { ... }"
+    }
+    return ""
+}
+
+// What to write for syntax of another language at the current token, or "". msg is what
+// the parser would say.
+fn foreign_syntax(p *Parser, msg str) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    let before = parse_word_at(p, p.i - 1)
+    let after = match kind_at(p, p.i) {
+        TK.Eof => "",
+        _ => parse_word_at(p, p.i + 1)
+    }
+    let ended = msg == "expected a newline or ';'"
+    let listed = msg == "expected ',' or ')'"
+    let newcomer = common_words(p, msg)
+    if newcomer != "" {
+        return newcomer
+    }
+    if word == "if" and (ended or listed or msg == "expected ')'" or msg == "expected ','" or msg == "expected ']'") {
+        return python_choice(p)
+    }
+    if word == "for" and (msg == "expected ','" or msg == "expected ']'" or listed or msg == "expected ')'") and comprehends(p) {
+        return "there are no comprehensions. Fill a List in a loop, as in for x in xs { ys.push(x * 2) }"
+    }
+    if (word == ".." or word == "..=") and (msg == "expected ')'" or listed or ended) {
+        return range_value(p)
+    }
+    if word == "step" and msg == "expected '{'" {
+        let end = value_end(p, p.i + 1, "{")
+        let from = value_start(p, p.i)
+        var start = from
+        for i in from..p.i {
+            if parse_word_at(p, i) == "in" {
+                start = i + 1
+            }
+        }
+        swap(p, p.i, p.i + 1, "by")
+        return glue(mem, ["write ", between(p, start, p.i, "a..b"), " by ", between(p, p.i + 1, end, "n")])
+    }
+    if (word == ":=" or word == "=") and msg == "expected 'in'" and after == "range" {
+        let from = line_start(p, p.i)
+        let end = value_end(p, p.i + 2, "{")
+        swap(p, p.i, p.i + 2, "in")
+        return glue(mem, ["write ", between(p, from, p.i, "for i, x"), " in ", between(p, p.i + 2, end, "xs")])
+    }
+    if word == "," and ended {
+        return several_targets(p)
+    }
+    if word == "->" and msg == "expected '=>'" {
+        swap(p, p.i, p.i + 1, "=>")
+        certain(p.src)
+        return "write => between a pattern and its value"
+    }
+    let value = before == ")" or before == "]" or (kind_at(p, p.i - 1) == TK.Ident and not parse_keyword(before))
+    if word == "->" and value and touches(p, p.i) and touches(p, p.i + 1) and kind_at(p, p.i + 1) == TK.Ident and
+    not (ended and parse_word_at(p, value_end(p, p.i + 1, "")) == ")") {
+        swap(p, p.i, p.i + 1, ".")
+        let from = value_start(p, p.i)
+        // Anywhere else this can be a function without a name, as in xs.map(x->x + 1).
+        let head = parse_word_at(p, from)
+        let start = kind_at(p, from - 1) == TK.Newline or parse_word_at(p, from - 1) == "{"
+        if head == "if" or head == "while" or (start and from == p.i - 1 and parse_assignment(parse_word_at(p, p.i + 2))) {
+            certain(p.src)
+        }
+        return glue(mem, ["a point reaches through a pointer too. Write ", before, ".", after])
+    }
+    // A type or module and its member. Apart from each other the two points mean something else.
+    let named = kind_at(p, p.i - 1) == TK.Ident and not parse_keyword(before) and touches(p, p.i) and touches(p, p.i + 1) and touches(p, p.i + 2)
+    if word == ":" and after == ":" and named and (kind_at(p, p.i + 2) == TK.Ident or parse_word_at(p, p.i + 2) == "<") {
+        let next = parse_word_at(p, p.i + 2)
+        if next == "<" {
+            return "a call names no types. To read a number, write s.to_int() or s.to_float()"
+        }
+        let name = match before {
+            "Vec" => "List",
+            "HashMap", "BTreeMap", "HashSet" => "Map",
+            _ => before
+        }
+        if before == "String" {
+            return cat(mem, "a literal is a str already. For a copy, write t = concat(s)", either)
+        }
+        let whole = swap(p, p.i - 1, p.i + 3, glue(mem, [name, ".", next]))
+        // In lower case this could be a declaration, as in a::int.
+        if name == before and capital(name) {
+            certain(p.src)
+        }
+        return cat(mem, "names are joined by a point. Write ", whole)
+    }
+    if (word == "}" or word == ")" or word == "]") and msg == "expected an expression" and p.i > 0 and kind_at(p, p.i - 1) == TK.Newline and p.src.unit == p.tokens[p.i].start {
+        return glue(mem, ["nothing is open for this '", word, "' to close. Remove it, or the one above that closed too much"])
+    }
+    if (begins(msg, "expected a value") or (begins(msg, "expected an identifier") and declares_at(p.src.given, p.tokens[p.i].start))) and p.i > 0 and kind_at(p, p.i - 1) == TK.Newline and
+    has_any(last_word(p), ["'='", "=>'", "'+'", "'-'", "'*'", "'/'", "'%'", "'=='", "'!='", "'<'", "'>'", "'<='", "'>='", "'and'", "'or'", "'not'"]) {
+        return glue(mem, ["the line before ends in ", last_word(p), ", so a value has to follow"])
+    }
+    if word == "{" and msg == "expected an expression" {
+        return bare_braces(p)
+    }
+    if word == "?" and after != "." {
+        return question(p, msg)
+    }
+    if msg == "expected a quoted import path" and kind_at(p, p.i) == TK.Ident and not parse_keyword(word) {
+        return match word {
+            "io", "json", "list", "map", "math", "sort", "text", "time" => unneeded_import(p),
+            _ => glue(mem, ["the path of an import stands in quotes, as in import \"", word, "\""])
+        }
+    }
+    if word == "?" and after == "." {
+        let value = between(p, chain_start(p, p.i), p.i, "value")
+        return glue(mem, ["there is no ?. for an optional. Unwrap it first, as in if let x = ", value, " { ... x", between(p, p.i + 1, p.i + 3, ".name"), " ... }", match names_new(value) {
+                    true => ". If this block has to free it, write own in place of let",
+                    false => ""
+                }])
+    }
+    let ends_type = listed or msg == "expected ',' or '}'" or msg == "expected '{'" or msg == "expected ']'" or msg == "expected ','"
+    if word == "[" and after == "]" and (msg == "expected '='" or ends_type) and scalar_name(before) {
+        let next = parse_word_at(p, p.i + 2)
+        if next == "=" and parse_word_at(p, p.i + 3) == "[" {
+            // A literal is an array, which is no slice.
+            let empty = parse_word_at(p, p.i + 4) == "]"
+            let start = line_start(p, p.i)
+            if empty {
+                return glue(mem, ["for a list that grows, write ", parse_word_at(p, p.i - 2), " List[", before, "] = List.new(). Put own before it if nothing needs it after this block, or var if something keeps it and has to free it later"])
+            }
+            let end = value_end(p, p.i + 3, "")
+            return cat(mem, "a literal has its type already. Write ", swap(p, start, end, glue(mem, [between(p, start, p.i - 1, "var xs"), " = ", between(p, p.i + 3, end, "[1, 2]")])))
+        }
+        // Each pair of brackets behind the type goes in front of it.
+        var last = p.i + 2
+        var pairs = "[]"
+        while parse_word_at(p, last) == "[" and parse_word_at(p, last + 1) == "]" {
+            pairs = cat(mem, pairs, "[]")
+            last += 2
+        }
+        let follows_type = parse_word_at(p, last)
+        if follows_type == "?" {
+            // The ? belongs to all of int[].
+            pairs = cat(mem, "?", pairs)
+            last += 1
+        }
+        let whole = swap(p, p.i - 1, last, cat(mem, pairs, before))
+        if ends_type and follows_type != "?" and follows_type != "[" and type_starts(p, p.i - 1) {
+            certain(p.src)
+        }
+        return glue(mem, ["write ", whole, ", with the brackets first"])
+    }
+    if word == "[" and kind_at(p, p.i + 1) == TK.Int and parse_word_at(p, p.i + 2) == "]" and scalar_name(before) and (msg == "expected '='" or ends_type) {
+        return glue(mem, ["write ", swap(p, p.i - 1, p.i + 3, glue(mem, ["[", between(p, p.i + 1, p.i + 2, "n"), "]", before])), ", with the brackets first"])
+    }
+    let unnamed_type = parse_word_at(p, p.i - 3)
+    if msg == "expected a type" and before == "[" and kind_at(p, p.i) == TK.Int and scalar_name(parse_word_at(p, p.i - 2)) {
+        return glue(mem, ["expected a name and then a type, as in items [", between(p, p.i, p.i + 1, "n"), "]", parse_word_at(p, p.i - 2)])
+    }
+    if msg == "expected a type" and before == "]" and parse_word_at(p, p.i - 2) == "[" and (scalar_name(unnamed_type) or capital(unnamed_type)) {
+        return glue(mem, ["expected a name and then a type, as in items []", unnamed_type])
+    }
+    if word == "]" and msg == "expected a type" and before == "[" {
+        return glue(mem, ["write ", swap(p, p.i - 2, p.i + 1, cat(mem, "[]", parse_word_at(p, p.i - 2))), ", with the brackets first"])
+    }
+    if (word == ".." or word == ".") and msg == "expected a type" {
+        return "a function takes a fixed number of arguments. Take a slice, as in xs []int, and pass it [1, 2, 3]"
+    }
+    if (word == ".." or word == "..=") and msg == "expected '=>'" {
+        return "a pattern is a single value. Write each one, as in 1, 2, 3 => ..., or test the range with if x >= 1 and x <= 5 { ... }"
+    }
+    if word == "=" and listed and after != ")" and after != "," and kind_at(p, p.i - 1) == TK.Ident {
+        return named_argument(p)
+    }
+    return ""
+}
+
+// The last thing before a line break, as in '+'.
+fn last_word(p *Parser) -> str {
+    var i = p.i - 1
+    while i > 0 and kind_at(p, i) == TK.Newline {
+        i -= 1
+    }
+    return glue(p.src.mem, ["'", parse_word_at(p, i), "'"])
+}
+
+// import math, found at the name.
+fn unneeded_import(p *Parser) -> str {
+    if kind_at(p, p.i + 1) == TK.Newline or kind_at(p, p.i + 1) == TK.Eof {
+        swap(p, p.i - 1, p.i + 1, "")
+    }
+    return "names of the library need no import. Remove the line"
+}
+
+// Whether the function around the current token has an optional result.
+fn passes_none(p *Parser) -> bool {
+    var i = p.i
+    while i > 0 and not (parse_word_at(p, i) == "fn" and (i == 0 or kind_at(p, i - 1) == TK.Newline)) {
+        i -= 1
+    }
+    for k in i..p.i {
+        if parse_word_at(p, i) != "fn" or (parse_word_at(p, k) == "}" and parse_indent(p, k) == 0 and kind_at(p, k - 1) == TK.Newline) {
+            return false
+        }
+    }
+    while i < p.i and parse_word_at(p, i) != "{" and parse_word_at(p, i) != "=>" {
+        if parse_word_at(p, i) == "->" {
+            return parse_word_at(p, i + 1) == "?"
+        }
+        i += 1
+    }
+    return false
+}
+
+// Where the name, call or value in brackets starts that ends before a token.
+fn chain_start(p *Parser, to int) -> int {
+    var i = to
+    while i > 0 {
+        let word = parse_word_at(p, i - 1)
+        if p.tokens[i - 1].kind == TK.Symbol and (word == ")" or word == "]" or word == "}") {
+            var depth = 0
+            while i > 0 {
+                i -= 1
+                let inner = parse_word_at(p, i)
+                if p.tokens[i].kind == TK.Symbol {
+                    depth += (inner == ")" or inner == "]" or inner == "}") as int - (inner == "(" or inner == "[" or inner == "{") as int
+                }
+                if depth == 0 {
+                    break
+                }
+            }
+        } else if p.tokens[i - 1].kind != TK.Symbol and kind_at(p, i - 1) != TK.Newline and not parse_keyword(word) {
+            i -= 1
+        } else {
+            return i
+        }
+        // What the brackets or the point belong to stands before them.
+        if parse_word_at(p, i - 1) == "." {
+            i -= 1
+        } else if not (p.tokens[i].kind == TK.Symbol and touches(p, i) and (kind_at(p, i - 1) == TK.Ident or parse_word_at(p, i - 1) == ")" or parse_word_at(p, i - 1) == "]")) {
+            return i
+        }
+    }
+    return i
+}
+
+// Where an operand ends that starts at a token: before a comparison, a word such as and,
+// or the braces of a body.
+fn operand_end(p *Parser, from int) -> int {
+    let end = value_end(p, from, "")
+    var depth = 0
+    for i in from..end {
+        let word = parse_word_at(p, i)
+        if depth == 0 and p.tokens[i].kind != TK.Str {
+            let compares = word == "==" or word == "!=" or word == "<" or word == ">" or word == "<=" or word == ">="
+            let joins = word == "and" or word == "or" or word == "&&" or word == "||" or word == "by" or word == ".." or word == "..=" or word == "=>"
+            if compares or joins or (word == "{" and i > from and not begins_choice(p, from)) {
+                return i
+            }
+        }
+        if p.tokens[i].kind == TK.Symbol {
+            depth += (word == "(" or word == "[" or word == "{") as int - (word == ")" or word == "]" or word == "}") as int
+        }
+    }
+    return end
+}
+
+fn begins_choice(p *Parser, at int) -> bool => parse_word_at(p, at) == "if" or parse_word_at(p, at) == "match"
+
+fn parse_binary(word str) -> bool => word == "+" or word == "-" or word == "*" or word == "/" or word == "%"
+
+// Whether a type starts at a token. After as, brackets and ? can belong to something else,
+// and with a sign in front the two do not say in which order they are meant.
+fn type_starts(p *Parser, at int) -> bool {
+    let before = parse_word_at(p, at - 1)
+    return before != "as" and before != "?" and before != "*" and before != "]" and before != "&"
+}
+
+// c ? a : b, a ?? b, f()? and int?, found at the first question mark.
+fn question(p *Parser, msg str) -> str {
+    let mem = p.src.mem
+    let before = parse_word_at(p, p.i - 1)
+    if scalar_name(before) and before != "text" {
+        let next = parse_word_at(p, p.i + 1)
+        if next == "[" and parse_word_at(p, p.i + 2) == "]" {
+            return glue(mem, ["write ", swap(p, p.i - 1, p.i + 3, cat(mem, "[]?", before)), ", with the brackets and the ? first"])
+        }
+        swap(p, p.i - 1, p.i + 1, cat(mem, "?", before))
+        if type_starts(p, p.i - 1) and (next == ")" or next == "]" or next == "}" or next == "," or next == "=" or next == "{" or next == "=>" or kind_at(p, p.i + 1) == TK.Newline) {
+            certain(p.src)
+        }
+        return glue(mem, ["write ?", before, ", with the ? first"])
+    }
+    if parse_word_at(p, p.i + 1) == "?" {
+        // ?? binds less than arithmetic, and a comparison takes its result.
+        let start = chain_start(p, p.i)
+        let last = operand_end(p, p.i + 2)
+        let text = glue(mem, ["(", between(p, start, p.i, "value"), " else ", between(p, p.i + 2, last, "other"), ")"])
+        swap(p, start, last, text)
+        if start == p.i or has_part(text, "?") or parse_binary(parse_word_at(p, start - 1)) {
+            p.src.fix = null
+        }
+        if has_part(text, "?") {
+            return "there is no ??. Write (value else other), and the same around each one inside it"
+        }
+        return cat(mem, "there is no ??. Write ", text)
+    }
+    // The condition starts after the name of a field and after what a statement starts with.
+    var from = value_start(p, p.i)
+    var headed = false
+    var i = p.i - 1
+    var depth = 0
+    while i >= from {
+        let s = parse_word_at(p, i)
+        if s == ")" or s == "]" or s == "}" {
+            depth += 1
+        } else if s == "(" or s == "[" or s == "{" {
+            depth -= 1
+        } else if depth == 0 and p.tokens[i].kind != TK.Str and (s == ":" or s == "else" or s == "in" or s == "if" or s == "while" or s == "match" or s == ".." or s == "..=") {
+            headed = s != ":" and s != "else"
+            from = i + 1
+            break
+        }
+        i -= 1
+    }
+    let value = between(p, from, p.i, "value")
+    let colon = value_end(p, p.i + 1, ":")
+    if colon > p.i + 1 and parse_word_at(p, colon) == ":" {
+        let last = value_end(p, colon + 1, match headed {
+            true => "{",
+            false => ""
+        })
+        let other = between(p, colon + 1, last, "b")
+        let choice = glue(mem, ["if ", value, " { ", between(p, p.i + 1, colon, "a"), " } else { ", other, " }"])
+        let whole = match headed {
+            true => glue(mem, ["(", choice, ")"]),
+            false => choice
+        }
+        swap(p, from, last, whole)
+        if has_part(whole, "?") {
+            p.src.fix = null
+            return "there is no ?:. Write if c { a } else { b }, and the same for each one inside it"
+        }
+        return cat(mem, "there is no ?:. Write ", whole)
+    }
+    let ended = kind_at(p, p.i + 1) == TK.Newline or parse_word_at(p, p.i + 1) == "}"
+    if from == p.i or not ended {
+        return ""
+    }
+    if not passes_none(p) {
+        if names_new(value) {
+            return glue(mem, ["there is no ? after a value. Nothing takes a none from here, so write x = ", value, " else die(\"why\")", either])
+        }
+        return glue(mem, ["there is no ? after a value. Nothing takes a none from here, so write (", value, " else other) for a default, or let x = ", value, " else die(\"why\")"])
+    }
+    if parse_word_at(p, from - 1) == "=" {
+        swap(p, p.i, p.i + 1, " else return none")
+    }
+    return glue(mem, ["there is no ? after a value. To pass none on, write ", value, " else return none"])
+}
+
+// f(name=value) in a call, or a default value in a list of parameters.
+fn named_argument(p *Parser) -> str {
+    let mem = p.src.mem
+    var open = p.i
+    var depth = 1
+    while open > 0 and depth > 0 {
+        open -= 1
+        let s = parse_word_at(p, open)
+        if s == ")" {
+            depth += 1
+        } else if s == "(" {
+            depth -= 1
+        }
+    }
+    let from = line_start(p, open)
+    if parse_word_at(p, from) == "fn" {
+        return "a parameter has no default value. Pass it in every call, or write a second function that passes it"
+    }
+    let callee = parse_word_at(p, open - 1)
+    let name = parse_word_at(p, p.i - 1)
+    if capital(callee) {
+        let close = value_end(p, open + 1, ")")
+        var last = close
+        while parse_word_at(p, last) == "," {
+            last = value_end(p, last + 1, ")")
+        }
+        let fields = record_fields(p, open + 1)
+        return cat(mem, "write ", swap(p, open - 1, last + 1, glue(mem, [callee, " { ", fields, " }"])))
+    }
+    if name == "key" or name == "cmp" {
+        return "a sort takes the name of a function that says what comes first, as in sort_by(xs, older) with fn older(a User, b User) -> bool => a.age > b.age"
+    }
+    if name == "reverse" {
+        return "write reverse(xs) after the sort"
+    }
+    if (name == "end" or name == "sep") and callee == "print" {
+        return "print writes its values with nothing between or after them. Write print(a, \" \", b), and println for a line break"
+    }
+    return "arguments have no names. Pass them in order"
+}
+
+// Rewrite x=1, y=2 as x: 1, y: 2.
+fn record_fields(p *Parser, from int) -> str {
+    var out = buffer(p.src.mem)
+    var i = from
+    while true {
+        let end = value_end(p, i, "")
+        if parse_word_at(p, i + 1) != "=" {
+            p.loose = true
+            return "x: 1, y: 2"
+        }
+        put(&out, parse_word_at(p, i))
+        put(&out, ": ")
+        put(&out, between(p, i + 2, end, "..."))
+        if parse_word_at(p, end) != "," {
+            return content(&out)
+        }
+        put(&out, ", ")
+        i = end + 1
+    }
+    return ""
+}
+
+// What to write for a macro, found at its exclamation mark.
+fn macro(p *Parser) -> str {
+    let mem = p.src.mem
+    let name = parse_word_at(p, p.i - 1)
+    let open = parse_word_at(p, p.i + 1)
+    if open != "(" and open != "[" {
+        return ""
+    }
+    let first = value_end(p, p.i + 2, "")
+    let second = value_end(p, first + 1, "")
+    let pair = open == "(" and parse_word_at(p, first) == "," and parse_word_at(p, second) == ")"
+    let one = open == "(" and parse_word_at(p, first) == ")"
+    let printing = name == "println" or name == "print" or name == "eprintln" or name == "eprint" or name == "panic"
+    // The text of a macro that prints has places for the values, so only one without them
+    // prints the same here.
+    let places = kind_at(p, p.i + 2) == TK.Str and has_any(p.tokens[p.i + 2].value, ["{", "}"])
+    let same = pair and (name == "assert_eq" or name == "assert_ne")
+    var whole = ""
+    if same {
+        let sign = match name {
+            "assert_eq" => " == ",
+            _ => " != "
+        }
+        whole = swap(p, p.i - 1, second + 1, glue(mem, ["assert(", tight(p, p.i + 2, first, "a"), sign, tight(p, first + 1, second, "b"), ")"]))
+    } else if open == "(" and ((printing and not places) or (name == "assert" and one)) {
+        swap(p, p.i, p.i + 1, "")
+        if (one and (name == "assert" or (kind_at(p, p.i + 2) == TK.Str and first == p.i + 3))) or (printing and first == p.i + 2) {
+            certain(p.src)
+        }
+    }
+    let instead = match name {
+        "format" => "own s = concat(\"n = \", n), which takes the values in order",
+        "vec" => "own xs = List.from([1, 2, 3]), or List.new() for an empty List",
+        "write", "writeln" => "b.add(\"n = \", n) on a Builder",
+        "todo", "unimplemented", "unreachable" => "panic(\"not written yet\")",
+        "assert_eq", "assert_ne" => match same {
+            true => whole,
+            false => "assert(a == b)"
+        },
+        _ => match printing and places {
+            true => cat(mem, name, "(\"n = \", n), which takes the values in order and no places for them"),
+            false => cat(mem, name, "(...)")
+        }
+    }
+    return undecided(mem, cat(mem, "there are no macros. Write ", instead))
+}
+
+// Whether a line that never closes a bracket ends it in a comment, as in f(x // 2).
+fn hidden_by_comment(src *Source, open int) -> bool {
+    var l = Lexer { src: src, s: src.text, i: open }
+    while true {
+        let t = lex_next(&l)
+        if t.kind == TK.Eof or t.kind == TK.Newline {
+            return false
+        }
+        if t.kind == TK.LineComment {
+            for c in t.value {
+                if c == ')' or c == ']' {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+    return false
+}
+
+// The parameters of a function as declared, from the given one on.
+fn parameters_of(mem *Arena, d *Decl, skipped int) -> str {
+    var from = d.n.a
+    for i in 0..skipped {
+        from = from.next
+    }
+    if from == null {
+        return ""
+    }
+    var l = Lexer { src: d.src, s: d.src.text, i: from.at }
+    var out = buffer(mem)
+    var depth = 0
+    var last = from.at
+    while true {
+        let t = lex_next(&l)
+        if t.kind == TK.Eof or (depth == 0 and t.kind == TK.Symbol and t.value == ")") {
+            break
+        }
+        if t.kind == TK.Newline or t.kind == TK.LineComment or t.kind == TK.BlockComment {
+            continue
+        }
+        if t.kind == TK.Symbol and (t.value == "(" or t.value == "[") {
+            depth += 1
+        } else if t.kind == TK.Symbol and (t.value == ")" or t.value == "]") {
+            depth -= 1
+        }
+        if t.start > last {
+            push_byte(&out, ' ')
+        }
+        put(&out, d.src.text[t.start..t.end])
+        last = t.end
+    }
+    return content(&out)
+}
+
+// A call with the wrong number of arguments. A method's receiver is not one of them.
+fn wrong_count(b *Body, n *Node, d *Decl) {
+    let m = b.mem
+    let led = n.number as int
+    let want = expr_count(d.n.a) - led
+    let got = expr_count(n.a) - led
+    if d.n.name == "Map.get" and standard(d.src) and led == 1 and got == 2 {
+        let place = operand(b, argument_place(n.a))
+        let key = source_of(b, n.a.next)
+        let whole = rewrite(b, n, glue(m, ["(", place, ".get(", key, ") else ", source_of(b, n.a.next.next), ")"]))
+        reject(b.src, n.at, cat(m, "get takes only the key. Write ", whole))
+    }
+    let unit = match want {
+        1 => " argument, got ",
+        _ => " arguments, got "
+    }
+    let msg = glue(m, ["'", n.name, "' expects ", number(m, want), unit, number(m, got)])
+    if (n.name == "min" or n.name == "max") and standard(d.src) and got == 1 {
+        reject(b.src, n.at, glue(m, [msg, ". For a whole slice, start with var best = xs[0] and write best = ", n.name, "(best, x) in a loop"]))
+    }
+    if want == 0 {
+        reject(b.src, n.at, msg)
+    }
+    if d.n.name == "str.fields" and standard(d.src) and got == 0 {
+        let words = rewrite(b, n, cat(m, operand(b, argument_place(n.a)), ".words()"))
+        reject(b.src, n.at, glue(m, [msg, ", the bytes to split on. Write ", words, " to split on any whitespace"]))
+    }
+    reject(b.src, n.at, glue(m, [msg, ". It takes (", parameters_of(m, d, led), ")"]))
+}
+
+// Whether a declaration has no type beside its name.
+fn untyped(s str, start int) -> bool {
+    let name = after_space(s, start + len(right_of(s, start)))
+    return right_of(s, name + len(right_of(s, name))) == "="
+}
+
+// A type called like a function, as in Point(1, 2).
+fn called_type(b *Body, n *Node, d *Decl) {
+    let m = b.mem
+    let prefix = cat3(m, "unknown function '", n.name, "'")
+    if find(b.p, b.src, cat(m, n.name, ".new"), d, -1) != null {
+        if n.a == null and not standard(d.src) {
+            // What new of the program gives can need a free or not.
+            let made = cat(m, n.name, ".new()")
+            if find(b.p, b.src, cat(m, n.name, ".free"), d, -1) == null or owned_there(b, n.at) {
+                reject(b.src, n.at, cat4(m, prefix, ", it is a type. Write ", rewrite(b, n, made), ""))
+            }
+            reject(b.src, n.at, cat5(m, prefix, ", it is a type. Write ", made, ". If this block has to free it, declare it with own", ""))
+        }
+        if n.a == null {
+            var made = owned_value(b, n, cat(m, n.name, ".new()"), "x")
+            let start = after_space(b.src.text, row_start(b.src.text, n.at))
+            // Beside a name without a type, nothing would say what is in it.
+            if d.n.kind == K.Struct and d.n.d != null and (not begins(made, "Write ") or has_any(made, [" here"]) or untyped(b.src.text, start)) {
+                b.src.fix = null
+                made = match n.name {
+                    "Map" => cat(m, "Give its variable the types, as in m Map[str, int] = Map.new()", either_var),
+                    _ => glue(m, ["Give its variable the type of the items, as in xs ", n.name, "[int] = ", n.name, ".new()", either_var])
+                }
+            }
+            reject(b.src, n.at, glue(m, [prefix, ", it is a type. ", made]))
+        }
+        reject(b.src, n.at, cat4(m, prefix, ", it is a type. Write ", n.name, ".new()"))
+    }
+    if d.n.kind == K.Enum {
+        if d.n.a == null {
+            return
+        }
+        reject(b.src, n.at, cat5(m, prefix, ", it is a type. Name a case, as in ", n.name, ".", d.n.a.name))
+    }
+    var out = buffer(m)
+    var field = d.n.a
+    var given = n.a
+    let complete = expr_count(given) == expr_count(field)
+    while field != null {
+        if field != d.n.a {
+            put(&out, ", ")
+        }
+        put(&out, field.name)
+        put(&out, ": ")
+        if complete {
+            put(&out, source_of(b, given))
+            given = given.next
+        } else {
+            put(&out, "...")
+        }
+        field = field.next
+    }
+    let made = cat4(m, n.name, " { ", content(&out), " }")
+    if complete {
+        rewrite(b, n, made)
+    }
+    reject(b.src, n.at, cat3(m, prefix, ", it is a struct. Write ", made))
+}
+
+// Whether the value of an expression goes by itself to an own variable or to one that the
+// program frees.
+fn owned_there(b *Body, at int) -> bool {
+    let s = b.src.text
+    let start = after_space(s, row_start(s, at))
+    let word = right_of(s, start)
+    if in_owned_match(s, start, at) {
+        return true
+    }
+    return left_of(s, at) == "=" and not has_any(s[start..at], [";", "{", "(", "=="]) and
+    (word == "own" or ((word == "let" or word == "var") and later_uses(b, b.src, at, right_of(s, start + len(word)), false).frees))
+}
+
+// Whether nothing keeps the value that stands between two offsets, or that of the variable
+// that it declares.
+fn only_passes(b *Body, at int, to int) -> bool {
+    let s = b.src.text
+    let start = after_space(s, row_start(s, at))
+    let word = right_of(s, start)
+    if left_of(s, at) == "=" and ends_statement(s, to) and (word == "let" or word == "var") and not has_any(s[start..at], [";", "{", "(", "=="]) {
+        return later_uses(b, b.src, to, right_of(s, start + len(word)), true).reads
+    }
+    var passes = false
+    place_before(b, at, to, true, false, &passes)
+    return passes
+}
+
+// The form that character_of gives.
+fn write_character(b *Body, n *Node, given *Node, among bool) -> str {
+    let text = character_of(b, given, n, among)
+    if text == "" {
+        return match has_own(b, "pad") {
+            true => "The built-in char and pad would do it, but this program has its own",
+            false => new_memory(b.mem, "concat(")
+        }
+    }
+    return cat(b.mem, "Write ", text)
+}
+
+// x.to_string() on a str. What frees the result needs a copy.
+fn text_already(b *Body, n *Node, value *Node) -> str {
+    if owned_there(b, n.at) {
+        return glue(b.mem, ["It is a str already. Write ", rewrite(b, n, glue(b.mem, ["concat(", source_of(b, value), ")"])), " for a copy"])
+    }
+    if not only_passes(b, n.at, n.end) {
+        return glue(b.mem, ["It is a str already. Write ", operand(b, value), ", or concat(", source_of(b, value), ") for a copy, which something has to free after the last use"])
+    }
+    return cat(b.mem, "It is a str already. Write ", rewrite(b, n, operand(b, value)))
+}
+
+// The two texts that a byte can have.
+fn text_of_byte(b *Body, n *Node, given *Node, place str) -> str {
+    let among = among_values(b.src.text, n.at)
+    var number = cat(b.mem, place, " as int")
+    if not among {
+        number = owned_form(b, n, "", glue(b.mem, ["concat(", number, ")"]), "s")
+    }
+    let character = character_of(b, given, n, among)
+    b.src.fix = null
+    if number == "" {
+        number = "make a copy with concat, which something has to free"
+    } else {
+        number = cat(b.mem, "write ", number)
+    }
+    if character == "" {
+        return cat(b.mem, "For its number ", number)
+    }
+    // Both can have the same choice, which stands once at the end.
+    let first = unchosen(character)
+    let last = unchosen(number)
+    let choice = match len(first) < len(character) {
+        true => character[len(first)..],
+        false => number[len(last)..]
+    }
+    return glue(b.mem, ["For the character write ", first, ", for its number ", last, choice])
+}
+
+// A number as another type. Nothing is lost where the type holds every value.
+fn as_number(b *Body, n *Node, name str, from *Type) -> str {
+    let whole = fitted(b, n, glue(b.mem, [operand(b, n.a), " as ", name]))
+    let to = match name {
+        "float" => b.p.float_ty,
+        _ => b.p.int_ty
+    }
+    // In Python, int("7") is 7, and a character can be one of a text.
+    let character = from == b.p.byte_ty and n.name != "ord"
+    if from != null and n.a.next == null and integer(from) and not character and (from == to or keeps(from, to)) {
+        certain(b.src)
+    }
+    return whole
+}
+
+// Whether a call is by itself an argument of print or concat.
+fn printed(b *Body, n *Node) -> bool => among_values(b.src.text, n.at) and whole_argument(b.src, n.at, n.end)
+
+// A value as text. print takes any value as it is.
+fn as_text(b *Body, n *Node, value *Node) -> str {
+    let given = source_of(b, value)
+    if printed(b, n) {
+        return glue(b.mem, ["print, concat and add take it as it is. Write ", rewrite(b, n, given)])
+    }
+    let joined = left_of(b.src.text, n.at) == "+" or right_of(b.src.text, n.end) == "+"
+    if joined and among_values(b.src.text, n.at) {
+        return glue(b.mem, ["print, concat and add take several values, each as it is. Write a comma in place of +, and ", given, " here"])
+    }
+    return owned_value(b, n, glue(b.mem, ["concat(", given, ")"]), "s")
+}
+
+// A method that other languages have on every value, as in x.to_string() and a.equals(b).
+fn method_anywhere(b *Body, n *Node, ty *Type) -> str {
+    let own = find(b.p, b.src, n.name, null, -1)
+    if ty == null or ty == b.p.byte_ty or ty.kind == T.Str and n.name[0] != 'e' or (own != null and not standard(own.src)) {
+        return ""
+    }
+    let given = n.a.next
+    return match n.name {
+        "to_string", "toString", "to_str", "String", "string", "str", "inspect", "__str__" => match given == null and unshown(b, ty) == "" {
+            true => as_text(b, n, n.a),
+            false => ""
+        },
+        "equals", "equal", "eq", "isEqual", "is_equal", "__eq__" => match given != null and given.next == null and incomparable(b, ty) == "" {
+            true => cat(b.mem, "Write ", fitted(b, n, glue(b.mem, [operand(b, n.a), " == ", operand(b, given)]))),
+            false => ""
+        },
+        _ => ""
+    }
+}
+
+// assert_eq(a, b). The types that == takes are those whose text it compares elsewhere.
+fn equal(b *Body, n *Node) -> str {
+    let whole = rewrite(b, n, glue(b.mem, ["assert(", operand(b, n.a), " == ", operand(b, n.a.next), ")"]))
+    let left = probe(b, n.a).ty
+    let right = probe(b, n.a.next).ty
+    if left != null and (left == right or (integer(left) and n.a.next.kind == K.Int)) and (numeric(left) or left == b.p.str_ty or left == b.p.bool_ty) {
+        certain(b.src)
+    }
+    return whole
+}
+
+// range(a, b) in the header of a loop.
+fn counted(b *Body, n *Node, text str) -> str {
+    loop_over(b, n, text)
+    var item = n.a
+    while item != null {
+        if probe(b, item).ty != b.p.int_ty {
+            return text
+        }
+        item = item.next
+    }
+    if right_of(b.src.text, n.end) == "{" {
+        certain(b.src)
+    }
+    return text
+}
+
+// enumerate(xs) in the header of a loop with two names. Over a Map these are the key and
+// the value, and over a str the second is a byte.
+fn numbered(b *Body, n *Node, text str, ty *Type) -> str {
+    loop_over(b, n, text)
+    let s = b.src.text
+    let line = s[row_start(s, n.at)..n.at]
+    let items = ty != null and (ty.kind == T.Slice or ty.kind == T.Array or owner_name(ty) == "List")
+    if items and has_part(line, ",") and right_of(s, n.end) == "{" {
+        certain(b.src)
+    }
+    return text
+}
+
+// What to write for a function that programs expect, using the arguments it was given.
+fn called_elsewhere(b *Body, n *Node) -> str {
+    let m = b.mem
+    let first = n.a
+    if first == null {
+        return ""
+    }
+    let one = source_of(b, first)
+    var second = ""
+    if first.next != null {
+        second = source_of(b, first.next)
+    }
+    let ty = probe(b, first).ty
+    let of_byte = ty == b.p.byte_ty
+    let text = ty == b.p.str_ty
+    return match n.name {
+        "chr" => write_character(b, n, first, among_values(b.src.text, n.at)),
+        "ord" => match text {
+            true => cat(m, "Write ", fitted(b, n, cat(m, operand(b, first), "[0] as int"))),
+            false => cat(m, "A character is a number already. Write ", as_number(b, n, "int", ty))
+        },
+        "str", "string", "String", "itoa", "to_string", "repr", "format_int" => match true {
+            of_byte => text_of_byte(b, n, first, operand(b, first)),
+            text => text_already(b, n, first),
+            _ => as_text(b, n, first)
+        },
+        "dbg", "debug", "pprint", "dump", "var_dump", "echo", "puts" => match second {
+            "" => cat(m, "Write ", restate(b, n, glue(m, ["println(", one, ")"]))),
+            _ => glue(m, ["Write println(", one, ", \" \", ", second, ")"])
+        },
+        "format_float" => match second != "" and printed(b, n) {
+            true => cat(m, "Write ", rewrite(b, n, glue(m, ["fixed(", one, ", ", second, ")"]))),
+            false => match second != "" {
+                true => owned_value(b, n, glue(m, ["concat(fixed(", one, ", ", second, "))"]), "s"),
+                false => ""
+            }
+        },
+        "format", "sprintf" => match printed(b, n) {
+            true => "print takes several values. Pass each by itself, as in println(\"n = \", n)",
+            false => ""
+        },
+        "int", "float" => match text {
+            true => glue(m, ["Write ", operand(b, first), ".to_", n.name, "(), which gives a ?", n.name]),
+            false => match ty == b.p.byte_ty and n.name == "int" {
+                true => glue(m, ["Write ", as_number(b, n, "int", ty), " for its code, or (", source_of(b, first), " - '0') as int for the value of a digit"]),
+                false => cat(m, "Write ", as_number(b, n, n.name, ty))
+            }
+        },
+        "append" => match second {
+            "" => "",
+            _ => glue(m, ["Write ", restate(b, n, glue(m, [operand(b, first), ".push(", second, ")"])), " as a statement of its own"])
+        },
+        "delete" => match second {
+            "" => cat(m, "Write ", restate(b, n, glue(m, ["free(", one, ")"]))),
+            _ => cat(m, "Write ", restate(b, n, glue(m, [operand(b, first), ".remove(", second, ")"])))
+        },
+        "assert_eq", "assertEqual", "assertEquals", "assert_equal", "expect_eq" => match second {
+            "" => "",
+            _ => match first.next.next == null {
+                true => cat(m, "Write ", equal(b, n)),
+                false => glue(m, ["Write assert(", operand(b, first), " == ", operand(b, first.next), ")"])
+            }
+        },
+        "range" => match second {
+            "" => glue(m, ["Write ", counted(b, n, cat(m, "0..", bound(b, first))), ", as in for i in 0..", bound(b, first)]),
+            _ => match first.next.next == null {
+                true => glue(m, ["Write ", counted(b, n, glue(m, [bound(b, first), "..", bound(b, first.next)])), ", as in for i in ", bound(b, first), "..", bound(b, first.next)]),
+                false => glue(m, ["Write ", bound(b, first), "..", bound(b, first.next), " by ", bound(b, first.next.next)])
+            }
+        },
+        "enumerate" => match second {
+            "" => cat(m, "Write for i, x in ", numbered(b, n, bound(b, first), ty)),
+            _ => glue(m, ["Write for i, x in ", one, ", where i starts at 0, and i + ", second, " in the body"])
+        },
+        "reversed" => glue(m, ["Count down over the indexes, as in for i in len(", one, ") - 1..=0 by -1"]),
+        _ => ""
+    }
+}
+
+// What to write for a name that is a module of another language, as in os.Exit(1), or "".
+fn foreign_module(name str, item str) -> str => match name {
+    "fmt" => match item {
+        "Sprintf", "Sprint", "Sprintln" => "Write own s = concat(\"n = \", n), which takes the values in order",
+        "Errorf" => "Write own s = concat(\"cannot read \", path)",
+        "Fprintf", "Fprintln", "Fprint" => "Write eprintln(\"n = \", n) for standard error",
+        _ => "Write println(\"n = \", n), which takes the values in order"
+    },
+    "console" => "Write println(\"n = \", n), or eprintln for standard error",
+    "os", "sys", "process" => match item {
+        "Exit", "exit", "_exit" => advice("exit"),
+        "Args", "argv", "args" => "Write arg(i) for an argument and argc() for their number",
+        "Getenv", "getenv", "environ", "env", "LookupEnv" => "Write io_env(name), which gives a ?str",
+        "ReadFile", "Open", "open" => "Write own s = io_read(path) else { ... }",
+        "WriteFile", "Create" => "Write if not io_write(path, s) { ... }",
+        "stdin", "Stdin" => "Write own s = stdin() for all of standard input, or own line = io_read_line() else { ... } for a line",
+        "stdout", "Stdout" => "Write print(s)",
+        "stderr", "Stderr" => "Write eprint(s)",
+        "listdir", "ReadDir" => "Write own names = io_list(path) else { ... }",
+        "remove", "Remove", "unlink" => "Write io_remove(path)",
+        "rename", "Rename" => "Write io_rename(from, to)",
+        _ => "Files are io_read, io_write, io_list and io_remove. Arguments are arg(i) and argc()"
+    },
+    "strings", "bytes" => match item {
+        "Builder", "NewReader" => "Write own b = Builder.new()",
+        "Join" => "Write own s = join(parts, sep)",
+        "Repeat" => "Write pad(\"\", n, '-') in print or concat for a repeated character",
+        "Contains", "Index" => "A str has methods, as in s.contains(part) and s.find(part)",
+        "Count" => "Write s.count(part)",
+        "HasPrefix", "HasSuffix" => "A str has methods, as in s.starts_with(part) and s.ends_with(part)",
+        "Split", "Fields" => "A str has methods, as in s.split(\",\") and s.words()",
+        "TrimSpace", "Trim" => "Write s.trim()",
+        "ToLower", "ToUpper" => "Write own t = s.to_lower() or own t = s.to_upper()",
+        "Replace", "ReplaceAll" => "Write own t = s.replace(from, to)",
+        "FieldsFunc", "FieldsFuncSeq" => "Write s.fields(\" \\t\"), with the bytes to split on",
+        "ContainsAny", "IndexAny" => "Test each byte, as in for c in s { ... }",
+        _ => "A str has methods, as in s.contains(part)"
+    },
+    "utf8" => match item {
+        "Valid", "ValidString" => "Write s.utf8_error() == none",
+        "RuneCount", "RuneCountInString" => "Write s.char_count()",
+        _ => "Write s.char_count() for the number of characters, or s.utf8_error() for where s is not valid"
+    },
+    "strconv" => match item {
+        "Itoa", "FormatInt", "Quote" => "Write own s = concat(n). print takes a number as it is",
+        "ParseFloat" => "Write s.to_float(), which gives a ?float",
+        _ => "Write s.to_int(), which gives a ?int"
+    },
+    "time" => match item {
+        "now", "Now", "time", "perf_counter", "monotonic", "Since" => "Write time() for seconds as a float, to measure how long something takes, or unix_time() for the date",
+        "sleep", "Sleep" => "Write sleep(seconds)",
+        _ => ""
+    },
+    "math", "Math" => match item {
+        "Max", "max", "Min", "min" => "Write max(a, b) or min(a, b)",
+        "random" => "The library has no random numbers. Keep a uint and step it, as in state = state * 6364136223846793005 + 1",
+        _ => "A float has methods, as in x.sqrt(), x.floor(), x.pow(y) and x.abs()"
+    },
+    "sort" => "Write sort(xs[..]), or sort_by(xs[..], older) with a function that compares two items",
+    "json", "JSON" => match item {
+        "loads", "parse", "load", "Unmarshal" => "Write own doc = json_parse(s)",
+        _ => "Write own w = JsonWriter.new() and w.add(x)"
+    },
+    "errors" => "Return an enum with a case for the failure, or an owned ?str",
+    _ => ""
+}
+
+// The word after the point that follows a name, or "".
+fn member_after(b *Body, n *Node) -> str {
+    var l = Lexer { src: b.src, s: b.src.text, i: n.end }
+    if n.end == 0 or lex_peek(&l, 0) != '.' {
+        return ""
+    }
+    l.i += 1
+    let t = lex_next(&l)
+    return match t.kind {
+        TK.Ident => t.value,
+        _ => ""
+    }
+}
+
+// What to write for a method of an optional in other languages, or "".
+fn optional_method(b *Body, n *Node) -> str {
+    let m = b.mem
+    let value = operand(b, n.a)
+    return match n.name {
+        "unwrap", "expect", "get", "value" => glue(m, ["Write (", value, " else die(\"why\"))"]),
+        "unwrap_or", "value_or", "or", "orElse", "unwrap_or_else" => match n.a.next == null {
+            true => "",
+            false => cat(m, "Write ", rewrite(b, n, glue(m, ["(", value, " else ", source_of(b, n.a.next), ")"])))
+        },
+        "is_none", "isNone" => cat(m, "Write ", tested(b, n, "== none")),
+        "is_some", "isSome", "has_value" => cat(m, "Write ", tested(b, n, "!= none")),
+        _ => ""
+    }
+}
+
+// value.is_none() as value == none.
+fn tested(b *Body, n *Node, check str) -> str {
+    let ty = probe(b, n.a).ty
+    var star = ""
+    if ty != null and ty.kind == T.Ptr {
+        star = "*"
+    }
+    let whole = fitted(b, n, glue(b.mem, [star, operand(b, n.a), " ", check]))
+    if n.a.next == null and ty != null and ty.kind == T.Option {
+        certain(b.src)
+    }
+    return whole
+}
+
+// Whether an expression is written among the values of print, concat or b.add.
+fn among_values(s str, at int) -> bool {
+    var depth = 0
+    var i = at
+    while i > 0 and s[i - 1] != '\n' {
+        i -= 1
+        if s[i] == ')' {
+            depth += 1
+        } else if s[i] == '(' and depth > 0 {
+            depth -= 1
+        } else if s[i] == '(' {
+            let call = left_of(s, i)
+            if call == "add" {
+                return left_of(s, i - 3) == "."
+            }
+            return call == "print" or call == "println" or call == "eprint" or call == "eprintln" or call == "concat"
+        }
+    }
+    return false
+}
+
+// What to write for a text n times. pad fills with one character.
+fn repeated(b *Body, whole *Node, n *Node, times *Node) -> str {
+    let m = b.mem
+    let given = source_of(b, n)
+    let count = source_of(b, times)
+    if n.kind != K.Str or len(given) != 3 or given[1] == '\'' {
+        return glue(m, ["Add it to a Builder in a loop, as in for i in 0..", count, " { b.add(", given, ") }"])
+    }
+    let filled = glue(m, ["pad(\"\", ", count, ", '", given[1..2], "')"])
+    if among_values(b.src.text, whole.at) {
+        return cat(m, "Write ", rewrite(b, whole, filled))
+    }
+    return owned_value(b, whole, glue(m, ["concat(", filled, ")"]), "s")
+}
+
+// 1. at the end of a line, where the next one gives the point a name.
+fn reject_point(b *Body, n *Node) {
+    let s = b.src.text
+    if n.a.kind != K.Int or n.a.end == 0 or n.a.end >= len(s) or s[n.a.end] != '.' {
+        return
+    }
+    let number = source_of(b, n.a)
+    let next = right_of(s, n.a.end + 1)
+    for c in number {
+        if not lex_decimal(c) and c != '_' {
+            return
+        }
+    }
+    if next == "" or not (line_break(next[0]) or next == "/") {
+        return
+    }
+    offer(b.src, n.a.end + 1, n.a.end + 1, "0")
+    certain(b.src)
+    reject(b.src, n.a.end, glue(b.mem, ["a float needs a digit after the point. Write ", number, ".0"]))
+}
+
+// Whether an assignment sets what ends at an offset. No call can stand there.
+fn assigned(s str, at int) -> bool {
+    var i = at
+    while i < len(s) and (s[i] == ' ' or s[i] == '\t') {
+        i += 1
+    }
+    var end = i
+    while end < len(s) and has_part("+-*/%&|^<>=:", s[end..end + 1]) {
+        end += 1
+    }
+    let sign = s[i..end]
+    return parse_assignment(sign) or sign == ":=" or sign == "++" or sign == "--"
+}
+
+// xs.is_empty() as len(xs) == 0.
+fn emptied(b *Body, n *Node, place str) -> str {
+    let whole = fitted(b, n, glue(b.mem, ["len(", place, ") == 0"]))
+    if n.a.next == null {
+        certain(b.src)
+    }
+    return whole
+}
+
+// What to write for a method that other languages have on any collection, or "".
+// An array behind a let has no slice.
+fn method_elsewhere(b *Body, n *Node, ty *Type) -> str {
+    let given = method_known(b, n, ty)
+    let slices = ty.kind == T.Array and has_part(given, cat(b.mem, operand(b, n.a), "[..]"))
+    if not slices or has_place(b, n.a) or not begins(given, "Write ") {
+        return given
+    }
+    b.src.fix = null
+    return cat(b.mem, "Only an array in a var can be sliced. Declare one, then write ", given[6..])
+}
+
+fn method_known(b *Body, n *Node, ty *Type) -> str {
+    let m = b.mem
+    let own = find(b.p, b.src, n.name, null, -1)
+    if own != null and not standard(own.src) {
+        // The program has a function of this name, which fits better.
+        return ""
+    }
+    let place = operand(b, n.a)
+    let owner = owner_name(ty)
+    let items = ty.kind == T.Slice or ty.kind == T.Array or owner == "List"
+    if ty == b.p.byte_ty {
+        let loop = byte_loop(b, n.a)
+        if loop == "" and (n.name == "to_string" or n.name == "toString" or n.name == "to_str") and n.a.next == null {
+            return text_of_byte(b, n, n.a, place)
+        }
+        return loop
+    }
+    let sized = items or owner == "Map" or ty.kind == T.Str or owner == "Builder"
+    let whole = match ty.kind == T.Slice {
+        true => place,
+        false => cat(m, place, "[..]")
+    }
+    var given = "x"
+    if n.a.next != null {
+        given = source_of(b, n.a.next)
+    }
+    if n.name == "is_empty" or n.name == "isEmpty" or n.name == "empty" {
+        return match sized {
+            true => cat(m, "Write ", emptied(b, n, place)),
+            false => ""
+        }
+    }
+    if sized and owner != "Builder" and (n.name == "length" or n.name == "size" or n.name == "len") and own == null and n.a.next == null {
+        rewrite(b, n, glue(m, ["len(", place, ")"]))
+        // The length of a str is its number of bytes, which only len() has elsewhere too.
+        if assigned(b.src.text, n.end) {
+            b.src.fix = null
+        } else if n.name == "len" or ty.kind != T.Str {
+            certain(b.src)
+        }
+        return glue(m, ["Write len(", place, ")"])
+    }
+    if ty.kind == T.Str or numeric(ty) or ty.kind == T.Bool or ty.kind == T.Enum {
+        if n.name == "to_string" or n.name == "toString" or n.name == "to_str" or n.name == "String" or n.name == "string" {
+            if ty.kind == T.Str {
+                return text_already(b, n, n.a)
+            }
+            if ty == b.p.byte_ty {
+                return text_of_byte(b, n, n.a, place)
+            }
+            return as_text(b, n, n.a)
+        }
+    }
+    if ty.kind == T.Float and (n.name == "toFixed" or n.name == "to_fixed") and n.a.next != null {
+        let shown = glue(m, ["fixed(", source_of(b, n.a), ", ", given, ")"])
+        if printed(b, n) {
+            return cat(m, "Write ", rewrite(b, n, shown))
+        }
+        return owned_value(b, n, glue(m, ["concat(", shown, ")"]), "s")
+    }
+    if ty.kind == T.Str {
+        return match n.name {
+            "chars", "bytes" => glue(m, ["Write for c in ", loop_over(b, n, bound(b, n.a)), ", which gives each byte. ", place, ".char_count() is the number of characters"]),
+            "toUpperCase", "upper" => owned_value(b, n, glue(m, [place, ".to_upper()"]), "t"),
+            "toLowerCase", "lower" => owned_value(b, n, glue(m, [place, ".to_lower()"]), "t"),
+            "charAt", "char_at", "at" => match n.a.next == null {
+                true => "",
+                false => glue(m, ["Write ", rewrite(b, n, glue(m, [place, "[", given, "]"])), ", which is a byte"])
+            },
+            "substring", "slice" => match n.a.next == null or n.a.next.next == null {
+                true => "",
+                false => cat(m, "Write ", rewrite(b, n, glue(m, [place, "[", given, "..", source_of(b, n.a.next.next), "]"])))
+            },
+            "to_owned", "clone", "copy" => owned_value(b, n, glue(m, ["concat(", place, ")"]), "t"),
+            "repeat" => match n.a.next == null {
+                true => "",
+                false => repeated(b, n, n.a, n.a.next)
+            },
+            "parse" => "Write s.to_int() or s.to_float(), which give an optional",
+            _ => ""
+        }
+    }
+    if items {
+        return match n.name {
+            "contains", "includes", "has" => cat(m, "Write ", fitted(b, n, glue(m, ["count(", whole, ", ", given, ") > 0"]))),
+            "get" => match n.a.next == null {
+                true => "",
+                false => cat(m, "Write ", rewrite(b, n, glue(m, [place, "[", given, "]"])))
+            },
+            "first" => glue(m, ["Write ", place, "[0], after a test of len(", place, ") > 0"]),
+            "iter", "into_iter" => cat(m, "Write for x in ", loop_over(b, n, bound(b, n.a))),
+            "iter_mut" => glue(m, ["The item of a loop is a copy. To change the items, write for i in 0..len(", place, ") and change ", place, "[i]"]),
+            "enumerate" => cat(m, "Write for i, x in ", loop_over(b, n, bound(b, n.a))),
+            "of" => undecided(m, "Write own xs = List.from([1, 2, 3])"),
+            "sort", "reverse" => match n.a.next == null {
+                true => match statement(b.src, n.at, n.end) {
+                    false => glue(m, [n.name, " changes the items in place and returns nothing. Write ", n.name, "(", whole, ") as a statement before this one, and use ", place, " here"]),
+                    true => cat(m, "Write ", rewrite(b, n, glue(m, [n.name, "(", whole, ")"])))
+                },
+                false => ""
+            },
+            "extend", "extend_from_slice", "addAll" => glue(m, ["Write for x in ", given, " { ", place, ".push(x) }"]),
+            _ => ""
+        }
+    }
+    if owner == "Map" {
+        return match n.name {
+            "keys" => glue(m, ["Write for key, value in ", place]),
+            "values", "items", "iter" => glue(m, ["Write for key, value in ", place]),
+            "entry", "setdefault", "getOrInsert" => new_entry(b, n, type_argument(ty.args, "V").ty, glue(m, [place, ".at(", given, ")"])),
+            "delete", "pop", "del", "erase" => cat(m, "Write ", restate(b, n, glue(m, [place, ".remove(", given, ")"]))),
+            "getOrDefault", "get_or_default" => glue(m, ["Write (", place, ".get(", given, ") else 0)"]),
+            _ => ""
+        }
+    }
+    return ""
+}
+
+// m.entry(key) and m.setdefault(key, value). at gives a pointer to the value.
+fn new_entry(b *Body, n *Node, item *Type, at str) -> str {
+    let m = b.mem
+    let place = operand(b, n.a)
+    if item != null and numeric(item) {
+        return glue(m, ["Write *", at, " += 1, where at adds a zero for a new key"])
+    }
+    if item != null and owner_name(item) == "List" {
+        return glue(m, ["Write ", at, ".push(x), where at adds an empty List for a new key"])
+    }
+    if n.a.next == null {
+        return ""
+    }
+    var value = "value"
+    if n.a.next.next != null {
+        value = source_of(b, n.a.next.next)
+    }
+    let key = source_of(b, n.a.next)
+    return cat(m, "Write ", restate(b, n, glue(m, ["if not ", place, ".has(", key, ") { ", place, ".set(", key, ", ", value, ") }"])))
+}
+
+// What to write where a loop over a str was meant to give lines or words, and n is a byte.
+fn byte_loop(b *Body, n *Node) -> str {
+    if n.kind != K.Name {
+        return ""
+    }
+    let part = match n.name {
+        "line", "row", "record" => "lines",
+        "word", "token" => "words",
+        _ => ""
+    }
+    let known = local(b.scope, n.name)
+    if part == "" or known == null or known.v.ty != b.p.byte_ty {
+        return ""
+    }
+    return glue(b.mem, [n.name, " is a byte, because a for over a str gives bytes. Write for ", n.name, " in s.", part, "()"])
+}
+
+// Call a method that is written like a function, as in trim(s), on its first argument.
+fn called_method(b *Body, n *Node, prefix str) {
+    let m = b.mem
+    if n.a == null {
+        return
+    }
+    let ty = probe(b, n.a).ty
+    if ty == null {
+        return
+    }
+    let owner = owner_name(pointee(ty))
+    if library_name(b.p, cat3(m, owner, ".", n.name), false) != null {
+        var more = arguments(b, n.a.next)
+        if owner == "float" {
+            more = float_arguments(b, n.a.next)
+        }
+        let whole = rewrite(b, n, glue(m, [operand(b, n.a), ".", n.name, "(", more, ")"]))
+        reject(b.src, n.at, cat5(m, prefix, ", it is a method of ", owner, ". Call it as ", whole))
+    }
+}
+
+// A str where a number belongs or the other way round, or "".
+fn convert_text(b *Body, n *Node, want *Type, got *Type) -> str {
+    let m = b.mem
+    let text = b.p.str_ty
+    if want == text and got == b.p.byte_ty {
+        return write_character(b, n, n, false)
+    }
+    if want == text and (numeric(got) or got.kind == T.Bool) {
+        return owned_value(b, n, glue(m, ["concat(", source_of(b, n), ")"]), "s")
+    }
+    if got != text {
+        return ""
+    }
+    if want == b.p.byte_ty {
+        return glue(m, ["Write ", operand(b, n), "[0] for its first byte"])
+    }
+    if n.kind == K.Str and (integer(want) or want.kind == T.Float) {
+        // A text was hardly meant as a number, unless it looks like one.
+        // More digits may not fit, and a number does not start with a 0.
+        var digits = len(n.name) > 0 and len(n.name) <= 9 and (n.name[0] != '0' or len(n.name) == 1) and (want.bits >= 32 or len(n.name) < 3)
+        for c in n.name {
+            digits = digits and lex_decimal(c)
+        }
+        if digits and integer(want) {
+            return glue(m, ["Write ", rewrite(b, n, n.name), " without quotes"])
+        }
+        return ""
+    }
+    if want.kind == T.Float {
+        return glue(m, ["Write (", operand(b, n), ".to_float() else 0.0)"])
+    }
+    if integer(want) and source_of(b, n) != "" {
+        return glue(m, ["Write (", operand(b, n), ".to_int() else 0)"])
+    }
+    return ""
+}
+
+// What to write instead of a second declaration of a name.
+fn second_value(b *Body, n *Node) -> str {
+    let first = local(b.scope, n.name).v.ty
+    let ty = probe(b, n.b).ty
+    if ty != null and ty != first {
+        return glue(b.mem, ["The first is ", first.name, " and keeps its type, so choose another name"])
+    }
+    if n.flag or n.b.end == 0 {
+        return "Assign to the first, or choose another name"
+    }
+    return glue(b.mem, ["Assign with ", n.name, " = ", source_of(b, n.b), " and declare the first with var, or choose another name"])
+}
+
+// Reject x = 1 for a name that nothing declares and that resembles no other.
+fn check_declared(b *Body, n *Node) {
+    let name = n.a
+    if name.kind != K.Name or name.name == "_" or n.name != "=" or n.flag or b.scope == null {
+        return
+    }
+    var s = b.scope
+    while s != null {
+        for head in s.bindings {
+            var known = head
+            while known != null {
+                if known.name == name.name {
+                    return
+                }
+                known = known.next
+            }
+        }
+        s = s.prev
+    }
+    var g = guess(name.name)
+    s = b.scope
+    while s != null {
+        for head in s.bindings {
+            var known = head
+            while known != null {
+                consider(&g, known.name)
+                known = known.next
+            }
+        }
+        s = s.prev
+    }
+    if global(b.p, name) != null or did_you_mean(b.mem, &g) != "" {
+        return
+    }
+    var item = b.p.script
+    while item != null and not b.script {
+        if (item.kind == K.Let or item.kind == K.Var) and item.name == name.name {
+            return
+        }
+        item = item.next
+    }
+    if name.name == "own" {
+        // The name that is missing can be used later.
+        b.p.log.nameless = true
+        reject(b.src, name.at, glue(b.mem, ["own needs a name, as in own s = ", source_of(b, n.b)]))
+    }
+    let given = glue(b.mem, [name.name, " = ", source_of(b, n.b)])
+    let ty = probe(b, n.b).ty
+    if ty != null and refers(ty) and may_be_new(b, n.b) {
+        reject(b.src, name.at, glue(b.mem, ["unknown name '", name.name, "'. To declare it, write ", given, ". Put own before it if nothing needs it after this block, or let if something keeps it and has to free it later. Where it changes, var takes the place of let"]))
+    }
+    reject(b.src, name.at, glue(b.mem, ["unknown name '", name.name, "'. To declare it, write let ", given, ", or var ", given, " where it changes"]))
+}
+
+// A result where none is declared.
+fn reject_result(b *Body, n *Node, ty *Type) {
+    let d = b.p.current
+    if d == null or d.n.kind != K.Fn or ty.kind == T.Void {
+        return
+    }
+    reject(b.src, n.a.at, glue(b.mem, ["expected void, found ", ty.name, ". For a result, write -> ", ty.name, " after the parameters of ", d.n.name]))
+}
+
+// Operators that other languages have on text and on values that can be missing.
+fn check_operator(b *Body, n *Node) {
+    let m = b.mem
+    let op = n.name
+    if op != "||" and op != "*" and op != "+" and op != "-" and op != "/" and op != "%" {
+        return
+    }
+    let left = probe(b, n.a).ty
+    let right = probe(b, n.b).ty
+    if left == null {
+        return
+    }
+    if op == "||" and n.a.kind == K.Call and n.a.name == "arg" and expr_count(n.a.a) == 1 and global(b.p, n.a) == null and right == left {
+        let whole = rewrite(b, n, glue(m, ["arg(", source_of(b, n.a.a), ", ", source_of(b, n.b), ")"]))
+        reject(b.src, n.at, glue(m, ["or takes two bools. For a default write ", whole]))
+    }
+    if op == "||" and left.kind == T.Option and left.inner == right and right != b.p.bool_ty {
+        let whole = rewrite(b, n, glue(m, ["(", operand(b, n.a), " else ", source_of(b, n.b), ")"]))
+        reject(b.src, n.at, cat(m, "or takes two bools. For a default write ", whole))
+    }
+    if right == null {
+        return
+    }
+    if op == "*" and left == b.p.str_ty and integer(right) {
+        reject(b.src, n.at, cat(m, "str has no *. ", repeated(b, n, n.a, n.b)))
+    }
+    if op == "-" or op == "/" or op == "%" {
+        // Python formats with "text" % value.
+        if left == b.p.str_ty and numeric(right) and n.a.kind != K.Str and n.a.kind != K.Binary and n.a.kind != K.Cast {
+            reject_text(b, n, n.a, right)
+        } else if right == b.p.str_ty and numeric(left) and n.b.kind != K.Binary and n.b.kind != K.Cast {
+            reject_text(b, n, n.b, left)
+        }
+        return
+    }
+    if op == "+" and (left == b.p.str_ty or right == b.p.str_ty) {
+        let values = joined_values(b, n)
+        if printed(b, n) {
+            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. print takes several values. Write ", rewrite(b, n, values)))
+        }
+        let joined = glue(m, ["concat(", values, ")"])
+        let form = owned_form(b, n, "", joined, "s")
+        b.src.fix = null
+        if form == "" {
+            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. ", lone_memory(b, n, joined)))
+        }
+        if len(unchosen(form)) < len(form) {
+            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. Pass several values to print, or write ", form))
+        }
+        reject(b.src, n.at, glue(m, ["operator '+' is not defined for str. Write ", form, ", or pass several values to print"]))
+    }
+}
+
+// The values that + was meant to join, with commas. A sum of numbers among them stays.
+fn joined_values(b *Body, n *Node) -> str {
+    if n.kind == K.Binary and n.name == "+" {
+        let left = probe(b, n.a).ty
+        let right = probe(b, n.b).ty
+        if left == null or right == null or left == b.p.str_ty or right == b.p.str_ty {
+            return glue(b.mem, [joined_values(b, n.a), ", ", joined_values(b, n.b)])
+        }
+    }
+    return source_of(b, n)
+}
+
+// Text beside an operator that only numbers have.
+fn reject_text(b *Body, n *Node, side *Node, number *Type) {
+    let whole = rewrite(b, side, convert_number(b, side, number))
+    reject(b.src, n.at, glue(b.mem, ["operator '", n.name, "' is not defined for str. For its number, write ", whole]))
+}
+
+fn convert_number(b *Body, n *Node, want *Type) -> str => match want.kind == T.Float {
+    true => glue(b.mem, ["(", operand(b, n), ".to_float() else 0.0)"]),
+    false => glue(b.mem, ["(", operand(b, n), ".to_int() else 0)"])
+}
+
+// value else other, where the value cannot be missing.
+fn check_default(b *Body, n *Node) {
+    let m = b.mem
+    let from = n.a
+    if from.kind == K.Call and from.name == "arg" and expr_count(from.a) == 1 and global(b.p, from) == null {
+        let whole = rewrite(b, n, glue(m, ["arg(", source_of(b, from.a), ", ", source_of(b, n.b), ")"]))
+        reject(b.src, n.at, glue(m, ["arg gives a str, not an optional. Write ", whole, " for a default"]))
+    }
+    let ty = probe(b, from).ty
+    if from.kind == K.Index and ty != null and ty.kind != T.Option {
+        let items = source_of(b, from.a)
+        let at = source_of(b, from.b)
+        reject(b.src, n.at, glue(m, ["an index gives a value, not an optional, and stops the program where there is none. Test it, as in if ", at, " < len(", items, ") { ", items, "[", at, "] } else { ", source_of(b, n.b), " }"]))
+    }
+}

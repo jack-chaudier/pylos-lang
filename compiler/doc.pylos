@@ -3,29 +3,38 @@
 // Built-ins have their entries here.
 import "ast"
 import "body"
+import "calls"
 import "core"
 import "lex"
 import "load"
 import "main"
+import "methods"
 import "parse"
 import "types"
+import "warn"
+
+// Its name does not say what it releases, so it has more than a line of the guide.
+const arena_doc = "// Release everything that is allocated while the block runs, by it or by what it calls.\n// Nothing in it needs a free, except what take() gives you from a Builder or JsonWriter\n// made before the block. A List, Map or Builder has its storage where it is itself:\n// in a variable with the arena that runs at the declaration, in an item or a field with\n// the memory that holds it. So collect results in one from before the block. A list that grew\n// in a variable of the block is still in the arena when it is then stored outside. Do not\n// return or keep a str, slice or pointer made inside. A thread that uses memory of the arena\n// must be joined in the block, as let t = spawn f(x) and join(t), or as ts.push(spawn f(x))\n// and for t in ts { join(t) }.\narena { ... }\n"
 
 // Each entry is its comment and then its signature, as pylos doc prints it.
 const builtin_docs = [
-    "// Write the values to stdout in order, with no spaces, newline or {} placeholders.\n// Writes str, numbers, bool, pointers and the name of an enum's case. fixed and pad format one.\n// A byte needs c as int for its number or pad(\"\", 1, c) for its character. Records, arrays, slices,\n// optionals and enums with fields cannot be printed. A pipe or file gets a buffer at a time.\nprint(...)",
+    "// Write the values to stdout in order, with no spaces, newline or {} placeholders.\n// A byte needs c as int for its number or char(c) for its character. fixed and pad format one value.\n// Values with parts look as in the source: Point { x: 1, y: 2 }, Shape.Circle(2.5), [1, 2] for a slice,\n// array or List and {\"a\": 1} for a Map or Json. A str in them is quoted. An optional is its value or none,\n// and an enum without fields the name of its case. A pointer prints its address, but in a record or slice\n// it shows what it leads to. A pipe or file gets a buffer at a time.\nprint(...)",
     "// The same as print, then a newline.\nprintln(...)",
     "// The same as print on stderr, unbuffered and after any held stdout.\neprint(...)",
     "// The same as eprint, then a newline.\neprintln(...)",
     "// The values as print writes them, joined into a new str. The result is owned, so free it.\n// It takes at least one value and rejects a byte, which could mean a character or a number.\n// concat(s) copies s.\nconcat(...) -> str",
     "// Only inside print, concat and Builder.add: the float x with 0 to 100 decimal places.\n// It rounds the exact binary value, ties to even: fixed(2.5, 0) is 2 and fixed(2.675, 2) is 2.67.\nfixed(x, places)",
-    "// Only inside print, concat and Builder.add: spaces, or the fill byte, before value up to width\n// characters, or after it for a negative width. Longer values are not cut.\n// pad(-7, 4, '0') writes -007.\npad(value, width, fill)",
-    "// Stop with status 1 and the source line on stderr when cond is false, in every build.\n// A failed comparison such as a == b also shows both values when they can be printed.\nassert(cond)",
-    "// Write the source line and msg to stderr and stop with status 1. Deferred calls do not run.\npanic(msg)",
-    "// The number of elements of an array, slice or type with a view method, such as List or Map.\n// For str it counts bytes, so len(\"π\") is 2.\nlen(x) -> int",
+    "// Only inside print, concat and Builder.add: spaces, or the fill byte, before value up to width\n// characters (code points, not bytes), or after it for a negative width. Longer values are not cut.\n// pad(-7, 4, '0') writes -007.\npad(value, width, fill)",
+    "// Stop with status 1 and the source line on stderr when cond is false, in every build.\n// A failed comparison such as a == b also shows both values.\nassert(cond)",
+    "// Write the source line and what print would write to stderr, and stop with status 1.\n// Deferred calls do not run.\npanic(...)",
+    "// The same as eprintln, then stop with status 1, for a failure that is not a mistake in the program.\n// It writes held output but no source line, and deferred calls do not run.\n// let s = io_read(path) else die(\"cannot read \", path) needs no block. A program's own die comes first.\ndie(...)",
+    "// End the program with a status from 0 to 255, as return from main does. Any other status is an error.\n// It writes held output. What defer and own would do at the end of a block does not happen, and memory\n// need not be freed. No return is needed after it, and it can stand for a value, as in else exit(2).\n// A program's own exit comes first, also one from extern fn.\nexit(status)",
+    "// The number of elements of an array, slice or type with a view method, such as List or Map.\n// For str it counts bytes, so len(\"π\") is 2. s.char_count() counts characters, as pad does.\nlen(x) -> int",
     "// The number of arguments after the program name.\nargc() -> int",
-    "// Argument i, counting from 0 after the program name. Another i stops the program.\n// The result is borrowed, so do not free it.\narg(i) -> str",
+    "// Argument i, counting from 0 after the program name. Another i gives the default, or stops\n// the program when there is none: let mode = arg(1, \"fast\"). The result is borrowed, so do not free it.\narg(i, default) -> str",
     "// Run f(...) on a new thread. f is a named function or method that returns nothing.\n// Arguments are copied, but what they point to is shared and there are no locks.\n// A thread still running when the program ends is cut off, so join it.\nspawn f(...) -> thread",
     "// Wait for thread t to finish. Join each thread once.\njoin(t)",
+    "// Declare a variable whose value is freed when its block is left, also by return, break or an else.\n// It calls x.free() if the type has that method, else free(x). if own and while own unwrap an optional.\n// The value must be yours to free: the result of alloc, concat or a function of the program, an owned\n// result of the library, or a field taken out of a record. m.remove(k), xs.remove(i) and xs.pop() take an\n// item out. A literal, a parameter, another variable, xs[i] and m.get(k) are refused. Own a copy, as in\n// own x = concat(s), or write let. Each fallback and arm must be owned or empty, as in else \"\".\n// return x, also in a record or enum case, hands x to the caller. free(x), x = other, a returned view of x\n// and a store in something that lasts longer are refused. Store a copy, or write let and free it yourself.\n// Freeing a list does not free its items. A thread that is given x must be joined before the block\n// ends, as let t = spawn f(x) and join(t), or as ts.push(spawn f(x)) and for t in ts { join(t) }.\nown x = value",
     "// Release an owned str or slice, or a pointer from alloc. Pass the whole original, once.\n// A null pointer is allowed. For List, Map and Builder, call their free method.\nfree(x)",
     "// The rest of standard input, byte for byte, or \"\" at its end. The result is owned, so free it.\nstdin() -> str",
     "// Seconds on a clock that only moves forward, to measure elapsed time. It is not the date.\ntime() -> float",
@@ -34,9 +43,41 @@ const builtin_docs = [
     "// The size of type T in bytes.\nsizeof(T) -> int",
     "// A pointer to the start of a slice or str. It borrows x and nothing checks its bounds.\n// A str has no zero byte at its end, and data(\"\") is null.\ndata(x) -> *T",
     "// The n elements starting at pointer p, as a slice that borrows that memory.\n// A negative n, or a null p with n above 0, stops the program.\nview(p, n) -> []T",
+    "// The byte c as a str of length 1, such as \"a\". The result is borrowed from a fixed table, so\n// there is nothing to free. For a character that is not ASCII, slice the text it is in.\n// A program's own char comes first.\nchar(c) -> str",
     "// The []byte as a str, without copying. It borrows bytes, so it changes and dies with them.\ntext(bytes) -> str",
     "// A hash of a str, integer, bool or enum. Equal values give equal hashes.\n// It is unseeded, so keys can be chosen to collide.\nhash_of(x) -> uint"
 ]
+
+// What the guide says about a word of the language, line for line, or "". A test compares them.
+fn doc_language(word str) -> str => match word {
+    "and", "or", "not", "true", "false" => "// Logic is written `and`, `or` and `not`. `and` and `or` stop at the side that decides, so `i < len(s) and s[i] == '-'` is safe.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n}\n",
+    "if" => "// `if` gives a value when both branches are one value: `let sign = if n < 0 { -1 } else { 1 }`.\n// In the header of `if`, `while`, `for` or `match`, write `(Point { x: 1, y: 2 })`.\n// Short blocks belong on one line: `if not ok { return false }`.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n} else if fixed == 5 {\n    println(\"no\")\n} else {\n    println(\"maybe\")\n}\nif let n = half(\"8\") {\n    println(n)\n}\n",
+    "else" => "// `if` gives a value when both branches are one value: `let sign = if n < 0 { -1 } else { 1 }`.\n// `panic(...)`, `die(...)`, `exit(2)` and a function of yours that always ends in one stand for any value after `else` and in an arm or branch, as in `_ => die(\"bad \", n)`.\nif fixed > 5 and not (count == 0) {\n    println(\"yes\")\n} else if fixed == 5 {\n    println(\"no\")\n} else {\n    println(\"maybe\")\n}\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nvar port = \"x\".to_int() else 0 // a default value. In a header, put it in ( )\n",
+    "for", "in", "by" => "// The item of a `for` is a copy. To change the elements, write `for i in 0..len(xs) { xs[i] += 1 }`, or `for key, _ in m { *m.at(key) += 1 }` for a `Map`.\nfor i in -2..3 { // -2 to 2. With 3 it is -2..=3, and 6..=0 by -2 goes down. An empty range runs no times\n    if i == 0 { continue } // or break, also in while\n    print(i, \" \")\n}\nfor item in grid { // also a slice, List, Map or iterator, or a str byte by byte\n    print(item, \" \")\n}\nfor i, word in \"go on\".words() { // i counts from 0, with all of those but a Map: for key, value in m\n    print(i, \":\", word, \" \")\n}\n",
+    "while" => "while count < 10 { // also while true, and while let x = f() { }, which stops at none\n    count += 4\n}\n",
+    "break", "continue" => "for i in -2..3 { // -2 to 2. With 3 it is -2..=3, and 6..=0 by -2 goes down. An empty range runs no times\n    if i == 0 { continue } // or break, also in while\n    print(i, \" \")\n}\n",
+    "match" => "// `match` covers every case or ends with `_`. A pattern can also be a string or a `const`. When `match` is a statement, an arm is one statement, also an assignment, or a block: `Op.Add => total += n, Op.Sub => { total -= n }, _ => return`.\nlet size = match len(name) {\n    0 => \"none\",\n    1, 2 => \"short\",\n    _ => \"long\"\n}\n",
+    "let" => "let fixed = 7 // immutable\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nif let n = half(\"8\") {\n    println(n)\n}\n",
+    "var" => "var count i32 = 0 // mutable, the type follows the name\nvar grid [4]int = [0; 4] // fixed array, copied on assignment\n",
+    "const" => "// Functions cannot see top-level variables, only `const`, also an array.\nconst masks [2]byte = [0x0f, 0xf0] // file level, cannot call a function\n",
+    "fn" => "// `fn f(x int) -> int => x * 2` returns an expression. Parameters are immutable. Functions are not values.\n// A function needs `return`, but not after `panic`, `die`, `exit`, a function that always ends in one, or a `while true` without `break`.\nfn half(s str) -> ?int {\n    let n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\n    return n / 2\n}\n",
+    "before" => "// A type is ordered when it has `<`, as numbers and `str` do, or a method `before`. The method says whether a\n// comes before b, and is false for equal items. sort, min, max, clamp and Heap ask it. < itself stays an error.\n// sort_by takes a function of this form by its name. For the largest first, compare the other way.\nfn Task.before(a Task, b Task) -> bool => a.cost < b.cost\n\n// The order of sort_with is a record with the data it needs.\nfn ByTotal.before(order ByTotal, a str, b str) -> bool => (order.totals.get(a) else 0) < (order.totals.get(b) else 0)\n",
+    "return" => "// A function needs `return`, but not after `panic`, `die`, `exit`, a function that always ends in one, or a `while true` without `break`.\n// `return x`, `return Result.Ok(x)` and `return Pair { left: x, right: y }` hand an `own` value to the caller and do not free it.\n",
+    "struct" => "// Records name every field: `Point { x: 1, y: 2 }`. `Point { x, y: 2 }` takes the variable `x`, and `Point { x: 1, .. }` makes the other fields zero.\nstruct Counter {\n    count int\n}\n",
+    "enum" => "// `enum Color { Red, Green }` defines `Color.Red`. It prints as `Red`.\n// A pattern is the name of a case and binds nothing. Read the fields on the value, as in `s.radius`.\nenum Shape {\n    Empty, // a zeroed Shape is the first case\n    Circle(radius float),\n    Box(width float, height float)\n}\n",
+    "import" => "// `import \"helpers\"` loads `helpers.pylos` beside the importer. A file sees its own names and those of the files it imports, not what those import, except that a type brings the methods declared beside it.\n// Names of the library need no import, and names of your program come before them.\n",
+    "test" => "// pylos test FILE           # run the test blocks, also those in imports. A leak fails\ntest \"half\" {\n    assert(half(\"8\") == 4 and half(\"x\") == none)\n}\n",
+    "defer" => "// `defer call(...)` runs at the end of the block, the last one first and in turn with `own`. It evaluates its arguments then, after the return value.\ndefer free(port.message)\n",
+    "as" => "// Convert with `x as float`.\n// `as` also turns a `bool` or an enum without fields into an integer, but nothing into an enum.\n// `as` binds tighter than `*`.\n",
+    "none" => "// `?T` is a `T` or `none`. A `T` converts to `?T` by itself.\nlet n = s.to_int() else return none // or break, continue, panic(...), die(...), { ... }\nvar port = \"x\".to_int() else 0 // a default value. In a header, put it in ( )\nif let n = half(\"8\") {\n    println(n)\n}\n",
+    "null" => "// A missing pointer is `null`, not `none`. `p as *int` casts it.\n",
+    "extern" => "// `extern fn getpid() -> i32` declares a C function. libc, libm and pthreads are linked. C `int` is `i32` and `char *` is `*byte`.\n",
+    "arena" => arena_doc,
+    _ => match scalar_name(word) {
+        true => "// Types: `int` (i64), `uint` (u64), `byte` (u8), `i8 i16 i32 u16 u32`, `float` (f64), `f32`, `bool`, `str`, `thread`, `[]T`, `[N]T`, `*T`. N is a literal. A `str` holds any bytes, also zeros and invalid UTF-8.\n// Widths never mix. Convert with `x as float`. Only a literal takes the width beside it, and a float literal needs its point, as in `1.0`.\n// Signed `+ - *` stop on overflow, or wrap in an optimized program without `--checked`. Unsigned always wraps. Division by zero, a shift out of range and a bad index stop every program.\n",
+        false => ""
+    }
+}
 
 struct DocItem {
     name str
@@ -45,6 +86,8 @@ struct DocItem {
     row str
     comment str
     signature str
+    // Whether a search has printed it.
+    shown bool
     next *DocItem
 }
 
@@ -134,7 +177,9 @@ fn doc_collect(last *DocItem, src *Source, module str) -> *DocItem {
             }
             let comment = doc_comment(src, tokens, i)
             let summary = doc_summary(comment)
-            if not standard(src) or (n.name[0] != '_' and not private(src, n)) {
+            // The methods of s.split(",") and the like belong to a type that has no public name.
+            let method = k == K.Fn and method_dot(n.name) > 0
+            if not standard(src) or ((n.name[0] != '_' or method) and not private(src, n)) {
                 let item = take(mem, sizeof(DocItem)) as *DocItem
                 item.name = n.name
                 item.kind = k
@@ -205,8 +250,10 @@ fn doc_builtin_name(entry str) -> str {
     return entry[start..end]
 }
 
-// Everything called name: a declaration, or a method of any type.
-fn doc_named(out *Buf, first *DocItem, name str) {
+// Everything called name: a declaration, or a method of any type. After methods comes a
+// line with the commands that list all of their types, where from is the file or "".
+fn doc_named(out *Buf, mem *Arena, first *DocItem, name str, from str) {
+    var owners = buffer(mem)
     var item = first
     while item != null {
         if item.name == name or (item.kind == K.Fn and item.name[method_dot(item.name) + 1..] == name) {
@@ -214,9 +261,31 @@ fn doc_named(out *Buf, first *DocItem, name str) {
             if item.kind == K.Struct or item.kind == K.Enum {
                 doc_methods(out, first, item.name, item.origin)
             }
+            let dot = method_dot(item.name)
+            if item.kind == K.Fn and dot > 0 and doc_has_others(first, item, item.name[..dot]) {
+                put(&owners, match owners.size {
+                    0 => "All methods: pylos doc ",
+                    _ => ", pylos doc "
+                })
+                if from != "" {
+                    put(&owners, cat(mem, from, " "))
+                }
+                put(&owners, item.name[..dot])
+            }
         }
         item = item.next
     }
+    if owners.size > 0 {
+        put(out, cat3(mem, "\n", content(&owners), "\n"))
+    }
+}
+
+fn doc_has_others(first *DocItem, given *DocItem, owner str) -> bool {
+    var item = first
+    while item != null and (item == given or not doc_owned_by(item, owner)) {
+        item = item.next
+    }
+    return item != null
 }
 
 // A module's opening comment, which a blank line ends, and a row for each declaration.
@@ -254,25 +323,299 @@ fn doc_overview(mem *Arena) {
     stdout(content(&out))
 }
 
+// Words that no hint in a program needs to know, because they are not calls there, or C's.
+fn doc_foreign(word str) -> str => match word {
+    "strlen" => "Write len(s)",
+    "substr" => "Write s[start..end]",
+    "chars", "runes", "rune", "codepoints", "code_points", "char_len", "runecount", "runecountinstring", "unicode" => "Write s.char_count() for the number of characters. for c in s gives the bytes",
+    "validstring", "is_utf8", "utf-8", "utf8", "decode" => "Write s.utf8_error(), which is none when all of s is valid",
+    "split_any", "strtok", "fieldsfunc", "split_whitespace" => "Write s.fields(\" \\t\") for the pieces between any of those bytes, or s.words()",
+    "strcmp" => "Write a == b or a < b",
+    "strcat" => "Write own s = concat(a, b)",
+    "join", "implode" => "Write own s = join(parts, \", \")",
+    "strdup", "copy" => "Write own t = concat(s) for a str and own ys = clone(xs) for a slice",
+    "atoi", "strtol" => "Write s.to_int()",
+    "atof", "strtod" => "Write s.to_float()",
+    "getenv", "environ" => "Write io_env(name)",
+    "argv", "args", "sys.argv", "os.args" => "Write arg(i), arg(i, default) and argc()",
+    "fopen", "fread", "readfile", "read_to_string" => "Write own s = io_read(path) else { ... }, or own lines = io_lines(path) else { ... } for a large file",
+    "fwrite", "writefile" => "Write io_write(path, s)",
+    "scanf", "getline", "gets", "scanner" => "Write own line = io_read_line() else { ... }",
+    "puts", "echo", "console.log", "cout", "fmt.println" => "Write println(x)",
+    "stderr" => "Write eprintln(x)",
+    "dict", "hashmap", "hash", "btreemap", "defaultdict", "counter" => "Use Map",
+    "heapq", "heappush", "heappop", "heapify", "priority queue", "priority_queue", "priorityqueue", "binary_heap", "binaryheap" => "Use Heap",
+    "vector", "vec", "arraylist", "array_list" => "Use List",
+    "stringbuilder", "string_builder", "stringio" => "Use Builder",
+    "sorted", "qsort" => "Write sort(xs), or sort_by(xs, before) with the name of a function",
+    "go", "thread_create", "pthread_create" => "Write spawn f(x) and join(t)",
+    "calloc", "make" => "Write own xs = alloc(T, n)",
+    "delete", "drop" => "Write free(x), or declare x with own",
+    "null_check", "unwrap", "expect" => "Write let x = f() else die(\"reason\")",
+    "foreach" => "Write for x in xs",
+    "assert_eq" => "Write assert(a == b)",
+    "to_string", "tostring", "repr", "itoa" => "Write println(x), which takes any value. For a str, write own s = concat(x)",
+    "equals", "eq" => "Write a == b, which compares any two values of a type",
+    "null" => "Write none, or null for a pointer",
+    "short" => "The type is i16",
+    "unsigned" => "The type is uint",
+    "now", "date" => "Write unix_time(), Date.today() or time()",
+    _ => ""
+}
+
+fn doc_small(mem *Arena, s str) -> str {
+    let out = view(take(mem, len(s)), len(s))
+    for i in 0..len(s) {
+        out[i] = s[i]
+        if s[i] >= 'A' and s[i] <= 'Z' {
+            out[i] += 'a' - 'A'
+        }
+    }
+    return text(out)
+}
+
+// A name without case, points or _, so that toInt and io.read find to_int and io_read.
+fn doc_key(mem *Arena, s str) -> str {
+    var out = buffer(mem)
+    for c in doc_small(mem, s) {
+        if c != '_' and c != '.' {
+            push_byte(&out, c)
+        }
+    }
+    return content(&out)
+}
+
+// Where a word is in s, or -1. In a sentence it starts a word.
+fn doc_find(s str, word str, whole bool) -> int {
+    for i in 0..len(s) - len(word) + 1 {
+        if s[i..i + len(word)] == word and (not whole or i == 0 or not doc_letter(s[i - 1])) {
+            return i
+        }
+    }
+    return -1
+}
+
+fn doc_letter(c byte) -> bool => c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
+
+// The type here that has the methods of a type of another language.
+fn doc_type(word str) -> str => match word {
+    "vec", "vector", "arraylist", "array" => "List",
+    "dict", "hashmap" => "Map",
+    "string" => "str",
+    "char" => "byte",
+    "stringbuilder" => "Builder",
+    _ => ""
+}
+
+// What a name from another language is here, in the words of the compiler's errors, or "".
+// The owner is the type here that the name is a method of, or "".
+fn doc_habit(mem *Arena, name str, owner str) -> str {
+    let dot = method_dot(name)
+    if dot > 0 and name[dot + 1..] == "len" {
+        return ". Write len(x)"
+    }
+    if owner != "" {
+        return match method_habit(owner, name[dot + 1..]) {
+            "" => "",
+            _ => cat(mem, ". ", method_habit(owner, name[dot + 1..]))
+        }
+    }
+    if dot > 0 {
+        // Only what is no method, as in os.Exit.
+        let word = name[dot + 1..]
+        if advice(word) != "" {
+            return cat(mem, ". ", advice(word))
+        }
+        if doc_foreign(word) != "" {
+            return cat(mem, ". ", doc_foreign(word))
+        }
+        if doc_small(mem, word) != word {
+            return doc_habit(mem, doc_small(mem, name), "")
+        }
+        return ""
+    }
+    var out = ""
+    if type_habit(name) != "" {
+        out = cat(mem, ". The type is ", type_habit(name))
+    }
+    if advice(name) != "" {
+        out = cat3(mem, out, ". ", advice(name))
+    }
+    for owner in ["str", "List", "Map", "Builder"] {
+        if method_habit(owner, name) != "" and method_habit(owner, name) != advice(name) {
+            out = cat5(mem, out, ". On a ", owner, ": ", method_habit(owner, name))
+        }
+    }
+    if out == "" and foreign(name) != "" {
+        out = cat(mem, ", ", foreign(name))
+    }
+    if out == "" and doc_foreign(doc_small(mem, name)) != "" {
+        out = cat(mem, ". ", doc_foreign(doc_small(mem, name)))
+    }
+    if out == "" and doc_small(mem, name) != name {
+        return doc_habit(mem, doc_small(mem, name), "")
+    }
+    return out
+}
+
+// One line for an entry: its signature, where it is and its first sentence.
+fn doc_match(mem *Arena, item *DocItem) -> str {
+    var place = item.origin
+    if place[0] == 'i' {
+        place = place[len("import \"")..len(place) - 1]
+    }
+    return cat5(mem, doc_row(mem, "", item.signature, ""), "  ", place, "  // ", cat(mem, doc_summary(item.comment), "\n"))
+}
+
+// The built-ins as items before those of the library.
+fn doc_builtins(mem *Arena, first *DocItem) -> *DocItem {
+    let head = take(mem, sizeof(DocItem)) as *DocItem
+    var last = head
+    for entry in builtin_docs {
+        let item = take(mem, sizeof(DocItem)) as *DocItem
+        item.name = doc_builtin_name(entry)
+        item.origin = "built in"
+        // A comment goes on where its line ends, and this list shows the first sentence.
+        var start = len(entry)
+        while entry[start - 1] != '\n' {
+            start -= 1
+        }
+        item.signature = entry[start..]
+        var out = buffer(mem)
+        var i = len("// ")
+        while i < start - 1 and (entry[i] != '.' or entry[i + 1] > ' ') {
+            if entry[i] == '\n' {
+                push_byte(&out, ' ')
+                i += len("\n// ")
+            } else {
+                push_byte(&out, entry[i])
+                i += 1
+            }
+        }
+        push_byte(&out, '.')
+        item.comment = content(&out)
+        last.next = item
+        last = item
+    }
+    last.next = first
+    return head.next
+}
+
+// Whether an answer tells to use a name, and does not only have the word in a sentence.
+fn doc_names(answer str, name str) -> bool {
+    for i in 0..len(answer) - len(name) + 1 {
+        let end = i + len(name)
+        if answer[i..end] == name and (i == 0 or not doc_letter(answer[i - 1])) and (end == len(answer) or not doc_letter(answer[end])) {
+            let called = end < len(answer) and answer[end] == '('
+            if called or doc_find(name, "_", false) >= 0 or (i > 4 and (answer[i - 4..i] == "Use " or answer[i - 4..i] == " is ")) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// Whether a word of a name starts with this.
+fn doc_word(name str, word str) -> bool {
+    for i in 0..len(name) - len(word) + 1 {
+        if name[i..i + len(word)] == word and (i == 0 or name[i - 1] == '_') {
+            return true
+        }
+    }
+    return false
+}
+
+// Search for a name that the library does not have: what other languages call by it, then
+// the same name in another spelling, the names that contain it and, without such an answer, the
+// first lines of the comments. Print at most 12 entries. With an owner, only its methods count,
+// and one in another spelling is all there is to say.
+fn doc_search(mem *Arena, library *DocItem, name str, owner str) -> bool {
+    let first = doc_builtins(mem, library)
+    let habit = doc_habit(mem, name, owner)
+    let dot = method_dot(name)
+    let word = doc_small(mem, name[dot + 1..])
+    let key = doc_key(mem, word)
+    var full = doc_key(mem, name)
+    if owner != "" {
+        full = doc_key(mem, cat(mem, owner, word))
+    }
+    var g = guess(name[dot + 1..])
+    var out = buffer(mem)
+    var count = 0
+    for step in 0..5 {
+        if step == 2 and count > 0 and owner != "" {
+            break
+        }
+        var item = first
+        let typo = step == 4 and count == 0 and habit == ""
+        while item != null and count < 12 {
+            let own = item.name[method_dot(item.name) + 1..]
+            var hit = false
+            if step == 0 {
+                consider(&g, own)
+                hit = doc_names(habit, own)
+            } else if step == 1 {
+                hit = doc_key(mem, item.name) == full or (owner == "" and doc_key(mem, own) == key)
+            } else if step == 2 and len(key) < 4 {
+                hit = len(key) > 1 and doc_word(doc_small(mem, own), key)
+            } else if step == 2 {
+                hit = doc_find(doc_key(mem, item.name), full, false) >= 0 or doc_find(doc_key(mem, own), key, false) >= 0
+            } else if step == 3 {
+                hit = habit == "" and len(word) > 2 and doc_find(doc_small(mem, doc_summary(item.comment)), word, true) >= 0
+            } else {
+                hit = typo and own == g.best
+            }
+            if hit and not item.shown and (owner == "" or doc_owned_by(item, owner)) {
+                item.shown = true
+                put(&out, doc_match(mem, item))
+                count += 1
+            }
+            item = item.next
+        }
+    }
+    if habit == "" and count == 0 {
+        return false
+    }
+    var answer = habit
+    if count > 0 {
+        answer = cat(mem, habit, ". Close:")
+    }
+    stdout(display_text(mem, cat5(mem, "no '", name, "'", answer, cat(mem, "\n", content(&out)))))
+    return true
+}
+
 fn doc_unknown(mem *Arena, first *DocItem, name str, file str) -> int {
-    var g = guess(name)
-    if file == "" {
-        for entry in builtin_docs {
-            consider(&g, doc_builtin_name(entry))
-        }
-        for module in standard_modules {
-            consider(&g, module)
-        }
+    let small = doc_small(mem, name)
+    if file == "" and small != "null" and doc_language(small) != "" {
+        stdout(doc_language(small))
+        return 0
     }
     let dot = method_dot(name)
     var owner = ""
     var item = first
+    while item != null and dot > 0 {
+        let has = method_dot(item.name)
+        if has > 0 and item.kind == K.Fn and doc_small(mem, item.name[..has]) == small[..dot] {
+            owner = item.name[..has]
+        }
+        item = item.next
+    }
+    if dot > 0 and owner == "" {
+        owner = doc_type(small[..dot])
+    }
+    if file == "" and doc_search(mem, first, name, owner) {
+        return 0
+    }
+    var g = guess(name)
+    if file == "" {
+        for module in standard_modules {
+            consider(&g, module)
+        }
+    }
+    item = first
     while item != null {
         consider(&g, item.name)
         consider(&g, item.name[method_dot(item.name) + 1..])
-        if dot > 0 and doc_owned_by(item, name[..dot]) {
-            owner = name[..dot]
-        }
         item = item.next
     }
     var where = ""
@@ -357,9 +700,12 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
                 }
             }
         }
-        doc_named(&out, first, name)
+        doc_named(&out, mem, first, name, file)
         // str, byte and float have methods and no declaration.
         if out.size == 0 {
+            if file == "" and scalar_name(name) {
+                put(&out, doc_language(name))
+            }
             doc_methods(&out, first, name, "")
         }
         if out.size == 0 and file == "" {
@@ -374,9 +720,12 @@ fn doc_show(mem *Arena, file str, asked str) -> int {
             if file == "" and doc_is_file(mem, asked) {
                 return doc_show(mem, asked, "")
             }
-            // Keywords and most types have no entry of their own.
-            if file == "" and (parse_keyword(name) or scalar_name(name)) {
-                stdout(cat(mem, name, " is part of the language, not the library. Run pylos guide.\n"))
+            if file == "" and warning_doc(name) != "" {
+                stdout(warning_doc(name))
+                return 0
+            }
+            if file == "" and doc_language(name) != "" {
+                stdout(doc_language(name))
                 return 0
             }
             return doc_unknown(mem, first, name, file)

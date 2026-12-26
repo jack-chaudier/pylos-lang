@@ -1,0 +1,18 @@
+// MISTAKE: C (strtok) keeps a pointer into memory that Pylos frees. mistake-line=9 use-line=12
+extern fn strtok(s *byte, sep *byte) -> *byte
+extern fn strlen(s *byte) -> uint
+
+fn main() {
+    let line = concat("aa,bb,cc\0")
+    let first = strtok(data(line), data(",\0"))
+    println(text(view(first, strlen(first) as int)))
+    free(line)
+    let other = concat("zz,yy,xx\0")
+    defer free(other)
+    let second = strtok(null, data(",\0"))
+    println(text(view(second, strlen(second) as int)))
+}
+
+test "run" {
+    main()
+}

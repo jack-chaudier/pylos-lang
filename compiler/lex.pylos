@@ -2,6 +2,9 @@
 // Layout stays intact here so the formatter sees the same lexical boundaries.
 import "ast"
 import "core"
+import "families"
+import "recover"
+import "repair"
 
 struct Lexer {
     src *Source
@@ -9,16 +12,22 @@ struct Lexer {
     i int
 }
 
-fn lex(src *Source) -> []Token {
-    var l = Lexer { src: src, s: src.text, i: 0 }
-    var tokens = alloc(Token, 128)
+fn lex(src *Source) -> []Token => lex_from(src, 0, len(src.text), false)
+
+// The tokens between two places. With skip, the body of each function that starts at
+// the left edge and has lines of its own becomes one token, without a look inside.
+fn lex_from(src *Source, start int, end int, skip bool) -> []Token {
+    var l = Lexer { src: src, s: src.text[..end], i: start }
+    var function = false
+    // Room for the usual number of tokens, because growing copies them.
+    var tokens = alloc(Token, 16 + (end - start) / match skip {
+        true => 12,
+        false => 4
+    })
     var count = 0
     while true {
         if count == len(tokens) {
-            let more = alloc(Token, count * 2)
-            memcpy(data(more) as *byte, data(tokens) as *byte, (count * sizeof(Token)) as uint)
-            free(tokens)
-            tokens = more
+            tokens = more_tokens(tokens)
         }
         let t = lex_next(&l)
         tokens[count] = t
@@ -26,12 +35,38 @@ fn lex(src *Source) -> []Token {
         if t.kind == TK.Eof {
             break
         }
+        if skip and t.kind == TK.Ident and t.value == "fn" and (t.start == 0 or l.s[t.start - 1] == '\n') {
+            function = true
+        } else if function and (t.kind == TK.Newline or t.value == "=>") {
+            function = false
+        } else if function and t.kind == TK.Symbol and t.value == "{" and lex_peek(&l, 0) == '\n' {
+            // The source is formatted, so only the brace that ends it stands at the left edge.
+            let from = l.i
+            while l.s[l.i] != '\n' or lex_peek(&l, 1) != '}' {
+                l.i += 1
+            }
+            l.i += 1
+            if count == len(tokens) {
+                tokens = more_tokens(tokens)
+            }
+            tokens[count] = Token { kind: TK.Body, start: from, end: l.i, value: "", number: 0 }
+            count += 1
+            function = false
+        }
     }
     let size = count * sizeof(Token)
     let result = take(src.mem, size)
     memcpy(result, data(tokens) as *byte, size as uint)
     free(tokens)
     return view(result as *Token, count)
+}
+
+fn more_tokens(tokens []Token) -> []Token {
+    let count = len(tokens)
+    let more = alloc(Token, count * 2)
+    memcpy(data(more) as *byte, data(tokens) as *byte, (count * sizeof(Token)) as uint)
+    free(tokens)
+    return more
 }
 
 fn lex_peek(l *Lexer, offset int) -> byte {
@@ -99,6 +134,15 @@ fn lex_next(l *Lexer) -> Token {
             t.value = decoded
         } else {
             if len(decoded) != 1 {
+                let inner = l.src.text[start + 1..l.i - 1]
+                if not has_part(inner, "\"") {
+                    offer(l.src, start, l.i, cat3(l.src.mem, "\"", inner, "\""))
+                    // One character of several bytes can be meant as one.
+                    let next = lex_peek(l, 0)
+                    if letters(decoded) != 1 and next != '\'' and next != '"' and not wordy(next) and (start == 0 or not wordy(l.src.text[start - 1])) {
+                        certain(l.src)
+                    }
+                }
                 fail(l.src, start, "a byte literal must contain exactly one byte. Use double quotes for a string")
             }
             t.kind = TK.Int
@@ -113,8 +157,10 @@ fn lex_next(l *Lexer) -> Token {
         t.kind = TK.Ident
     } else if start == 0 and len(s) > 2 and s[..3] == "\xef\xbb\xbf" {
         fail(l.src, start, "the file starts with a byte order mark. Save it as UTF-8 without one")
+    } else if c == 0xe2 and next == 0x80 and lex_peek(l, 1) >= 0x98 and lex_peek(l, 1) <= 0x9f {
+        fail(l.src, start, "quotes are straight, as in \"text\" or 'a'")
     } else if c >= 128 {
-        fail(l.src, start, "identifiers currently use ASCII letters, digits, and '_'")
+        fail(l.src, start, "names use ASCII letters, digits and '_'")
     } else {
         lex_symbol(l, start, c, next)
         t.kind = TK.Symbol
@@ -296,6 +342,23 @@ fn lex_number(l *Lexer, t *Token, first byte, second byte) {
     }
 }
 
+// Whether each bracket in a text has its other one there too. If not, what follows a sign
+// is code and no comment.
+fn closed(s str) -> bool {
+    var depth = 0
+    for c in s {
+        if c == '(' or c == '[' or c == '{' {
+            depth += 1
+        } else if c == ')' or c == ']' or c == '}' {
+            depth -= 1
+            if depth < 0 {
+                return false
+            }
+        }
+    }
+    return depth == 0
+}
+
 fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     if c == second and (c == '<' or c == '>' or c == '.') {
         l.i += 1
@@ -337,7 +400,31 @@ fn lex_symbol(l *Lexer, start int, c byte, second byte) {
     }
     push_byte(&msg, '\'')
     if c == '#' {
-        put(&msg, ". A comment starts with //")
+        // In Lua, #xs is a length. A line starts with what C tells its preprocessor.
+        let next = lex_peek(l, 0)
+        let word = right_of(l.src.text, l.i)
+        if row_start(l.src.text, start) == start and (word == "include" or word == "define" or word == "pragma" or word == "if" or word == "ifdef" or word == "ifndef" or word == "else" or word == "endif" or word == "undef") {
+            put(&msg, match word {
+                "include" => ". Names of the library need no import, and another file is named as in import \"shapes\"",
+                "define" => ". There is no preprocessor. Write const size = 10, or a function",
+                _ => ". There is no preprocessor. A comment starts with //"
+            })
+        } else if wordy(next) {
+            put(&msg, cat3(l.src.mem, ". For a length write len(", word, "). A comment starts with //"))
+        } else {
+            put(&msg, ". A comment starts with //")
+            let whole = closed(line_at(l.src.text, start))
+            if whole {
+                offer(l.src, start, start + 1, "//")
+            }
+            let before = left_of(l.src.text, start)
+            let ends = before == "" or line_break(before[0]) or (l.src.text[start - 1] == ' ' and before != "return" and (wordy(before[0]) or has_part(")]}", before)))
+            if whole and next == ' ' and ends {
+                certain(l.src)
+            }
+        }
+    } else if c == '`' {
+        put(&msg, ". Text stands in double quotes and holds no values. Write each in its place, as in println(\"n = \", n)")
     }
     fail(l.src, start, content(&msg))
 }

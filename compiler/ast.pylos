@@ -1,4 +1,8 @@
 import "core"
+import "families"
+import "recover"
+import "repair"
+import "types"
 
 // The lexer retains comments, newlines and byte offsets for the formatter.
 // Integer tokens include byte literals. String values are already unescaped.
@@ -11,6 +15,8 @@ enum TK {
     Newline,
     LineComment,
     BlockComment,
+    // The unread body of a library function.
+    Body,
     Eof
 }
 
@@ -48,6 +54,7 @@ enum K {
     Case,
     Range,
     Each,
+    Arena,
     Break,
     Continue,
     Int,
@@ -75,7 +82,10 @@ enum K {
     SizeOf,
     Spawn,
     Default,
-    Held
+    Held,
+    Block,
+    // The body of a library function that nothing has used, from at to end. See body_of.
+    Unread
 }
 
 // One arena node per construct. Linked siblings keep lists in source order.
@@ -84,7 +94,8 @@ enum K {
 // in d. A named type keeps its arguments in a. Let, var and assignments use c
 // for an else block, marked by flag. An else if is an If alone in c. If and
 // while with a name unwrap an optional into it. Missing children and empty
-// lists are null.
+// lists are null. A Block or Arena has its statements in b. An own declaration is a var, marked by number,
+// and so are if own and while own.
 struct Node {
     kind K
     src *Source
@@ -113,6 +124,8 @@ struct Node {
 // A file that another one imports.
 struct Import {
     file *Source
+    // Whether no line says so, because the file only uses a name of a standard module.
+    implied bool
     next *Import
 }
 
@@ -120,15 +133,68 @@ struct Source {
     mem *Arena
     path str
     text str
+    // The text as it was read. An error in syntax takes the broken part out of the other.
+    given str
     json bool
     lines []int
     id str
     root *Node
     imports *Import
+    // Whether it has an arena block.
+    arenas bool
+    // Whether it starts a thread.
+    spawns bool
     // Set once lowering begins, when an error no longer ends the check.
     program *byte
+    // What a check collects, or null where the first error ends the program.
+    log *Log
+    // The repair that the next message names, or null.
+    fix *Edit
+    // The suggestion that this text tries out, or null.
+    trial *Edit
+    // Where the declaration that is being parsed starts, or -1. -2 when no error here can
+    // be left out.
+    unit int
+    skipped *Skipped
+    // Where the declarations start, once an error needs them.
+    units []int
+    // Set when an import is broken, so names can be missing for that reason.
+    blind bool
+    // The headers with a name that a hint takes for the library's, once one asks.
+    claims *Claims
+    // The names that hints declare, once one does.
+    named []*Named
     next *Source
 }
+
+struct Claims {
+    first *Claim
+    // Whether it imports a file of the program, which can declare more.
+    foreign bool
+}
+
+// A name of the library in the header of a function, which stands between two offsets.
+struct Claim {
+    name str
+    // The type in the header fn X.free, or "".
+    owner str
+    from int
+    to int
+    next *Claim
+}
+
+// A name that a hint at an offset declares in the function that starts at another, or at -1
+// for a script. With -1 for the hint, the last number that this function has for the word. With
+// -2 for the function, a type that the file declares.
+struct Named {
+    word str
+    number int
+    at int
+    unit int
+    next *Named
+}
+
+fn owning(n *Node) -> bool => n.kind == K.Var and n.number == 1
 
 fn node(src *Source, kind K, at int) -> *Node {
     let n = take(src.mem, sizeof(Node)) as *Node
@@ -138,9 +204,10 @@ fn node(src *Source, kind K, at int) -> *Node {
     return n
 }
 
-fn add_import(src *Source, file *Source) {
+fn add_import(src *Source, file *Source, implied bool) {
     let item = take(src.mem, sizeof(Import)) as *Import
     item.file = file
+    item.implied = implied
     item.next = src.imports
     src.imports = item
 }
@@ -154,6 +221,8 @@ fn source(mem *Arena, path str, code str, json bool) -> *Source {
     src.mem = mem
     src.path = path
     src.text = code
+    src.given = code
+    src.unit = -1
     src.json = json
     return src
 }
@@ -161,17 +230,26 @@ fn source(mem *Arena, path str, code str, json bool) -> *Source {
 // Checking a correct program never asks for a line, so find them when needed.
 fn find_lines(src *Source) {
     var count = 1
-    for i in 0..len(src.text) {
-        count += newline_at(src.text, i) as int
+    for i in 0..len(src.given) {
+        count += newline_at(src.given, i) as int
     }
     src.lines = view(take(src.mem, count * sizeof(int)) as *int, count)
     var index = 1
-    for i in 0..len(src.text) {
-        if newline_at(src.text, i) {
+    for i in 0..len(src.given) {
+        if newline_at(src.given, i) {
             src.lines[index] = i + 1
             index += 1
         }
     }
+}
+
+// Where a scalar value counts from the start of its line, from 1.
+fn column(src *Source, at int) -> int {
+    var count = 1
+    for i in src.lines[location(src, at) - 1]..at {
+        count += ((src.given[i] & 0xc0) != 0x80) as int
+    }
+    return count
 }
 
 // Offsets count bytes. Human and JSON positions count Unicode scalars.
@@ -192,7 +270,53 @@ fn location(src *Source, at int) -> int {
     return lo
 }
 
-fn diagnostic(src *Source, offset int, msg str) -> str {
+// Where the word, number, literal or sign at an offset ends. Nothing here can fail,
+// because the lexer may have rejected the text.
+fn token_end(s str, at int) -> int {
+    if at >= len(s) or s[at] == '\n' or s[at] == '\r' {
+        return at
+    }
+    var i = at + 1
+    let c = s[at]
+    if c == '"' or c == '\'' {
+        while i < len(s) and s[i] != c and s[i] != '\n' and s[i] != '\r' {
+            i += 1 + (s[i] == '\\' and i + 1 < len(s) and s[i + 1] != '\n') as int
+        }
+        return i + (i < len(s) and s[i] == c) as int
+    }
+    let digit = c >= '0' and c <= '9'
+    if digit or c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') {
+        while i < len(s) and (s[i] == '_' or (s[i] >= '0' and s[i] <= '9') or (s[i] >= 'a' and s[i] <= 'z') or (s[i] >= 'A' and s[i] <= 'Z') or
+            (digit and s[i] == '.' and i + 1 < len(s) and s[i + 1] >= '0' and s[i + 1] <= '9')) {
+            i += 1
+        }
+        return i
+    }
+    for sign in ["<<=", ">>=", "..=", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ":=", "->", "=>", "<<", ">>", "..", "//", "/*"] {
+        if len(s) - at >= len(sign) and s[at..at + len(sign)] == sign {
+            return at + len(sign)
+        }
+    }
+    while i < len(s) and (s[i] & 0xc0) == 0x80 {
+        i += 1
+    }
+    return i
+}
+
+fn put_place(out *Buf, src *Source, prefix str, at int) {
+    put(out, prefix)
+    put(out, "line\":")
+    put(out, number(src.mem, location(src, at)))
+    put(out, prefix)
+    put(out, "column\":")
+    put(out, number(src.mem, column(src, at)))
+}
+
+fn diagnostic(src *Source, offset int, msg str) -> str => describe(src, offset, -1, "error", "", msg)
+
+// A message about a place in a file, as text or as an entry of a report in JSON. With -1
+// for the end and "" for the code, the entry gets those of an error.
+fn describe(src *Source, offset int, end_at int, kind str, code str, msg str) -> str {
     let mem = src.mem
     var at = offset
     if at < 0 {
@@ -200,12 +324,12 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
     } else if at > len(src.text) {
         at = len(src.text)
     }
-    while at > 0 and at < len(src.text) and (src.text[at] & 0xc0) == 0x80 {
+    while at > 0 and at < len(src.text) and (src.given[at] & 0xc0) == 0x80 {
         at -= 1
     }
     let row = location(src, at)
     let start = src.lines[row - 1]
-    let s = src.text
+    let s = src.given
     var end = start
     while end < len(s) and s[end] != '\r' and s[end] != '\n' {
         end += 1
@@ -230,6 +354,34 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
         put(&out, column)
         put(&out, ",\"message\":")
         json_string(&out, msg)
+        put(&out, ",\"code\":\"")
+        if code == "" {
+            put(&out, family(mem, msg, src.program == null))
+        } else {
+            put(&out, code)
+        }
+        push_byte(&out, '"')
+        var stop = end_at
+        if stop < 0 {
+            stop = token_end(s, at)
+        }
+        put_place(&out, src, ",\"end_", stop)
+        if src.fix != null {
+            // The repair of a warning changes what the program does, so it is never a fix.
+            put(&out, match src.fix.sure {
+                true => ",\"fix\"",
+                false => ",\"suggest\""
+            })
+            put(&out, ":{\"edits\":[{")
+            put(&out, "\"line\":")
+            put(&out, number(mem, location(src, src.fix.from)))
+            put(&out, ",\"column\":")
+            put(&out, number(mem, column(src, src.fix.from)))
+            put_place(&out, src, ",\"end_", src.fix.to)
+            put(&out, ",\"text\":")
+            json_string(&out, src.fix.text)
+            put(&out, "}]}")
+        }
         push_byte(&out, '}')
         return content(&out)
     } else {
@@ -238,7 +390,7 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
         put(&out, line)
         put(&out, ":")
         put(&out, column)
-        put(&out, ": error: ")
+        put(&out, cat3(mem, ": ", kind, ": "))
         put(&out, display_text(mem, msg))
         push_byte(&out, '\n')
         for i in 0..len(line) {
@@ -259,14 +411,46 @@ fn diagnostic(src *Source, offset int, msg str) -> str {
     }
 }
 
-fn json_report(mem *Arena, entries str) -> str {
-    return cat3(mem, "{\"ok\":false,\"diagnostics\":[", entries, "]}\n")
+// The report of check, and that of test when there is no program to run.
+fn json_report(mem *Arena, ok bool, errors str, warnings str, unshown int, changes str) -> str {
+    var more = ""
+    if unshown > 0 {
+        more = cat(mem, ",\"warnings_left_out\":", number(mem, unshown))
+    }
+    var head = "{\"ok\":false,\"diagnostics\":["
+    if ok {
+        head = "{\"ok\":true,\"diagnostics\":["
+    }
+    return cat5(mem, head, errors, "],\"warnings\":[", warnings, cat4(mem, "]", more, changes, "}\n"))
 }
 
 fn fail(src *Source, at int, msg str) {
+    if src.trial != null {
+        end_trial(src, at, msg)
+    }
+    if src.log != null {
+        if src.program == null and src.json and (not src.log.fixing or not src.log.wide) and src.fix != null and not src.fix.sure and not parses(src, at, msg) {
+            src.fix = null
+        }
+        let extra = begins(msg, "nothing is open for")
+        let repair = src.fix
+        if src.log.restarts == 0 or (not extra and not uses_reserved(src, at)) {
+            record(src.log, src, at, msg)
+        }
+        src.fix = null
+        reserve_word(src.log, msg)
+        src.log.unsure = src.log.unsure or extra
+        if src.program == null {
+            if repair != null and repair.sure and can_recover(src) and mend(src, repair.from, repair.to, repair.text) {
+                start_again(src.log)
+            }
+            recover(src, at, false)
+        }
+        finish_log(src.log)
+    }
     let report = diagnostic(src, at, msg)
     if src.json {
-        stdout(json_report(src.mem, report))
+        stdout(json_report(src.mem, false, report, "", 0, ""))
     } else {
         stderr(report)
         stderr("\n")
@@ -278,7 +462,7 @@ test "diagnostics clamp to UTF-8 boundaries and render arbitrary paths" {
     var mem = arena()
     defer drop_arena(&mem)
     let end = source(&mem, "bad\xff", "X", true)
-    assert(diagnostic(end, 2, "error") == "{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\"}")
+    assert(diagnostic(end, 2, "error") == "{\"file\":\"bad�\",\"line\":1,\"column\":2,\"message\":\"error\",\"code\":\"syntax\",\"end_line\":1,\"end_column\":2}")
     let mid = source(&mem, "a", "πX", false)
     assert(diagnostic(mid, 1, "error") == "a:1:1: error: error\n  |\n1 | πX\n  | ^")
     assert(diagnostic(mid, -1, "error") == diagnostic(mid, 0, "error"))

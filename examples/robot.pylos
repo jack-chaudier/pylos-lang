@@ -1,14 +1,6 @@
-enum Move {
-    East,
-    West,
-    North,
-    South
-}
+enum Move { East, West, North, South }
 
-struct Point {
-    x int
-    y int
-}
+struct Point { x int, y int }
 
 fn step(p *Point, direction Move) {
     let delta = match direction {

@@ -87,8 +87,10 @@ def declarations(file):
             comment.append(line[3:])
             continue
         match = re.match(r"(extern )?(?:fn|struct|enum|const) ((?:\w+\.)?(\w+))", line)
-        # Names that start with _ and plain C functions stay in the module.
-        if match and "_" not in (match[2][0], match[3][0]) and not (match[1] and "." not in match[2]):
+        # Names that start with _ and plain C functions stay in the module. A program can
+        # call the methods of a type without a public name, as in s.split(",").to_list().
+        hidden = match and (match[3][0] == "_" or (match[2][0] == "_" and "." not in match[2]))
+        if match and not hidden and not (match[1] and "." not in match[2]):
             yield match[2], comment
         comment = []
 
@@ -164,6 +166,7 @@ class Docs(unittest.TestCase):
         self.assertIn(f"reference for version {version}.", (ROOT / "docs/language.md").read_text())
         self.assertIn(f"git tag v{version} ", (ROOT / "CONTRIBUTING.md").read_text())
         self.assertEqual(json.loads((ROOT / "editors/vscode/package.json").read_text())["version"], version)
+        self.assertIn(f"Version {version}.", SITE.read_text())
 
     def test_every_command_is_listed(self):
         text = subprocess.run([PYLOS, "--help"], check=True, capture_output=True, text=True).stdout
@@ -189,6 +192,27 @@ class Docs(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertRegex(pylos_doc(name), r"\Abuilt in\n(// .+\n)+", "add it to builtin_docs in compiler/doc.pylos")
 
+    def test_pylos_doc_explains_every_word_of_the_language(self):
+        source = (ROOT / "compiler/parse.pylos").read_text()
+        words = [word for name in ("parse_keyword", "scalar_name")
+                 for word in re.findall(r'"(\w+)"', re.search(rf"fn {name}\b.*?\n\n", source, re.S)[0])]
+        self.assertGreater(len(words), 40)
+        lines = {line.lstrip("- ") for line in (ROOT / "docs/guide.md").read_text().split("\n")}
+        for word in sorted({*words, "by"} - {"try", "yield"}):
+            shown = pylos_doc(word)
+            if re.search(r"^(built in|import .*)$", shown, re.M) or word == "arena":
+                continue
+            for line in shown.rstrip("\n").split("\n"):
+                with self.subTest(word=word, line=line):
+                    line = line.removeprefix("// ")
+                    self.assertTrue(line.strip() in lines or any(line in other for other in lines),
+                                    "compiler/doc.pylos quotes the guide, so change doc_language too")
+
+    def test_the_library_is_listed_in_the_order_of_the_guide(self):
+        order = re.search(r"const standard_modules = \[(.*?)\]", LOAD.read_text())[1]
+        rows = re.findall(r"^\| `(std/\w+)` \|", (ROOT / "docs/guide.md").read_text(), re.M)
+        self.assertEqual(re.findall(r'"(.*?)"', order), rows)
+
     def test_pylos_doc_explains_every_library_function(self):
         for file in (ROOT / "std").glob("*.pylos"):
             listing = pylos_doc(f"std/{file.stem}")
@@ -202,6 +226,11 @@ class Docs(unittest.TestCase):
                     # Say who owns a result that points at memory.
                     if re.search(r"\) -> .*(str|\[\]|\*|List|Map|Builder|Split|Words|Lines)", row[0]):
                         self.assertRegex(" ".join(comment), r"(?i)\b(own|borrow|free)", "say whether the result is owned or borrowed")
+
+    def test_each_library_name_is_in_one_module(self):
+        # A program uses it without an import, so it has to say which module it means.
+        names = [name for file in (ROOT / "std").glob("*.pylos") for name, _ in declarations(file)]
+        self.assertEqual(sorted(names), sorted(set(names)))
 
     def test_the_guide_lists_each_standard_module(self):
         guide = (ROOT / "docs/guide.md").read_text()

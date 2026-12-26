@@ -2,11 +2,11 @@
 
 Start with a one-line script. By the end you will have written a command-line tool that counts words, tested it and divided work between native threads.
 
-`./pylos guide` lists the whole language on one page. Read that to look something up. Read the book to learn it by running programs, and to learn what the compiler checks, what it cannot check and who releases memory.
+`pylos guide` lists the whole language on one page. Read that to look something up. Read the book to learn it by running programs, and to learn what the compiler checks, what it cannot check and who releases memory.
 
-Build the compiler once from the repository root with `make`. You need Make and a 64-bit C11 toolchain with POSIX threads. If you installed a release of the same version, type `pylos` wherever the book writes `./pylos`.
+Install Pylos as [the README](../../README.md#install) shows. Running and building programs also needs a C11 compiler with POSIX threads. The book writes `pylos`. In a checkout built with `make`, write `./pylos`.
 
-Save a Pylos listing as `try.pylos`, run `./pylos try.pylos`, then compare your output with the block below it. The repository tests run these listings.
+Save a Pylos listing as `try.pylos`, run `pylos try.pylos`, then compare your output with the block below it. The repository tests run these listings.
 
 | Chapter | What you will do |
 | --- | --- |

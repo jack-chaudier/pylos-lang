@@ -1,12 +1,16 @@
 name: Release
 
 # Push a tag such as v1.0.0 that matches the version in compiler/main.pylos.
-# Once a day, and on request, main becomes the nightly prerelease instead.
+# Once a day, and on request, main becomes the nightly prerelease instead. That has
+# only Linux builds at first. The run half an hour later adds the macOS build, or a
+# later one does once GitHub has a Mac.
 on:
   push:
     tags: ["v*"]
   schedule:
     - cron: "23 7 * * *"
+    - cron: "53 7 * * *"
+    - cron: "23 11,15,19 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,38 +20,58 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
-  # Skip a nightly build when main has not moved since the last complete one.
+  # Choose the commit and the platforms. A nightly needs none when it is complete
+  # and main has not moved.
   plan:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      build: ${{ steps.plan.outputs.build }}
+      sha: ${{ steps.plan.outputs.sha }}
+      platforms: ${{ steps.plan.outputs.platforms }}
     steps:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DAILY: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '23 7 * * *' }}
         run: |
-          last=
-          if [ "$GITHUB_EVENT_NAME" != push ]; then
-            assets=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' || true)
-            if echo "$assets" | grep -q macos; then
-              last=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/nightly" --jq .sha || true)
+          # The older Linux image keeps the binary usable on older systems.
+          linux='{"os":"ubuntu-22.04","name":"linux-x86_64"},{"os":"ubuntu-22.04-arm","name":"linux-arm64"}'
+          mac='{"os":"macos-15","name":"macos-arm64"}'
+          sha=$GITHUB_SHA
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            platforms="$linux,$mac"
+          else
+            # Without a nightly, both of these stay empty.
+            last=$(gh api "repos/$GH_REPO/commits/tags/nightly" --jq .sha) || last=
+            assets=$(gh release view nightly --json assets --jq '.assets[].name') || assets=
+            if [ "$DAILY" = true ] && { [ "$last" != "$sha" ] || [ -z "$assets" ]; }; then
+              platforms=$linux
+            elif [ -n "$last" ] && [ -n "$assets" ] && ! echo "$assets" | grep -q macos; then
+              platforms=$mac
+              sha=$last
+            else
+              platforms=
             fi
           fi
-          if [ "$last" = "$GITHUB_SHA" ]; then build=false; else build=true; fi
-          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "platforms=[$platforms]" >> "$GITHUB_OUTPUT"
+
+  # A release needs a Mac and fails without one. A nightly can wait for the next run.
+  wait:
+    needs: plan
+    if: github.event_name != 'push' && contains(needs.plan.outputs.platforms, 'macos')
+    uses: ./.github/workflows/wait-for-mac.yml
+    permissions:
+      actions: write
 
   build:
     needs: plan
-    if: needs.plan.outputs.build == 'true'
+    if: needs.plan.outputs.platforms != '[]'
     strategy:
       matrix:
-        include:
-          # The older Linux image keeps the binary usable on older systems.
-          - { os: ubuntu-22.04, name: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, name: linux-arm64 }
-          - { os: macos-15, name: macos-arm64 }
+        include: ${{ fromJSON(needs.plan.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -55,10 +79,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Require a commit on main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+        run: git merge-base --is-ancestor HEAD origin/main
       - run: make -j4 check
       - run: make sanitize
       - name: Check the tag against the version
@@ -69,7 +94,7 @@ jobs:
       - name: Name the commit in a nightly version
         if: github.event_name != 'push'
         run: |
-          export SHORT="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          SHORT="$(git rev-parse HEAD | cut -c1-7)"; export SHORT
           perl -pi -e 's/"pylos [\d.]+/$&-nightly+$ENV{SHORT}/' compiler/main.pylos
           make
           ./pylos --version | grep -F -- "-nightly+$SHORT"
@@ -89,15 +114,11 @@ jobs:
           # Long enough to run a missing macOS job again, or to publish by hand.
           retention-days: 5
 
-  # A release needs every platform. A nightly can go out without macOS when
-  # GitHub had no Mac to run the job, but not when the job ran and failed.
   publish:
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.outputs.build == 'true' && (needs.build.result == 'success' || github.event_name != 'push') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -107,23 +128,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
-          missing=
-          if [ ! -f pylos-macos-arm64.tar.gz ]; then
-            job=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name | contains("macos")) | "\(.conclusion) after \(.steps | length) steps"')
-            if [ "$GITHUB_EVENT_NAME" = push ] || [ "$job" != "cancelled after 0 steps" ]; then
-              echo "The macOS build is missing: $job"
-              exit 1
-            fi
-            missing=" It has no macOS build, because GitHub did not provide a Mac."
-          fi
-          ls pylos-linux-x86_64.tar.gz pylos-linux-arm64.tar.gz
-          sha256sum *.tar.gz > SHA256SUMS
+          notes="Built from $SHA on main. The language can change before a release."
           if [ "$GITHUB_EVENT_NAME" = push ]; then
+            ls pylos-linux-x86_64.tar.gz pylos-linux-arm64.tar.gz pylos-macos-arm64.tar.gz
+            sha256sum *.tar.gz > SHA256SUMS
             last=$(gh release view --json tagName --jq .tagName)
             gh release create "$TAG" --title "Pylos ${TAG#v}" --generate-notes --notes-start-tag "$last" *.tar.gz SHA256SUMS
+          elif [ -f pylos-macos-arm64.tar.gz ]; then
+            gh release download nightly --pattern 'pylos-linux-*'
+            sha256sum *.tar.gz > SHA256SUMS
+            gh release upload nightly --clobber pylos-macos-arm64.tar.gz SHA256SUMS
+            gh release edit nightly --notes "$notes It passed every test on Linux and macOS."
           else
+            ls pylos-linux-x86_64.tar.gz pylos-linux-arm64.tar.gz
+            sha256sum *.tar.gz > SHA256SUMS
             gh release delete nightly --cleanup-tag --yes || true
-            gh release create nightly --prerelease --target "$GITHUB_SHA" --title "Pylos nightly" \
-              --notes "Built from $GITHUB_SHA on main. It passed every test, but the language can change before a release.$missing" *.tar.gz SHA256SUMS
+            gh release create nightly --prerelease --target "$SHA" --title "Pylos nightly" \
+              --notes "$notes It passed every test on Linux. The macOS build follows once it passes them too." *.tar.gz SHA256SUMS
           fi

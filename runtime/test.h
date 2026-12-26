@@ -141,7 +141,7 @@ static void py_late(int number, siginfo_t *info, void *context) {
     if (sigaltstack(NULL, &used) == 0 && (used.ss_flags & SS_ONSTACK))
         high = ((py_spare *)((char *)used.ss_sp - __builtin_offsetof(py_spare, stack)))->top;
 #endif
-#ifdef PY_TRACED
+#if defined(PY_TRACED) && !defined(PY_SITES)
     py_trace_signal(&f, context, 0, high);
 #endif
     (void)number, (void)info, (void)context, (void)used, (void)high;

@@ -1,0 +1,20 @@
+// MISTAKE: items past len are read through data() after reserve. mistake-line=15 use-line=-
+import "std/list"
+
+fn main() {
+    let dirty = alloc(int, 64)
+    for i in 0..64 {
+        dirty[i] = 55
+    }
+    free(dirty)
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.reserve(64)
+    xs.push(1)
+    let p = data(xs.view())
+    println(p[0] + p[10])
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,27 @@
+// MISTAKE: two lists share owned strings and both loops free them. mistake-line=19 use-line=16
+import "std/list"
+
+fn main() {
+    var all List[str] = List.new()
+    var picked List[str] = List.new()
+    for i in 0..3 {
+        let s = concat("n", i)
+        all.push(s)
+        if i == 1 {
+            picked.push(s)
+        }
+    }
+    println(len(all), " ", len(picked))
+    for s in picked {
+        free(s)
+    }
+    for s in all {
+        free(s)
+    }
+    all.free()
+    picked.free()
+}
+
+test "run" {
+    main()
+}

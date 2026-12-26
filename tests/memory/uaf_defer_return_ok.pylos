@@ -1,0 +1,18 @@
+// OK twin of uaf_defer_return: the corrected program, no mistake.
+fn key_of(n int) -> str {
+    let line = concat("user", n, "=on")
+    defer free(line)
+    return concat(line[0..5])
+}
+
+fn main() {
+    let a = key_of(1)
+    defer free(a)
+    let b = key_of(2)
+    defer free(b)
+    println(a, " ", b)
+}
+
+test "run" {
+    main()
+}
