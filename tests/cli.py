@@ -33,6 +33,19 @@ class Commands(unittest.TestCase):
         self.source = self.root / "main.pylos"
         self.cache = self.root / "a/b/cache/programs"
 
+    def started(self, *command, seconds=45):
+        """Run a program that was built. One that does not end fails here, with what it was doing."""
+        run, doing = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE), ""
+        try:
+            out, err = run.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            doing = subprocess.run(["ps", "-o", "stat=,time=", "-p", str(run.pid)], capture_output=True, text=True).stdout.strip()
+            run.kill()
+            out, err = run.communicate()
+        if doing:
+            self.fail(f"{[str(part) for part in command]} still ran after {seconds} s, with state and processor time {doing}. It had written {out[-200:]!r} and {err[-400:]!r}")
+        return subprocess.CompletedProcess(command, run.returncode, out, err)
+
     def invoke(self, *args, data=b"", status=0, exe=PYLOS, timeout=45, **env):
         result = subprocess.run([exe, *args], input=data, cwd=self.root, capture_output=True,
                                 env={**os.environ, "PYLOS_CACHE": str(self.cache.parent), **env}, timeout=timeout)
@@ -5823,7 +5836,7 @@ let low = 64
         for i, case in enumerate(cases):
             with self.subTest(case=case):
                 plain = self.invoke("run", "main.pylos", str(i), status={0: "", 1: "", -signal.SIGSEGV: "", 128 + signal.SIGSEGV: ""})
-                checked = subprocess.run([self.root / "main", str(i)], capture_output=True)
+                checked = self.started(self.root / "main", str(i))
                 said, told = re.sub(rb"\n  called from .*", b"", plain.stderr), checked.stderr
                 if "alloc(" in case:
                     # Where the heap is differs from run to run, and arm64 reports that address.
@@ -5859,7 +5872,7 @@ fn give(p *S) -> ?int { return p.x }
                 with self.subTest(shape=shape, origin=origin):
                     args = [f"{i}.{j}", "3"]
                     plain = self.invoke("run", "main.pylos", *args, status=dict.fromkeys((-signal.SIGSEGV, -signal.SIGBUS), ""))
-                    checked = subprocess.run([self.root / "main", *args], capture_output=True)
+                    checked = self.started(self.root / "main", *args)
                     told, at = [], []
                     for report in (plain.stderr, checked.stderr):
                         # A copy or comparison can be a call into C in one and not in the other, and
@@ -5908,7 +5921,7 @@ fn give(p *S) -> ?int { return p.x }
         for i, shape in enumerate(shapes):
             with self.subTest(shape=shape):
                 plain = self.invoke("run", "main.pylos", str(i), status={sign * number + base: "" for number in (signal.SIGSEGV, signal.SIGBUS) for sign, base in ((-1, 0), (1, 128))})
-                checked = subprocess.run([self.root / "main", str(i)], capture_output=True)
+                checked = self.started(self.root / "main", str(i))
                 said, told = (re.search(rb"main\.pylos:\d+: runtime error: invalid memory access", report) for report in (plain.stderr, checked.stderr))
                 self.assertTrue(said, plain)
                 self.assertEqual((checked.stdout, told and told[0]), (plain.stdout, said[0]))
@@ -13012,6 +13025,11 @@ class Parallel(unittest.TestSuite):
     a file that another thread just wrote, and the system then refuses to execute that file.
     """
 
+    # No test takes this long, also not on a busy machine. When no test has finished for this
+    # many seconds, those that began are named with what they wait for. A process that is lost
+    # would otherwise keep the run waiting until someone stops it, and nothing would say why.
+    patience = 420
+
     def run(self, result, debug=False):
         def flatten(suite):
             for test in suite:
@@ -13020,8 +13038,24 @@ class Parallel(unittest.TestSuite):
         if debug or len(self.tests) < 2:
             return super().run(result, debug)
         result.getDescription = str  # A failure comes back as text, not as a test.
-        with multiprocessing.get_context("fork").Pool(min(os.cpu_count() or 1, len(self.tests))) as pool:
-            for name, seconds, outcome in pool.imap_unordered(self.one, range(len(self.tests))):
+        context = multiprocessing.get_context("fork")
+        Parallel.began = context.SimpleQueue()
+        began = {}
+        with context.Pool(min(os.cpu_count() or 1, len(self.tests))) as pool:
+            outcomes = pool.imap_unordered(self.one, range(len(self.tests)))
+            for left in range(len(self.tests), 0, -1):
+                try:
+                    index, name, seconds, outcome = outcomes.next(self.patience)
+                except multiprocessing.TimeoutError:
+                    outcome = None
+                while not self.began.empty():
+                    began.update([self.began.get()])
+                if outcome is None:
+                    result.errors.extend(self.stuck(began))
+                    if left > len(began):
+                        result.errors.append((f"{left - len(began)} tests", "did not run, because the run stopped at the tests that did not finish"))
+                    break
+                del began[index]
                 result.testsRun += 1
                 for kind, found in outcome.items():
                     getattr(result, kind).extend(found)
@@ -13035,12 +13069,31 @@ class Parallel(unittest.TestSuite):
 
     @staticmethod
     def one(index):
+        Parallel.began.put((index, os.getpid()))
         test, outcome, start = Parallel.tests[index], unittest.TestResult(), time.monotonic()
         test.run(outcome)
         kinds = ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses")
-        return str(test), time.monotonic() - start, {
+        return index, str(test), time.monotonic() - start, {
             kind: [(str(found[0]), found[1]) if isinstance(found, tuple) else str(found) for found in getattr(outcome, kind)]
             for kind in kinds}
+
+    @classmethod
+    def stuck(cls, began):
+        """An error for each test that began and did not finish, with its process and the
+        programs under it: state, processor time, time since the start, and the command."""
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,time=,etime=,args="], capture_output=True, text=True).stdout
+        rows = {int(row.split()[0]): row.split(None, 5) for row in listed.splitlines() if len(row.split(None, 5)) == 6}
+        errors = []
+        for index, worker in sorted(began.items()):
+            lines, level = [], [worker] if worker in rows else []
+            while level:
+                lines += [" ".join(rows[pid][2:])[:400] for pid in level]
+                level = [pid for pid, row in rows.items() if int(row[1]) in level]
+                for pid in level:
+                    os.kill(pid, signal.SIGKILL)
+            doing = "\n".join(lines) if worker in rows else f"Its process {worker} is gone, so something ended it from outside."
+            errors.append((str(cls.tests[index]), f"did not finish. No test finished in {cls.patience} s.\n{doing}\n"))
+        return errors
 
 
 if __name__ == "__main__":
