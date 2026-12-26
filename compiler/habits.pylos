@@ -739,7 +739,7 @@ fn owned_form(b *Body, n *Node, given str, wanted str, name str) -> str {
         return rewrite(b, n, text)
     }
     var passes = false
-    let place = place_before(b, n.at, n.end, makes_text(text), &passes)
+    let place = place_before(b, n.at, n.end, makes_text(text), before != "" or part.calls > 0 or has_call(b, n), &passes)
     if place == "" {
         return ""
     }
@@ -752,6 +752,20 @@ fn owned_form(b *Body, n *Node, given str, wanted str, name str) -> str {
             _ => ""
         }
     }
+}
+
+// Whether something in an expression, apart from itself, is a call.
+fn has_call(b *Body, n *Node) -> bool {
+    for part in [n.a, n.b, n.c, n.d] {
+        var item = part
+        while item != null {
+            if item.kind == K.Call or item.kind == K.Method or item.kind == K.Spawn or has_call(b, item) {
+                return true
+            }
+            item = item.next
+        }
+    }
+    return false
 }
 
 // Whether an expression is an arm of a match on the same line that gives an own variable.
@@ -771,36 +785,45 @@ fn ends_statement(s str, at int) -> bool => match right_of(s, at) {
 
 // Where a line can stand that makes what the expression between two offsets needs, or "".
 // That is right before the innermost statement, which must evaluate the expression once and
-// in any case. A branch or arm that is one value is a part of its statement. Say no to every
-// form that is not known. passes is set where the statement only passes it to what cannot
-// keep it.
-fn place_before(b *Body, at int, to int, bytes bool, passes *bool) -> str {
+// in any case, and no call before it, whose effect the line would come before. works says
+// that the expression has calls itself, so the statement may not read anything before it. A
+// branch or arm that is one value is a part of its statement. Say no to every form that is not
+// known. passes is set where the statement only passes it to what cannot keep it.
+fn place_before(b *Body, at int, to int, bytes bool, works bool, passes *bool) -> str {
+    // An error before this one took its statement out of the text, which still stands there.
+    let given = b.src.given
     let s = b.src.text
     if b.statement == null or b.statement.src != b.src or b.statement.at > at {
         return ""
     }
-    let begin = statement_start(s, b.statement.at)
+    let begin = statement_start(given, b.statement.at)
+    if begin > at or given[begin..at] != s[begin..at] {
+        return ""
+    }
     let row = row_start(s, begin)
-    let alone = after_space(s, row) == begin
+    let alone = after_space(given, row) == begin
     var inside = 0
-    var last = last_sign(s, row, begin, &inside)
+    var last = last_sign(given, row, begin, &inside)
     var above = row
     while alone and last == "" and above > 0 {
         // Above, past lines that have only a comment.
         let to = above
         above = row_start(s, above - 1)
-        last = last_sign(s, above, to, null)
+        last = last_sign(given, above, to, null)
     }
-    if last == "=>" or (not alone and last != ";" and last != "{") {
-        // It is the body of an arm or of a function with =>.
+    if last == "=>" or last == "else" or (not alone and last != ";" and last != "{") or (alone and runs_on(last)) {
+        // It is the body of an arm or of a function with =>, or a part of what was taken out.
         return ""
     }
     var l = Lexer { src: b.src, s: s, i: begin }
     var t = lex_next(&l)
-    // The calls and brackets that are open.
+    // The calls and brackets that are open. "" stands for one that is no call.
     let open = view(take(b.mem, 64 * sizeof(str)) as *str, 64)
     var depth = 0
     let first = s[t.start..t.end]
+    // Whether something before the expression calls or only reads.
+    var acts = false
+    var reads = false
     var before = ""
     last = ""
     var last_at = begin
@@ -823,14 +846,21 @@ fn place_before(b *Body, at int, to int, bytes bool, passes *bool) -> str {
                 if depth > 0 or (first != "let" and first != "var" and first != "own" and first != "if") {
                     return ""
                 }
+                // What stands before it is declared here.
+                reads = false
             },
+            "in" => reads = false,
             "(", "[" => {
                 if depth == len(open) {
                     return ""
                 }
-                open[depth] = match word {
-                    "(" => called_name(s, last_at, last, before),
-                    _ => ""
+                let called = word == "(" and (last == ")" or last == "]" or (last != "" and wordy(last[0]) and not parse_keyword(last)))
+                open[depth] = ""
+                if called {
+                    open[depth] = called_name(s, last_at, last, before)
+                    if open[depth] == "" {
+                        open[depth] = "?"
+                    }
                 }
                 depth += 1
             },
@@ -839,8 +869,13 @@ fn place_before(b *Body, at int, to int, bytes bool, passes *bool) -> str {
                     return ""
                 }
                 depth -= 1
+                acts = acts or open[depth] != ""
             },
-            _ => {}
+            _ => {
+                if t.kind == TK.Ident and not parse_keyword(word) and right_of(s, t.end) != "(" {
+                    reads = true
+                }
+            }
         }
         before = last
         last = word
@@ -855,6 +890,9 @@ fn place_before(b *Body, at int, to int, bytes bool, passes *bool) -> str {
         false => ""
     }
     *passes = not own_free(b, b.src) and passing_use(b, b.src, call, last, to, bytes)
+    if acts or (works and reads) {
+        return ""
+    }
     if alone {
         return match row == row_start(s, at) {
             true => " in a line before this one",
@@ -2700,7 +2738,8 @@ fn only_passes(b *Body, at int, to int) -> bool {
         return later_uses(b, b.src, to, right_of(s, start + len(word)), true).reads
     }
     var passes = false
-    return place_before(b, at, to, true, &passes) != "" and passes
+    place_before(b, at, to, true, false, &passes)
+    return passes
 }
 
 // The form that character_of gives.

@@ -1074,6 +1074,94 @@ def place_failures(compiler, folder, step=1, workers=4):
     return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
 
 
+# Statements with more than one wrong str, as A, B and C. rename changes name.
+PLACE_MANY = [
+    "println(A, B)", "println(A); println(B)", "println(A, rename(&name)); println(B)", "println(rename(&name), A)", "println(name, A)", "let j = len(A) + rename(&name) + len(B)\nprintln(j)", "let j = two(rename(&name), len(A))\nprintln(j)",
+    "println(rename(&name)); println(A)", "let j = [rename(&name),\n    len(A)]\nprintln(j)", "marks[rename(&name)] = len(A)\nprintln(marks)", "marks[0] += two(1, len(A))\nprintln(marks)", "let r = Pair { a: rename(&name), b: len(A) }\nprintln(r)",
+    "if len(A) > 9 {\n    println(1)\n} else if len(B) > 0 { println(C) }", "if len(A) > 9 {\n} else if len(B) > 9 {\n} else if len(C) > 0 { println(name) }", "if len(A) > 9 { println(1) } else if rename(&name) > 0 { println(B) }", "if len(A) > 9 { println(B) } else { println(C) }",
+    "if two(rename(&name), len(A)) > 0 { println(B) }", "for i in rename(&name)..len(A) { println(i) }", "for i in 0..len(A) { println(B) }", "while k < len(A) {\n    k += 1\n    println(B)\n}", "let t = A\nprintln(t, B)\nlet t2 = 1\nprintln(t2, C)", "println(A)\nlet t = 1\nprintln(t, B)",
+    "match len(A) {\n    3 => println(B),\n    _ => {\n        println(1); println(C)\n    }\n}", "match two(rename(&name), len(A)) { 0 => {}, _ => println(1) }", "println(\n    A,\n    B\n)\nprintln(C)", "println(\n    rename(&name),\n    A\n)", "{ println(A); println(B) }", "println(1); println(A); println(B); println(C)",
+    "defer println(A)\nprintln(B)", "let j = rename(&name) > 0 and len(A) > 0\nprintln(j)", "let j = len(A) > 0 and len(B) > 0\nprintln(j)", "let j = if len(A) > 0 { len(B) } else { len(C) }\nprintln(j)", "println(len(A) + 1, (len(B)))", "println(A, (k + 1) * 2, len(B))", "if let j = maybe(rename(&name)) { println(j, A) }", "if let j = maybe(len(A)) { println(j, B) }",
+    "let j = maybe(rename(&name)) else len(A)\nprintln(j)", "println(if len(A) > 9 { 1 } else { 2 }); println(B)", "println(/* ( */ A); println(B) // C", "println(\"a;b{\", A); println(\"}\", B)", "k = len(A); k = len(B)\nprintln(k)", "println(1) // {\nprintln(A)",
+]
+PLACE_VALUES = {
+    "name": ("name.toUpperCase()", "name.toLowerCase()", "name.upper()"), "made": ("concat(name, 1).toUpperCase()", "concat(name, 2).toLowerCase()", "concat(name, 3).upper()"),
+    "both": ("name.toUpperCase()", "concat(name).toLowerCase()", "again(name).upper()"), "read": ("again(name).toUpperCase()", "name[again_at(&name)..].toLowerCase()", "(name).upper()"),
+    "new": ("fresh(name).toUpperCase()", "concat(fresh(name), 1).toLowerCase()", "concat(concat(name), name).upper()"),
+}
+
+
+def many_place_failures(compiler, folder, step=1, workers=4):
+    """Programs with several wrong values that do not compile, print something else or leak after every message is followed
+    in its order, and how many of each outcome there were."""
+    start = """struct Pair { a int, b int }
+fn rename(p *str) -> int { *p = "evelyn"; return 1 }
+fn two(a int, b int) -> int => a * 10 + b
+fn maybe(a int) -> ?int => if a > 0 { a } else { none }
+fn again(a str) -> str => a
+fn fresh(a str) -> str => concat(a, "!")
+fn again_at(p *str) -> int { *p = "zed"; return 1 }
+"""
+    state = 'var name = "bob"\nvar k = 0\nvar marks = [0, 0]\n'
+    wholes = {"function": ("fn main() {\n", "\n}\n"), "script": ("", "\n"), "loop": ("fn main() {\nfor _ in 0..2 {\n", "\n}\n}\n"), "test": ('test "t" {\n', "\n}\n")}
+    jobs = list(itertools.islice(enumerate(itertools.product(PLACE_MANY, PLACE_VALUES, wholes)), 0, None, step))
+
+    def follow(numbered):
+        number, (body, values, whole) = numbered
+        source = pathlib.Path(folder) / f"many{number}.pylos"
+        before, after = wholes[whole]
+        wrong = start + before + state + body + after
+        for letter, value in zip("ABC", PLACE_VALUES[values]):
+            wrong = re.sub(rf"\b{letter}\b", lambda _: value, wrong)
+
+        def right(text):
+            return text.replace("toUpperCase", "to_upper").replace("toLowerCase", "to_lower").replace(".upper()", ".to_upper()")
+
+        def run(text, *arguments):
+            source.write_text(text)
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+        def shown(text, *more):
+            if whole != "test":
+                return run(text, "run", *more)
+            # A test shows what it prints only when it fails.
+            return run(text.replace('test "t" {', "fn shown() {") + "shown()\n", "run", *more)
+
+        if run(right(wrong), "check").returncode:
+            return ["not accepted"], None
+        new, outcomes, said = wrong, [], ""
+        for _ in range(4):
+            messages = [item for item in json.loads(run(new, "check", "--json").stdout)["diagnostics"] if "error" in item.get("severity", "error")]
+            if not messages:
+                break
+            for found in messages:
+                value = next((value for value in PLACE_VALUES[values] if f"no method '{re.search('[.]([a-zA-Z]+)[(][)]$', value)[1]}'" in found["message"]), None)
+                if not value or value not in new:
+                    return ["wrong"], new + found["message"]
+                said += found["message"] + "\n"
+                # Lines before it can have moved it down.
+                rows = [row for row, line in enumerate(new.split("\n"), 1) if value in line]
+                followed = None if CHOICE.search(found["message"]) else taken(new, {**found, "line": rows[0], "column": new.split("\n")[rows[0] - 1].index(value) + 1}, value)
+                if followed:
+                    outcomes.append("followed")
+                    new = followed
+                elif WITHOUT_CODE in found["message"] or CHOICE.search(found["message"]):
+                    outcomes.append("no place" if WITHOUT_CODE in found["message"] else "choice")
+                    new = new.replace(value, right(value), 1)
+                else:
+                    return ["wrong"], new + found["message"]
+        want, got = shown(right(wrong)), shown(new)
+        if got.stdout != want.stdout or got.returncode != want.returncode or got.stderr and not want.stderr:
+            return ["wrong"], f"{wrong}\n{said}\n{new}\n{got.stdout}{got.stderr[:600]}\nwanted {want.stdout}"
+        if set(outcomes) == {"followed"} and (leaked := shown(new, "--leaks").stderr):
+            return ["wrong"], f"{wrong}\n{said}\n{new}\n{leaked[:600]}"
+        return outcomes, None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(follow, jobs))
+    return [more for _, more in results if more], collections.Counter(outcome for outcomes, _ in results for outcome in outcomes)
+
+
 def header_jobs(names=LISTED):
     """Headers from their tokens, as (header, whether it has the name of a method of the library as a name)."""
     gaps = ("", " ", "\t", "\n", "  // c\n", " /* c */ ", "/* a /* b */ c */", "\n\n")
@@ -1141,10 +1229,11 @@ if __name__ == "__main__":
         owners, owned = owner_failures(compiler, folder, step=7)
         claims, claimed = claim_failures(compiler, folder)
         places, placed = place_failures(compiler, folder)
+        many, followed_many = many_place_failures(compiler, folder)
         headers, headed = header_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for text in files + claims + places + headers:
+    for text in files + claims + places + many + headers:
         print(text)
     for outcome, about, message, code in owners:
         print(f"{outcome}: {about}: {message}\n{code}")
@@ -1152,5 +1241,5 @@ if __name__ == "__main__":
         print(f"{given}\n{said}\n{text}\n{error}")
     print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong,",
           dict(claimed), "with a method of the program,", len(claims), "wrong,", dict(placed), "about places,", len(places), "wrong,",
-          dict(headed), "about headers,", len(headers), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or headers))
+          dict(followed_many), "with several in a statement,", len(many), "wrong,", dict(headed), "about headers,", len(headers), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places or many or headers))

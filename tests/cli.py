@@ -11775,15 +11775,26 @@ fn cyclic() -> List[N] {
             self.assertEqual(self.first("let ws []str = []\n" + code)["message"], without, code)
         # A statement over several lines has one place, before its first line.
         self.assertTrue(self.first('let s = "a"\nlet n = 1 +\n    2 +\n    len(s.toUpperCase())\n')["message"].endswith("Write own t = s.to_upper() in a line before this statement, and t here"))
+        # A line would run before a call that stands before the value.
+        for code in ("println(rename(&s), s.toUpperCase())", "let n = len(s) + len(s.toUpperCase())", "println(s, again(&s).toUpperCase())"):
+            message = self.first('fn rename(p *str) -> int { *p = "b"; return 1 }\nfn again(p *str) -> str => *p\nvar s = "a"\n' + code + "\n")["message"]
+            self.assertNotIn("Write own", message)
+            self.assertTrue(message.endswith("in new memory, which something has to free after the last use"), message)
         with tempfile.TemporaryDirectory() as folder:
             bad, seen = hints.place_failures(str(PYLOS), folder, step=9)
-        self.assertEqual(bad, [])
+            wrong, many = hints.many_place_failures(str(PYLOS), folder, step=11)
+        self.assertEqual(bad + wrong, [])
         self.assertGreater(seen["followed"], 8)
+        self.assertGreater(many["followed"], 40)
 
-    def test_the_name_in_a_message_is_one_that_the_function_does_not_have(self):
+    def test_messages_after_the_first_name_a_place_and_a_name_of_their_own(self):
         def messages(body):
             return [item["message"].split("'. ")[1] for item in self.errors("fn main() {\n    var name = \"bob\"\n    " + body + "\n}\n")]
+        without = "name.to_lower makes it in new memory, which something has to free after the last use"
         first = "Write own t = name.to_upper() in a line before this one, and t here"
+        # The first statement was taken out of the text that is checked, and still stands there.
+        self.assertEqual(messages("println(name.toUpperCase()); println(name.toLowerCase())"), [first, "Write own t2 = name.to_lower() before this statement, and t2 here"])
+        self.assertEqual(messages("if len(name.toUpperCase()) > 9 {\n    } else if len(name.toLowerCase()) > 0 { println(1) }"), [first, without])
         # The name is one that the function does not have, before or after.
         self.assertEqual(messages("println(name.toUpperCase())\n    let t = 1\n    println(t)"), [first.replace("own t", "own t2").replace("and t ", "and t2 ")])
         self.assertEqual(messages("println(name.toUpperCase())\n}\nfn f(t str) {\n    println(t.toUpperCase())"), [first, "Write own t2 = t.to_upper() in a line before this one, and t2 here"])
