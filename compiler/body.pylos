@@ -296,6 +296,8 @@ struct Body {
     emit bool
     constant bool
     script bool
+    // Whether the function never returns, as is_final says, and the C code relies on it.
+    never bool
     // What stands for the function that the script is. See outer_of.
     top *Decl
     serial int

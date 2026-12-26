@@ -122,22 +122,20 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
         f = f.next
     }
     b.first = body_of(n)
+    b.never = n.kind == K.Fn and b.emit and is_final(p, d)
     let exits = statements(b, b.first)
     if not exits and d.ty != p.void_ty {
         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
     }
-    if n.kind == K.Fn and b.emit and is_final(p, d) {
+    if b.never {
         // So the C compiler expects no result after a call.
         part(p.prototypes, symbol)
         put(p.prototypes, cat3(p.mem, "_Noreturn ", d.signature, ";\n"))
-        // If that was a mistake, the program must not run into whatever comes after the function.
         var last = b.first
-        while last != null and last.next != null {
+        while last.next != null {
             last = last.next
         }
-        if last != null {
-            line(b, cat3(&mem, "py_returned(", loc(b, last.at), ");"))
-        }
+        leave_function(b, last.at, "")
     }
     emit_body(bodies, d.signature, b, n.at, symbol, label)
 }

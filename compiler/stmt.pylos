@@ -994,7 +994,18 @@ fn return_value(b *Body, n *Node) {
         hand_over(b, n.a, false)
     }
     mark(b, n.at)
-    line(b, code)
+    leave_function(b, n.at, code)
+}
+
+// Write the C code that leaves the function, the only place that does. One that never returns
+// is declared so in C, where a return would run into whatever comes after the function. So if
+// that was a mistake, the program stops there.
+fn leave_function(b *Body, at int, code str) {
+    if b.never {
+        line(b, cat3(b.mem, "py_returned(", loc(b, at), ");"))
+    } else {
+        line(b, code)
+    }
 }
 
 // Compute distance and stride in unsigned arithmetic, even for INT_MIN.

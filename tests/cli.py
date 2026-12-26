@@ -11791,18 +11791,6 @@ fn some_r() -> ?R => r()
                     continue
                 self.source.write_text(source)
                 self.assertEqual(self.invoke("main.pylos", status=3).stderr, b"")
-        # If that went wrong all the same, the program stops at the end of the function.
-        self.source.write_text(types + "fn outer(x Q) {\n    x.stop()\n}\nfn f(x Q) -> int {\n    outer(x)\n}\nprintln(f(q()))\n")
-        self.invoke("emit-c", "main.pylos", "-o", "main.c")
-        code = (self.root / "main.c").read_text()
-        code, ends = re.subn(r"^exit\(.*\n(#line .*\n)*py_returned\(.*\n", "", code, flags=re.M)
-        code, never = re.subn(r"^_Noreturn (static void pyf_\w*Q_stop\()", r"\1", code, flags=re.M)
-        self.assertEqual((ends, never), (1, 1), code[-3000:])
-        (self.root / "main.c").write_text(code)
-        for level in ("-O0", "-O2", "-O3"):
-            subprocess.run([*os.environ.get("CC", "cc").split(), "-std=gnu11", level, "-w", "main.c", "-o", "wrong", "-lm", "-lpthread"], cwd=self.root, check=True)
-            result = subprocess.run([self.root / "wrong"], capture_output=True, text=True)
-            self.assertEqual((result.returncode, result.stderr), (1, "main.pylos:14: runtime error: a call that never returns has returned\n"))
         # Functions that call each other end or not in any order. Without a way to the end, they do not.
         circle = ["fn f(x int) -> int {\n    if x > 0 { return x }\n    a(0)\n}", "fn g(x int) -> int {\n    if x > 0 { return x }\n    b(0)\n}",
                   "fn a(n int) {\n    if n > 0 { b(n - 1) } else { die(\"a\") }\n    die(\"end\")\n}", "fn b(n int) { c(n) }", "fn c(n int) { a(n) }"]
@@ -11814,6 +11802,45 @@ fn some_r() -> ?R => r()
         self.check('fn fail(m str) { die(m, oops) }\nfn g() -> int { fail("a") }\nlet x = "1".to_int() else fail("b")\nprintln(x)', "unknown name 'oops'")
         # What it does before it ends still counts, as in 1.0.
         self.check("fn fail() { exit(1) }\nfn f(s str, c bool) -> int {\n    if c { fail() } else { fail() }\n    return len(s)\n}\nprintln(f(\"\", true))")
+
+    def test_a_call_that_returns_against_what_was_found_stops_the_program(self):
+        # Make the last function return in the C code, as if the compiler had been wrong about it.
+        # Whatever way the function before it is left, the program stops there and says so.
+        source = "struct Q { n int }\nfn Q.stop(q Q) {\n    exit(3)\n}\nfn q() -> Q => Q { n: 1 }\n"
+        bodies = {
+            "call": "{\nq().stop()\n}",
+            "return": "{\nreturn q().stop()\n}",
+            "body": "=> q().stop()",
+            "if": "{\nif argc() > 9 { return q().stop() } else { return q().stop() }\n}",
+            "else if": "{\nif argc() > 9 {\nq().stop()\n} else if argc() > 8 {\nreturn q().stop()\n} else {\nreturn q().stop()\n}\n}",
+            "match": "{\nmatch argc() {\n0 => return q().stop()\n_ => q().stop()\n}\n}",
+            "arm": "{\nmatch argc() {\n9 => q().stop()\n_ => return q().stop()\n}\n}",
+            "arena": "{\narena {\nreturn q().stop()\n}\n}",
+            "block": "{\n{\nreturn q().stop()\n}\n}",
+            "defer": "{\ndefer println(\"deferred\")\nreturn q().stop()\n}",
+            "own": "{\nown s = concat(\"a\", argc())\nprintln(len(s))\nreturn q().stop()\n}",
+            "after a loop": "{\nfor i in 0..2 {\nif i > 5 { break }\n}\nreturn q().stop()\n}",
+        }
+        compilers = [cc for cc in ("gcc", "clang") if shutil.which(cc)] or os.environ.get("CC", "cc").split()[:1]
+        for name, body in bodies.items():
+            self.source.write_text(f"{source}fn w() {body}\nfn f() -> int {{\nw()\n}}\nprintln(\"got \", f())\n")
+            self.invoke("main.pylos", status=3)
+            self.invoke("emit-c", "main.pylos", "-o", "main.c")
+            code = (self.root / "main.c").read_text()
+            for never in re.findall(r"^_Noreturn static (void pyf_\w+\(.*?\));$", code, flags=re.M):
+                start = code.index(f"static {never} {{\n")
+                self.assertNotRegex(code[start:code.index("\n}\n", start)], r"\breturn\b")
+            code, ends = re.subn(r"^exit\(.*\n(#line .*\n)*py_returned\(.*\n", "", code, flags=re.M)
+            code, never = re.subn(r"^_Noreturn (static void pyf_\w*Q_stop\()", r"\1", code, flags=re.M)
+            self.assertEqual((ends, never), (1, 1), code[-3000:])
+            (self.root / "main.c").write_text(code)
+            for cc in compilers:
+                for level in ("-O0", "-O3"):
+                    with self.subTest(name, cc=cc, level=level):
+                        subprocess.run([cc, "-std=gnu11", level, "-w", "main.c", "-o", "wrong", "-lm", "-lpthread"], cwd=self.root, check=True)
+                        result = subprocess.run([self.root / "wrong"], capture_output=True, text=True, timeout=20)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertRegex(result.stderr, r"^main.pylos:\d+: runtime error: a call that never returns has returned\n$")
 
     def test_many_calls_and_variables_in_one_function_are_checked_in_time(self):
         # What a receiver means is found once for the whole function, not again for each call.
