@@ -98,6 +98,63 @@ fn new_memory(m *Arena, text str) -> str {
     return glue(m, [text[..end], " makes it in new memory, which something has to free after the last use"])
 }
 
+// What a message adds where only the reader knows how long the new memory is needed. It
+// names no declaration, because a wrong one compiles and then leaks or reads freed memory.
+const either = ". Put own before it if nothing needs it after this block, or let if something keeps it and has to free it later"
+
+const either_var = ". Put own before it if nothing needs it after this block, or var if something keeps it and has to free it later"
+
+// The part of an advice before the choice at its end.
+fn unchosen(text str) -> str {
+    for choice in [either, either_var] {
+        if len(text) > len(choice) and text[len(text) - len(choice)..] == choice {
+            return text[..len(text) - len(choice)]
+        }
+    }
+    return text
+}
+
+// Advice of a table that declares something with own, for a program that may keep it.
+fn undecided(m *Arena, text str) -> str {
+    var out = buffer(m)
+    var i = 0
+    while i < len(text) {
+        if (i == 0 or text[i - 1] == ' ') and begins(text[i..], "own ") {
+            i += len("own ")
+        } else {
+            push_byte(&out, text[i])
+            i += 1
+        }
+    }
+    if out.size == len(text) {
+        return text
+    }
+    return cat(m, content(&out), either)
+}
+
+// Whether every use of a variable after its declaration only reads it, so that own is right
+// for it. Say no to every form that is not known.
+fn only_read(b *Body, from int, name str) -> bool {
+    let s = b.src.text
+    var l = Lexer { src: b.src, s: s, i: from }
+    var last = ""
+    // A statement outside of functions can use the variable after them too.
+    let row = row_start(s, from)
+    let within = after_space(s, row) > row
+    var t = lex_next(&l)
+    while t.kind != TK.Eof and not (within and last == "\n" and declares_at(s, t.start)) {
+        if t.kind == TK.Ident and t.value == name and last != "." and not reads_only(b, t.start, t.end) {
+            return false
+        }
+        last = match t.kind {
+            TK.Newline => "\n",
+            _ => s[t.start..t.end]
+        }
+        t = lex_next(&l)
+    }
+    return true
+}
+
 // How to write a value that has to be freed where an expression stands, or "" if nothing
 // there would free it.
 fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
@@ -115,8 +172,13 @@ fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
         // A program that frees the variable itself goes on to do so.
         let declared = right_of(s, start + len(word))
         var kind = "own"
-        if word == "var" and freed_later(s[n.end..], declared) {
+        if word != "own" and freed_later(s[n.end..], declared) {
             kind = word
+        } else if word != "own" and not only_read(b, n.end, declared) {
+            return glue(m, [before, s[start + len(word) + 1..n.at], text, match word {
+                        "var" => either_var,
+                        _ => either
+                    }])
         }
         let line = glue(m, [before, kind, s[start + len(word)..n.at], text])
         if n.end > n.at and before == "" {
@@ -136,7 +198,7 @@ fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
     if whole and before == "" and in_owned_match(s, start, n.at) {
         return rewrite(b, n, text)
     }
-    if not has_line_before(b, n) {
+    if not reads_only(b, n.at, n.end) {
         return ""
     }
     let use = free_name(b, name, "made")
@@ -173,12 +235,12 @@ fn ends_statement(s str, at int) -> bool => match right_of(s, at) {
     _ => false
 }
 
-// Whether an own in a line before a statement can hold what an expression in it needs. The
-// statement must evaluate the expression once and in any case, and nothing in it may keep
-// the value for longer. Say no to every form that is not known.
-fn has_line_before(b *Body, n *Node) -> bool {
+// Whether an own in a line before a statement can hold what the expression at an offset
+// needs. The statement must evaluate the expression once and in any case, and nothing in it
+// may keep the value for longer. Say no to every form that is not known.
+fn reads_only(b *Body, at int, to int) -> bool {
     let s = b.src.text
-    let from = row_start(s, n.at)
+    let from = row_start(s, at)
     var end = from
     while end > 0 and (s[end - 1] == ' ' or line_break(s[end - 1])) {
         end -= 1
@@ -195,23 +257,30 @@ fn has_line_before(b *Body, n *Node) -> bool {
     var last = ""
     var owner = ""
     var known = true
+    // Whether a variable gets the value of the statement, and so perhaps a view.
+    var named = false
     var t = lex_next(&l)
-    while t.kind != TK.Eof and t.start < n.at {
+    while t.kind != TK.Eof and t.start < at {
         let word = s[t.start..t.end]
         if t.kind == TK.LineComment or t.kind == TK.BlockComment {
             // It changes nothing.
         } else if word == "{" and depth == 0 and known and (last == "else" or first == "if" or first == "while" or first == "for" or first == "fn") {
             first = ""
+            named = false
         } else if (word == ";" or word == "}") and depth == 0 {
             first = ""
             known = true
+            named = false
         } else {
             if first == "" {
                 first = word
             }
             match word {
                 "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", "&", ":", "{", "}", ";" => known = false,
-                "=" => known = known and (first == "let" or first == "var" or first == "own" or first == "if") and depth == 0,
+                "=" => {
+                    known = known and (first == "let" or first == "var" or first == "own" or first == "if") and depth == 0
+                    named = true
+                },
                 "(" => {
                     known = known and depth < len(open) and (not wordy(last[0]) or takes_view(b, owner, last))
                     if depth < len(open) {
@@ -239,11 +308,39 @@ fn has_line_before(b *Body, n *Node) -> bool {
         }
         t = lex_next(&l)
     }
+    let next = right_of(s, to)
+    if first == "" and next != "." and next != "[" {
+        // An assignment, or a field on a line of its own.
+        return false
+    }
+    if first == "for" and last == "in" and next == "." {
+        // The items can be views that the body keeps.
+        return false
+    }
+    if named {
+        var plain = false
+        for i in 0..min_end(depth, len(open)) {
+            plain = plain or gives_no_view(b, open[i])
+        }
+        known = known and plain
+    }
     // An array or an index can go on to anything.
     while depth > 0 and depth <= len(open) and open[depth - 1] != "[" {
         depth -= 1
     }
     return known and depth == 0
+}
+
+// Whether what a call returns cannot refer to what it was given.
+fn gives_no_view(b *Body, name str) -> bool {
+    let d = find(b.p, b.src, name, null, -1)
+    if d != null and not standard(d.src) {
+        return d.n.kind == K.Fn and (d.n.b == null or (d.n.b.kind == K.Named and scalar_name(d.n.b.name) and d.n.b.name != "str"))
+    }
+    return match name {
+        "len", "concat", "join", "has", "get", "remove", "find", "starts_with", "ends_with", "contains", "count" => true,
+        _ => false
+    }
 }
 
 // Whether a call only reads a str for as long as it runs, or gives a view of it. The name
@@ -641,6 +738,10 @@ fn fixed_int(p *Parser, at int) -> bool {
         let before = parse_word_at(p, i - 1)
         let after = parse_word_at(p, i + 1)
         if (before == "let" or before == "const") and line_start(p, i) == i - 1 {
+            if before == "let" and leaves_function(p, i) {
+                // A function does not see the variables of a script.
+                return false
+            }
             let ends = kind_at(p, i + 3) == TK.Newline or parse_word_at(p, i + 3) == ";"
             return (after == "=" and digits(p, i + 2) and ends) or (after == "int" and parse_word_at(p, i + 2) == "=")
         }
@@ -649,6 +750,16 @@ fn fixed_int(p *Parser, at int) -> bool {
         let symbol = pointed or p.tokens[i + 1].kind == TK.Symbol and has_any(after, ["=", ":", "[", "?"])
         if after == "in" or (kind_at(p, i + 1) == TK.Ident and not parse_keyword(after)) or (kind_at(p, i - 1) == TK.Ident and not operator_word(before)) or (symbol and after != "==" and after != "<=" and after != ">=") {
             return false
+        }
+    }
+    return false
+}
+
+// Whether a function starts between a token and the current one.
+fn leaves_function(p *Parser, at int) -> bool {
+    for i in at..p.i {
+        if parse_word_at(p, i) == "fn" and kind_at(p, i) == TK.Ident and line_start(p, i) == i and kind_at(p, i + 1) == TK.Ident {
+            return true
         }
     }
     return false
@@ -679,6 +790,10 @@ fn foreign_loop(p *Parser) -> str {
         return general
     }
     if parse_word_at(p, i + 1) == "of" or (wrapped and parse_word_at(p, i + 1) == "in") {
+        let end = value_end(p, i + 2, "{")
+        return cat(mem, "write ", swap(p, p.i - 1, loop_header(p, end, wrapped), glue(mem, ["for ", name, " in ", between(p, i + 2, end, "items")])))
+    }
+    if wrapped and parse_word_at(p, i + 1) == ":" and kind_at(p, value_end(p, i + 2, "")) != TK.Newline {
         let end = value_end(p, i + 2, "{")
         return cat(mem, "write ", swap(p, p.i - 1, loop_header(p, end, wrapped), glue(mem, ["for ", name, " in ", between(p, i + 2, end, "items")])))
     }
@@ -911,40 +1026,148 @@ fn keyword_for_value(p *Parser) -> str {
     }
 }
 
-// if var x = f(), found at var. A let takes the value, and a var of its own changes it.
+// What to say of a line that starts with an operator, because a statement ends with its
+// line, or "".
+fn line_above(p *Parser) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    var at = p.i - 1
+    while at > 0 and kind_at(p, at) == TK.Newline {
+        at -= 1
+    }
+    let joins = match word {
+        "and", "or", "&&", "||", "+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "|", "^", "<<", ">>", "as", ".", "else" => true,
+        _ => false
+    }
+    if not joins or at < 0 or at == p.i - 1 or kind_at(p, p.i) == TK.Str {
+        return ""
+    }
+    // The line above has to end in a value.
+    let before = parse_word_at(p, at)
+    let value = kind_at(p, at) == TK.Int or kind_at(p, at) == TK.Float or kind_at(p, at) == TK.Str or before == ")" or before == "]" or (before == "}" and word == ".") or
+    (kind_at(p, at) == TK.Ident and (not parse_keyword(before) or before == "true" or before == "false" or before == "none" or before == "null"))
+    if not value {
+        return ""
+    }
+    if word == parse_word_at(p, p.i + 1) and word != "&&" and word != "||" {
+        // --n and ++n.
+        return ""
+    }
+    var next = p.i + 1
+    while kind_at(p, next) == TK.Newline {
+        next += 1
+    }
+    let begun = parse_word_at(p, next)
+    if kind_at(p, next) == TK.Eof or begun == "fn" or begun == "struct" or begun == "enum" or begun == "test" or begun == "}" {
+        // Nothing follows that it could take.
+        return ""
+    }
+    if word == "*" or word == "-" or word == "+" {
+        // *p = x is a statement, and so is (*p).f().
+        let end = value_end(p, p.i, "")
+        for i in p.i..end {
+            if parse_assignment(parse_word_at(p, i)) {
+                return ""
+            }
+        }
+        if word == "*" and parse_word_at(p, end - 1) == ")" {
+            return ""
+        }
+    }
+    let from = p.tokens[at].end
+    let gap = p.src.text[from..p.tokens[p.i].start]
+    if word == "." {
+        return "a statement ends with its line, so this one cannot start with a point. End the line above with it, or put the whole value in ( )"
+    }
+    offer(p.src, from, p.tokens[p.i + 1].start, glue(mem, [" ", word, gap]))
+    if (word == "and" or word == "or") and kind_at(p, p.i + 1) != TK.Newline {
+        certain(p.src)
+    }
+    return glue(mem, ["a statement ends with its line, unless that ends in an operator. Move ", word, " to the end of the line above"])
+}
+
+// f"no {name}", found at the text. The parts are the program's own where they are names.
+fn prefixed(p *Parser) -> str {
+    let mem = p.src.mem
+    let text = p.tokens[p.i].value
+    var parts = buffer(mem)
+    var known = true
+    var i = 0
+    var from = 0
+    while i <= len(text) {
+        if i == len(text) or text[i] == '{' {
+            if i > from {
+                if parts.size > 0 {
+                    put(&parts, ", ")
+                }
+                push_byte(&parts, '"')
+                put(&parts, text[from..i])
+                push_byte(&parts, '"')
+            }
+            if i == len(text) {
+                break
+            }
+            var end = i + 1
+            while end < len(text) and (wordy(text[end]) or text[end] == '.') {
+                end += 1
+            }
+            if end == i + 1 or end == len(text) or text[end] != '}' {
+                known = false
+                break
+            }
+            if parts.size > 0 {
+                put(&parts, ", ")
+            }
+            put(&parts, text[i + 1..end])
+            i = end
+            from = end + 1
+        } else if text[i] < ' ' or text[i] == '"' or text[i] == '\\' or text[i] == '}' {
+            known = false
+            break
+        }
+        i += 1
+    }
+    var given = "\"n = \", n"
+    if known and parts.size > 0 {
+        given = content(&parts)
+    }
+    let said = "strings have no prefixes or interpolation. "
+    let prefix = p.tokens[p.i - 1].start
+    if known and not has_part(text, "{") {
+        // Without places for values the text is the same without the prefix, but not
+        // the \ of r"\d" or the type of b"x".
+        let word = p.tokens[p.i - 1].value
+        offer(p.src, prefix, p.tokens[p.i].start, "")
+        if word == "f" {
+            certain(p.src)
+        }
+        return glue(mem, [said, "Leave the ", word, " out"])
+    }
+    if among_values(p.src.text, prefix) {
+        if known and parts.size > 0 {
+            swap(p, p.i - 1, p.i + 1, given)
+        }
+        return glue(mem, [said, "Pass the parts as values of their own, as in println(", given, ")"])
+    }
+    return glue(mem, [said, "concat(", given, ") makes the text in new memory, which something has to free after the last use"])
+}
+
+// if var x = f(), found at var. Whether the block has to free the value is not known
+// before types are, so the message says what each word does and offers no edit.
 fn unwrap_var(p *Parser) -> str {
     let mem = p.src.mem
     let head = parse_word_at(p, p.i - 1)
     let name = parse_word_at(p, p.i + 1)
     let short = glue(mem, [head, " takes the value of an optional with let or own, not with var"])
+    let first = parse_word_at(p, p.i + 3)
+    if first == "match" or first == "if" or first == "own" {
+        return short
+    }
     if kind_at(p, p.i + 1) != TK.Ident or parse_word_at(p, p.i + 2) != "=" {
         return short
     }
-    let end = value_end(p, p.i + 3, "{")
-    // Another name for the value, which the body cannot use yet.
-    var taken = "found"
-    for token in p.tokens {
-        if token.kind == TK.Ident and token.value == taken {
-            taken = cat(mem, name, "_value")
-        }
-    }
-    let value = between(p, p.i + 3, end, "value")
-    let line = glue(mem, [head, " let ", taken, " = ", value, " {"])
-    let change = glue(mem, ["var ", name, " = ", taken])
-    if parse_word_at(p, end) == "{" {
-        let opened = line_at(p.src.text, row_start(p.src.text, p.tokens[p.i].start))
-        var indent = 0
-        while indent < len(opened) and (opened[indent] == ' ' or opened[indent] == '\t') {
-            indent += 1
-        }
-        let whole = glue(mem, ["let ", taken, " = ", value, " {"])
-        if kind_at(p, end + 1) == TK.Newline {
-            swap(p, p.i, end + 1, glue(mem, [whole, "\n", opened[..indent], "    ", change]))
-        } else {
-            swap(p, p.i, end + 1, glue(mem, [whole, " ", change, ";"]))
-        }
-    }
-    return glue(mem, [short, ". Write ", line, " and inside it ", change])
+    let given = glue(mem, [name, " = ", between(p, p.i + 3, value_end(p, p.i + 3, "{"), "value")])
+    return glue(mem, [short, ". Write ", head, " own ", given, " if this block has to free the value, or else ", head, " let ", given, ". To change it, declare a var with another name inside"])
 }
 
 // The value that a type has before anything is stored: 0, "", none, null and a record of
@@ -1006,9 +1229,28 @@ fn first_case(p *Parser, at int) -> str {
         if kind_at(p, i) == TK.Ident and next != "(" {
             return glue(p.src.mem, [parse_word_at(p, at), ".", parse_word_at(p, i)])
         }
-        i = value_end(p, i, "") + 1
+        i = value_end(p, i, "")
+        while parse_word_at(p, i) == "," or kind_at(p, i) == TK.Newline {
+            i += 1
+        }
     }
     return ""
+}
+
+// Whether the file declares a struct or an enum of this name.
+fn declared_here(p *Parser, name str, kind str) -> bool {
+    for i in 1..len(p.tokens) {
+        if kind_at(p, i) == TK.Ident and parse_word_at(p, i) == name and parse_word_at(p, i - 1) == kind {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether a type of the library has no value that every program can write for it.
+fn library_type(name str) -> bool => match name {
+    "Json", "JsonDoc", "JsonEntry", "JsonWriter", "MapView", "MapEntry", "Date", "FileLines", "Arena", "Thread", "Mutex", "Atomic" => true,
+    _ => false
 }
 
 // var x T without a value, where the type starts at a token.
@@ -1017,6 +1259,12 @@ fn first_value(p *Parser, name str, typed int) -> str {
     let word = parse_word_at(p, typed)
     let value = empty_value(p, typed)
     if value == "" {
+        if declared_here(p, word, "enum") {
+            return glue(mem, ["a variable needs a value. Give ", name, " one of the cases of ", word])
+        }
+        if library_type(word) {
+            return ""
+        }
         if capital(word) and len(word) > 1 and parse_word_at(p, typed - 1) != "." {
             return glue(mem, ["a variable needs a value. If ", word, " is a struct, write var ", name, " = ", word, " { .. }, which makes every field zero"])
         }
@@ -1135,7 +1383,7 @@ fn bare_braces(p *Parser) -> str {
     let mem = p.src.mem
     let key = p.tokens[p.i + 1]
     if parse_word_at(p, p.i + 1) == "}" {
-        return "a value has no { } alone. Write own xs List[int] = List.new() or own m Map[str, int] = Map.new(), and Name { ... } for a record"
+        return cat(mem, "a value has no { } alone. Write Name { ... } for a record, and xs List[int] = List.new() or m Map[str, int] = Map.new() for an empty collection", either_var)
     }
     if parse_word_at(p, p.i + 2) != ":" {
         return ""
@@ -1158,7 +1406,7 @@ fn bare_braces(p *Parser) -> str {
         name = parse_word_at(p, from + 1)
     }
     let given = p.src.text[key.start..key.end]
-    return glue(mem, ["a Map has no literal. Declare it, as in own ", name, " Map[str, int] = Map.new(), then write ", name, ".set(", given, ", ", between(p, p.i + 3, first, "1"), ") for each entry"])
+    return glue(mem, ["a Map has no literal. Declare it, as in ", name, " Map[str, int] = Map.new(), then write ", name, ".set(", given, ", ", between(p, p.i + 3, first, "1"), ") for each entry. Put own before the declaration if nothing needs the Map after this block, or var if something keeps it and has to free it later"])
 }
 
 // a, b = b, a and v, err := f(), found at the first comma.
@@ -1186,6 +1434,98 @@ fn several_targets(p *Parser) -> str {
     return "there are no tuples. Give each name its value in a statement of its own"
 }
 
+// What newcomers from C, Go, Rust, Python and shells write where a word of this language
+// or a brace belongs, or "".
+fn common_words(p *Parser, msg str) -> str {
+    let mem = p.src.mem
+    let word = parse_word(p)
+    let before = parse_word_at(p, p.i - 1)
+    let after = match kind_at(p, p.i) {
+        TK.Eof => "",
+        _ => parse_word_at(p, p.i + 1)
+    }
+    let ended = msg == "expected a newline or ';'"
+    if (msg == "expected ',' or ')'" or msg == "expected ',' or '}'") and kind_at(p, p.i - 1) == TK.Ident and (kind_at(p, p.i) == TK.Ident or word == "[" or word == "*" or word == "?") {
+        let owner = parse_word_at(p, p.i - 2)
+        if owner == "mut" or owner == "own" or owner == "let" or owner == "var" or owner == "const" {
+            drop(p, p.i - 2)
+            if msg == "expected ',' or '}'" {
+                return glue(mem, ["a field takes no ", owner, ", because the variable that holds the struct says whether it can change. Write ", before, " and its type alone"])
+            }
+            return glue(mem, ["a parameter takes no ", owner, ". Write ", before, " and its type alone, and copy it into a var to change it"])
+        }
+    }
+    let marker = parse_word_at(p, p.i - 3)
+    if msg == "expected a type" and word == "]" and before == "[" and (marker == "mut" or marker == "own") {
+        drop(p, p.i - 3)
+        return glue(mem, ["a parameter or field takes no ", marker, ". Write ", parse_word_at(p, p.i - 2), " and its type alone"])
+    }
+    if word == "&" and msg == "expected a type" {
+        if after == "str" or after == "[" {
+            drop(p, p.i)
+            return glue(mem, ["a ", match after {
+                        "str" => "str",
+                        _ => "slice"
+                    }, " refers to its memory by itself. Leave the & out"])
+        }
+        swap(p, p.i, p.i + 1, "*")
+        return "a pointer type is written *T"
+    }
+    if ended and p.i > 1 and kind_at(p, p.i) == TK.Ident and kind_at(p, p.i - 2) != TK.Ident and line_start(p, p.i) <= p.i - 1 {
+        if before == "assert" {
+            let end = value_end(p, p.i, "")
+            return cat(mem, "assert is a function. Write ", swap(p, p.i - 1, end, glue(mem, ["assert(", between(p, p.i, end, "x > 1"), ")"])))
+        }
+        if before == "unsigned" or before == "signed" or before == "static" or before == "long" or before == "short" or before == "double" {
+            return "a declaration starts with let, var or own and the type follows the name, as in var count int = 0"
+        }
+    }
+    if ended and line_start(p, p.i) == p.i - 1 and (before == "raise" or before == "throw") {
+        return foreign(before)
+    }
+    if ended and line_start(p, p.i) == p.i - 1 and (before == "unless" or before == "until") {
+        return glue(mem, ["there is no ", before, ". Write ", match before {
+                    "unless" => "if",
+                    _ => "while"
+                }, " not (...) { ... }"])
+    }
+    if msg == "expected '='" and word == ":=" {
+        swap(p, p.i, p.i + 1, "=")
+        return "a declaration has = and no :=. Write let x = value, or var for one that changes"
+    }
+    if msg == "expected ',' or ')'" and kind_at(p, p.i) == TK.Str and kind_at(p, p.i - 1) == TK.Str {
+        return "two texts side by side are not joined. Put a comma between values, as in println(\"a\", \"b\")"
+    }
+    if ended and before == "]" {
+        let open = value_start(p, p.i)
+        if parse_word_at(p, open) == "map" {
+            return "a map type is written as in Map[str, int], and Map.new() makes an empty one"
+        }
+    }
+    if msg == "expected '{'" and (before == ")" and p.src.unit >= 0 and right_of(p.src.text, p.src.unit) == "fn" and line_start(p, p.i) <= p.i and p.tokens[line_start(p, p.i)].start == p.src.unit) {
+        if word == "(" {
+            return "a result follows ->, and there are no tuples. To return several values, use a struct"
+        }
+        if kind_at(p, p.i) == TK.Ident or word == "[" or word == "*" or word == "?" {
+            offer(p.src, p.tokens[p.i].start, p.tokens[p.i].start, "-> ")
+            return "a result follows ->, as in fn name(x int) -> int"
+        }
+    }
+    if msg != "expected '{'" {
+        return ""
+    }
+    if word == "then" or word == "do" {
+        return glue(mem, ["there is no ", word, ". A body needs { }, as in if x > 0 { ... }"])
+    }
+    if word == "not" and after == "in" {
+        return "in belongs to for. To search, use not m.has(key) on a Map, not s.contains(part) on a str or a loop"
+    }
+    if kind_at(p, p.i) == TK.Ident and not parse_keyword(word) and (after == "(" or after == "." or after == "=" or after == "+=" or after == "-=" or after == "++") {
+        return "a body needs { }, as in if x > 0 { ... }"
+    }
+    return ""
+}
+
 // What to write for syntax of another language at the current token, or "". msg is what
 // the parser would say.
 fn foreign_syntax(p *Parser, msg str) -> str {
@@ -1198,6 +1538,10 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     }
     let ended = msg == "expected a newline or ';'"
     let listed = msg == "expected ',' or ')'"
+    let newcomer = common_words(p, msg)
+    if newcomer != "" {
+        return newcomer
+    }
     if word == "if" and (ended or listed or msg == "expected ')'" or msg == "expected ','" or msg == "expected ']'") {
         return python_choice(p)
     }
@@ -1259,7 +1603,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
             _ => before
         }
         if before == "String" {
-            return "a literal is a str already. For a copy, write own t = concat(s)"
+            return cat(mem, "a literal is a str already. For a copy, write t = concat(s)", either)
         }
         let whole = swap(p, p.i - 1, p.i + 3, glue(mem, [name, ".", next]))
         // In lower case this could be a declaration, as in a::int.
@@ -1299,7 +1643,7 @@ fn foreign_syntax(p *Parser, msg str) -> str {
             let empty = parse_word_at(p, p.i + 4) == "]"
             let start = line_start(p, p.i)
             if empty {
-                return glue(mem, ["for a list that grows, write own ", parse_word_at(p, p.i - 2), " List[", before, "] = List.new()"])
+                return glue(mem, ["for a list that grows, write ", parse_word_at(p, p.i - 2), " List[", before, "] = List.new(). Put own before it if nothing needs it after this block, or var if something keeps it and has to free it later"])
             }
             let end = value_end(p, p.i + 3, "")
             return cat(mem, "a literal has its type already. Write ", swap(p, start, end, glue(mem, [between(p, start, p.i - 1, "var xs"), " = ", between(p, p.i + 3, end, "[1, 2]")])))
@@ -1636,7 +1980,7 @@ fn macro(p *Parser) -> str {
             false => cat(mem, name, "(...)")
         }
     }
-    return cat(mem, "there are no macros. Write ", instead)
+    return undecided(mem, cat(mem, "there are no macros. Write ", instead))
 }
 
 // Whether a line that never closes a bracket ends it in a comment, as in f(x // 2).
@@ -1739,11 +2083,11 @@ fn called_type(b *Body, n *Node, d *Decl) {
             var made = owned_value(b, n, cat(m, n.name, ".new()"), "x")
             let start = after_space(b.src.text, row_start(b.src.text, n.at))
             // Beside a name without a type, nothing would say what is in it.
-            if d.n.kind == K.Struct and d.n.d != null and (not begins(made, "Write own ") or has_any(made, [" in a line before"]) or untyped(b.src.text, start)) {
+            if d.n.kind == K.Struct and d.n.d != null and (not begins(made, "Write ") or has_any(made, [" in a line before"]) or untyped(b.src.text, start)) {
                 b.src.fix = null
                 made = match n.name {
-                    "Map" => "Give its variable the types, as in own m Map[str, int] = Map.new()",
-                    _ => glue(m, ["Give its variable the type of the items, as in own xs ", n.name, "[int] = ", n.name, ".new()"])
+                    "Map" => cat(m, "Give its variable the types, as in m Map[str, int] = Map.new()", either_var),
+                    _ => glue(m, ["Give its variable the type of the items, as in xs ", n.name, "[int] = ", n.name, ".new()", either_var])
                 }
             }
             reject(b.src, n.at, glue(m, [prefix, ", it is a type. ", made]))
@@ -1830,7 +2174,14 @@ fn text_of_byte(b *Body, n *Node, given *Node, place str) -> str {
     if character == "" {
         return cat(b.mem, "For its number ", number)
     }
-    return glue(b.mem, ["For the character write ", character, ", for its number ", number])
+    // Both can have the same choice, which stands once at the end.
+    let first = unchosen(character)
+    let last = unchosen(number)
+    let choice = match len(first) < len(character) {
+        true => character[len(first)..],
+        false => number[len(last)..]
+    }
+    return glue(b.mem, ["For the character write ", first, ", for its number ", last, choice])
 }
 
 // A number as another type. Nothing is lost where the type holds every value.
@@ -2299,7 +2650,7 @@ fn method_known(b *Body, n *Node, ty *Type) -> str {
             "iter", "into_iter" => cat(m, "Write for x in ", loop_over(b, n, bound(b, n.a))),
             "iter_mut" => glue(m, ["The item of a loop is a copy. To change the items, write for i in 0..len(", place, ") and change ", place, "[i]"]),
             "enumerate" => cat(m, "Write for i, x in ", loop_over(b, n, bound(b, n.a))),
-            "of" => "Write own xs = List.from([1, 2, 3])",
+            "of" => undecided(m, "Write own xs = List.from([1, 2, 3])"),
             "sort", "reverse" => match n.a.next == null {
                 true => match statement(b.src, n.at, n.end) {
                     false => glue(m, [n.name, " changes the items in place and returns nothing. Write ", n.name, "(", whole, ") as a statement before this one, and use ", place, " here"]),
@@ -2398,6 +2749,18 @@ fn convert_text(b *Body, n *Node, want *Type, got *Type) -> str {
     }
     if want == b.p.byte_ty {
         return glue(m, ["Write ", operand(b, n), "[0] for its first byte"])
+    }
+    if n.kind == K.Str and (integer(want) or want.kind == T.Float) {
+        // A text was hardly meant as a number, unless it looks like one.
+        // More digits may not fit, and a number does not start with a 0.
+        var digits = len(n.name) > 0 and len(n.name) <= 9 and (n.name[0] != '0' or len(n.name) == 1) and (want.bits >= 32 or len(n.name) < 3)
+        for c in n.name {
+            digits = digits and lex_decimal(c)
+        }
+        if digits and integer(want) {
+            return glue(m, ["Write ", rewrite(b, n, n.name), " without quotes"])
+        }
+        return ""
     }
     if want.kind == T.Float {
         return glue(m, ["Write (", operand(b, n), ".to_float() else 0.0)"])
@@ -2525,6 +2888,9 @@ fn check_operator(b *Body, n *Node) {
         b.src.fix = null
         if form == "" {
             reject(b.src, n.at, cat(m, "operator '+' is not defined for str. ", new_memory(m, joined)))
+        }
+        if len(unchosen(form)) < len(form) {
+            reject(b.src, n.at, cat(m, "operator '+' is not defined for str. Pass several values to print, or write ", form))
         }
         reject(b.src, n.at, glue(m, ["operator '+' is not defined for str. Write ", form, ", or pass several values to print"]))
     }

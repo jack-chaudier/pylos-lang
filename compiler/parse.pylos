@@ -147,7 +147,7 @@ fn parse_habit(p *Parser) {
     if first.kind == TK.Symbol and first.value == "-" and starts_comment(p) {
         // In Lua, SQL and Haskell this starts a comment.
         swap(p, p.i, p.i + 2, "//")
-        parse_error(p, "there is no --. A comment starts with //. For one less, write i -= 1")
+        parse_error(p, cat3(p.src.mem, "there is no --. A comment starts with //. For one less, write ", parse_word_at(p, p.i + 2), " -= 1"))
     }
     if first.kind != TK.Ident {
         return
@@ -168,9 +168,10 @@ fn parse_habit(p *Parser) {
         parse_error(p, cat3(p.src.mem, "a function starts with fn, and types follow the names, as in fn ", next.value, "(x int) -> int"))
     }
     if word or next.kind == TK.Str or next.value == "{" {
-        let repair = foreign(first.value)
+        let repair = undecided(p.src.mem, foreign(first.value))
         if repair != "" {
-            let named = next.kind == TK.Ident and parse_word_at(p, p.i + 2) == "("
+            let member = parse_word_at(p, p.i + 2) == "." and kind_at(p, p.i + 3) == TK.Ident and parse_word_at(p, p.i + 4) == "("
+            let named = next.kind == TK.Ident and (parse_word_at(p, p.i + 2) == "(" or member)
             let declares = next.value == "fn" or next.value == "struct" or next.value == "enum" or next.value == "const" or next.value == "extern"
             if named and (first.value == "def" or first.value == "func" or first.value == "function") {
                 swap(p, p.i, p.i + 1, "fn")
@@ -389,7 +390,13 @@ fn parse_error(p *Parser, msg str) {
         }
     }
     var text = msg
-    var habit = parse_foreign(p, msg)
+    var habit = ""
+    if begins(msg, "expected") {
+        habit = line_above(p)
+    }
+    if habit == "" {
+        habit = parse_foreign(p, msg)
+    }
     if habit == "" {
         // After an opener that nothing closes, what looks like a habit is the text that follows.
         let own = match parse_word(p) {
@@ -428,11 +435,56 @@ fn parse_error(p *Parser, msg str) {
     fail(p.src, at, text)
 }
 
+// Offer List[int] for List<int>, found at the <. Nothing else can stand in it but the names
+// of types and what joins them.
+fn square_types(p *Parser) {
+    let before = parse_word_at(p, p.i - 1)
+    if before != "List" and before != "Map" {
+        return
+    }
+    var out = buffer(p.src.mem)
+    var depth = 0
+    var i = p.i
+    var end = p.tokens[i].start
+    while kind_at(p, i) != TK.Eof and kind_at(p, i) != TK.Newline {
+        let t = p.tokens[i]
+        put(&out, p.src.text[end..t.start])
+        end = t.end
+        let word = p.src.text[t.start..t.end]
+        match word {
+            "<" => {
+                depth += 1
+                push_byte(&out, '[')
+            },
+            ">", ">>" => {
+                depth -= len(word)
+                put(&out, "]]"[..len(word)])
+            },
+            ",", "?", "*", "[", "]" => put(&out, word),
+            _ => {
+                if t.kind != TK.Ident {
+                    return
+                }
+                put(&out, word)
+            }
+        }
+        if depth <= 0 {
+            break
+        }
+        i += 1
+    }
+    if depth == 0 {
+        offer(p.src, p.tokens[p.i].start, end, content(&out))
+        certain(p.src)
+    }
+}
+
 // What to write instead of another language's syntax that no statement starts with, or "".
 fn parse_foreign(p *Parser, msg str) -> str {
     let word = parse_word(p)
     let before = parse_word_at(p, p.i - 1)
     if word == "<" and len(msg) > 10 and msg[..10] == "expected '" and p.tokens[p.i - 1].kind == TK.Ident and not parse_keyword(before) {
+        square_types(p)
         return "types go in [ ], as in fn f[T](x T) and List[int]"
     }
     if word == "." and msg == "expected an expression" and (p.tokens[p.i + 1].kind == TK.Int or p.tokens[p.i + 1].kind == TK.Float) {
@@ -453,6 +505,11 @@ fn parse_foreign(p *Parser, msg str) -> str {
         swap(p, p.i, p.i + 1, "==")
         return "write == to compare"
     }
+    if msg == "expected '{'" and (word == "continue" or word == "break" or word == "return") and (before != "" or parse_word_at(p, p.i - 2) != "else") and value_end(p, p.i, "") > p.i {
+        let end = value_end(p, p.i, "")
+        let whole = swap(p, p.i, end, glue(p.src.mem, ["{ ", between(p, p.i, end, word), " }"]))
+        return cat(p.src.mem, "a body needs { }. Write ", whole)
+    }
     let kind = p.tokens[p.i].kind
     let bare = before == ")" and kind != TK.Eof and kind != TK.Symbol and not parse_keyword(word)
     if msg == "expected '{'" and (word == ":" or bare) {
@@ -468,10 +525,13 @@ fn parse_foreign(p *Parser, msg str) -> str {
     if msg != "expected a newline or ';'" and msg != "expected ',' or ')'" {
         return ""
     }
-    if word == "!" and parse_word_at(p, p.i + 1) == "(" {
+    if word == "!" and (parse_word_at(p, p.i + 1) == "(" or parse_word_at(p, p.i + 1) == "[") {
         return macro(p)
     }
     if before == "]" and parse_word_at(p, p.i - 2) == "[" and p.tokens[p.i].kind == TK.Ident {
+        if parse_word_at(p, p.i - 3) == "(" and parse_word_at(p, p.i - 4) == "make" {
+            return "there is no make. For a List that grows, write List.new(). alloc(int, 3) makes a slice in new memory, which something has to free after the last use"
+        }
         return "write only the items of an array, as in [1, 2]"
     }
     if before == "mut" and parse_word_at(p, p.i - 2) == "&" {
@@ -855,16 +915,26 @@ fn parse_rest(p *Parser) {
     }
 }
 
+fn var_or_own(word str) -> str => match word {
+    "own" => "own ",
+    _ => "var "
+}
+
 // var xs List[int] asks for an empty one.
 fn parse_empty(p *Parser, word str, name str, from int) {
     let head = p.tokens[from].value
-    if head == "List" or head == "Map" or head == "Builder" {
+    if (head == "List" or head == "Map" or head == "Builder" or head == "Heap") and not declared_here(p, head, "struct") and not declared_here(p, head, "enum") {
         let end = p.tokens[p.i - 1].end
         if p.tokens[from - 2].value == word {
-            offer(p.src, p.tokens[from - 2].start, end, cat5(p.src.mem, "own ", name, p.src.text[p.tokens[from - 1].end..end], cat3(p.src.mem, " = ", head, ".new()"), ""))
+            // An empty one has no memory yet, so var decides nothing that it did not before.
+            offer(p.src, p.tokens[from - 2].start, end, cat5(p.src.mem, var_or_own(word), name, p.src.text[p.tokens[from - 1].end..end], cat3(p.src.mem, " = ", head, ".new()"), ""))
         }
         let ty = p.src.text[p.tokens[from].start..p.tokens[p.i - 1].end]
-        parse_error(p, cat5(p.src.mem, "a variable needs a value. Write own ", name, " ", ty, cat3(p.src.mem, " = ", head, ".new()")))
+        let made = cat5(p.src.mem, name, " ", ty, " = ", cat(p.src.mem, head, ".new()"))
+        if word == "own" {
+            parse_error(p, cat(p.src.mem, "a variable needs a value. Write own ", made))
+        }
+        parse_error(p, cat3(p.src.mem, "a variable needs a value. Write ", made, either_var))
     }
 }
 
@@ -1223,7 +1293,15 @@ fn parse_branch(p *Parser, value bool) -> *Node {
 // own is a word of the language only before a name at the start of a statement.
 // Two names side by side mean nothing else, so a program can use it as a name.
 fn eat_own(p *Parser) -> bool {
+    if parse_word(p) != "own" {
+        return false
+    }
     let next = p.tokens[p.i + (p.tokens[p.i].kind != TK.Eof) as int]
+    if (next.value == "let" or next.value == "var") and next.kind == TK.Ident and kind_at(p, p.i + 2) == TK.Ident {
+        let name = parse_word_at(p, p.i + 2)
+        drop(p, p.i + 1)
+        parse_error(p, glue(p.src.mem, ["own declares a variable by itself. Write own ", name, " without ", next.value]))
+    }
     return next.kind == TK.Ident and not parse_keyword(next.value) and eat(p, "own")
 }
 
@@ -1272,6 +1350,12 @@ fn parse_statement(p *Parser) -> *Node {
     parse_enter(p)
     let t = p.tokens[p.i]
     let n = node(p.src, K.Expr, t.start)
+    if t.kind == TK.Symbol and (t.value == "+" or t.value == "-" or t.value == "*") {
+        let above = line_above(p)
+        if above != "" {
+            parse_error(p, above)
+        }
+    }
     if eat(p, "let") or eat(p, "var") or eat_own(p) {
         n.kind = K.Let
         if t.value != "let" {
@@ -1653,7 +1737,7 @@ fn parse_prefix(p *Parser, records bool) -> *Node {
             n.a = parse_list(p, ")", K.Expr)
         } else if p.tokens[p.i].kind == TK.Str {
             if touches(p, p.i) {
-                parse_error(p, "strings have no prefixes or interpolation. Pass several values to print")
+                parse_error(p, prefixed(p))
             }
             // A header that is spelled wrong looks like this too.
             var g = guess(n.name)

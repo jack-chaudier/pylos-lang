@@ -428,7 +428,7 @@ fn type_parameter(f *Node, ty *Node) -> bool {
 // from xs.pop(), like the ?T of a method next. Not wanting it hides nothing.
 fn run_call(b *Body, n *Node, deferred bool) {
     if n.kind == K.Call and n.name == "concat" {
-        reject(b.src, n.at, "concat returns an owned str, which this drops. Write own s = concat(...)")
+        reject(b.src, n.at, cat(b.mem, "concat returns an owned str, which this drops. Write s = concat(...)", either))
     }
     let ty = expr(b, n, null).ty
     if ty.kind != T.Bool and ty.kind != T.Option and ty.kind != T.Enum and ty.kind != T.Tagged {
@@ -460,7 +460,11 @@ fn run_call(b *Body, n *Node, deferred bool) {
     let source_text = source_of(b, n)
     var advice = match ty.kind {
         T.Bool => cat3(m, "Write if not ", source_text, " { ... }"),
-        T.Option => cat3(m, "Write if let x = ", source_text, " { ... }"),
+        // Nothing kept what this drops, so the block can free it.
+        T.Option => glue(m, ["Write if ", match or_own(b, n, ty.inner) == "" {
+                    true => "let",
+                    false => "own"
+                }, " x = ", source_text, " { ... }"]),
         _ => cat5(m, "Write let ", result_name(b, n.at), " = ", source_text, " and test it")
     }
     var ignore = ", or let _ = "
@@ -1617,6 +1621,10 @@ fn statements(b *Body, first *Node) -> bool {
                         certain(b.src)
                     }
                     reject(b.src, n.a.at, cat5(b.mem, "there is no ", inner.name, inner.name, ". Write ", step))
+                }
+                if n.a.kind == K.Name and n.a.name == "pass" {
+                    rewrite(b, n.a, "")
+                    reject(b.src, n.a.at, "expected a call or assignment. There is no pass, and an empty body is { }")
                 }
                 let last = b.p.current != null and ends_with(b.p.current.n.c, n) and b.ret != b.p.void_ty
                 if n.a.kind == K.Binary and n.a.name == "==" {

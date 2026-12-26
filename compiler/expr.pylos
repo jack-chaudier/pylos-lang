@@ -130,7 +130,7 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
             _ => "return ..."
         }
         let msg = cat4(m, "expected ", want.name, ", found ", got.name)
-        reject(b.src, n.at, cat5(m, msg, ". Unwrap it with (value else default), if let x = value { ... }, or let x = value else { ", leave, " }", ""))
+        reject(b.src, n.at, cat5(m, msg, ". Unwrap it with (value else default), if let x = value { ... }, or let x = value else { ", leave, " }", or_own(b, n, want)))
     }
     if got.kind == T.Array and want.kind == T.Slice and got.inner == want.inner {
         need_slice(b, n, v, cat4(m, "expected ", want.name, ", found ", got.name))
@@ -167,10 +167,14 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
 }
 
 // A str and a slice of bytes hold the same and are two types. Both ways borrow.
-fn bytes_and_text(b *Body, n *Node, want *Type, got *Type) {
+fn bytes_and_text(b *Body, n *Node, wanted *Type, got *Type) {
     let m = b.mem
-    let msg = cat4(m, "expected ", want.name, ", found ", got.name)
+    let msg = cat4(m, "expected ", wanted.name, ", found ", got.name)
     let given = source_of(b, n)
+    var want = wanted
+    if want.kind == T.Option {
+        want = want.inner
+    }
     let before = n.at - 6
     if got.kind == T.Str and want.kind == T.Slice and want.inner == b.p.str_ty and before >= 0 and b.src.text[before..n.at] == "count(" {
         let d = find(b.p, b.src, "count", null, -1)
@@ -192,6 +196,35 @@ fn bytes_and_text(b *Body, n *Node, want *Type, got *Type) {
         let bytes = cat5(m, "view(data(", name, "), len(", name, "))")
         reject(b.src, n.at, cat4(m, msg, ". A str has functions of its own, which pylos doc str lists. For its bytes, only to read, write ", first, bytes))
     }
+}
+
+// What a message about a missing value adds where let would leak it: a call can give memory
+// that the block has to free.
+fn or_own(b *Body, n *Node, inner *Type) -> str {
+    if inner != null and refers(inner) and (n.kind == K.Call or n.kind == K.Method) and borrowed_part(b, n) == null {
+        return ". If this block has to free it, write own in place of let"
+    }
+    return ""
+}
+
+// none where the type has none.
+fn no_optional(b *Body, n *Node, hint *Type) -> str {
+    let m = b.mem
+    let start = "none needs an optional type"
+    let d = b.p.current
+    let s = b.src.text
+    let line = after_space(s, row_start(s, n.at))
+    let result = left_of(s, n.at) == "return" or (right_of(s, line) == "fn" and left_of(s, n.at) == ">")
+    if result and d != null and d.n.kind == K.Fn and b.ret.kind != T.Option {
+        if b.ret.kind == T.Void {
+            return glue(m, [start, ", and ", d.n.name, " returns nothing. Write return alone, or declare a result such as -> ?int"])
+        }
+        return glue(m, [start, ", and ", d.n.name, " returns ", b.ret.name, ". Declare it with -> ?", b.ret.name, ", or give a value of ", b.ret.name, " here"])
+    }
+    if hint != null and hint.kind != T.Void {
+        return glue(m, [start, ", and this place takes ", hint.name, ". Declare it as ?", hint.name, ", or give a value"])
+    }
+    return cat(m, start, ", as in let x ?int = none")
 }
 
 // What to compare a value with to see whether it is empty or zero, or "".
@@ -1042,7 +1075,7 @@ fn expr(b *Body, n *Node, hint *Type) -> Value {
         if hint != null and hint.kind == T.Ptr {
             reject(b.src, n.at, cat3(m, "none is for optionals. Use null for a ", hint.name, " that points to nothing"))
         }
-        reject(b.src, n.at, "none needs an optional type, as in let x ?int = none")
+        reject(b.src, n.at, no_optional(b, n, hint))
     }
     if k == K.Held {
         return *(n.call as *Value)
@@ -1589,7 +1622,7 @@ fn expr_unsupported(b *Body, at int, op str, ty *Type) {
     }
     let msg = cat4(b.mem, "operator '", op, "' is not defined for ", name)
     if (op == "+" or op == "%") and ty.kind == T.Str {
-        reject(b.src, at, cat(b.mem, msg, ". Write own s = concat(a, b), or pass several values to print"))
+        reject(b.src, at, cat3(b.mem, msg, ". Pass several values to print, or write s = concat(a, b)", either))
     }
     if ty.kind == T.Str and not expr_compare(op) {
         reject(b.src, at, cat(b.mem, msg, ". For the number in a str, write (s.to_int() else 0)"))
@@ -2059,6 +2092,28 @@ fn guess_field(b *Body, ty *Type, name str, at int) -> str {
     return did_you_mean(b.mem, &g)
 }
 
+// The fields of a record with few of them, for a message about another.
+fn field_list(b *Body, ty *Type) -> str {
+    var out = buffer(b.mem)
+    var count = 0
+    var f = ty.fields
+    while f != null and ty.kind == T.Record {
+        if hidden(b, ty.src, f.name) or count == 8 {
+            return ""
+        }
+        if count > 0 {
+            put(&out, ", ")
+        }
+        put(&out, f.name)
+        count += 1
+        f = f.next
+    }
+    if count == 0 {
+        return ""
+    }
+    return cat3(b.mem, ". It has ", content(&out), "")
+}
+
 // A record or case with a hidden field can be made only in its own file.
 fn check_maker(b *Body, n *Node, d *Decl) {
     var field = d.n.a
@@ -2100,7 +2155,7 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
         base = expr_deref(b, n.at, base)
     }
     if base.ty.kind == T.Option {
-        reject(b.src, n.at, cat(m, base.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))
+        reject(b.src, n.at, cat3(m, base.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }", or_own(b, n.a, base.ty.inner)))
     }
     let field = member(base.ty, n.name)
     if (base.ty.kind != T.Record and base.ty.kind != T.Tagged) or field == null {
@@ -2111,6 +2166,9 @@ fn expr_field(b *Body, n *Node, hint *Type) -> Value {
         }
         if repair == "" and (n.name == "key" or n.name == "value") and n.a.kind == K.Name and in_pair(b, n.a.name) {
             repair = ". The two names of a loop over a Map are already the key and the value"
+        }
+        if repair == "" {
+            repair = field_list(b, base.ty)
         }
         reject(b.src, n.at, cat5(m, base.ty.name, " has no field '", n.name, "'", repair))
     }
@@ -2592,6 +2650,9 @@ fn expr_record(b *Body, n *Node, hint *Type) -> Value {
             })
             if item.a.flag and item.a.kind == K.Name and (repair == "" or named_value(b, item.a)) {
                 repair = short_field(b, n, d.ty, item)
+            }
+            if repair == "" {
+                repair = field_list(b, d.ty)
             }
             reject(b.src, item.at, cat5(m, n.name, " has no field '", item.name, "'", repair))
         }

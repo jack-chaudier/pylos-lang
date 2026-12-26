@@ -316,6 +316,12 @@ fn compare_items(b *Body, n *Node) -> Comparison {
         holds = binary(b, n.at, n.name, text_of(b, x), text_of(b, y))
     } else {
         if items_of(b, x.ty) == null or items_of(b, y.ty) == null {
+            // The text of the bytes compares with a str.
+            if left == b.p.str_ty and right != null {
+                bytes_and_text(b, n.b, left, right)
+            } else if right == b.p.str_ty and left != null {
+                bytes_and_text(b, n.a, right, left)
+            }
             mismatch(b.src, n.at, x.ty, y.ty, null, "")
         }
         holds = binary(b, n.at, n.name, items_in(b, x), items_in(b, y))

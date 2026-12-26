@@ -54,6 +54,19 @@ POSITIONS = {
     "own": ('', 'own x T = @\n    println(x)'),
     "ownu": ('', 'own x = @\n    println(x)'),
     "var": ('', 'var x T = @\n    println(x)'),
+    # The program keeps what the variable holds, so an own of it would free it too early.
+    "keepfield": ('', 'var r R[T] = R { t: ZERO, k: 1 }\n    let x T = @\n    r.t = x\n    println(r)\n    LOSE(r.t)'),
+    "keeprec": ('', 'let x = @\n    let r R[T] = R { t: x, k: 1 }\n    println(r)\n    LOSE(r.t)'),
+    "keepshort": ('', 'let t T = @\n    var r R[T] = R {\n        t,\n        k: 1\n    }\n    println(r)\n    LOSE(r.t)'),
+    "keeppush": ('', 'own xs List[T] = List.new()\n    if n > 0 {\n        let x T = @\n        xs.push(x)\n    }\n    println(xs)\n    LOSE(xs[0])'),
+    "keepset": ('', 'own m Map[str, T] = Map.new()\n    if n > 0 {\n        let x T = @\n        println(x)\n        m.set("k", x)\n    }\n    println(m)\n    LOSE(*m.at("k"))'),
+    "keepid": ('', 'own xs List[T] = List.new()\n    if n > 0 {\n        let x = @\n        let y = ID(x)\n        xs.push(y)\n    }\n    println(xs)\n    LOSE(xs[0])'),
+    "keepvar": ('', 'var y T = ZERO\n    if n > 0 {\n        var x T = @\n        y = x\n    }\n    println(y)\n    LOSE(y)'),
+    "keepret": ('fn gN(PAR) -> T {\n    let x T = @\n    println(1)\n    return x\n}\n', 'OWN y = gN(ALL)\n    println(y)'),
+    "keeparrow": ('fn gN(PAR) -> R[T] {\n    let x = @\n    return R { t: x, k: 1 }\n}\n', 'let r = gN(ALL)\n    println(r)\n    LOSE(r.t)'),
+    # It only reads the variable, so an own is right and a let would leak.
+    "readlater": ('', 'let x T = @\n    println(EAT(x))\n    if EAT(x) > 0 { println(1) }\n    let k = EAT(x) + 1\n    println(k)'),
+    "readloop": ('', 'let x T = @\n    for k in x { println(k as int) }\n    println(1)'),
     "varfree": ('', 'var x T = @\n    println(x)\n    FREE'),
     "arg": ('', 'DO(@)'),
     "arg2": ('', 'let y = EAT(@) + 1\n    println(y)'),
@@ -113,6 +126,8 @@ POSITIONS = {
 # The messages whose advice is about the expression itself.
 ABOUT = re.compile(r"expected (str|List\[int\]), found|has no method '(join|to_string|toString|toFixed|upper|toLowerCase|clone|repeat)|unknown function|"
                    r"cannot cast|character or a number|there are no|is not defined for str|str has no [*]")
+# What a message says where the writer has to choose who frees the value.
+CHOICE = re.compile(r"\. Put own before it if nothing needs it after this block, or (let|var) if something keeps it and has to free it later$")
 WITHOUT_CODE = "in new memory, which something has to free after the last use"
 
 
@@ -144,6 +159,13 @@ WHOLE = [
     ("func gN(a int, b int) int { return a + b }\n", "println(gN(1, 2))"), ("fn gN(a: int, b: int): int { return a + b }\n", "println(gN(1, 2))"), ("fn gN(x int[]) -> int => len(x)\n", "println(gN(v))"),
     ("fn gN(x []int) -> int[] => x\n", "println(gN(v))"), ("struct SN { x int[], y int }\n", "println(SN { x: v, y: 1 })"), ("struct SN {\n    x int[]\n    y str[][]\n}\n", "println(SN { x: v, .. })"),
     ("enum SN { A(int[]), B }\n", "println(1)"), ("enum SN { A(x int[]), B }\n", "println(SN.A(v))"), ("struct SN { x int? }\n", "println(SN { x: 1 })"), ("struct SN { x int[2] }\n", "println(SN { x: a })"),
+    # A variable without a value.
+    ("", "var g int; println(g)"), ("", "var g str; println(g)"), ("", "var g ?int; println(g)"), ("", "var g [3]int; println(g)"), ("", "var g []str; println(g)"), ("", "var g List[int]; g.push(1); println(g); g.free()"),
+    ("", "own g Map[str, int]; g.set(\"a\", 1); println(g)"), ("struct SN { x int, y str }\n", "var g SN; println(g)"), ("enum SN { A(x int), B }\n", "var g SN; println(g)"), ("enum SN { A(x int), B }\n", "var g [2]SN; println(g)"),
+    # Words that are too many, an operator at the start of a line, and a pointer that is changed.
+    ("", "own let x = concat(1); println(x)"), ("", "let x := 5; println(x)"), ("", "println(f\"text\")"), ("", "let k = n > 0\n        and n < 9; println(k)"), ("", "let k = n\n        + 1; println(k)"),
+    ("fn gN(mut x int) -> int => x\n", "println(gN(1))"), ("fn gN(own x []int) -> int => len(x)\n", "println(gN(v))"), ("struct SN { mut x int }\n", "println(SN { x: 1 })"), ("fn gN(x &str) -> &str => x\n", "println(gN(s))"),
+    ("", "var k Map[str, int] = Map.new(); k.at(\"a\") += 1; println(k); k.free()"), ("fn gN(x List<int>) -> int => len(x)\n", "println(1)"), ("", "println(bs == \"ab\")"), ("", "println(f\"n {n}\")"),
     ("fn gN() -> int? => none\n", "println(gN())"), ("struct SN { x: int, y: int }\n", "println(SN { x: 1, y: 2 })"),
 ]
 
@@ -153,12 +175,15 @@ def fill(text, kind, expression, number, own="let"):
         zero, made, _ = OTHERS[kind]
         name = kind.replace("[]", "slice_")
         for word, meaning in (("DO", f"use_{name}"), ("EAT", f"eat_{name}"), ("ID", f"id_{name}"), ("KEEP", f"keep_{name}"), ("ADD", f"add_{name}"), ("ZERO", zero), ("MADE", made),
-                              ("FREE", "println(n)"), ("PAR", PARAMETERS), ("ALL", "s, c, n, i, bs, ws, a, v, f, wl"), ("OWN", "let")):
+                              ("FREE", "println(n)"), ("LOSE(y)", "println(n)"), ('LOSE(*m.at("k"))', "println(n)"), ("LOSE(xs[0])", "println(n)"), ("LOSE(r.t)", "println(n)"), ("PAR", PARAMETERS), ("ALL", "s, c, n, i, bs, ws, a, v, f, wl"), ("OWN", "let")):
             text = text.replace(word, meaning)
         return re.sub(r"\bT\b", kind, text).replace("gN", f"g{number}").replace("@", expression)
     text_kind = kind == "str"
     for word, meaning in (("DO", "use" if text_kind else "usel"), ("EAT", "eat" if text_kind else "eatl"), ("ID", "id" if text_kind else "idl"),
                           ("KEEP", "keep" if text_kind else "hold"), ("ADD", "add" if text_kind else "addl"), ("ZERO", '"z"' if text_kind else "List.new()"),
+                          ("LOSE(y)", "free(y)" if text_kind else "y.free()"),
+                          ("LOSE(*m.at(\"k\"))", "free(*m.at(\"k\"))" if text_kind else "m.at(\"k\").free()"),
+                          ("LOSE(xs[0])", "free(xs[0])" if text_kind else "xs[0].free()"), ("LOSE(r.t)", "free(r.t)" if text_kind else "r.t.free()"),
                           ("MADE", 'concat("z")' if text_kind else "List.from([1])"), ("FREE", "free(x)" if text_kind else "x.free()"),
                           ("PAR", PARAMETERS), ("ALL", "s, c, n, i, bs, ws, a, v, f, wl"), ("OWN", own)):
         text = text.replace(word, meaning)
@@ -177,6 +202,9 @@ def advice(message):
     """What a message says to write, as (own or let, lines before, text), or None for advice without code."""
     if WITHOUT_CODE in message:
         return None
+    choice = CHOICE.search(message)
+    if choice:
+        message = message[:choice.start()]
     if found := re.search(r"For the character write (.*?), for its number (write )?(.*)$", message):
         parts = [found[1], found[3] if found[2] else None]
     elif found := re.search(r"For its number (write )?(.*)$", message):
@@ -194,7 +222,10 @@ def advice(message):
         if found := re.match(r"(.*) in a line before this one, and (\w+) here$", text):
             forms.append((owner, re.split(r" and (?=(?:own|let|var) )", found[1]), found[2]))
         else:
-            *before, text = re.split(r" and (?=(?:own|let|var|return) )", text)
+            *before, text = re.split(r" and (?=(?:own|let|var|return) |\w+(?: \S+)? = )", text)
+            if choice and re.match(r"\w+(?: \S+)? = ", text):
+                # The positions that get this message keep the value or call something that could.
+                owner, text = "own", f"{choice[1]} {text}"
             forms.append((owner, before, text))
     return forms
 
@@ -211,6 +242,9 @@ def repaired(source, edits):
 def followed(position, kind, own, number, before, text):
     """The case with the advice in place of the expression, or None if the two do not fit."""
     declarations, body = POSITIONS[position]
+    if not re.search(r"concat\(|join\(|List\.|to_(lower|upper|list)\(|replace\(|made?\(|take\(|clone\(", " ".join([*before, text])):
+        # A part of another value is not freed.
+        body = re.sub(r"LOSE\(.*\)", "println(n)", body)
     whole = fill(declarations, kind, "@", number) + "\0" + fill(body, kind, "@", number, own)
     at = whole.index("@")
     row = max(whole.rfind("\n", 0, at), whole.rfind("\0", 0, at)) + 1
@@ -558,6 +592,53 @@ def memory_failures(compiler, folder, workers=4):
     return [x for _, bad, _ in results for x in bad], collections.Counter(outcome for outcome, _, _ in results), [said for outcome, _, said in results if outcome == "without code"]
 
 
+# if var, whose message names the form for a value that the block has to free and the one for any
+# other. Each is what stands before, the value, the body, and the word that is right.
+UNWRAP_START = """struct Box { name str, xs List[int] }
+fn made(n int) -> ?str => if n > 9 { none } else { concat("n ", n) }
+fn list(n int) -> ?List[int] => if n > 9 { none } else { List.from([n]) }
+fn slice(n int) -> ?[]int => if n > 9 { none } else { alloc(int, n) }
+fn first(xs []str) -> ?str => if len(xs) == 0 { none } else { xs[0] }
+fn count(n int) -> ?int => n
+"""
+UNWRAPS = [
+    ("", "made(1)", "println(x)", "own"), ("", "made(1)", "println(x)\nif len(x) > 9 { return }", "own"), ("", "slice(1)", "x[0] = 2\nprintln(x)", "own"),
+    ("", "list(1)", "println(len(x))", "own"), ("", "io_read(\"/etc/hostname\")", "println(len(x) >= 0)", "own"),
+    ("var b = Box { .. }\ndefer free(b.name)\n", "made(1)", "b.name = x\nprintln(1)", "let"), ("var kept List[str] = List.new()\n", "made(1)", "kept.push(x)\nprintln(kept)\nfree(kept.pop() else \"\")\nkept.free()", "let"),
+    ("own ws List[str] = List.from([\"a\"])\n", "first(ws[..])", "println(x)", "let"), ("own ws List[str] = List.from([\"a\"])\n", "ws.last()", "println(x)", "let"),
+    ("own m Map[str, str] = Map.new()\nm.set(\"a\", \"b\")\n", "m.get(\"a\")", "println(x)", "let"), ("", "count(1)", "println(x + 1)", "let"), ("", "\"12\".to_int()", "println(x)", "let")]
+
+
+def unwrap_failures(compiler, folder, workers=4):
+    """Every if var or while var whose message offers an edit, or whose right form fails, leaks or has a
+    warning, and how many there were."""
+    def go(job):
+        number, (before, value, body, word) = job
+        source = pathlib.Path(folder) / f"unwrap{number}.pylos"
+
+        def run(*arguments):
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+
+        given = f"{UNWRAP_START}fn f() {{\n{before}if var x = {value} {{\n{body}\n}}\n}}\nf()\n"
+        source.write_text(given)
+        entry = json.loads(run("check", "--json").stdout)["diagnostics"][0]
+        message = entry["message"]
+        found = re.search(r"Write (if own .*) if this block has to free the value, or else (if let .*?)\. To change it, ", message)
+        if not found or "fix" in entry or "suggest" in entry:
+            return [(given, message, "", "")]
+        bad = []
+        text = given.replace(f"if var x = {value}", found[1 + (word == "let")])
+        source.write_text(text)
+        for arguments in (("check", "--strict"), ("run", "--leaks"), ("run", "--debug")):
+            result = run(*arguments)
+            if result.returncode or result.stderr:
+                bad.append((given, message, text, result.stderr[:600]))
+        return bad
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        return [x for found in pool.map(go, enumerate(UNWRAPS)) for x in found], len(UNWRAPS)
+
+
 if __name__ == "__main__":
     compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
@@ -567,9 +648,10 @@ if __name__ == "__main__":
         seen = seen + others
         loops, count = loop_failures(compiler, folder)
         memory, kinds, _ = memory_failures(compiler, folder)
+        unwraps, unwrapped = unwrap_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for given, said, text, error in loops + memory:
+    for given, said, text, error in loops + memory + unwraps:
         print(f"{given}\n{said}\n{text}\n{error}")
-    print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory")
-    sys.exit(bool(bad or loops or memory))
+    print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps))

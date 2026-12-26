@@ -5,6 +5,7 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "families"
 import "habits"
 import "library"
 import "lifetime"
@@ -576,6 +577,15 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     if root.kind != K.Name {
         advice = "Store it in a var first"
     }
+    let direct = n.kind == K.Name or n.kind == K.Call or n.kind == K.Method
+    if what == "assignment" and direct {
+        let ty = probe(b, n).ty
+        if ty != null and ty.kind == T.Ptr {
+            // The pointer stays, and what it points to changes.
+            offer(b.src, n.at, n.at, "*")
+            reject(b.src, at, glue(b.mem, [what, " requires a mutable place, and this is a pointer to one. Write *", source_of(b, n), " to change what it points to"]))
+        }
+    }
     var s = b.scope
     while root.kind == K.Name and s != null {
         let item = local(s, root.name)
@@ -589,6 +599,12 @@ fn need_mutable(b *Body, at int, n *Node, what str) {
     }
     if s == null and root.kind == K.Name {
         advice = cat3(b.mem, "'", root.name, "' is a const. Copy it into a var")
+        let copy = free_name(b, "copy", "copied")
+        if what == "slicing an array" and n == root {
+            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, " before this, and slice ", copy, " here"])
+        } else if has_part(what, "Slicing it with") and n == root {
+            advice = glue(b.mem, ["'", root.name, "' is a const. Write var ", copy, " = ", root.name, " before this, and ", copy, "[..] here"])
+        }
     }
     reject(b.src, at, cat3(b.mem, what, " requires a mutable place. ", advice))
 }
@@ -723,9 +739,9 @@ fn unknown_name(b *Body, n *Node) {
     }
     let module = foreign_module(n.name, member_after(b, n))
     if module != "" and d == null {
-        reject(b.src, n.at, cat3(m, prefix, ". ", module))
+        reject(b.src, n.at, cat3(m, prefix, ". ", undecided(m, module)))
     }
-    let habit = foreign(n.name)
+    let habit = undecided(m, foreign(n.name))
     if habit != "" {
         let word = match n.name {
             "None" => "none",

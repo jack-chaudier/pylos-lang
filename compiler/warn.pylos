@@ -7,6 +7,7 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "habits"
 import "methods"
 import "parse"
 import "repair"
@@ -968,7 +969,7 @@ fn copied_remedy(b *Body, copy *Copy) -> str {
     }
     var separate = ""
     if back == "" and from.kind != K.Method and copy.item.v.ty == copy.ty and type_decl(copy.ty).n.name == "List" {
-        separate = cat5(m, ". For a list of its own, write own ", name, " = List.from(", text, "[..])")
+        separate = cat5(m, ". For a list of its own, write ", name, " = List.from(", text, cat(m, "[..])", either_var))
     }
     if copy.inside {
         let root = copy.root
@@ -1044,7 +1045,7 @@ fn warn_dropped(b *Body, n *Node, ty *Type) {
         var remedy = cat5(m, "let ", name, " = ", text, cat5(m, " and use ", name, ", or let _ = ", text, " if losing it is meant"))
         // Losing what own would free leaks it.
         if (allocation(ty) or free_in(b.p, b.viewer, ty) != null) and borrowed_part(b, n) == null {
-            remedy = cat5(m, "own ", name, " = ", text, cat3(m, " and use ", name, ", or leave the call out"))
+            remedy = glue(m, [name, " = ", text, " and use ", name, ", or leave the call out", either])
         }
         warn(b, n, "unused-result", cat4(m, "nothing uses the ", ty.name, " that this returns, and it does nothing else. Write ", remedy))
     } else if not standard(d.src) and tells_failure(b.p, d) {

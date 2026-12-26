@@ -211,13 +211,13 @@ fn unknown_function(b *Body, n *Node) {
     library_advise(b.p, b.src, n.name, true)
     let instead = advice(n.name)
     if instead != "" {
-        reject(b.src, n.at, cat3(m, prefix, ". ", instead))
+        reject(b.src, n.at, cat3(m, prefix, ". ", undecided(m, instead)))
     }
     let elsewhere_name = doc_foreign(doc_small(m, n.name))
     if elsewhere_name != "" {
-        reject(b.src, n.at, cat3(m, prefix, ". ", elsewhere_name))
+        reject(b.src, n.at, cat3(m, prefix, ". ", undecided(m, elsewhere_name)))
     }
-    let habit = foreign(n.name)
+    let habit = undecided(m, foreign(n.name))
     if habit != "" {
         reject(b.src, n.at, cat3(m, prefix, ", ", habit))
     }

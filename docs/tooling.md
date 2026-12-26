@@ -81,7 +81,7 @@ Try `echo 'let x = name' | pylos check --json -`. The process exits with status 
 - `end_line` and `end_column` are where the word, number, literal or sign at the position ends.
 - `code` is the family of the error, from the table below. A message can change in any release, and a code keeps its meaning. A later version can add codes.
 - `fix` is there only when nothing else can be meant and the text to write means just that. [The repairs](#repairs) are listed below. Its `edits` give the text to put between two positions, as in `{"edits":[{"line":1,"column":9,"end_line":1,"end_column":13,"text":"true"}]}`. Positions count in the file as it was checked, so apply one fix and check again.
-- `suggest` has the same shape and stands in place of `fix` where the message names a repair that can be the wrong one. A guess can pass `check` and mean the opposite: `lock` resembles `unlock`. Read the program before you apply it. `--fix` never does. An edit that would leave its line with an error in syntax is left out, and the message stays. Another mistake on the line can still show up after it.
+- `suggest` has the same shape and stands in place of `fix` where the message names a repair that can be the wrong one. A guess can pass `check` and mean the opposite: `lock` resembles `unlock`. Read the program before you apply it. `--fix` never does. An edit that would leave its line with an error in syntax is left out, and the message stays. Where the message leaves a choice, as between `own` and `let` for new memory, there is no edit. Another mistake on the line can still show up after it.
 - When the compiler itself cannot finish, as without memory, there is still one report, with the code `tool`, and standard error says why.
 - A failure without a source position, such as a missing entry file, has null values for `file`, `line`, `column`, `end_line` and `end_column`. Treat messages as human text. They may include a suggested repair, such as `did you mean 'count'?`.
 - Invalid command-line options produce usage text on stderr. A missing executable or malformed response is a tool failure. Do not treat it as a successful check.
@@ -166,7 +166,7 @@ The message names the form that ends the warning. No comment switches one off. `
 
 ### Repairs
 
-These mistakes have a `fix`. Every other repair that a message names is a suggestion, and one that makes a value to be freed says `own`.
+These mistakes have a `fix`. Every other repair that a message names is a suggestion. One that makes a value in new memory says `own` only where every later use reads it and nothing keeps it.
 
 | Written | Repair | Not where |
 | --- | --- | --- |
@@ -174,6 +174,7 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | `fn f() int {`, `fn f(): int {` | `fn f() -> int {` | the word is not a type name |
 | `pub fn f`, `pub struct S` | without `pub` | the name starts with `_`, also as in `P._f` |
 | `int[]` and `int?` as the type of a parameter, field or result, or in brackets | `[]int`, `?int` | both signs stand there, or a `?`, `*`, `&`, `]` or `as` comes before |
+| `List<int>`, `Map<str, int>` | `List[int]`, `Map[str, int]` | the line does not close it |
 | `string`, `String`, `double`, `float64`, `int64`, `boolean` as a type | `str`, `float`, `int`, `bool` | |
 | `let mut x`, `&mut x` | `var x`, `&x` | |
 | `const x = 1` in a function | `let x = 1` | it has a type |
@@ -181,7 +182,7 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | `} elif c {` | `} else if c {` | |
 | `if c { a }; else { b }` as a value | without the `;` | |
 | `loop {`, `for {` | `while true {` | |
-| `for i := 0; i < n; i++ {`, also as in C | `for i in 0..n {` | a bound is not a number or a name with `let n = 5` or `let n int = ` above, the body can change `i`, or it is `var i` |
+| `for i := 0; i < n; i++ {`, also as in C | `for i in 0..n {` | a bound is not a number or a name with `let n = 5` or `let n int = ` above in the same function, the body can change `i`, or it is `var i` |
 | `for i in range(n)`, `range(a, b)` | `0..n`, `a..b` | an argument is not an `int`, or there is a step |
 | `for i, x in enumerate(xs)` | `for i, x in xs` | `xs` is a `Map` or a `str`, or there is a start |
 | `if let Some(v) = x` | `if let v = x` | another pattern is inside |
@@ -194,6 +195,8 @@ These mistakes have a `fix`. Every other repair that a message names is a sugges
 | `'text'`, and `'a'` or `"a"` where the other type belongs | `"text"`, `"a"`, `'a'` | one character of several bytes |
 | `# note` | `// note` | no space follows, a value can stand there, as after `return`, or the rest of the line has a bracket without its other one |
 | `True`, `False` | `true`, `false` | |
+| `f"text"` | `"text"` | the text has a `{` |
+| `and` or `or` at the start of a line | at the end of the line above | that line ends in a comment, or not in a value |
 | `println!("text")`, `panic!("text")`, `assert!(x)` | without `!` | the text has a `{` or `}`, or there are more values |
 | `assert_eq(a, b)` | `assert(a == b)` | the two are not numbers, bools or strs of one type |
 | `xs.len()`, `xs.size()`, `xs.length`, also of a `Map` | `len(xs)` | on a `str` only `s.len()`, and never where it is set |

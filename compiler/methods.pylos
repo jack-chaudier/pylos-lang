@@ -262,7 +262,7 @@ fn unknown_method(b *Body, n *Node) {
                 reject(b.src, n.at, cat3(m, ty.name, " may be none. ", known))
             }
             let call = source_between(b, n.a.end, n.end)
-            reject(b.src, n.at, cat5(m, ty.name, " may be none. Unwrap it first, as in if let x = ", source_of(b, n.a), " { ... x", cat(m, call, " ... }")))
+            reject(b.src, n.at, cat5(m, ty.name, " may be none. Unwrap it first, as in if let x = ", source_of(b, n.a), " { ... x", cat3(m, call, " ... }", or_own(b, n.a, ty.inner))))
         }
     } else if type_decl(ty) != null and type_decl(ty).n.kind == K.Enum and find_variant(type_decl(ty).n.a, n.name) != null {
         if n.a.next == null {
@@ -293,7 +293,7 @@ fn unknown_method(b *Body, n *Node) {
     }
     let other = method_habit(owner, n.name)
     if library and other != "" {
-        reject(b.src, n.at, cat3(m, msg, ". ", offer_use(b, n, owner, other)))
+        reject(b.src, n.at, cat3(m, msg, ". ", undecided(m, offer_use(b, n, owner, other))))
     }
     if n.name == "last" and (ty.kind == T.Slice or ty.kind == T.Array) {
         let one = operand(b, n.a)
@@ -301,7 +301,7 @@ fn unknown_method(b *Body, n *Node) {
     }
     let instead = advice(n.name)
     if library and owner == "Builder" and instead != "" {
-        reject(b.src, n.at, cat3(m, msg, ". ", instead))
+        reject(b.src, n.at, cat3(m, msg, ". ", undecided(m, instead)))
     }
     if (n.name == "append" or n.name == "push") and ty.kind == T.Array {
         reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List"))

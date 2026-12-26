@@ -382,7 +382,7 @@ fn match_subject(b *Body, n *Node, want *Type, cases *Cases) -> Value {
     let v = enum_place(b, n.at, value(b, n, want))
     cases.ty = v.ty
     if v.ty.kind == T.Option and v.ty.inner.kind == T.Tagged {
-        reject(b.src, n.at, cat(b.mem, v.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))
+        reject(b.src, n.at, cat3(b.mem, v.ty.name, " may be none. Unwrap it first, as in if let x = value { ... }", or_own(b, n, v.ty.inner)))
     }
     if v.ty.kind != T.Tagged {
         return freeze(b, v)
