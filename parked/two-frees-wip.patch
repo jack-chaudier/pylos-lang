@@ -1,0 +1,2035 @@
+From f9b953aad92d730ad5e16a6552e1e790551ec47f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 19:22:52 +0000
+Subject: [PATCH] WIP: the two-frees rule
+
+---
+ compiler/body.pylos          |   11 +
+ compiler/lifetime.pylos      |  176 ++++-
+ compiler/program.pylos       |    3 +
+ compiler/twice.pylos         | 1389 ++++++++++++++++++++++++++++++++++
+ compiler/types.pylos         |    2 +
+ docs/compiler.md             |    3 +-
+ docs/language.md             |    4 +-
+ tests/cli.py                 |  109 +++
+ tests/memory/df_alias.pylos  |    2 +-
+ tests/memory/df_direct.pylos |    2 +-
+ 10 files changed, 1665 insertions(+), 36 deletions(-)
+ create mode 100644 compiler/twice.pylos
+
+diff --git a/compiler/body.pylos b/compiler/body.pylos
+index b315dc5..eea3725 100644
+--- a/compiler/body.pylos
++++ b/compiler/body.pylos
+@@ -14,6 +14,7 @@ import "program"
+ import "stmt"
+ import "threads"
+ import "repair"
++import "twice"
+ import "types"
+ import "warn"
+ 
+@@ -89,6 +90,10 @@ struct Binding {
+     reached int
+     ending int
+     company *byte
++    // The last free of it or of a field of it, and whether a second one was reported. See
++    // twice.pylos.
++    freed *Freeing
++    told bool
+     // For warn.pylos: whether its name was used, and the next variable with a thread.
+     used bool
+     also *Binding
+@@ -250,6 +255,8 @@ struct Scope {
+     // How the statements after the current one go on, and up to where that is known.
+     rest Rest
+     rest_until int
++    // The first statement after now that may end the program or not come to its end.
++    doubt_at int
+     // Whether one of them may leave a loop or stop, and up to where that is known.
+     astray bool
+     astray_until int
+@@ -392,6 +399,10 @@ struct Body {
+     ending *Scope
+     // Whether the function may not come to that deferred call.
+     unsure bool
++    // The frees of the function, the last one first, and whether a loop stands between one of
++    // them and its variable. See twice.pylos.
++    frees *Freeing
++    freed_in_loop bool
+     // One more than the place of the cause of the last warning about a skipped path.
+     blamed int
+ }
+diff --git a/compiler/lifetime.pylos b/compiler/lifetime.pylos
+index 3ed057d..17cc4fe 100644
+--- a/compiler/lifetime.pylos
++++ b/compiler/lifetime.pylos
+@@ -15,6 +15,7 @@ import "recover"
+ import "stmt"
+ import "threads"
+ import "trace"
++import "twice"
+ import "types"
+ import "warn"
+ 
+@@ -98,10 +99,13 @@ enum Deed {
+     // Calls reserve on it.
+     Reserve,
+     // Assigns to a part of it, or takes the address or a slice of a part.
+-    Part
++    Part,
++    // Asks whether it has memory. See note_empty.
++    Empty
+ }
+ 
+-// Places in the source, in order, and the method that each one calls.
++// Places in the source, in order, and the method that each one calls, or "nothing" for an
++// assignment of a value without memory.
+ struct Events {
+     places []int
+     methods []str
+@@ -111,7 +115,7 @@ struct Events {
+ // What a function does to the variables of one name.
+ struct Track {
+     name str
+-    deeds [5]Events
++    deeds [6]Events
+     // For the names in advice: whether the function has the name, what the advice about the
+     // place that is written in the name called its result, and how many numbers were tried.
+     present bool
+@@ -143,7 +147,8 @@ fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: n
+ // Report a mistake at an expression or statement. from is where its cause is: the free, the
+ // change, the defer or the declaration. effect says what the place does whenever a run gets
+ // there, or is empty if what already says that. This is the one place that decides whether a
+-// run may skip the statement, for the words and for what skipped_path_is_error makes of it.
++// run may skip the statement, for the words, and settle_blame for what skipped_path_is_error makes
++// of it.
+ fn blame(b *Body, from int, n *Node, what str, effect str, advice str) {
+     // What a statement that was taken out would have changed is not known, and looking on
+     // finds the other errors of the function. See follows.
+@@ -161,7 +166,11 @@ fn blame(b *Body, from int, n *Node, what str, effect str, advice str) {
+     } else if skipped {
+         msg = cat(m, what, ", so this is a mistake whenever it runs")
+     }
+-    msg = cat3(m, msg, ". ", advice)
++    settle_blame(b, from, n, skipped, cat3(m, msg, ". ", advice))
++}
++
++// What becomes of a mistake: an error or a warning.
++fn settle_blame(b *Body, from int, n *Node, skipped bool, msg str) {
+     if not skipped or b.p.skipped_fails {
+         reject(b.src, n.at, msg)
+     }
+@@ -300,15 +309,22 @@ fn gather(b *Body, first *Node) {
+         if n.a != null and n.a.kind != K.Name and (k == K.Assign or k == K.Method or (k == K.Unary and n.name == "&")) {
+             let name = entire(n.a)
+             if name != null {
+-                add_event(b, Deed.Part, name, name.at, "")
++                add_event(b, Deed.Part, name, name.at, match k == K.Assign and gives_nothing(n.b) {
++                    true => "nothing",
++                    false => ""
++                })
+             }
+         }
+         if k == K.Slice and entire(n.a) != null {
+             add_event(b, Deed.Part, entire(n.a), n.at, "")
+         }
++        note_empty(b, n)
+         let named = n.a != null and n.a.kind == K.Name
+         if k == K.Assign and named {
+-            add_event(b, Deed.Set, n.a, n.a.at, "")
++            add_event(b, Deed.Set, n.a, n.a.at, match gives_nothing(n.b) or (n.b.kind == K.Record and has_nothing_in(n.b)) {
++                true => "nothing",
++                false => ""
++            })
+         } else if k == K.Unary and n.name == "&" and named {
+             add_event(b, Deed.Lend, n.a, n.at, "")
+         } else if k == K.Method and named {
+@@ -322,7 +338,10 @@ fn gather(b *Body, first *Node) {
+                 add_event(b, Deed.Set, n.a, n.at, "")
+             }
+         }
+-        gather(b, n.a)
++        // A plain if x != null takes care that x has memory in its block.
++        if k != K.If or not has_memory_in(n) {
++            gather(b, n.a)
++        }
+         gather(b, n.b)
+         gather(b, n.c)
+         gather(b, n.d)
+@@ -330,6 +349,55 @@ fn gather(b *Body, first *Node) {
+     }
+ }
+ 
++// Note where a variable is asked for memory.
++fn note_empty(b *Body, n *Node) {
++    let k = n.kind
++    var on *Node = null
++    if k == K.Switch or k == K.Match {
++        on = entire(n.a)
++    } else if k == K.Binary {
++        on = asked_for_nothing(n)
++    }
++    if on != null {
++        add_event(b, Deed.Empty, on, n.at, "")
++    }
++}
++
++// The variable that a comparison asks for memory, as in x == null or len(x) > 0, or null.
++fn asked_for_nothing(n *Node) -> *Node {
++    if n.name != "==" and n.name != "!=" and n.name != "<" and n.name != ">" and n.name != "<=" and n.name != ">=" {
++        return null
++    }
++    for side in [n.a, n.b] {
++        let other = match side == n.a {
++            true => n.b,
++            false => n.a
++        }
++        if side.kind == K.Call and side.name == "len" and side.a != null and other.kind == K.Int {
++            return entire(side.a)
++        }
++        if (other.kind == K.Null or other.kind == K.None or (other.kind == K.Str and other.name == "") or (other.kind == K.Array and other.a == null)) and entire(side) != null {
++            return entire(side)
++        }
++    }
++    return null
++}
++
++// Whether an if asks for the memory of a variable so that it has some wherever the function
++// goes on with it: if x != null { ... }, or if x == null { return }.
++fn has_memory_in(n *Node) -> bool {
++    let asked = n.a
++    if n.name != "" or n.c != null or n.b == null or asked.kind != K.Binary or asked_for_nothing(asked) == null or (asked.b.kind != K.Null and asked.b.kind != K.Str) {
++        return false
++    }
++    var last = n.b
++    while last.next != null {
++        last = last.next
++    }
++    let leaves = last.kind == K.Return or last.kind == K.Break or last.kind == K.Continue or (last.kind == K.Expr and last.a.kind == K.Call and (last.a.name == "die" or last.a.name == "exit" or last.a.name == "panic"))
++    return (asked.name == "==" and leaves) or (asked.name == "!=" and not leaves)
++}
++
+ // The statements of the function, test or script that a body belongs to.
+ fn whole_body(b *Body) -> *Node {
+     if b.script {
+@@ -1439,6 +1507,10 @@ fn reject_second(b *Body, n *Node, found *Mark) {
+         // check_release and check_again look at these.
+         return
+     }
++    found.on.told = true
++    if found.on.link.root != null {
++        found.on.link.root.told = true
++    }
+     if frees_items(found.change) {
+         what = cat4(b.mem, "'", source_of(b, n), "' was already freed by ", call_name(found))
+     } else if found.by != n.name {
+@@ -1960,6 +2032,7 @@ fn note_done(b *Body, n *Node, turns *Turn) {
+     }
+     let x = n.a.a
+     var link = link_of(b, x)
++    note_free(b, x, &link, n.a.at, false)
+     if link.tie == Tie.None or of_items(&link) {
+         return
+     }
+@@ -2434,11 +2507,18 @@ fn may_end(p *Program, d *Decl) -> bool {
+ // Whether a function of the library may ask a method before of the program.
+ fn orders(name str) -> bool => name == "sort" or name == "sort_with" or name == "min" or name == "max" or name == "clamp"
+ 
++// Whether this is assert(true), which looks at nothing else.
++fn holds_always(n *Node) -> bool => n.kind == K.Call and n.name == "assert" and n.a != null and n.a.kind == K.Bool and n.a.flag
++
+ // Whether running this may end the program or go on for ever.
+ fn may_stop(p *Program, first *Node) -> bool {
+     var n = first
+     while n != null {
+         let k = n.kind
++        if holds_always(n) {
++            n = n.next
++            continue
++        }
+         if k == K.While {
+             return true
+         }
+@@ -2493,6 +2573,25 @@ fn rest_after(p *Program, s *Scope) -> Rest {
+     return s.rest
+ }
+ 
++// Whether the rest of a block may end the program, or not come to its end.
++fn doubt_after(p *Program, s *Scope) -> bool {
++    if s.now.at < s.doubt_at {
++        return s.doubt_at < ever
++    }
++    s.doubt_at = ever
++    var n = s.now.next
++    while n != null and s.doubt_at == ever {
++        let next = n.next
++        n.next = null
++        if leaves_doubt(p, n) {
++            s.doubt_at = n.at
++        }
++        n.next = next
++        n = next
++    }
++    return s.doubt_at < ever
++}
++
+ // Whether the function surely gets to the deferred calls of an outer block, or of the
+ // current one if that is the last, once this statement is done.
+ fn gets_to(b *Body, last *Scope) -> bool {
+@@ -2579,17 +2678,28 @@ fn ways_at(p *Program, d *Decl, n *Node) -> int {
+     if k == K.Block or k == K.Arena {
+         return ways(p, d, n.b)
+     }
++    if k == K.Let or k == K.Var or k == K.Assign {
++        // The value comes first, then the block after else, and then the place it is stored in.
++        if stops(p, d, n.b) {
++            return 0
++        }
++        // The block, or null.
++        var out = way_on
++        if k == K.Assign and stops(p, d, n.a) {
++            out = 0
++        }
++        if n.c != null {
++            out |= ways(p, d, n.c)
++        }
++        return out
++    }
+     // A deferred call runs before those that were deferred earlier, on each way from here.
+-    if stops(p, d, n.a) or ((k == K.Let or k == K.Var or k == K.Assign or k == K.Range) and stops(p, d, n.b)) or (k == K.Range and stops(p, d, n.c)) {
++    if stops(p, d, n.a) or (k == K.Range and (stops(p, d, n.b) or stops(p, d, n.c))) {
+         return 0
+     }
+     if k == K.Expr or k == K.Defer {
+         return way_on
+     }
+-    if k == K.Let or k == K.Var or k == K.Assign {
+-        // The block after else, or null.
+-        return way_on | ways(p, d, n.c)
+-    }
+     if k == K.Return {
+         return way_out
+     }
+@@ -2637,7 +2747,10 @@ fn only_values(first *Node) -> bool {
+     return true
+ }
+ 
+-// Whether an expression surely calls something that never returns.
++// Whether an expression surely calls something that never returns. These parts are evaluated
++// only sometimes, so what they call does not count: what follows the condition of assert, the
++// right side of and and or, the value after else, and an arm of a match or of an if, unless
++// each arm stops. Everything else is evaluated before the expression has its value.
+ fn stops(p *Program, d *Decl, n *Node) -> bool {
+     if n == null {
+         return false
+@@ -2672,7 +2785,11 @@ fn stops(p *Program, d *Decl, n *Node) -> bool {
+             return true
+         }
+     }
++    if k == K.Call and n.name == "assert" {
++        return stops(p, d, n.a)
++    }
+     return match k {
++        K.Alloc => stops(p, d, n.b),
+         K.Call, K.Method, K.Spawn, K.Unary, K.Binary, K.Field, K.Index, K.Slice, K.Cast, K.Array, K.Repeat, K.Record, K.Init => any_stops(p, d, n.a) or any_stops(p, d, n.b) or any_stops(p, d, n.c),
+         _ => false
+     }
+@@ -2782,7 +2899,8 @@ fn never_ends(b *Body, s *Scope) -> bool {
+     return false
+ }
+ 
+-// Reject a free of memory that a deferred call will surely free again.
++// Reject a free by hand of memory that own frees at the end of its block. For a deferred call
++// that will free it, only note whether that surely runs too. twice.pylos decides about it.
+ fn check_again(b *Body, link *Bond, x *Node, at int, deferred bool) {
+     let root = link.root
+     // The count includes the deferred call that this is about.
+@@ -2802,14 +2920,18 @@ fn check_again(b *Body, link *Bond, x *Node, at int, deferred bool) {
+             item = item.next
+         }
+         if item != null {
+-            check_both(b, link, x, at, deferred, s, item)
++            if item.owned {
++                check_owned_again(b, link, x, at, deferred, s, item)
++            } else if b.frees != null and b.frees.x == x and not may_skip(b, item.at) {
++                b.frees.waits = item.at
++            }
+             return
+         }
+         s = s.prev
+     }
+ }
+ 
+-fn check_both(b *Body, link *Bond, x *Node, at int, deferred bool, s *Scope, item *Cleanup) {
++fn check_owned_again(b *Body, link *Bond, x *Node, at int, deferred bool, s *Scope, item *Cleanup) {
+     let root = link.root
+     // Both read the same variable, or one read it when it was copied.
+     var from = at
+@@ -2827,24 +2949,16 @@ fn check_both(b *Body, link *Bond, x *Node, at int, deferred bool, s *Scope, ite
+     if not still_now(b, link, at) or not (gets_to(b, s) or (deferred and runs_before(b, s))) {
+         return
+     }
+-    let m = b.mem
+-    if item.owned {
+-        reject(b.src, x.at, cat3(m, "own frees '", root.name, "' again at the end of its block. Remove this free"))
+-    }
+-    let other = cat(m, "the defer on line ", line_of(b, item.at))
+-    if deferred {
+-        let outer = b.apart
+-        b.apart = b.unsure
+-        blame(b, item.at, x, cat4(m, other, " already frees '", root.name, "'"), "", "Remove one of the two")
+-        b.apart = outer
+-        return
+-    }
+-    blame(b, item.at, x, cat4(m, other, " frees '", root.name, "' again"), "", "Remove it or this free")
++    root.told = true
++    reject(b.src, x.at, cat3(b.mem, "own frees '", root.name, "' again at the end of its block. Remove this free"))
+ }
+ 
+ // Look at a new deferred call. Its arguments are read when the block ends.
+ fn check_defer(b *Body, item *Cleanup, n *Node) {
+     let root = item.link.root
++    if n.kind == K.Call and n.name == "free" and built_in(b, n) {
++        note_free(b, n.a, &item.link, n.at, true)
++    }
+     if root != null and not of_items(&item.link) {
+         check_release(b, item, n)
+     }
+@@ -3014,7 +3128,7 @@ fn check_release(b *Body, item *Cleanup, n *Node) {
+     let x = n.a
+     if x.kind == K.Name {
+         let found = ended(b, find_binding(b, x.name))
+-        if found != null and not does(b, Deed.Set, x.name, n.at, ever) and rest_after(b.p, b.scope) != Rest.Unsure {
++        if found != null and not does(b, Deed.Set, x.name, n.at, ever) and not doubt_after(b.p, b.scope) {
+             reject_second(b, x, found)
+             return
+         }
+diff --git a/compiler/program.pylos b/compiler/program.pylos
+index 4d872c3..6bd78f8 100644
+--- a/compiler/program.pylos
++++ b/compiler/program.pylos
+@@ -19,6 +19,7 @@ import "recover"
+ import "repair"
+ import "stmt"
+ import "threads"
++import "twice"
+ import "types"
+ import "warn"
+ import "../target/bootstrap/embedded"
+@@ -124,6 +125,7 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
+     b.first = body_of(n)
+     b.never = n.kind == K.Fn and b.emit and is_final(p, d)
+     let exits = statements(b, b.first)
++    check_twice(b)
+     if not exits and d.ty != p.void_ty {
+         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
+     }
+@@ -172,6 +174,7 @@ fn lower_from(p *Program, first *Decl) {
+         b.emit = b.emit and not p.tests
+         b.first = p.script
+         statements(b, b.first)
++        check_twice(b)
+         p.scripting = false
+         emit_body(p.bodies, "static void py_script(void)", b, p.script.at, "py_script", "NULL")
+         drop_arena(&mem)
+diff --git a/compiler/twice.pylos b/compiler/twice.pylos
+new file mode 100644
+index 0000000..62eff77
+--- /dev/null
++++ b/compiler/twice.pylos
+@@ -0,0 +1,1389 @@
++// Whether a free is a mistake whenever it runs, because the same memory is freed twice. There
++// are two ways to show that, and no third. Either every way from the start of the function to
++// the free has run another free of the memory, or every way on from it runs another one. In a
++// loop with a second pass for certain, the first holds for the last pass and the second for
++// the others. No condition is looked into, so what depends on one is left to the run.
++//
++// For the ways that lead to a free, a call that surely never returns ends a way. For the ways
++// on from a free, anything that may end the program or never return leaves a doubt, because
++// the program may do that on purpose after the free.
++//
++// The function is made into rows of statements once. Each row counts what its statements can
++// do, so what lies between two places of it is known at once. A value then looks only at its
++// own frees and assignments and at the blocks around them.
++import "ast"
++import "body"
++import "calls"
++import "core"
++import "enums"
++import "lifetime"
++import "program"
++import "recover"
++import "threads"
++import "types"
++import "warn"
++
++// A statement with free, or with a defer of it, and the variable or the field of one that has
++// the value.
++struct Freeing {
++    at int
++    x *Node
++    root *Binding
++    path str
++    deferred bool
++    // The first statement of the block that the variable belongs to.
++    first *Node
++    // Whether a loop stands around it and not around the variable.
++    loop bool
++    // Where the deferred call stands that waits to free it, if a run that comes to that
++    // surely comes to this one too, or -1.
++    waits int
++    // Whether the rest of its block may end the program, so that this deferred call does not run.
++    unsure bool
++    // The next one of the function and of the variable, and whether its value was looked at.
++    next *Freeing
++    mate *Freeing
++    seen bool
++    // The frees that ran on the ways to it and on the ways on from it. The second of each is
++    // for a loop with a second pass. See Nest.
++    before [2]Past
++    after [2]Coming
++    again bool
++}
++
++// What is known of a value at a place, from the ways that lead there: whether it has memory
++// that is not freed, the state at the start of the block, a freed one, or that no way leads
++// there. The least is what two ways have in common.
++const past_new = 0
++const past_same = 1
++const past_freed = 2
++const past_none = 3
++
++struct Past {
++    state int
++    // A free that ran, and whether it can also be another one.
++    by *Freeing
++    many bool
++    // Whether the variable may have a value that was written out and has no memory, and
++    // whether it still may if it did at the start of the block.
++    blank bool
++    keeps bool
++}
++
++// What is known of the ways on from a place. It is freed on all of them if it is freed on each
++// way out of the block that is in needs.
++struct Coming {
++    needs int
++    by *Freeing
++    many bool
++}
++
++// For needs: some way on frees nothing, or may not come to the free.
++const never_freed = 16
++
++// The statements of a block.
++struct Row {
++    // Where the block starts, or its condition or pattern.
++    at int
++    first *Node
++    acts []Act
++    count int
++    ways int
++    doubt bool
++    stirs bool
++}
++
++// A statement, and how many before it in the row can do something.
++struct Act {
++    n *Node
++    at int
++    ways int
++    // Whether what it evaluates before its blocks may not return, or may change a variable
++    // through a pointer, and whether anything in it may.
++    doubt_first bool
++    stirs_first bool
++    doubt bool
++    stirs bool
++    // Its blocks, in order, how many of them can go on in each way, and whether it may also
++    // run none of them.
++    rows []*Row
++    going [4]int
++    doubts_in int
++    stirs_in int
++    open bool
++    // For the statements before it: how many can leave in each way, how many surely do not go
++    // on, how many leave a doubt or may change something, and the same for deferred calls.
++    leaving [4]int
++    stuck int
++    doubts int
++    stirring int
++    late_doubts int
++    late_stirring int
++}
++
++// A block with a free or an assignment of the value somewhere in it.
++struct Nest {
++    row *Row
++    first *Spot
++    last *Spot
++    next *Nest
++    // What the block does to the state at its start, for each way out of it, and what must be
++    // freed after it so that the value is freed on each way from its start.
++    through Outs
++    needs Coming
++    // The state at its start and after each way out of it. The second of each is for a later
++    // pass of a loop around it that surely has two, if again says so.
++    start [2]Past
++    beyond [2]Beyond
++    again bool
++    renewed bool
++    later Past
++}
++
++// The state after each way out of a block.
++struct Outs {
++    by_way [4]Past
++}
++
++struct Beyond {
++    by_way [4]Coming
++}
++
++// A statement of a nest that frees or assigns the value, or has a block that does.
++struct Spot {
++    index int
++    act *Act
++    free *Freeing
++    // Whether it gives the variable another value at its end, or before its blocks.
++    sets bool
++    sets_first bool
++    // Whether the last value that it gives was written out and has no memory.
++    blank bool
++    nests *Nest
++    next *Spot
++    prev *Spot
++    // The last deferred free before it in the block, and whether a way leaves the block while
++    // this is the last one.
++    over *Spot
++    left bool
++}
++
++// A place that the search for the frees and assignments of a value has to put in a nest.
++struct Touch {
++    at int
++    free *Freeing
++    blank bool
++}
++
++struct Search {
++    b *Body
++    of *Freeing
++    // Whether something else than an assignment to the variable can change the value.
++    shared bool
++    // Whether a deferred call assigns the variable.
++    lost bool
++    events []Touch
++}
++
++// Remember a free of a variable, or of a field of one.
++fn note_free(b *Body, x *Node, link *Bond, at int, deferred bool) {
++    if x == null or b.statement == null {
++        return
++    }
++    var path = ""
++    var root = link.root
++    if x.kind == K.Field {
++        // Only a field of the variable itself, and not of what a field points to.
++        let name = place_name(b.mem, x, &path)
++        if name == null {
++            return
++        }
++        root = find_binding(b, name.name)
++        if root != null and holds_nothing(root.declared, x) {
++            return
++        }
++    } else if link.tie == Tie.None or of_items(link) {
++        return
++    } else if x.kind != K.Name or find_binding(b, x.name) != root {
++        // It frees what the variable was when it was copied.
++        if root.v.storage == Storage.Local and does(b, Deed.Set, root.name, root.at, ever) {
++            return
++        }
++    }
++    if root == null {
++        return
++    }
++    var loop = false
++    var first *Node = null
++    var s = b.scope
++    while s != null {
++        if s.first != null {
++            first = s.first
++        }
++        if local(s, root.name) == root {
++            break
++        }
++        loop = loop or s.loop
++        s = s.prev
++    }
++    b.freed_in_loop = b.freed_in_loop or loop
++    let item = take(b.mem, sizeof(Freeing)) as *Freeing
++    item.at = at
++    item.x = x
++    item.root = root
++    item.path = path
++    item.deferred = deferred
++    item.first = first
++    item.loop = loop
++    item.waits = -1
++    item.next = b.frees
++    item.mate = root.freed
++    b.frees = item
++    root.freed = item
++}
++
++// Whether a record was written out without memory in the field that a place names.
++fn holds_nothing(made *Node, place *Node) -> bool {
++    if made == null or made.b == null or made.b.kind != K.Record or place.a.kind != K.Name {
++        return false
++    }
++    var item = made.b.a
++    while item != null and item.name != place.name {
++        item = item.next
++    }
++    if item == null or item.a == null {
++        return item == null
++    }
++    return gives_nothing(item.a)
++}
++
++// Whether some field of a record that is written out has no memory.
++fn has_nothing_in(made *Node) -> bool {
++    var item = made.a
++    while item != null and item.a != null and not gives_nothing(item.a) {
++        item = item.next
++    }
++    return item != null
++}
++
++// Whether a value may be one that is written out and has no memory.
++fn gives_nothing(n *Node) -> bool {
++    let k = n.kind
++    if k == K.Match {
++        var arm = n.b
++        while arm != null and (arm.b == null or not gives_nothing(arm.b)) {
++            arm = arm.next
++        }
++        return arm != null
++    }
++    if k == K.Default {
++        return gives_nothing(n.a) or (n.b != null and gives_nothing(n.b))
++    }
++    if k == K.Cast {
++        return gives_nothing(n.a)
++    }
++    return k == K.Null or k == K.None or k == K.Str or (k == K.Array and n.a == null)
++}
++
++// Look at all frees of the function, when its statements are done.
++fn check_twice(b *Body) {
++    if b.frees == null or (b.frees.next == null and not b.freed_in_loop) or b.after_error == 2 {
++        return
++    }
++    if b.src.log.restarts > 0 and has_error(b.src.log, b.src, b.frees.at) {
++        return
++    }
++    var whole *Row = null
++    var item = b.frees
++    while item != null {
++        if not item.seen {
++            var count = 0
++            var loops = false
++            var other = item
++            while other != null {
++                if same_value(item, other) {
++                    other.seen = true
++                    count += 1
++                    loops = loops or other.loop
++                }
++                other = other.mate
++            }
++            if (count > 1 or loops) and not item.root.told and not may_be_nothing(b, item) {
++                if whole == null {
++                    study(b)
++                    whole = row_of(b, b.first, 0)
++                }
++                look_twice(b, whole, item, count)
++            }
++        }
++        item = item.next
++    }
++}
++
++fn same_value(x *Freeing, y *Freeing) -> bool => x.root == y.root and x.path == y.path
++
++// Whether the function asks whether a variable has memory. To free nothing twice is no
++// mistake.
++fn may_be_nothing(b *Body, item *Freeing) -> bool {
++    var free = item
++    while free != null {
++        if free.x.kind == K.Name and does(b, Deed.Empty, free.x.name, -1, ever) {
++            return true
++        }
++        free = free.mate
++    }
++    return does(b, Deed.Empty, item.root.name, -1, ever)
++}
++
++// Whether evaluating an expression may end the program or never come to its end. A mistake
++// that is checked, such as an index out of range, does not count.
++fn may_not_return(p *Program, first *Node) -> bool {
++    var n = first
++    while n != null {
++        if holds_always(n) {
++            n = n.next
++            continue
++        }
++        if n.kind == K.Method {
++            let methods = methods_named(p, n.name)
++            if methods != null {
++                var item = methods.first
++                while item != null and comes_back(p, item.d) {
++                    item = item.next
++                }
++                if item != null {
++                    return true
++                }
++            }
++        }
++        if n.kind == K.Call and n.name == "assert" {
++            return true
++        }
++        if (n.kind == K.Call or n.kind == K.Spawn) and n.name != "" {
++            let d = find(p, n.src, n.name, null, -1)
++            if d != null and d.n.kind == K.Fn and not comes_back(p, d) {
++                return true
++            }
++        }
++        if may_not_return(p, n.a) or may_not_return(p, n.b) or may_not_return(p, n.c) or may_not_return(p, n.d) {
++            return true
++        }
++        n = n.next
++    }
++    return false
++}
++
++// Whether a function is known to return: it has no while, assert, panic, die, exit or join,
++// calls no function of C, does not call itself, and all that it calls returns.
++fn comes_back(p *Program, d *Decl) -> bool {
++    if standard(d.src) or constructed(d.n) != null {
++        return true
++    }
++    if d.n.flag {
++        return false
++    }
++    if d.coming == Ending.Unknown {
++        d.coming = Ending.Perhaps
++        if not may_end(p, d) and not may_not_return(p, d.n.c) {
++            d.coming = Ending.Never
++        }
++    }
++    return d.coming == Ending.Never
++}
++
++fn leaves_doubt(p *Program, n *Node) -> bool {
++    if n == null or is_simple(n) {
++        return false
++    }
++    return may_stop(p, n) or may_not_return(p, n)
++}
++
++fn is_simple(n *Node) -> bool => n.next == null and (n.kind == K.Name or n.kind == K.Int or n.kind == K.Str or n.kind == K.Bool)
++
++// Whether an expression calls something other than what is built in.
++fn stirs_up(b *Body, first *Node) -> bool {
++    var n = first
++    while n != null {
++        let k = n.kind
++        if k == K.Method or k == K.Spawn or (k == K.Call and (not intrinsic(n.name) or n.name == "join" or not built_in(b, n))) {
++            return true
++        }
++        if stirs_up(b, n.a) or stirs_up(b, n.b) or stirs_up(b, n.c) or stirs_up(b, n.d) {
++            return true
++        }
++        n = n.next
++    }
++    return false
++}
++
++// The statements of a block, counted.
++fn row_of(b *Body, first *Node, at int) -> *Row {
++    let row = take(b.mem, sizeof(Row)) as *Row
++    row.at = at
++    if first != null {
++        row.at = min_int(at, start_of(first))
++    }
++    row.first = first
++    var n = first
++    while n != null {
++        row.count += 1
++        n = n.next
++    }
++    row.acts = view(take(b.mem, (row.count + 1) * sizeof(Act)) as *Act, row.count + 1)
++    n = first
++    for i in 0..row.count {
++        let act = &row.acts[i]
++        fill_act(b, act, n)
++        let next = &row.acts[i + 1]
++        for way in 1..4 {
++            next.leaving[way] = act.leaving[way]
++            if act.stuck == 0 {
++                next.leaving[way] += act.ways >> way & 1
++            }
++        }
++        next.stuck = act.stuck + 1 - (act.ways & way_on)
++        next.doubts = act.doubts
++        next.stirring = act.stirring
++        next.late_doubts = act.late_doubts
++        next.late_stirring = act.late_stirring
++        if n.kind == K.Defer {
++            next.late_doubts += act.doubt as int
++            next.late_stirring += act.stirs as int
++        } else {
++            next.doubts += act.doubt as int
++            next.stirring += act.stirs as int
++        }
++        n = n.next
++    }
++    let last = &row.acts[row.count]
++    last.at = ever
++    row.ways = way_on
++    if last.stuck > 0 {
++        row.ways = 0
++    }
++    for way in 1..4 {
++        if last.leaving[way] > 0 {
++            row.ways |= 1 << way
++        }
++    }
++    row.doubt = last.doubts + last.late_doubts > 0
++    row.stirs = last.stirring + last.late_stirring > 0
++    return row
++}
++
++fn start_of(n *Node) -> int {
++    if n.a == null {
++        return n.at
++    }
++    return min_int(n.at, n.a.at)
++}
++
++fn fill_act(b *Body, act *Act, n *Node) {
++    let k = n.kind
++    let p = b.p
++    act.n = n
++    act.at = start_of(n)
++    act.ways = settled_ways(p, outer_of(b), n)
++    act.open = true
++    var count = 0
++    if k == K.If {
++        // An else if is one more block of the same statement.
++        var link = n
++        var other *Node = null
++        while link != null {
++            count += 1
++            act.doubt_first = act.doubt_first or leaves_doubt(p, link.a)
++            act.stirs_first = act.stirs_first or stirs_up(b, link.a)
++            other = link.c
++            link = else_if(link)
++        }
++        act.open = other == null
++        act.rows = rows_for(b, count + (other != null) as int)
++        link = n
++        for i in 0..count {
++            act.rows[i] = row_of(b, link.b, link.a.at)
++            link = else_if(link)
++        }
++        if other != null {
++            act.rows[count] = row_of(b, other, other.at)
++        }
++    } else if k == K.Switch {
++        act.doubt_first = leaves_doubt(p, n.a)
++        act.stirs_first = stirs_up(b, n.a)
++        act.open = false
++        var arm = n.b
++        while arm != null {
++            count += 1
++            act.doubt_first = act.doubt_first or leaves_doubt(p, arm.a) or leaves_doubt(p, arm.c)
++            act.stirs_first = act.stirs_first or stirs_up(b, arm.a) or stirs_up(b, arm.c)
++            arm = arm.next
++        }
++        act.rows = rows_for(b, count)
++        arm = n.b
++        for i in 0..count {
++            act.rows[i] = row_of(b, arm.b, arm.at)
++            arm = arm.next
++        }
++    } else if k == K.Block or k == K.Arena {
++        act.open = false
++        one_row(b, act, n.b, n.at)
++    } else {
++        act.doubt_first = leaves_doubt(p, n.a) or leaves_doubt(p, match k == K.While or k == K.Each {
++            true => null,
++            false => n.b
++        })
++        act.stirs_first = stirs_up(b, n.a) or (k == K.Assign and n.a.kind != K.Name)
++        if k == K.While {
++            // It may go on for ever.
++            act.doubt_first = act.doubt_first or not has_no_test(n)
++            one_row(b, act, n.b, n.a.at)
++            act.doubt = (act.rows[0].ways & (way_on | way_continue)) != 0
++        } else if k == K.Each {
++            // A method next of the program may always have another item.
++            act.doubt_first = act.doubt_first or methods_named(p, "next") != null or methods_named(p, "at") != null or methods_named(p, "view") != null
++            one_row(b, act, n.b, n.a.at)
++        } else {
++            act.stirs_first = act.stirs_first or stirs_up(b, n.b)
++            if k == K.Range {
++                act.doubt_first = act.doubt_first or leaves_doubt(p, n.c)
++                act.stirs_first = act.stirs_first or stirs_up(b, n.c)
++                one_row(b, act, n.d, n.a.at)
++            } else if n.c != null {
++                one_row(b, act, n.c, max_int(n.at, n.c.at))
++            }
++        }
++    }
++    act.doubt = act.doubt or act.doubt_first
++    act.stirs = act.stirs or act.stirs_first
++    for row in act.rows {
++        for way in 0..4 {
++            act.going[way] += row.ways >> way & 1
++        }
++        act.doubts_in += row.doubt as int
++        act.stirs_in += row.stirs as int
++    }
++    act.doubt = act.doubt or act.doubts_in > 0
++    act.stirs = act.stirs or act.stirs_in > 0
++}
++
++fn else_if(n *Node) -> *Node {
++    if n.c != null and n.c.kind == K.If and n.c.next == null {
++        return n.c
++    }
++    return null
++}
++
++fn rows_for(b *Body, count int) -> []*Row => view(take(b.mem, count * sizeof(*Row)) as **Row, count)
++
++fn one_row(b *Body, act *Act, first *Node, at int) {
++    act.rows = rows_for(b, 1)
++    act.rows[0] = row_of(b, first, at)
++}
++
++fn has_no_test(n *Node) -> bool => n.kind == K.While and n.name == "" and n.a.kind == K.Bool and n.a.flag
++
++// How many passes a loop has if that is written in the source, up to two for more, or -1.
++fn times_run(b *Body, n *Node) -> int {
++    if n.kind == K.Range and n.c == null {
++        if n.a.kind != K.Int and n.a.kind != K.Name or n.b.kind != K.Int and n.b.kind != K.Name {
++            return -1
++        }
++        let low = known_number(b, n.a) else {
++            return -1
++        }
++        let high = known_number(b, n.b) else {
++            return -1
++        }
++        if low > high {
++            return 0
++        }
++        return min_int(high - low, 2) + (n.flag and high - low < 2) as int
++    }
++    if n.kind != K.Each {
++        return -1
++    }
++    var items = n.a
++    if items.kind == K.Name {
++        let made = bound_to(b.p, items)
++        if made == null or made.kind != K.Let or made.name != items.name or made.c != null {
++            return -1
++        }
++        items = made.b
++    }
++    if items == null or items.kind != K.Array {
++        return -1
++    }
++    if items.a == null {
++        return 0
++    }
++    return 1 + (items.a.next != null) as int
++}
++
++fn known_number(b *Body, n *Node) -> ?int {
++    if n.kind == K.Int or (n.kind == K.Name and bound_to(b.p, n) == null) {
++        return constant_of(b, n)
++    }
++    return none
++}
++
++// The first act of a row that starts after a place, less one.
++fn act_at(row *Row, at int) -> int {
++    var low = 0
++    var high = row.count
++    while low < high {
++        let middle = (low + high) / 2
++        if row.acts[middle].at <= at {
++            low = middle + 1
++        } else {
++            high = middle
++        }
++    }
++    return low - 1
++}
++
++// The block of a statement that a place is in, or -1.
++fn row_at(act *Act, at int) -> int {
++    var low = 0
++    var high = len(act.rows)
++    while low < high {
++        let middle = (low + high) / 2
++        if act.rows[middle].at <= at {
++            low = middle + 1
++        } else {
++            high = middle
++        }
++    }
++    if low == 0 or act.rows[low - 1].count == 0 or act.rows[low - 1].acts[0].at > at {
++        return -1
++    }
++    return low - 1
++}
++
++fn look_twice(b *Body, whole *Row, of *Freeing, count int) {
++    // The block that the variable belongs to.
++    var home = whole
++    var stop = ever
++    while home.first != of.first {
++        let place = start_of(of.first)
++        let i = act_at(home, place)
++        if i < 0 {
++            return
++        }
++        let act = &home.acts[i]
++        let inner = row_at(act, place)
++        if inner < 0 {
++            return
++        }
++        stop = min_int(stop, home.acts[i + 1].at)
++        if inner + 1 < len(act.rows) {
++            stop = act.rows[inner + 1].at
++        }
++        home = act.rows[inner]
++    }
++    let sets = events_of(b, Deed.Set, of.root.name)
++    var parts = events_of(b, Deed.Part, of.root.name)
++    if of.path == "" {
++        parts.count = 0
++    }
++    let start = home.acts[0].at - 1
++    let set_from = first_after(sets.places[..sets.count], start)
++    let set_to = first_after(sets.places[..sets.count], stop)
++    let part_from = first_after(parts.places[..parts.count], start)
++    let part_to = first_after(parts.places[..parts.count], stop)
++    let total = count + set_to - set_from + part_to - part_from
++    var s = Search { b: b, of: of, shared: (of.path != "" and of.root.v.ty.kind == T.Ptr) or does(b, Deed.Lend, of.root.name, 0, ever), lost: false, events: view(take(b.mem, total * sizeof(Touch)) as *Touch, total) }
++    // Put the places in order. Each of the lists is in order already.
++    var free = of
++    var frees = view(take(b.mem, count * sizeof(*Freeing)) as **Freeing, count)
++    var i = count
++    while free != null {
++        if same_value(free, of) {
++            i -= 1
++            frees[i] = free
++        }
++        free = free.mate
++    }
++    var set = set_from
++    var part = part_from
++    i = 0
++    for k in 0..total {
++        var at = ever
++        if i < count {
++            at = frees[i].at
++        }
++        var kind = 0
++        var blank = false
++        if set < set_to and sets.places[set] < at {
++            at = sets.places[set]
++            blank = sets.methods[set] != ""
++            kind = 1
++        }
++        if part < part_to and parts.places[part] < at {
++            at = parts.places[part]
++            blank = parts.methods[part] != ""
++            kind = 2
++        }
++        s.events[k] = Touch { at: at, free: null, blank: blank }
++        if kind == 0 {
++            s.events[k].free = frees[i]
++            i += 1
++        } else if kind == 1 {
++            set += 1
++        } else {
++            part += 1
++        }
++    }
++    let nest = nest_of(&s, home, 0, total)
++    if s.lost {
++        return
++    }
++    let made = of.root.declared
++    nest.start[0] = Past { state: past_new, by: null, many: false, blank: made != null and (made.kind == K.Let or made.kind == K.Var) and (made.b == null or gives_nothing(made.b)), keeps: false }
++    for way in 0..4 {
++        nest.beyond[0].by_way[way].needs = never_freed
++    }
++    decide(&s, nest)
++    report_twice(b, frees)
++}
++
++// The nest of a row for the events from one to another, which are all in it.
++fn nest_of(s *Search, row *Row, from int, to int) -> *Nest {
++    let mem = s.b.mem
++    let nest = take(mem, sizeof(Nest)) as *Nest
++    nest.row = row
++    var last_free *Spot = null
++    var i = from
++    while i < to {
++        let index = act_at(row, s.events[i].at)
++        let end = row.acts[index + 1].at
++        let spot = take(mem, sizeof(Spot)) as *Spot
++        spot.index = index
++        spot.act = &row.acts[index]
++        spot.over = last_free
++        spot.prev = nest.last
++        if nest.last == null {
++            nest.first = spot
++        } else {
++            nest.last.next = spot
++        }
++        nest.last = spot
++        let k = spot.act.n.kind
++        var link = &spot.nests
++        while i < to and s.events[i].at < end {
++            let inner = row_at(spot.act, s.events[i].at)
++            if inner >= 0 {
++                let below = spot.act.rows[inner]
++                let next = match inner + 1 < len(spot.act.rows) {
++                    true => spot.act.rows[inner + 1].at,
++                    false => end
++                }
++                var until = i + 1
++                while until < to and s.events[until].at < next {
++                    until += 1
++                }
++                *link = nest_of(s, below, i, until)
++                link = &(*link).next
++                i = until
++                continue
++            }
++            let free = s.events[i].free
++            if free != null and (k == K.Expr or k == K.Defer) {
++                spot.free = free
++            } else if free == null {
++                if k == K.Defer {
++                    s.lost = true
++                }
++                if k == K.Assign or k == K.Let or k == K.Var or len(spot.act.rows) == 0 {
++                    spot.sets = true
++                    spot.blank = s.events[i].blank
++                } else {
++                    spot.sets_first = true
++                }
++            }
++            i += 1
++        }
++        if spot.free != null and k == K.Defer {
++            last_free = spot
++        }
++    }
++    // What it does, whatever stands around it.
++    nest.start[0].state = past_same
++    nest.start[0].keeps = true
++    go_through(s, nest, 0)
++    for way in 0..4 {
++        nest.beyond[0].by_way[way] = Coming { needs: 1 << way, by: null, many: false }
++    }
++    nest.needs = go_back(s, nest, 0)
++    return nest
++}
++
++fn no_past() -> Past => Past { state: past_none, by: null, many: false, blank: false, keeps: false }
++
++// The state after a free.
++fn freed_by(free *Freeing, before Past) -> Past => Past { state: past_freed, by: free, many: false, blank: before.blank, keeps: before.keeps }
++
++// What two ways that lead to one place have in common.
++fn both_past(x Past, y Past) -> Past {
++    if x.state == past_none {
++        return y
++    }
++    if y.state == past_none {
++        return x
++    }
++    var both = x
++    both.state = min_int(x.state, y.state)
++    if x.by == null {
++        both.by = y.by
++    }
++    both.many = x.many or y.many or (x.by != null and y.by != null and x.by != y.by)
++    both.blank = x.blank or y.blank
++    both.keeps = x.keeps or y.keeps
++    return both
++}
++
++// The state after something that starts in one state.
++fn then_past(first Past, change Past) -> Past {
++    if first.state == past_none or change.state == past_none {
++        return no_past()
++    }
++    var after = change
++    if change.state == past_same {
++        // On some ways through it a free ran.
++        after = first
++        if first.by == null {
++            after.by = change.by
++        }
++        after.many = first.many or change.many or (first.by != null and change.by != null and first.by != change.by)
++    }
++    after.blank = change.blank or (change.keeps and first.blank)
++    after.keeps = change.keeps and first.keeps
++    return after
++}
++
++fn both_ahead(x Coming, y Coming) -> Coming {
++    var both = x
++    both.needs |= y.needs
++    if x.by == null {
++        both.by = y.by
++    }
++    both.many = x.many or y.many or (x.by != null and y.by != null and x.by != y.by)
++    return both
++}
++
++// What is ahead of a block, if this is ahead of each way out of it.
++fn then_ahead(needs Coming, beyond *Beyond) -> Coming {
++    var all = needs
++    all.needs = needs.needs & never_freed
++    for way in 0..4 {
++        if (needs.needs >> way & 1) != 0 {
++            all = both_ahead(all, beyond.by_way[way])
++        }
++    }
++    return all
++}
++
++// The state when the deferred calls of a block are done.
++fn after_deferred(s *Search, nest *Nest, over *Spot, before Past) -> Past {
++    if before.state == past_none {
++        return before
++    }
++    if over != null {
++        over.left = true
++    }
++    if s.shared and nest.row.acts[nest.row.count].late_stirring > 0 {
++        return Past { state: past_new, by: null, many: false, blank: before.blank, keeps: before.keeps }
++    }
++    if over != null {
++        return freed_by(over.free, before)
++    }
++    return before
++}
++
++// Note the state in which a way leaves a block, for the last deferred free.
++fn note_left(s *Search, nest *Nest, over *Spot, before Past, at int) {
++    if over != null and before.state != past_none {
++        var state = before
++        if s.shared and nest.row.acts[nest.row.count].late_stirring > 0 {
++            state.state = past_new
++        }
++        over.free.before[at] = both_past(over.free.before[at], state)
++    }
++}
++
++// Follow the statements of a block from its start. through gets the state after each way out.
++// at says which of the two starts to take. The nests in it get theirs.
++fn go_through(s *Search, nest *Nest, at int) {
++    let row = nest.row
++    var state = nest.start[at]
++    var ways = Outs { by_way: [no_past(); 4] }
++    var over *Spot = null
++    var from = 0
++    var spot = nest.first
++    while true {
++        let to = match spot == null {
++            true => row.count,
++            false => spot.index
++        }
++        // The statements between.
++        let a = &row.acts[from]
++        let z = &row.acts[to]
++        if s.shared and z.stirring > a.stirring and state.state != past_none {
++            state.state = past_new
++        }
++        for way in 1..4 {
++            if z.leaving[way] > a.leaving[way] {
++                note_left(s, nest, over, state, at)
++                ways.by_way[way] = both_past(ways.by_way[way], after_deferred(s, nest, over, state))
++            }
++        }
++        if z.stuck > a.stuck {
++            state.state = past_none
++        }
++        if spot == null {
++            break
++        }
++        let act = spot.act
++        if state.state != past_none and (spot.sets_first or (s.shared and act.stirs_first)) {
++            state.state = past_new
++        }
++        if spot.free != null {
++            if act.n.kind == K.Defer {
++                over = spot
++                spot.left = false
++                spot.free.before[at] = no_past()
++            } else {
++                spot.free.before[at] = state
++                if state.state != past_none {
++                    state = freed_by(spot.free, state)
++                }
++            }
++        } else if is_loop(act.n) {
++            state = through_loop(s, nest, spot, state, &ways, over, at)
++        } else if len(act.rows) > 0 {
++            state = through_rows(s, nest, spot, state, &ways, over, at)
++        }
++        if spot.sets and state.state != past_none {
++            state.state = past_new
++            state.blank = spot.blank
++            state.keeps = false
++        }
++        if len(act.rows) == 0 {
++            for way in 1..4 {
++                if (act.ways >> way & 1) != 0 {
++                    leave_past(s, nest, way, state, &ways, over, at, &state)
++                }
++            }
++        }
++        if (act.ways & way_on) == 0 {
++            state.state = past_none
++        }
++        from = spot.index + 1
++        spot = spot.next
++    }
++    note_left(s, nest, over, state, at)
++    ways.by_way[0] = after_deferred(s, nest, over, state)
++    // The deferred frees run from the last to the first.
++    var later *Spot = null
++    while over != null {
++        if later != null and later.left {
++            over.free.before[at] = both_past(over.free.before[at], freed_by(later.free, later.free.before[at]))
++            over.left = true
++        }
++        later = over
++        over = over.over
++    }
++    if at == 0 and nest.start[0].state == past_same {
++        nest.through = ways
++    }
++}
++
++fn is_loop(n *Node) -> bool => n.kind == K.While or n.kind == K.Range or n.kind == K.Each
++
++// The state after the statement of a spot whose blocks do not run again and again.
++fn through_rows(s *Search, nest *Nest, spot *Spot, state Past, ways *Outs, over *Spot, at int) -> Past {
++    let act = spot.act
++    var rest = act.going
++    var stirred = act.stirs_in
++    var after = no_past()
++    var below = spot.nests
++    while below != null {
++        below.start[at] = state
++        stirred -= below.row.stirs as int
++        for way in 0..4 {
++            rest[way] -= below.row.ways >> way & 1
++            leave_past(s, nest, way, then_past(state, below.through.by_way[way]), ways, over, at, &after)
++        }
++        below = below.next
++    }
++    var other = state
++    if s.shared and stirred > 0 and state.state != past_none {
++        other.state = past_new
++    }
++    for way in 0..4 {
++        if rest[way] > 0 or (way == 0 and act.open) {
++            leave_past(s, nest, way, other, ways, over, at, &after)
++        }
++    }
++    return after
++}
++
++// Add the state of a way out of a block to those of the block around it.
++fn leave_past(s *Search, nest *Nest, way int, state Past, ways *Outs, over *Spot, at int, after *Past) {
++    if way == 0 {
++        *after = both_past(*after, state)
++        return
++    }
++    note_left(s, nest, over, state, at)
++    ways.by_way[way] = both_past(ways.by_way[way], after_deferred(s, nest, over, state))
++}
++
++fn through_loop(s *Search, nest *Nest, spot *Spot, before Past, ways *Outs, over *Spot, at int) -> Past {
++    var state = before
++    let below = spot.nests
++    let n = spot.act.n
++    if below == null {
++        // It starts with an assignment, and nothing in it matters after that.
++        if (spot.act.ways >> 3 & 1) != 0 {
++            leave_past(s, nest, 3, state, ways, over, at, &state)
++        }
++        return state
++    }
++    let count = times_run(s.b, n)
++    if count == 0 {
++        below.start[at] = no_past()
++        return state
++    }
++    let turn = both_past(below.through.by_way[0], below.through.by_way[2])
++    // The state at the start of a pass, which may be the first or a later one.
++    var start = state
++    if count != 1 {
++        start = both_past(state, then_past(state, turn))
++        if spot.sets_first and start.state != past_none {
++            start.state = past_new
++        }
++    }
++    below.start[at] = start
++    if at == 0 {
++        below.later = then_past(start, turn)
++        if below.renewed {
++            below.start[1] = below.later
++        }
++    }
++    var after = start
++    if has_no_test(n) {
++        after.state = past_none
++    } else if count > 0 {
++        after = then_past(start, turn)
++    }
++    after = both_past(after, then_past(start, below.through.by_way[1]))
++    let out = then_past(start, below.through.by_way[3])
++    note_left(s, nest, over, out, at)
++    ways.by_way[3] = both_past(ways.by_way[3], after_deferred(s, nest, over, out))
++    return after
++}
++
++// What is ahead when a way leaves a block at one of its statements: the deferred calls of the
++// statements before that, and then what stands after the block.
++fn ahead_of(s *Search, nest *Nest, over *Spot, index int, way int, at int) -> Coming {
++    let acts = nest.row.acts
++    var from = 0
++    if over != null {
++        from = over.index + 1
++    }
++    if acts[index].late_doubts > acts[from].late_doubts or (s.shared and acts[index].late_stirring > acts[from].late_stirring) {
++        return Coming { needs: never_freed, by: null, many: false }
++    }
++    if over != null {
++        return Coming { needs: 0, by: over.free, many: false }
++    }
++    return nest.beyond[at].by_way[way]
++}
++
++// Follow the statements of a block back from its end. The nests in it get what is ahead of them.
++fn go_back(s *Search, nest *Nest, at int) -> Coming {
++    let row = nest.row
++    let nowhere = Coming { needs: never_freed, by: null, many: false }
++    var to = row.count
++    var spot = nest.last
++    var over *Spot = null
++    if spot != null {
++        over = last_deferred(spot)
++    }
++    // The ways that leave the block after the current statement.
++    var leaving = 1
++    var state = ahead_of(s, nest, over, to, 0, at)
++    while true {
++        let from = match spot == null {
++            true => 0,
++            false => spot.index + 1
++        }
++        let a = &row.acts[from]
++        let z = &row.acts[to]
++        if z.stuck > a.stuck {
++            state = Coming { needs: 0, by: null, many: false }
++            leaving = 0
++        }
++        for way in 1..4 {
++            if z.leaving[way] > a.leaving[way] {
++                state = both_ahead(state, ahead_of(s, nest, over, to, way, at))
++                leaving |= 1 << way
++            }
++        }
++        if z.doubts > a.doubts or (s.shared and z.stirring > a.stirring) {
++            state = nowhere
++        }
++        if spot == null {
++            return state
++        }
++        let act = spot.act
++        over = spot.over
++        if (act.ways & way_on) == 0 {
++            leaving = 0
++        }
++        leaving |= act.ways & ~way_on
++        if spot.sets {
++            state = nowhere
++        }
++        if spot.free != null {
++            if act.n.kind == K.Defer {
++                var after = Coming { needs: 0, by: null, many: false }
++                for way in 0..4 {
++                    if (leaving >> way & 1) != 0 {
++                        after = both_ahead(after, ahead_of(s, nest, over, spot.index, way, at))
++                    }
++                }
++                if leaving == 0 {
++                    after = nowhere
++                }
++                spot.free.after[at] = after
++                let rest = &row.acts[spot.index + 1]
++                let end = &row.acts[row.count]
++                spot.free.unsure = end.doubts > rest.doubts or end.late_doubts > rest.late_doubts
++            } else {
++                spot.free.after[at] = state
++                state = Coming { needs: 0, by: spot.free, many: false }
++            }
++        } else if spot.nests != null or (len(act.rows) > 0 and not is_loop(act.n)) {
++            var beyond Beyond = nest.beyond[at]
++            beyond.by_way[0] = state
++            for way in 1..4 {
++                beyond.by_way[way] = ahead_of(s, nest, over, spot.index, way, at)
++            }
++            if is_loop(act.n) {
++                state = back_loop(s, spot, &beyond, at)
++            } else {
++                state = back_rows(s, spot, &beyond, at)
++            }
++        } else if act.doubt or (s.shared and act.stirs) {
++            state = nowhere
++        }
++        if spot.sets_first or act.doubt_first or (s.shared and act.stirs_first) {
++            state = nowhere
++        }
++        to = spot.index
++        spot = spot.prev
++    }
++    return state
++}
++
++fn last_deferred(spot *Spot) -> *Spot {
++    if spot.free != null and spot.act.n.kind == K.Defer {
++        return spot
++    }
++    return spot.over
++}
++
++fn back_rows(s *Search, spot *Spot, beyond *Beyond, at int) -> Coming {
++    let act = spot.act
++    var rest = act.going
++    var doubts = act.doubts_in
++    var stirred = act.stirs_in
++    var state = Coming { needs: 0, by: null, many: false }
++    var below = spot.nests
++    while below != null {
++        below.beyond[at] = *beyond
++        doubts -= below.row.doubt as int
++        stirred -= below.row.stirs as int
++        for way in 0..4 {
++            rest[way] -= below.row.ways >> way & 1
++        }
++        state = both_ahead(state, then_ahead(below.needs, beyond))
++        below = below.next
++    }
++    for way in 0..4 {
++        if rest[way] > 0 or (way == 0 and act.open) {
++            state = both_ahead(state, beyond.by_way[way])
++        }
++    }
++    if doubts > 0 or (s.shared and stirred > 0) {
++        state.needs |= never_freed
++    }
++    return state
++}
++
++fn back_loop(s *Search, spot *Spot, beyond *Beyond, at int) -> Coming {
++    let below = spot.nests
++    let n = spot.act.n
++    let count = times_run(s.b, n)
++    let nowhere = Coming { needs: never_freed, by: null, many: false }
++    // What a way out of the body meets: break goes on after the loop, and return leaves it.
++    var turn = *beyond
++    turn.by_way[1] = beyond.by_way[0]
++    turn.by_way[2] = nowhere
++    if n.kind == K.While {
++        // Only a loop with no other end than break is known to come to a next pass.
++        turn.by_way[0] = nowhere
++        if has_no_test(n) {
++            let next = then_ahead(below.needs, &turn)
++            turn.by_way[0] = next
++            turn.by_way[2] = next
++        }
++        below.beyond[at] = turn
++        return then_ahead(below.needs, &turn)
++    }
++    // The end of a pass is followed by the end of the loop or by another pass.
++    var end = beyond.by_way[0]
++    if count != 1 {
++        let nothing = Coming { needs: 0, by: null, many: false }
++        turn.by_way[0] = nothing
++        turn.by_way[2] = nothing
++        end = both_ahead(end, then_ahead(below.needs, &turn))
++        if spot.sets_first or spot.act.doubt_first {
++            end = nowhere
++        }
++    }
++    turn.by_way[0] = end
++    turn.by_way[2] = end
++    below.beyond[at] = turn
++    let first = then_ahead(below.needs, &turn)
++    if at == 0 {
++        below.renewed = count >= 2 and first.needs == 0
++        if below.renewed {
++            // Each pass but the last is followed by one that surely frees the value.
++            turn.by_way[0] = first
++            turn.by_way[2] = first
++            below.beyond[1] = turn
++        }
++    }
++    if count > 0 {
++        return first
++    }
++    if count == 0 {
++        return beyond.by_way[0]
++    }
++    return end
++}
++
++// Find what is before and after each free of a nest, whose own surroundings are known.
++fn decide(s *Search, nest *Nest) {
++    if nest.again {
++        go_back(s, nest, 1)
++    }
++    go_back(s, nest, 0)
++    if nest.again {
++        go_through(s, nest, 1)
++    }
++    go_through(s, nest, 0)
++    var spot = nest.first
++    while spot != null {
++        if spot.free != null {
++            spot.free.again = nest.again
++        }
++        var below = spot.nests
++        while below != null {
++            below.again = nest.again or below.renewed
++            decide(s, below)
++            below = below.next
++        }
++        spot = spot.next
++    }
++}
++
++// The free that makes this one a mistake whenever it runs, or null. before says on which side.
++fn proven_by(free *Freeing, before *bool, many *bool) -> *Freeing {
++    let past = free.before[0]
++    let ahead = free.after[0]
++    *many = false
++    *before = false
++    if past.state == past_none or past.blank {
++        // No run comes here, or it may free nothing.
++        return null
++    }
++    if past.state == past_freed and not free.deferred {
++        *before = true
++        *many = past.many
++        return past.by
++    }
++    if ahead.needs == 0 {
++        *many = ahead.many
++        return ahead.by
++    }
++    if past.state == past_freed and not free.unsure {
++        *before = true
++        *many = past.many
++        return past.by
++    }
++    if free.again and free.after[1].needs == 0 and free.before[1].state == past_freed and not free.before[1].blank {
++        *many = free.after[1].many
++        return free.after[1].by
++    }
++    return null
++}
++
++// Report one of the frees of a value: the first that comes after its reason in the source, or
++// else the first with a reason.
++fn report_twice(b *Body, frees []*Freeing) {
++    var before = false
++    var many = false
++    var chosen *Freeing = null
++    for free in frees {
++        let by = proven_by(free, &before, &many)
++        if by != null and (chosen == null or by.at < free.at) {
++            chosen = free
++            if by.at < free.at {
++                break
++            }
++        }
++    }
++    if chosen == null {
++        return
++    }
++    let by = proven_by(chosen, &before, &many)
++    let m = b.mem
++    let name = cat(m, chosen.root.name, chosen.path)
++    let line = line_of(b, by.at)
++    var skipped = true
++    var what = ""
++    var advice = "Memory is freed once, so remove one of the two"
++    if not before and (by == chosen or chosen.after[0].needs != 0) {
++        what = cat3(m, "each pass of this loop frees '", name, "' again")
++        advice = cat3(m, "Free it after the loop, or give ", name, " a new value in each pass")
++    } else if before {
++        skipped = false
++        what = cat4(m, "'", name, "' was already freed on line ", line)
++        if many {
++            what = cat4(m, "'", name, "' was already freed on each way to this place, as on line ", line)
++            advice = "Memory is freed once, so remove this free"
++        }
++    } else if many {
++        what = cat4(m, "each way on from here frees '", name, "' again, as on line ", line)
++        advice = "Remove this free"
++    } else {
++        skipped = chosen.waits != by.at or chosen.unsure
++        var other = "the free on line "
++        if by.deferred {
++            other = "the defer on line "
++        }
++        advice = "Remove it or this free"
++        if chosen.deferred and by.deferred {
++            what = cat5(m, other, line, " already frees '", name, "'")
++            advice = "Remove one of the two"
++        } else {
++            what = cat5(m, other, line, " frees '", name, "' again")
++        }
++    }
++    if skipped {
++        what = cat(m, what, ", so this is a mistake whenever it runs")
++    }
++    settle_blame(b, by.at, chosen.x, skipped, cat3(m, what, ". ", advice))
++}
+diff --git a/compiler/types.pylos b/compiler/types.pylos
+index f136227..7140038 100644
+--- a/compiler/types.pylos
++++ b/compiler/types.pylos
+@@ -211,6 +211,8 @@ struct Decl {
+     hidden uint
+     // Whether a call may end the program. See may_end.
+     ending Ending
++    // Whether it is not known to return. See comes_back.
++    coming Ending
+     // Whether a call never returns. See is_final.
+     finality Finality
+     final_turn int
+diff --git a/docs/compiler.md b/docs/compiler.md
+index 17365b9..4d12f01 100644
+--- a/docs/compiler.md
++++ b/docs/compiler.md
+@@ -9,7 +9,7 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
+ | Load | [load](../compiler/load.pylos) | Read sources and resolve imports, including the embedded standard modules |
+ | Declare | [decl](../compiler/decl.pylos), [types](../compiler/types.pylos), [constants](../compiler/constants.pylos) | Collect signatures, intern types, validate layouts and order constants |
+ | Resolve library names | [library](../compiler/library.pylos) | Find the standard module for a name that the program does not have, and load the program again with it |
+-| Lower | [body](../compiler/body.pylos), [enums](../compiler/enums.pylos), [checked](../compiler/checked.pylos), [expr](../compiler/expr.pylos), [methods](../compiler/methods.pylos), [trace](../compiler/trace.pylos), [lifetime](../compiler/lifetime.pylos), [arena](../compiler/arena.pylos), [calls](../compiler/calls.pylos), [habits](../compiler/habits.pylos), [show](../compiler/show.pylos), [equal](../compiler/equal.pylos), [differ](../compiler/differ.pylos), [explain](../compiler/explain.pylos), [stmt](../compiler/stmt.pylos) | Check values and statements, sequence effects and generate C11 |
++| Lower | [body](../compiler/body.pylos), [enums](../compiler/enums.pylos), [checked](../compiler/checked.pylos), [expr](../compiler/expr.pylos), [methods](../compiler/methods.pylos), [trace](../compiler/trace.pylos), [lifetime](../compiler/lifetime.pylos), [twice](../compiler/twice.pylos), [arena](../compiler/arena.pylos), [calls](../compiler/calls.pylos), [habits](../compiler/habits.pylos), [show](../compiler/show.pylos), [equal](../compiler/equal.pylos), [differ](../compiler/differ.pylos), [explain](../compiler/explain.pylos), [stmt](../compiler/stmt.pylos) | Check values and statements, sequence effects and generate C11 |
+ | Warn | [warn](../compiler/warn.pylos) | Find legal code that is probably a mistake, for `check` alone |
+ | Assemble | [program](../compiler/program.pylos), [embed](../bootstrap/embed.pylos) | Compose the translation unit with the [runtime](../runtime/pylos.h), the [line table](../runtime/trace.h), the [test runner](../runtime/test.h), the [memory of arena blocks](../runtime/arena.h), what [printing whole values](../runtime/show.h), [following deep ones](../runtime/deep.h) and [failed comparisons](../runtime/tell.h) need and, for checked runs, [their heap](../runtime/heap.c) |
+ | Reach | [reach](../compiler/reach.pylos) | Leave out the C code that nothing in the program can get to. The checker reads it all the same |
+@@ -40,6 +40,7 @@ The compiler is a Pylos program. [Bootstrapping](../bootstrap/README.md) explain
+ - `py_isolate` in [test.h](../runtime/test.h) is the only place that starts a test's process. It takes any function and an input, so tests that run on many inputs can use it too. The child describes its failure in shared memory and arms its own timer. `py_limit` starts the timer again. A failure can bring a status of its own in `py_failure`.
+ - An arena block ends through a `Cleanup` that is the first in its scope, so that it runs after each `defer`. Only an unchecked program that has such a block gets [arena.h](../runtime/arena.h), and `PY_ARENAS` then makes `alloc` and `free` look for one. All arenas take memory from one range of addresses, which tells it from ordinary memory. A chunk that finds no room there, as under a limit on addresses, comes from C and is listed, so that `free` still knows it. On macOS the runtime declares `mmap` itself, so the first arena there tries it out and stops the program if it does not behave. The arenas of a thread are a stack in it: an inner one starts where the outer one is in its chunk and gives that back at its end. An outer one that needs memory in the meantime moves on to a chunk of its own. A checked run instead lists the blocks of each arena in its heap and frees them at the end.
+ - [arena](../compiler/arena.pylos) rejects memory that leaves its block only when that is certain, because the author of a correct program could not silence the error. A new library function that returns an owned value needs its name in `arena_of`.
++- [twice](../compiler/twice.pylos) finds a free that is a mistake whenever it runs, because the same memory is freed twice. `note_free` remembers each free while the body is lowered, and `check_twice` looks at them at its end. `row_of` makes the function into rows of statements once, with counts of what the statements before each one can do. Its ways come from `ways_at` in [lifetime](../compiler/lifetime.pylos), which has the one list of what a statement may do. A `Nest` has only the frees and assignments of one value and the blocks around them. `go_through` follows it from its start and gives each free its `before`, and `go_back` follows it from its end and gives `after`. For `before`, only a call that surely never returns ends a way. For `after`, and for a deferred free that comes after another one, `leaves_doubt` names what may end the program. `proven_by` is the only place that decides. A new kind of statement needs its case in `ways_at`, `fill_act` and `is_loop`. A new expression that is evaluated only sometimes needs its case in `stops`.
+ - [threads](../compiler/threads.pylos) rejects a thread that may outlive an owned value or an arena, and here the rule is the other way around: what is not visibly joined is an error. `sources` lists what an expression may refer to, for every kind of node, and `Binding.links` keeps that for a variable, whatever it held last. `Scope.owner` stands for an arena. `study` walks a function once and keeps for each declaration what is done with it. A name there is the declaration that `index_names` found for it. `allowed_name` lists what a list of threads may be used for, and every other place of its name counts as a second user. `own_name` is the only place that says whether such a name is the library's, and it goes by the declaration. At the end of a block, `Flow` walks its statements once for each variable with threads, and follows on each way whether a thread runs, was joined or was lost. `next_step` jumps to the next statement that names the variable or leaves. For a list, `Stage.live` holds the stores by index whose threads still run. `stored_at` says what is known of the place of one, `altered` how a loop or an assignment changes that, and `beside` whether another store surely goes elsewhere. `Stored.below` skips those for which `beside` gives the same answer, and `Stored.ranges` finds numbers that overlap, so a store does not look at each one before it. A new kind of statement or expression needs its case in `sources` and `step`.
+ - A collection of the library holds the number of the arena that its storage belongs to in `_home`. `give_home` in [checked](../compiler/checked.pylos) sets it after each value that is stored in a variable, since only the compiler knows where that was declared. For one in other memory it is 0, and the first growth looks for the arena around its address. A copy that is read out of memory while it has no storage would lose that place, so `carried` writes it down in the copy, and every new way to read a value into a variable, argument, result or literal needs that call. `_enter(&xs._home)` before an `alloc` in the library and `_leave` after it send the memory there. The number is never used again, so a collection that outlived its arena is always noticed when it grows. `_outgrown(old)` before the `_leave` frees the old storage or lets the arena use it again, so the last read of it comes earlier. No `free` may follow, because the arena may have given the storage back to C. A new collection needs the same, with a slice as its first field. A program without an arena block has neither the field nor the calls, so it compiles to the same code as if arenas did not exist.
+ - [checked](../compiler/checked.pylos) emits the memory checks of scripts and tests, and nothing for other builds. It lends a collection's storage when the program keeps a view, and `_renew(&xs._items)` in the library moves lent storage, so that the old view is caught. Call `_renew` after a change that ends views and after the last read of the old storage. `_expire` marks a part of the storage that is no longer used, such as a removed map entry, and `_revive` makes all of it usable again. `_note_count` and `_check_count` in a `Heap` and a `Map` find a copy that changed the items they share, by a number that each change makes another. `take_shared` and `note_taken` mark a call whose later argument made that change, so that the report can say so. The heap is an object of its own. On Linux, `make` compiles it with `pylos --pack-heap FILE`, which adds it to the end of the compiler, so that a first run need not. With `CC` set, or where the linker refuses that object, the driver compiles the heap once and caches it. An optimized program has the checks in its own code, in [checked.h](../runtime/checked.h). There, `check_item` looks at a whole slice now and then in a loop, and otherwise only at `py_epoch`, which must go up wherever the heap takes memory out of use. `follow_place` and `check_text` return the place or text that the program has to use after the check, which `PY_FOLLOW` keeps behind the note of its line. That note has two lines: `loc` gives the one of the part that a report of freed memory names, and `site_of` adds the one of the last `mark`, which an ordinary run finds in its table after a signal or an error in the library. They also say whether the access can fault, because the address is outside of the heap or a record of more than 1 MB can end behind what the heap has ready. `touch` then reads there for certain, since the C compiler leaves out a read that nothing uses, and a write of the value that is already there. A pointer that comes from text or from C goes through `PY_APART`. An ordinary run calls the heap for each check, because inline checks are slower without optimization. The heap reports through `py_misused` in [checked.h](../runtime/checked.h).
+diff --git a/docs/language.md b/docs/language.md
+index db25efd..8fa8350 100644
+--- a/docs/language.md
++++ b/docs/language.md
+@@ -531,7 +531,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test`
+ - `view(&x, 2)` for one variable `x`, and `view(&a[1], 4)` when the array `a` has fewer than 5 elements. Only a length and an index that are a number or a `const` count.
+ - `return` of what a `defer` of the function frees, such as `return s` or `return s[1..]` after `defer free(s)`, and `return xs[..]` after `defer xs.free()`. This includes a field of a returned record or enum case, but not a returned `List`, `Map` or `Builder` itself.
+ - A use of `x` in a statement after `free(x)` in the same block or in a block inside it, until `x` is assigned. In a loop, an assignment further down in that loop counts too, since it may have run before. This includes a use through a name that refers to the same memory, and `return` of `x` or of a part of it, such as `return x[1..]`.
+-- A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first. A name that is declared as `null`, `[]` or `""` and never changed has no memory, so it may be freed and used again.
++- A second `free` of the same memory. This includes `free(x)` while a `defer free(x)` or `own x` waits to run, unless `x` is assigned later or the program could end first. A field such as `r.items` counts like a name. The two may stand in different blocks, branches and loops. Then a `free` is an error if each way to it has freed `x` already, or if each way on from it frees `x` again, as `if c { free(x) }` does before a `free(x)`. After it, `assert`, `panic`, `die`, `exit`, `join`, a `while`, a function of C and a function of the program that has one of these or calls itself leave a doubt, because the program may end there on purpose. Only `assert(true)` leaves none. So `defer free(x)` and then `free(x)` are accepted if one of these comes before the end of the block. Two deferred calls of one block run together, so these do not matter between them. In a loop, a `free` of an `x` from before the loop is an error if each pass frees it and two passes are certain, as in `for i in 0..3`, `for x in [1, 2]` and a `while true` that nothing leaves. A name that is declared as `null`, `[]` or `""` and never changed has no memory, so it may be freed and used again.
+ - A use of a view of a `List`, `Map` or `Builder` variable, such as `xs[a..b]`, `&xs[i]`, `b.view()` or `m.at(k)`, after a change to it in the same block or in one around it. The change can also stand earlier in the same line, as in `println(xs.remove(0), v[0])`. The changes are `push`, `insert`, `remove`, `add`, `add_byte` and `free`, `clear` of a `Map`, and `remove` of the same key written out twice. `push`, and `insert` or `remove` at another index than `0`, count only for a list that starts as `List.new()` in the function, is not lent with `&` and has no call of `reserve`. `add` counts when some argument is a number, a `bool` or text written out.
+ - A deferred call that uses what is freed or changed by the time it runs, such as `defer println(s)` before or after `free(s)`, or before `defer free(s)`, which runs first. The deferred calls of a block run together or not at all, so a condition, a loop or a call that may fail after them changes nothing. There is no error if no way through the rest of the block comes to its end or leaves it, because each comes to a call that never returns or to a `while true` that nothing leaves. `panic`, `die`, `exit`, `assert(false)`, the C functions `exit`, `_exit`, `_Exit`, `abort` and `quick_exit`, and a function whose every way ends like that never return. Every other call counts as one that returns, also `join` of a thread, a call back into a circle of functions, and a method on a value whose type is not plain from the declarations, such as an item of a list. After a `free` that is not deferred, a loop or a call that may not return does count, since the program could stop between the two. Write `defer free(s)` above the other `defer`.
+ - A `List` that is passed by value to a call when a later argument of the same call is a `remove` that ends its views, as in `println(xs, xs.remove(0))`. The call gets the list as it was before. `remove` of a `Map` and `pop` of a `Heap` may find nothing to take out, and a function that gets the collection with `&` may change nothing, so there `check` only [warns](#warnings).
+@@ -539,7 +539,7 @@ The compiler rejects the mistakes in the next section. A script or `pylos test`
+ - Reading `xs[i]` after `free_all(xs[..])` in the same block, or calling `free_all` or `m.free_values()` twice, when nothing between the two could give the collection other items. The same goes for a value that was taken before the call, as in `let x = xs[i]` or `let v = *m.at(k)`. The items have to be ones that `own` frees with `free(x)`.
+ - The misuse of an [owned binding](#owned-bindings).
+ 
+-It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into the values of conditions, fields, items of a collection or what a called function frees or stores. Where one of these leaves a doubt, it accepts the program. For one name it looks at the last 200 frees or changes before a use, and in a call at the first 40 changes that a function makes through its parameters. The time grows with the size of the program, but faster for a function with thousands of names that are each freed and assigned again in a loop. A view taken through a pointer to a collection counts only until a call of a function of the program, of `join(thread)` or `sleep`, or of a library function that calls a method `before` of the program or is given items which hold or point to collections, such as `reverse(rows[..])` for a list of lists. Such a call may put another collection where the pointer leads.
++It follows a `let`, a `var` that is never assigned again and whose address is not taken, and a call to a function whose every result it can trace to one parameter or to storage nobody may free. It does not look into the values of conditions, fields, items of a collection or what a called function frees or stores. Where one of these leaves a doubt, it accepts the program. So two frees under conditions that do not exclude each other, or in a `for i in 0..n`, are accepted, and a script or test reports the second one when it runs. The same goes for a variable that the function compares with `null` or gives it, or no memory of another kind. For one name it looks at the last 200 frees or changes before a use, and in a call at the first 40 changes that a function makes through its parameters. The time grows with the size of the program, but faster for a function with thousands of names that are each freed and assigned again in a loop. A view taken through a pointer to a collection counts only until a call of a function of the program, of `join(thread)` or `sleep`, or of a library function that calls a method `before` of the program or is given items which hold or point to collections, such as `reverse(rows[..])` for a list of lists. Such a call may put another collection where the pointer leads.
+ 
+ A use reads or writes the memory. These are uses:
+ 
+diff --git a/tests/cli.py b/tests/cli.py
+index 59ffd1f..7905868 100644
+--- a/tests/cli.py
++++ b/tests/cli.py
+@@ -5221,6 +5221,115 @@ let c = arg(0) == "x"
+             later + "while true { if c { free(s)\nsleep(1.0)\nexit(1) } }",
+         ])
+ 
++    def test_a_second_free_in_another_block_is_rejected_where_each_run_has_it(self):
++        pre = """import "std/list"
++extern fn getpid() -> i32
++struct Box { p []int }
++fn maybe() -> ?int => argc() - 1
++fn note(n int) { println(n) }
++fn quit() -> int { panic("end") }
++fn check_done(c bool) { if c { exit(0) } }
++fn sure(c bool) { assert(c) }
++let c = argc() > 1
++let k = argc()
++"""
++        make = "let p = alloc(int, 4)\n"
++        later = make + "defer free(p)\n"
++        # Each way to the free has run another one.
++        self.rejects(pre, [
++            (make + "{ free(p) }\nfree(p)", "'p' was already freed on line 12. Memory is freed once, so remove one of the two", 3),
++            (make + "{ defer free(p)\nprintln(k) }\nfree(p)", "'p' was already freed on line 12", 4),
++            (make + "while true { free(p)\nbreak }\nfree(p)", "'p' was already freed on line 12", 4),
++            (make + "for i in 0..1 { free(p) }\nassert(c)\nfree(p)", "'p' was already freed on line 12", 4),
++            (make + "if c { free(p) } else {\nfree(p) }\nfree(p)", "'p' was already freed on each way to this place, as on line 12. Memory is freed once, so remove this free", 4),
++            (make + "match k { 1 => free(p), _ => { note(2)\nfree(p) } }\nwhile k > 9 { println(1) }\nif c { free(p) }", "already freed on each way to this place", 5),
++            (make + 'if c { free(p) } else { die("no") }\ncheck_done(c)\nfree(p)', "'p' was already freed on line 12", 4),
++            ("fn f(p []int, c bool, k int) { if c { free(p) } else { return }\nif k > 2 { free(p) } }", "'p' was already freed on line 11", 2),
++        ])
++        # Each way on from the free runs another one.
++        self.rejects(pre, [
++            (make + "if c { free(p) }\nfree(p)", "the free on line 13 frees 'p' again, so this is a mistake whenever it runs. Remove it or this free", 2),
++            (make + "if c { defer free(p)\nprintln(k) }\nfree(p)", "the free on line 14 frees 'p' again", 2),
++            (make + "while k > 100 { free(p)\nbreak }\nfree(p)", "the free on line 14 frees 'p' again", 2),
++            (make + "match k { 1 => { free(p) }, _ => {} }\nnote(k)\nfree(p)", "the free on line 14 frees 'p' again", 2),
++            (make + "if c { free(p) }\nif k > 2 { free(p) } else { println(p[0])\nfree(p) }", "each way on from here frees 'p' again, as on line 13, so this is a mistake whenever it runs. Remove this free", 2),
++            (later + "{ defer free(p) }", "the defer on line 12 already frees 'p'. Remove one of the two", 3),
++            (later + "arena { if c { defer free(p) } }", "the defer on line 12 already frees 'p', so this is a mistake whenever it runs. Remove one of the two", 3),
++            ("let r = Box { p: alloc(int, 1) }\ndefer free(r.p)\nif c { free(r.p) }", "the defer on line 12 frees 'r.p' again", 3),
++            # What assert says is evaluated only when it fails, so a run comes to the end of the block.
++            ("var p = alloc(int, 4)\ndefer free(p)\nassert(k < 5, quit())\ndefer free(p)\np = alloc(int, 4)", "the defer on line 12 already frees 'p'", 4),
++            # The else of an assignment comes before its place.
++            ("fn f() {\n" + later + "defer free(p)\nvar a = [1]\na[quit()] = maybe() else { return } }", "the defer on line 13 already frees 'p'", 4),
++        ])
++        # A deferred free counts as the second one only if nothing after it may end the program.
++        self.rejects(pre, [
++            (later + "free(p)\nif c { return_early() }\nfn return_early() {}", "the defer on line 12 frees 'p' again. Remove it or this free", 3),
++            (later + "free(p)\nassert(true, quit())", "the defer on line 12 frees 'p' again. Remove it or this free", 3),
++            (make + "free(p)\ndefer free(p)\nassert(true)", "'p' was already freed on line 12. Memory is freed once, so remove one of the two", 3),
++            (later + "assert(c)\nfree(p)", "the defer on line 12 frees 'p' again. Remove it or this free", 4),
++            # The deferred calls of a block run together.
++            (later + "defer free(p)\nassert(c)", "the defer on line 12 already frees 'p', so this is a mistake whenever it runs. Remove one of the two", 3),
++        ])
++        self.accepts(pre, [first + rest for rest in ("assert(c)", "assert(false)", "check_done(c)", "if c { exit(1) }", "while c {}", "println(-quit())") for first in (
++            later + "free(p)\n",
++            later + "if k > 2 { free(p) }\n",
++            make + "free(p)\ndefer free(p)\n",
++            make + "let q = p\nfree(q)\ndefer free(p)\n",
++        )] + [
++            later + "defer free(p)\nassert(false)",
++            later + "defer free(p)\nprintln(-quit())",
++            later + "for i in 0..0 { free(p) }",
++            "var p = alloc(int, 4)\ndefer free(p)\nfor _ in 0..3 { p = []\nfree(p) }",
++        ])
++        # A loop with a second pass for certain.
++        loop = "each pass of this loop frees 'p' again, so this is a mistake whenever it runs. Free it after the loop, or give p a new value in each pass"
++        self.rejects(pre + "const three = 3\n", [
++            (make + "for i in 0..3 { println(i)\nfree(p) }", loop, 3),
++            (make + "for i in 0..three { defer free(p)\nprintln(i) }", loop, 2),
++            (make + "for x in [1, 2] { free(p) }", loop, 2),
++            (make + "while true { println(1)\nfree(p) }", loop, 3),
++            (make + "for i in 0..3 { if c { free(p) } else { free(p) } }", loop, 2),
++            (make + "if c { for i in 0..3 { for j in 0..1 { free(p) } } }", loop, 2),
++        ])
++        # A run may free it once.
++        self.accepts(pre, [
++            make + rest for rest in (
++                "if c { free(p) } else { free(p) }",
++                "if c { free(p) }\nif not c { free(p) }",
++                "if k == 1 { free(p) }\nif k == 2 { free(p) }",
++                "if c { free(p) }\nif c { free(p) }",
++                "var done = false\nif c { free(p)\ndone = true }\nif not done { free(p) }",
++                "fn f(p []int, c bool) { if c { free(p)\nreturn }\nfree(p) }",
++                "fn f(p []int, c bool, k int) { if c { free(p) }\nif k > 1 { return }\nfree(p) }",
++                "match k { 1 => free(p), _ => {} }\nmatch k { 2 => free(p), _ => {} }",
++                'if c { free(p)\ndie("stop") }\nfree(p)',
++                "for i in 0..k { free(p) }",
++                "for i in 0..k { if i == 0 { free(p) } }",
++                "for i in 0..3 { if i == 1 { free(p) } }",
++                "for i in 0..3 { if i > 0 { break }\nfree(p) }",
++                "for i in 0..1 { free(p) }",
++                "for x in [7] { free(p) }",
++                "var n = 1\nwhile n > 0 { free(p)\nn -= 1 }",
++                "var i = 0\nwhile i < k { if i == k - 1 { free(p) }\ni += 1 }",
++                "while true { if c { free(p) }\nif k > 0 { break } }",
++            )
++        ] + [
++            # The program may end on purpose, or never come to the other free.
++            make + "if c { free(p) }\n%s\nfree(p)" % rest for rest in (
++                "assert(not c)", 'assert(not c, "needs an argument")', "check_done(c)", "sure(not c)", "println(getpid())",
++                "while c { println(1) }", "join(spawn note(1))", 'let n = maybe() else die("end")\nprintln(n)',
++                "for i in 0..2 { if c { exit(1) } }", "defer free(alloc(int, 1))\nif c { exit(0) }",
++            )
++        ] + [
++            make + "{ defer check_done(c)\nif c { free(p) } }\nfree(p)",
++            # Another value, or no memory at all.
++            "var p = alloc(int, 4)\nif c { free(p)\np = alloc(int, 1) }\nfree(p)",
++            "var p = alloc(int, 4)\nfor i in 0..3 { free(p)\np = alloc(int, 1) }\nfree(p)",
++            "var p = alloc(int, 4)\nlet q = &p\nif c { free(p)\n*q = alloc(int, 1) }\nfree(p)",
++            "var p *int = null\nif c { p = new_int() }\nif k > 1 { free(p) }\nfree(p)\nfn new_int() -> *int => data(alloc(int, 1))",
++            'fn f(s str) { if s == "" { free(s) }\nfree(s) }',
++        ])
++
+     def test_a_second_free_of_nothing_is_accepted(self):
+         pre = "\nfn give(p *int) -> *int => p\nfn fresh() -> str => \"\"\n"
+         # These also run, without a report.
+diff --git a/tests/memory/df_alias.pylos b/tests/memory/df_alias.pylos
+index 0c8095a..b826331 100644
+--- a/tests/memory/df_alias.pylos
++++ b/tests/memory/df_alias.pylos
+@@ -5,7 +5,7 @@ fn main() {
+     a[0] = 1
+     println(b[0])
+     if argc() == 0 { free(a) }
+-    free(b)
++    if argc() < 9 { free(b) }
+     let c = alloc(int, 4)
+     let d = alloc(int, 4)
+     c[0] = 1
+diff --git a/tests/memory/df_direct.pylos b/tests/memory/df_direct.pylos
+index a54c274..1ea6753 100644
+--- a/tests/memory/df_direct.pylos
++++ b/tests/memory/df_direct.pylos
+@@ -3,7 +3,7 @@ fn main() {
+     let s = concat("x", 1)
+     println(s)
+     if argc() == 0 { free(s) }
+-    free(s)
++    if argc() < 9 { free(s) }
+     let a = concat("y", 2)
+     let b = concat("z", 3)
+     println(a, b)
+-- 
+2.43.0
+

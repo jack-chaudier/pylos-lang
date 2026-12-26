@@ -1,6 +1,6 @@
 # Parked work
 
-This branch is not for merging. It keeps four rounds of work that were stopped on 2026-12-26, so that they are not lost. Each round was finished by its engineer and passed `make -j4 check` and `make sanitize`. Each then failed an independent attack, or was not attacked completely. The programs below are the shortest ones that show each fault.
+This branch is not for merging. It keeps rounds of work that were stopped on 2026-12-26, so that they are not lost. Three rounds were finished by their engineers and passed `make -j4 check` and `make sanitize`; each then failed an independent attack. The commits after `da8685d` are first repairs that nobody has attacked. The programs below are the shortest ones that show each fault.
 
 The branch sits on pull request 35 (`claude/quirky-cray-rk7tzg`) at `9d6d629`. Everything after that commit is parked.
 
@@ -9,6 +9,9 @@ The branch sits on pull request 35 (`claude/quirky-cray-rk7tzg`) at `9d6d629`. E
 | `23f617d` to `a3f9814` (6) | `--checked` round 6 | failed its test: three new faults |
 | `55d8d3c`, `bc11ab3`, `b7c81fc` | memory reports, round 8b step 1 | failed its review and its test |
 | `db759ad` | library round 11: a second `join` reported at its line | failed its test: a crash |
+| `4e1cb7a` | memory reports, step 1b: a repair of step 1 | 92 selected tests pass; no gate ran; not attacked |
+| `d05020a` | library round 11, follow-up: the new code only with glibc | gated on the host; written before the crash was found, which it does not repair |
+| `parked/two-frees-wip.patch` | memory reports, step 2: two frees of one value | unfinished draft, as a patch |
 
 To continue a round, pick its commits onto the current branch of the pull request, repair what is listed, and have it attacked again before it is published.
 
@@ -66,7 +69,21 @@ Cost: an else-if chain with a join in each arm, and many threads times many ways
 
 Decisions for the repair: a name is blamed only at a use where the library form calls the program's function; a deferred call that gets `&t` is a doubt only for a join that can run after it; no memory report in code that the compiler knows never runs.
 
-Step 2, a rule for two frees of one value, exists only as a draft. Its rule: `check` reports a `free` only if the shape of the function shows that every run that reaches it frees the memory twice. Everything else is left to the run of the program. An `assert` between two frees is a doubt.
+### Step 1b, `4e1cb7a`
+
+One commit that answers every fault and message above, with the two cost shapes rewritten. Its engineer stopped before the gates. While stopping, it found that the new code accepted 2 generated programs that lose a thread; that is repaired with a test, and 9,000 generated programs then gave none. Longer generator runs come before anything else.
+
+Open: the cost test has no bound yet; sizes up to 16,000 are not measured, and the shape `chain` takes 9.7 times the work from 1,000 to 4,000 where 4 is in step; the programs that follow each advice were checked but not run with `--leaks`; no gate ran.
+
+One decision that is not in the code: `spawn f(1, ts[0])` is accepted while the same item as the first argument is refused. Both are to be refused. The place of an argument cannot matter.
+
+### Step 2, `parked/two-frees-wip.patch`
+
+A rule for two frees of one value, as a draft. It was written on step 1 without step 1b and conflicts with step 1b in `compiler/lifetime.pylos`, so it is kept as a patch. It applies on `b7c81fc` with `git apply --exclude=docs/compiler.md`.
+
+Its rule: `check` reports a `free` only if the shape of the function shows that every run that reaches it frees the memory twice. Everything else is left to the run of the program. An `assert` between two frees is a doubt.
+
+State: the rule's three cases are written. Of 20,000 generated programs 10 reports are wrong, all for an empty literal freed twice, which the reference calls an error on purpose. Of a tester's 13,233 programs 93 are newly refused, and release 1.0.1 accepts 19 of those; these are not examined. Missing: silence in code that never runs, the cost, and every gate.
 
 ## Library round 11
 
@@ -92,7 +109,11 @@ Faults:
 4. Kept stacks count against a limit on data memory, which the runtime does not read; with `mlockall(MCL_FUTURE)` four joined threads keep 1,050 MB resident.
 5. Outside the window a second join is sometimes worse than before: of 3,000 random programs with two threads kept, 39.
 
-Decided and not done: the new code is to be compiled only with glibc, where a thread of C can be told from an older one with the same handle. Elsewhere `join` and `spawn` stay as they are on the pull request. Nothing was run on macOS or musl.
+### Follow-up, `d05020a`
+
+The new code is compiled only on Linux with glibc, where a thread of C can be told from an older one with the same handle. Elsewhere `join` and `spawn` are as on the pull request, and the declarations the round added for macOS are out again. On Linux with glibc the C after the preprocessor is the same as before the follow-up. Nothing was run on macOS or musl. On macOS `pthread_threadid_np` could do what the thread's clock does on glibc.
+
+Also open: an entry for a thread that C joined or detached stays in the table until a spawn gets the same handle again. 40,000 detached threads left 52 entries, and 1,698 in a sanitized run. A firm limit is not decided.
 
 ## Error messages, not started
 
