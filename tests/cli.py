@@ -5960,6 +5960,30 @@ fn give(p *S) -> ?int { return p.x }
                         self.assertNotIn(None, at, (plain.stderr, checked.stderr))
                         self.assertLess(abs(at[1] - at[0]), 64, (plain.stderr, checked.stderr))
 
+    def test_optimized_checks_stop_a_copy_that_runs_past_a_variable(self):
+        # Clang knows the variable, and would make the copy from what it knows of it.
+        uses = ["let _ = memcpy(data(big), &x as *byte, 10000000)", "let _ = memmove(data(big), &r.b as *byte, 10000000)", "println(len(clone(view(&x, 10000000))))"]
+        self.source.write_text("""extern fn memcpy(to *byte, from *byte, n int) -> *byte
+extern fn memmove(to *byte, from *byte, n int) -> *byte
+struct R { a int, b int }
+fn main() {
+    var x = 5
+    var r = R { a: 1, b: 2 }
+    let big = alloc(byte, 10000000)
+    println("go")
+    match arg(0) {
+""" + "".join(f'        "{i}" => {{ {use} }}\n' for i, use in enumerate(uses)) + '        _ => println("none")\n    }\n    println("end")\n}\n')
+        self.invoke("fmt", "main.pylos")
+        for compiler in ["cc"] + ["clang"] * bool(shutil.which("clang")):
+            self.invoke("build", "--checked", "main.pylos", "-o", "main", CC=compiler)
+            for i, use in enumerate(uses):
+                with self.subTest(use=use, compiler=compiler):
+                    plain = self.invoke("run", "main.pylos", str(i), status=dict.fromkeys((-signal.SIGSEGV, -signal.SIGBUS), ""))
+                    checked = self.started(self.root / "main", str(i))
+                    said, told = (re.search(rb"main\.pylos:\d+: runtime error: invalid memory access", report) for report in (plain.stderr, checked.stderr))
+                    self.assertTrue(said, plain)
+                    self.assertEqual((checked.stdout, told and told[0]), (plain.stdout, said[0]))
+
     def test_optimized_checks_name_the_line_of_a_wild_access(self):
         # The C compiler may move an access away from the note of its line, if it is let.
         self.same_wild_reports([

@@ -209,8 +209,9 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
  * before it has said where that is. */
 #define PY_TOUCH(p) ((void)*(const volatile uint8_t *)(p))
 #define py_live_text(s, file, line) PY_AT(if (py_fast_text(s, &site)) PY_FOLLOW((s).data, &site), file, line)
-/* C may write to more than the place that the pointer leads to. */
-#define py_live_for_c(p, file, line) PY_AT(if (!PY_WITHIN(p) && py_fast_for_c(p, &site)) { PY_BARRIER; PY_FOLLOW(p, &site); }, file, line)
+/* C may read and write more than the place that the pointer leads to, and how much is not known
+ * here. So a pointer to a variable is no exception. */
+#define py_live_for_c(p, file, line) PY_AT(if (py_fast_for_c(p, &site)) { PY_BARRIER; PY_FOLLOW(p, &site); }, file, line)
 /* A pointer that the compiler is to know nothing of: one to text, which can be a constant, and a
  * compiler may read a constant at any time, or one that C gave. */
 #define PY_APART(p) __extension__ ({ __auto_type p_ = (p); __asm__("" : "+r"(p_)); p_; })
