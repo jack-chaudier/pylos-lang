@@ -11477,6 +11477,32 @@ fn cyclic() -> List[N] {
         self.source.write_text(code)
         return json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"][0]
 
+    def test_a_hint_about_an_empty_collection_asks_for_methods_of_the_program(self):
+        # The program's List.add keeps the list, and own would free it too early.
+        def program(method, use, ty="List[int]"):
+            return f"struct Box {{ all [][]int }}\n{method}\nfn main() {{\n    var xs {ty}\n    {use}\n}}\n"
+        kept = "a variable needs a value. Write xs List[int] = List.new(). Put own before it if nothing needs it after this block, or var if something keeps it and has to free it later"
+        for method in ("fn List.add(xs List[int], b Box) { b.all[0] = xs[..] }", "fn List.add[T](xs List[T], b Box) {}", "fn List.add(xs List[int], b Box) { b.all[0] = xs[..] 1 }", "func List.add(xs List[int], b Box) {}", "func (xs List[int]) add(b Box) {}",
+                       'import "boxes"'):
+            for use in ("xs.push(7)\n    xs.add(b)", "xs.push(7); println(1); xs.add(b)"):
+                found = [item for item in self.errors(program(method, use)) if item["message"].startswith("a variable")]
+                self.assertEqual([(item["message"], "suggest" in item) for item in found], [(kept, False)], method)
+        # A method of another type or name, and a call of it, change nothing.
+        for method in ("", "fn Box.add(b Box, n int) {}", "fn List.keep(xs List[int]) {}", "// fn List.add(", 'import "std/list"'):
+            self.assertEqual(self.first(program(method, "xs.push(7)\n    println(xs)"))["suggest"]["edits"][0]["text"], "own xs List[int] = List.new()", method)
+        # A free of the program can free nothing.
+        for use in ("s.free()", "free(s)", "println(s)"):
+            self.assertNotIn("suggest", self.first('fn str.free(x str) {}\nlet name = "bob"\nlet s = name.toUpperCase()\n' + use + "\n"))
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen = hints.claim_failures(str(PYLOS), folder, step=59)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["choice"], 100)
+
+    def errors(self, code):
+        """Every error that check reports for a program."""
+        self.source.write_text(code)
+        return json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
+
     def test_a_hint_says_where_a_line_belongs(self):
         for code, place in (
             ('let s = "a"\nprintln(s.upper())\n', "in a line before this one"),

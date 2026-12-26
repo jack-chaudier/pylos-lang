@@ -130,7 +130,7 @@ ABOUT = re.compile(r"expected (str|List\[int\]), found|has no method '(join|to_s
 CHOICE = re.compile(r"\. Put own before it if nothing needs it after this block, or (let|var) if something keeps it and has to free it later$")
 WITHOUT_CODE = "in new memory, which something has to free after the last use"
 # Where a message says that a declaration belongs.
-BEFORE = r"(?: in a line before this one| before this statement(?:, inside the same \{ \})?)"
+BEFORE = r"(?: in a line before this (?:one|statement)| before this statement(?:, inside the same \{ \})?)"
 
 
 # The hints about numbers, truths and slices of numbers stand in the same positions. For
@@ -251,7 +251,7 @@ def repaired(source, edits):
     return "\n".join(lines)
 
 
-def followed(position, kind, own, number, before, text):
+def followed(position, kind, own, number, before, text, statement=False):
     """The case with the advice in place of the expression, or None if the two do not fit."""
     declarations, body = POSITIONS[position]
     if not re.search(r"concat\(|join\(|List\.|to_(lower|upper|list)\(|replace\(|made?\(|take\(|clone\(", " ".join([*before, text])):
@@ -266,6 +266,12 @@ def followed(position, kind, own, number, before, text):
         found = whole.rfind(separator, row, at)
         if found >= 0 and "=" not in whole[row:found].replace("==", ""):
             start = max(start, found + 2)
+    if statement:
+        # The line belongs before the first one of the statement.
+        while re.search(r"([(\[,+*/%=<>-])\n$", whole[:row]):
+            row = max(whole.rfind(mark, 0, row - 1) for mark in "\n\0") + 1
+        space = re.match(r" *", whole[row:])[0]
+        return case(*(whole[:row] + space + "; ".join(before) + "\n" + whole[row:at] + text + whole[at + 1:]).split("\0"), number)
     head = whole[start:at]
     space = head[:len(head) - len(head.lstrip())]
     lines = "".join(line + "; " for line in before)
@@ -325,7 +331,7 @@ def failures(compiler, folder, short=False, workers=4):
                 if owner != own:
                     continue
                 new = number * 10 + len(results)
-                code = followed(position, kind, own, new, before, text)
+                code = followed(position, kind, own, new, before, text, "in a line before this statement" in message)
                 if code is None:
                     results.append(("misplaced", job, message, ""))
                     continue
@@ -709,6 +715,8 @@ OWNER_KINDS = {
     "[]int": ("[]", "free(V)", ["v.clone()", "v[1..].clone()"]),
     "List[int]": ("List.new()", "V.free()", ["v", "[4, 5]", "List()"]),
     "Map[str, int]": ("Map.new()", "V.free()", ["Map()"]),
+    "Builder": ("Builder.new()", "V.free()", ["Builder()"]),
+    "Heap[int]": ("Heap.new()", "V.free()", ["Heap()"]),
     "Bag": ("Bag { xs: List.new() }", "V.free()", ["Bag()"]),
 }
 # What the block does with x afterwards. Z is an empty value, FREE frees x, and FREE(y) another.
@@ -736,7 +744,7 @@ OWNER_PLACES = {
     "matcharm": "match n { 7 => println(@), _ => {} }", "ifval": "st.held = if n > 0 { @ } else { Z }", "fire": "fire(st, @)", "join": 'st.held = id(@)\nprintln(1)', "trim": "st.held = (@).trim()", "nested": "println(look(id(@)))", "lines": "println(\n@\n)",
 }
 # What makes each type rightly. A use that this does not fit is no use of the type.
-OWNER_MADE = {"str": "concat(name)", "[]int": "clone(v)", "List[int]": "List.from(v)", "Map[str, int]": "Map.new()", "Bag": "Bag.new()"}
+OWNER_MADE = {"str": "concat(name)", "[]int": "clone(v)", "List[int]": "List.from(v)", "Map[str, int]": "Map.new()", "Builder": "Builder.new()", "Heap[int]": "Heap.new()", "Bag": "Bag.new()"}
 OWNER_CONTEXTS = {
     "function": "fn inN(ARGS) {\nBODY\n}", "loop": "fn inN(ARGS) {\nfor _ in 0..2 {\nBODY\n}\n}", "method": "struct MN { k int }\nfn MN.go(m MN, ARGS) {\nBODY\n}\nfn inN(PASSED) { MN { k: 1 }.go(st, name, q, n, v, words) }", "one": "fn inN(ARGS) {\nif n > 0 { ONE }\n}",
     "iflet": "fn inN(ARGS0) {\nlet o ?str = name\nif let q = o {\nBODY\n}\n}", "ifletone": "fn inN(ARGS0) {\nlet o ?str = name\nif let q = o { ONE }\n}", "forone": "fn inN(ARGS0) {\nfor q in words { ONE }\n}", "arm": "fn inN(ARGS) {\nmatch n {\n7 => {\nBODY\n},\n_ => {}\n}\n}", "armone": "fn inN(ARGS) {\nmatch n { 7 => { ONE }, _ => {} }\n}",
@@ -777,18 +785,18 @@ def owner_jobs():
         for context in OWNER_CONTEXTS:
             for value in values:
                 for use, body in OWNER_USES.items():
-                    if value == "List()" and re.search(r"x\[(0|\.\.1)", body):
+                    if value in ("List()", "Builder()") and re.search(r"x\[(0|\.\.1)", body):
                         continue
                     if context == "arrow" or (context in ("one", "ifletone", "forone", "armone") and re.search(r"//|[{(,=]$", body, re.M)):
                         continue
                     for word in ("let", "var", "own"):
                         if word == "own" and "FREE" in body or word != "var" and re.search(r"^x = |^x\.(push|set)", body) or (word == "var" and use not in ("print", "store", "free", "freeset", "push", "set", "look")):
                             continue
-                        typed = f" {kind}" if kind in ("List[int]", "Map[str, int]") else ""
+                        typed = f" {kind}" if kind in ("List[int]", "Map[str, int]", "Heap[int]") else ""
                         text = re.sub(r"FREE\((\w)\)", lambda m: free.replace("V", m[1]), body).replace("FREE", free.replace("V", "x"))
                         yield kind, context, value, f"{word}:{use}", f"{word} x{typed} = {value}\n" + re.sub(r"\bT\b", kind, re.sub(r"\bZ\b", zero, text))
                 for place, body in OWNER_PLACES.items():
-                    if (context == "arrow" and ("\n" in body or not body.startswith(("println(", "store(", "st.put(")))) or (context in ("one", "ifletone", "forone", "armone") and re.search(r"[(]$", body, re.M)):
+                    if (context == "arrow" and ("\n" in body or not body.startswith(("println(", "store(", "st.put(")))) or (context in ("one", "ifletone", "forone", "armone") and re.search(r"([({,+]|and|or)$", body, re.M)):
                         continue
                     yield kind, context, value, place, re.sub(r"\bT\b", kind, re.sub(r"\bZ\b", zero, body)).replace("@", value)
 
@@ -805,6 +813,12 @@ def taken(text, found, value):
     row = found["line"] - 1
     if before := re.match(r"(.*?)" + BEFORE + r", and (\w+) here$", said[1]):
         at = lines[row].index(value) if lines[row].count(value) == 1 else found["column"] - 1
+        if "in a line before this statement" in message:
+            lines[row] = lines[row][:at] + before[2] + lines[row][at + len(value):]
+            while re.search(r"([(\[,+*/%=<>-])$", lines[row - 1]):
+                row -= 1
+            lines[row:row] = re.split(r" and (?=(?:own|let|var) )", before[1])
+            return "\n".join(lines)
         head, start, end = lines[row][:at], 0, "\n"
         if "before this statement" in message:
             start, end = max(head.rfind(mark) + len(mark) for mark in ("{ ", "; ") if mark in head), "; "
@@ -957,6 +971,56 @@ def owner_failures(compiler, folder, step=1, workers=4):
     return bad, seen
 
 
+# The methods of the library that a hint takes to keep nothing. A program may declare each, and
+# then its own is called.
+LISTED = ("find contains starts_with ends_with count char_count to_int to_float utf8_error to_upper to_lower replace has get set remove push pop insert "
+          "last clear reserve truncate add add_byte").split()
+
+
+def claim_failures(compiler, folder, step=1, workers=4):
+    """Messages that name one word for a value that a method of the program with the name of one of the library's
+    keeps, and how many of each outcome there were. The method stands in the file, in another or has an error in syntax."""
+    folder = pathlib.Path(folder)
+    fills = {"List[int]": ("x.push(7)", "x.insert(0, 7)"), "Map[str, int]": ('*x.at("a") = 1',) * 2, "Builder": ('x.add("abc")', "x.add_byte('a')"), "Heap[int]": ("x.push(7)", "")}
+    values = [(kind, None) for kind in fills] + [(kind, OWNER_KINDS[kind][2][0]) for kind in (*fills, "str")]
+    jobs = [(kind, value, name, context, where) for name in LISTED for kind, value in values for context in OWNER_CONTEXTS if context != "arrow" for where in ("here", "there", "broken")]
+
+    def run(*arguments):
+        return subprocess.run([compiler, *map(str, arguments)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+    def follow(numbered):
+        number, (kind, value, name, context, where) = numbered
+        source, other = folder / f"claim{number}.pylos", folder / f"claims{number}.pylos"
+        fill = fills.get(kind, ("",) * 2)[name in ("push", "add")]
+        method = f"fn {kind.split('[')[0]}.{name}(x {kind}, dst []{kind}) {{ dst[0] = x }}\n"
+        x = f"x{number}" if context == "script" else "x"
+
+        def program(first, method):
+            text = owner_program([(number, kind, context, "\n".join(line for line in (first, fill.replace("x.", f"{x}."), f"{x}.{name}(st.slot)") if line))])
+            if where != "there":
+                return method + text
+            other.write_text(method)
+            return f'import "claims{number}"\n' + text
+
+        # Some names a program may not take, or not with these parameters.
+        source.write_text(program(f"var {x} {kind} = {OWNER_MADE[kind]}", method))
+        if run("check", source).returncode:
+            return "not declared", None
+        text = program(f"var {x} {kind}" + (f" = {value}" if value else ""), method.replace("= x }", "= x x }") if where == "broken" else method)
+        source.write_text(text)
+        found = [item for item in json.loads(run("check", "--json", source).stdout)["diagnostics"] if "expected a newline" not in item["message"]]
+        if not found:
+            return "accepted", text
+        said = found[0]
+        if CHOICE.search(said["message"]) or WITHOUT_CODE in said["message"]:
+            return ("choice", None) if "fix" not in said and "suggest" not in said else ("choice with an edit", text + said["message"])
+        return "one word", text + said["message"]
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(follow, itertools.islice(enumerate(jobs), 0, None, step)))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
 if __name__ == "__main__":
     compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
@@ -969,13 +1033,15 @@ if __name__ == "__main__":
         unwraps, unwrapped = unwrap_failures(compiler, folder)
         files, _ = owner_file_failures(compiler, folder)
         owners, owned = owner_failures(compiler, folder, step=7)
+        claims, claimed = claim_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for text in files:
+    for text in files + claims:
         print(text)
     for outcome, about, message, code in owners:
         print(f"{outcome}: {about}: {message}\n{code}")
     for given, said, text, error in loops + memory + unwraps:
         print(f"{given}\n{said}\n{text}\n{error}")
-    print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps or files or owners))
+    print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong,",
+          dict(claimed), "with a method of the program,", len(claims), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims))

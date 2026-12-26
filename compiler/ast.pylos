@@ -160,7 +160,17 @@ struct Source {
     units []int
     // Set when an import is broken, so names can be missing for that reason.
     blind bool
+    // What it declares under a name that a hint takes for the library's, once one asks.
+    claims *Claims
     next *Source
+}
+
+// The names are join for a function, .add for a method and List.add for one of a library type.
+struct Claims {
+    names []str
+    count int
+    // Whether it imports a file of the program, which can declare more.
+    foreign bool
 }
 
 fn owning(n *Node) -> bool => n.kind == K.Var and n.number == 1

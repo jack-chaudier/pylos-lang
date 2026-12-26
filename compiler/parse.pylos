@@ -924,7 +924,7 @@ fn parse_empty(p *Parser, word str, name str, from int) {
         let end = p.tokens[p.i - 1].end
         var known = ""
         if p.tokens[from - 2].value == word or p.tokens[from - 2].value == "let" {
-            let later = later_uses(null, p.src, p.tokens[p.i - 1].end, name, false)
+            let later = later_uses(null, p.src, p.tokens[p.i - 1].end, name, head, false)
             // var stays where the block frees it, and own where nothing keeps it.
             if later.reads {
                 known = "own "

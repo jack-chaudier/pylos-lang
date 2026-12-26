@@ -359,7 +359,7 @@ fn borrowed_repair(b *Body, n *Node, from *Node, part *Node, copied bool) -> str
             }
         }
     }
-    if copied and later_uses(b, b.src, from.end, n.name, true).reads {
+    if copied and later_uses(b, b.src, from.end, n.name, "", true).reads {
         return cat5(m, keep, ", or own a copy, as in own ", n.name, cat3(m, " = concat(", source_of(b, from), ")"), "")
     }
     if copied {

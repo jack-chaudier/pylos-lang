@@ -147,7 +147,9 @@ struct Later {
 // known: what it is given can go to a place that lasts longer. A function of the program is
 // never one of them, whatever it does today. While parsing, b is null and the program is not
 // known, so only the built-in functions that no program can replace are left.
-fn call_reads(b *Body, name str) -> bool => not may_replace(b, name) and match name {
+fn call_reads(b *Body, name str) -> bool => reading_call(name) and not may_replace(b, name)
+
+fn reading_call(name str) -> bool => match name {
     "print", "println", "eprint", "eprintln", "len", "concat", "join", "clone", "count", "sum", "sort", "reverse" => true,
     "io_read", "io_write", "io_append", "io_exists", "io_remove", "io_make_dir", "io_rename", "io_list", "io_lines", "io_env" => true,
     _ => false
@@ -155,23 +157,176 @@ fn call_reads(b *Body, name str) -> bool => not may_replace(b, name) and match n
 
 fn may_replace(b *Body, name str) -> bool {
     if b != null {
-        return has_own(b, name)
+        return has_own(b, name) or claimed(b, b.src, name)
     }
     return not intrinsic(name) or gives_way(name) or name == "join"
 }
 
 // The methods of the library that keep no argument. No type of the program may have one of
 // that name, because the type of the receiver is not known here.
-fn method_reads(b *Body, name str) -> bool => b != null and methods_named(b.p, name) == null and match name {
+fn method_reads(b *Body, name str) -> bool => b != null and reading_method(name) and not may_have_method(b, b.src, "", name)
+
+fn reading_method(name str) -> bool => match name {
     "find", "contains", "starts_with", "ends_with", "count", "has", "get", "remove", "replace", "add" => true,
     _ => false
 }
 
-// The methods of the library whose result does not refer to the memory of the receiver.
-fn receiver_reads(b *Body, name str) -> bool => (b == null or methods_named(b.p, name) == null) and match name {
+// The methods of the library whose result does not refer to the memory of the receiver. ty is
+// the type of the receiver where it is known, as while parsing, and "" elsewhere.
+fn receiver_reads(b *Body, src *Source, ty str, name str) -> bool => reading_receiver(name) and not may_have_method(b, src, ty, name)
+
+fn reading_receiver(name str) -> bool => match name {
     "find", "contains", "starts_with", "ends_with", "count", "char_count", "to_int", "to_float", "utf8_error", "to_upper", "to_lower", "replace" => true,
     "has", "get", "set", "remove", "push", "pop", "insert", "last", "clear", "reserve", "truncate", "add", "add_byte" => true,
     _ => false
+}
+
+// Whether a method can be one of the program, whose name comes before the library's.
+fn may_have_method(b *Body, src *Source, ty str, name str) -> bool =>
+(b != null and methods_named(b.p, name) != null) or claimed(b, src, cat3(src.mem, ty, ".", name))
+
+// Whether the text of a file, or of one that it imports, declares a name that the program
+// does not know: while parsing, or where an error in syntax took the declaration out.
+fn claimed(b *Body, src *Source, name str) -> bool {
+    if b == null {
+        let claims = claims_of(src)
+        return claims.foreign or claims_name(claims, name)
+    }
+    if src.blind or (data(src.text) != data(src.given) and claims_name(claims_of(src), name)) {
+        return true
+    }
+    var item = src.imports
+    while item != null {
+        let file = item.file
+        if not standard(file) and (file.blind or (data(file.text) != data(file.given) and claims_name(claims_of(file), name))) {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
+fn claims_name(claims *Claims, name str) -> bool {
+    for item in claims.names[..claims.count] {
+        if item == name {
+            return true
+        }
+    }
+    return false
+}
+
+fn library_owner(name str) -> bool => match name {
+    "List", "Map", "Builder", "Heap", "str" => true,
+    _ => false
+}
+
+fn add_claim(claims *Claims, name str) {
+    if claims.count < len(claims.names) and not claims_name(claims, name) {
+        claims.names[claims.count] = name
+        claims.count += 1
+    }
+}
+
+// Every name after fn, and after the word for it in another language, that stands before a
+// ( or [. One that is not in the form of Pylos can come to be a method of any type.
+fn claims_of(src *Source) -> *Claims {
+    if src.claims != null {
+        return src.claims
+    }
+    let m = src.mem
+    let s = src.given
+    let found = take(m, sizeof(Claims)) as *Claims
+    // Fewer names than this are listed, each for a function, any type and five of the library.
+    *found = Claims { names: view(take(m, 512 * sizeof(str)) as *str, 512), count: 0, foreign: false }
+    src.claims = found
+    var header = false
+    var strange = false
+    var before = ""
+    var last = ""
+    var i = 0
+    // The text can have what is no token at all, so this does not read it with the Lexer.
+    while i < len(s) {
+        if s[i] == ' ' or s[i] == '\t' {
+            i += 1
+            continue
+        }
+        if s[i] == '/' and i + 1 < len(s) and (s[i + 1] == '/' or s[i + 1] == '*') {
+            i = past_comment(s, i)
+            continue
+        }
+        let end = max_end(token_end(s, i), i + 1)
+        let word = s[i..end]
+        if last == "import" and not begins(word, "\"std/") {
+            found.foreign = true
+        }
+        if line_break(s[i]) or word == "{" or word == "=>" {
+            header = false
+        } else if word == "fn" or word == "func" or word == "function" or word == "fun" or word == "def" {
+            header = true
+            strange = word != "fn" or right_of(s, end) == "(" or (last != "extern" and row_start(s, i) != i)
+        } else if header and wordy(word[0]) and (reading_call(word) or reading_method(word) or reading_receiver(word) or word == "free") {
+            let next = right_of(s, end)
+            if next == "(" or next == "[" {
+                add_claim(found, word)
+                if last == "." or strange {
+                    add_claim(found, cat(m, ".", word))
+                }
+                for ty in ["List", "Map", "Builder", "Heap", "str"] {
+                    if strange or (last == "." and before == ty) {
+                        add_claim(found, cat3(m, ty, ".", word))
+                    }
+                }
+            }
+        }
+        before = last
+        last = word
+        i = end
+    }
+    return found
+}
+
+fn past_comment(s str, at int) -> int {
+    var i = at + 2
+    if s[at + 1] == '/' {
+        while i < len(s) and not line_break(s[i]) {
+            i += 1
+        }
+        return i
+    }
+    var depth = 1
+    while i + 1 < len(s) and depth > 0 {
+        let step = (s[i] == '/' and s[i + 1] == '*') as int - (s[i] == '*' and s[i + 1] == '/') as int
+        depth += step
+        i += 1 + (step != 0) as int
+    }
+    return i
+}
+
+// Whether the program has its own free for a type of the library. What it frees is not known.
+fn own_free(b *Body, src *Source) -> bool {
+    if b == null or data(src.text) != data(src.given) {
+        for ty in ["List", "Map", "Builder", "Heap", "str"] {
+            if claims_name(claims_of(src), cat(src.mem, ty, ".free")) {
+                return true
+            }
+        }
+    }
+    if b == null {
+        return false
+    }
+    let methods = methods_named(b.p, "free")
+    if methods == null {
+        return false
+    }
+    var item = methods.first
+    while item != null {
+        let name = item.d.n.name
+        if library_owner(name[..len(name) - 5]) {
+            return true
+        }
+        item = item.next
+    }
+    return false
 }
 
 // Where a bracket that opens at an offset has closed, or -1.
@@ -193,8 +348,9 @@ fn compares(word str) -> bool => match word {
 
 // Whether what stands between two offsets is used in a way that cannot keep it. last is
 // the token before it, and call the function or .method in whose parentheses it stands. byte
-// says that an index gives a byte. Only the forms named here are known.
-fn passing_use(b *Body, src *Source, call str, last str, to int, bytes bool) -> bool {
+// says that an index gives a byte. ty is the type of the value, or "" where it is not known.
+// Only the forms named here are known.
+fn passing_use(b *Body, src *Source, ty str, call str, last str, to int, bytes bool) -> bool {
     let s = src.text
     var gives = bytes
     var i = to
@@ -225,8 +381,8 @@ fn passing_use(b *Body, src *Source, call str, last str, to int, bytes bool) -> 
         if b == null and from > after_space(s, to) {
             return false
         }
-        if (word != "view" and word != "trim") or b == null or methods_named(b.p, word) != null {
-            return receiver_reads(b, word)
+        if (word != "view" and word != "trim") or b == null or may_have_method(b, src, "", word) {
+            return receiver_reads(b, src, ty, word)
         }
         i = bracket_end(s, after_space(s, i))
         if i < 0 {
@@ -295,8 +451,8 @@ fn free_ends(s str, at int, name str) -> int {
 }
 
 // How the rest of the block uses the variable that is declared before an offset. bytes says
-// that an index of it gives a byte. b is null while parsing.
-fn later_uses(b *Body, src *Source, from int, name str, bytes bool) -> Later {
+// that an index of it gives a byte. b is null while parsing, when ty is the type of the variable.
+fn later_uses(b *Body, src *Source, from int, name str, ty str, bytes bool) -> Later {
     let s = src.text
     var found = Later { reads: true, freed: false, frees: false, method: false }
     // The calls and brackets that are open.
@@ -354,7 +510,7 @@ fn later_uses(b *Body, src *Source, from int, name str, bytes bool) -> Later {
                 true => open[depth - 1],
                 false => ""
             }
-            found.reads = found.reads and passing_use(b, src, call, last, t.end, bytes)
+            found.reads = found.reads and passing_use(b, src, ty, call, last, t.end, bytes)
             if gone or last == "let" or last == "var" or last == "own" or sign_at(s, t.end) == "=" {
                 found.freed = false
                 left = true
@@ -388,6 +544,11 @@ fn later_uses(b *Body, src *Source, from int, name str, bytes bool) -> Later {
         t = lex_next(&l)
     }
     left_out_uses(src, from, t.start, name, &found)
+    if own_free(b, src) {
+        // Neither the block nor own surely gives the memory back.
+        found.reads = false
+        found.freed = false
+    }
     return found
 }
 
@@ -436,7 +597,7 @@ fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
     let word = right_of(s, start)
     let whole = ends_statement(s, n.end)
     if whole and left_of(s, n.at) == "=" and (word == "let" or word == "var" or word == "own") and not has_any(s[start..n.at], [";", "{", "(", "=="]) {
-        let later = later_uses(b, b.src, n.end, right_of(s, start + len(word)), makes_text(text))
+        let later = later_uses(b, b.src, n.end, right_of(s, start + len(word)), "", makes_text(text))
         var kind = "own"
         if later.freed {
             // The block frees the variable itself and goes on to do so.
@@ -465,7 +626,7 @@ fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
             _ => ""
         }
     }
-    if whole and before == "" and in_owned_match(s, start, n.at) and later_uses(b, b.src, n.end, right_of(s, start + len(word)), false).reads {
+    if whole and before == "" and in_owned_match(s, start, n.at) and later_uses(b, b.src, n.end, right_of(s, start + len(word)), "", false).reads {
         return rewrite(b, n, text)
     }
     var passes = false
@@ -573,7 +734,7 @@ fn place_before(b *Body, at int, to int, bytes bool, passes *bool) -> str {
     if not known or first == "" or (last == "in" and first != "for") {
         return ""
     }
-    *passes = passing_use(b, b.src, call, last, to, bytes)
+    *passes = not own_free(b, b.src) and passing_use(b, b.src, "", call, last, to, bytes)
     if after_space(s, from) == begin {
         return " in a line before this one"
     }
@@ -2364,7 +2525,7 @@ fn owned_there(b *Body, at int) -> bool {
         return true
     }
     return left_of(s, at) == "=" and not has_any(s[start..at], [";", "{", "(", "=="]) and
-    (word == "own" or ((word == "let" or word == "var") and later_uses(b, b.src, at, right_of(s, start + len(word)), false).frees))
+    (word == "own" or ((word == "let" or word == "var") and later_uses(b, b.src, at, right_of(s, start + len(word)), "", false).frees))
 }
 
 // Whether nothing keeps the value that stands between two offsets, or that of the variable
@@ -2374,7 +2535,7 @@ fn only_passes(b *Body, at int, to int) -> bool {
     let start = after_space(s, row_start(s, at))
     let word = right_of(s, start)
     if left_of(s, at) == "=" and ends_statement(s, to) and (word == "let" or word == "var") and not has_any(s[start..at], [";", "{", "(", "=="]) {
-        return later_uses(b, b.src, to, right_of(s, start + len(word)), true).reads
+        return later_uses(b, b.src, to, right_of(s, start + len(word)), "", true).reads
     }
     var passes = false
     return place_before(b, at, to, true, &passes) != "" and passes
