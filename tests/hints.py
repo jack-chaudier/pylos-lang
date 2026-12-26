@@ -1408,6 +1408,19 @@ def header_jobs(names=LISTED):
             yield f"fn {owner}.other(x int) {{}} // fn {owner}.{name}(", False
             yield f"/* fn {owner}.{name}(x int) {{}} */", False
             yield f"fn {owner}.other(x int) {{ x.{name}() }}", False
+        # A bracket before the name, and the headers of other languages.
+        for receiver in ("(m {})", "(s Map[struct{}])", "(f () => int)", "(f fn(int) => {})", "(a [{int}])"):
+            yield f"fn {receiver} {name}(b Box) {{}}", True
+        for start in ("int List.", "List<int> List.", "List[int] List.", "int* List.", "static int ", "public static void List::", "proc List.", "sub List.", "fnc List.", "Fn List.", "override List.", "pub fn List.", "async def ", "int\nList.",
+                      "func (xs List[int]) ", "func (xs *List) ", "function List.", "function List:", "function ", "fun List.", "fun <T> List<T>.", "fun `", "def List.", "def ", "void ", "void List.", "method ", "method List.", "/* c */ int /* c */ List."):
+            yield f"{start}{name}{'`' * ('`' in start)}(List[int] xs, Box b) {{}}", True
+        yield f"struct Other {{\n    int {name}(b Box) {{}}\n}}", True
+        for word in ("method", "def", "void", "func", "fun", "function"):
+            yield f"fn other({word} int) {{ var x List[int] = List.new(); x.{name}({word}) }}", False
+            yield f"fn other() {{\n    var {word} = 1\n    {word} = 2\n    x.{name}({word})\n    x.{name}(1 +\n        {word})\n}}", False
+            yield f"struct Other {{\n    {word} int\n    {name} int\n}}", False
+        yield f"enum Other {{\n    One\n    {name}(b Box)\n}}", False
+        yield f"fn other(a int, b int) -> int {{\n    return 1 +\n        a * b.{name}(1)\n}}", False
         yield f"fn {name}(x int) {{}}", True
         yield f"fn other({name} int) {{}}", True
 

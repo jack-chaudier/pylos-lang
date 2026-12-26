@@ -11759,11 +11759,14 @@ fn cyclic() -> List[N] {
                 self.assertEqual([(item["message"], "suggest" in item) for item in found], [(kept, False)], method)
         # The name in any header counts, whatever stands around it.
         for method in ("fn List.add /* c */ (xs List[int], b Box) { b.all[0] = xs[..] }", "fn List.add // c\n(xs List[int], b Box) { b.all[0] = xs[..] }", "fn List[T].add(xs List[T], b Box) {}", "fn List<T>.add(xs List[int], b Box) {}", "fn List::add(xs List[int], b Box) {}",
-                       "fn list.add(xs List[int], b Box) {}", "fn\nList\n.\nadd\n(xs List[int], b Box) {}", "fn List{T}.add(xs List[int], b Box) {}", "fn Box.add(b Box, n int) {}"):
+                       "fn list.add(xs List[int], b Box) {}", "fn\nList\n.\nadd\n(xs List[int], b Box) {}", "fn List{T}.add(xs List[int], b Box) {}", "fn Box.add(b Box, n int) {}", "fn (m {}) add(b Box) {}", "fn (s Map[struct{}]) add(b Box) {}", "fn (f () => int) add(b Box) {}",
+                       "int List.add(List xs, Box b) {}", "override List.add(xs List[int], b Box) {}"):
             self.assertIn((kept, False), [(item["message"], "suggest" in item) for item in self.errors(program(method, "xs.push(7)\n    xs.add(b)"))], method)
         # Another name, and the name in a string, a comment or a body, change nothing.
-        for method in ("", "struct Bag { n int }\nfn Bag.free(b *Bag, n int) {}", "fn List.keep(xs List[int]) {}", "// fn List.add(", 'import "std/list"', "fn List.Push(xs List[int]) {}", 'fn f() { println("fn List.push(") }', "fn f(ys *List[int]) { ys.push(1) }"):
+        for method in ("", "struct Bag { n int }\nfn Bag.free(b *Bag, n int) {}", "fn List.keep(xs List[int]) {}", "// fn List.add(", 'import "std/list"', "fn List.Push(xs List[int]) {}", 'fn f() { println("fn List.push(") }', "fn f(ys *List[int]) { ys.push(1) }",
+                       *(f"fn f(ys *List[int]) {{\n    let {word} = 1\n    ys.push({word})\n}}" for word in ("method", "def", "void", "func", "fun", "function")), "struct S {\n    method int\n    push int\n}", "enum E {\n    One\n    push(n int)\n}"):
             self.assertEqual(self.first(program(method, "xs.push(7)\n    println(xs)"))["suggest"]["edits"][0]["text"], "own xs List[int] = List.new()", method)
+        self.assertIn("Write own set Map[str, int] = Map.new()", self.first('own set Map[str, int]\nset.set("Ada", 36)\nprintln(set)\n')["message"])
         # A free of the program can free nothing.
         for use in ("s.free()", "free(s)", "println(s)"):
             self.assertNotIn("suggest", self.first('fn str.free(x str) {}\nlet name = "bob"\nlet s = name.toUpperCase()\n' + use + "\n"))

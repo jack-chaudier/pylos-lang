@@ -384,8 +384,9 @@ fn kept_memory(src *Source) -> *Arena {
     return src.log.mem
 }
 
-// Every name of the library in a header, in whatever form. A header goes from fn, or the word
-// for it in another language, to the first { or => after its parameters.
+// Every name of the library in a header, in whatever form. A header goes from fn, or from a
+// statement that starts one in another language, to the first { or => after its parameters
+// that is in no bracket.
 fn claims_of(src *Source) -> *Claims {
     if src.claims != null {
         return src.claims
@@ -399,6 +400,10 @@ fn claims_of(src *Source) -> *Claims {
     var open *Claim = null
     var from = -1
     var listed = false
+    // The brackets that are open in the header, and in the file.
+    var inner = 0
+    var level = 0
+    var row = 0
     // The three tokens before.
     var first = ""
     var before = ""
@@ -415,7 +420,10 @@ fn claims_of(src *Source) -> *Claims {
             true => s[i..end],
             false => ""
         }
-        if from >= 0 and (i >= len(s) or (listed and (word == "{" or word == "=>"))) {
+        let opens = (word == "(" or word == "[" or word == "{") as int
+        let closes = (word == ")" or word == "]" or word == "}") as int
+        let starts = last == "" or last == ";" or last == "{" or last == "}" or (broken_line(s, row, i) and not needs_more(last))
+        if from >= 0 and (i >= len(s) or (listed and inner <= 0 and (word == "{" or word == "=>"))) {
             while open != null {
                 let next = open.next
                 open.to = min_end(i, len(s))
@@ -424,13 +432,13 @@ fn claims_of(src *Source) -> *Claims {
                 open = next
             }
             from = -1
-        } else if word == "fn" or word == "func" or word == "function" or word == "fun" or word == "def" or word == "method" or word == "void" {
-            if from < 0 {
-                from = i
-                listed = false
-            }
+        } else if from < 0 and (word == "fn" or (word != "" and starts and foreign_header(s, i, end, level))) {
+            from = i
+            listed = false
+            inner = 0
         } else if from >= 0 {
             listed = listed or word == "("
+            inner += opens - closes
             if reading_call(word) or reading_method(word) or reading_receiver(word) or word == "free" {
                 let item = take(m, sizeof(Claim)) as *Claim
                 *item = Claim { name: word, owner: "", from: from, to: i, next: open }
@@ -449,9 +457,11 @@ fn claims_of(src *Source) -> *Claims {
         } else if (last == "struct" or last == "enum") and word != "" {
             named_in(src, word, -1, -2).number = 1
         }
+        level += opens - closes
         first = before
         before = last
         last = word
+        row = min_end(end, len(s))
         i = end
     }
     // Most types of a program that own memory have a free, which is not one of the library.
@@ -465,6 +475,81 @@ fn claims_of(src *Source) -> *Claims {
         }
     }
     return found
+}
+
+// Whether a line ends between two offsets.
+fn broken_line(s str, from int, to int) -> bool {
+    for c in s[from..min_end(to, len(s))] {
+        if line_break(c) {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether a statement cannot end after a sign.
+fn needs_more(word str) -> bool => runs_on(word) or word == "(" or word == "[" or word == "and" or word == "or" or word == "not" or word == "."
+
+// Whether a statement whose first word stands between two offsets starts the header of a function
+// in another language: two names in a row and then a (, as in int List.add(, which no statement
+// has here. Outside of brackets a word such as func can also have its receiver first, and the
+// name can stand in the next line.
+fn foreign_header(s str, at int, to int, level int) -> bool {
+    let word = s[at..to]
+    if not wordy(word[0]) or (word[0] >= '0' and word[0] <= '9') or parse_keyword(word) or word == "own" {
+        return false
+    }
+    var i = past_gap(s, to)
+    let named = word == "func" or word == "function" or word == "fun" or word == "def" or word == "method" or word == "void"
+    if named and level <= 0 and i < len(s) and s[i] == '(' {
+        return true
+    }
+    // The arguments of the type, the signs for a pointer and quotes around a name.
+    var names = 0
+    while i < len(s) {
+        let c = s[i]
+        if level > 0 and broken_line(s, to, i) {
+            // These are two cases of an enum.
+            return false
+        }
+        if c == '[' or c == '<' {
+            let end = match c == '[' {
+                true => closing(s, i, len(s)),
+                false => angle_end(s, i)
+            }
+            if end < i {
+                return false
+            }
+            i = past_gap(s, end + 1)
+        } else if c == '*' or c == '&' or c == '`' or (names > 0 and (c == '.' or c == ':' or c == '-' or c == '>')) {
+            i = past_gap(s, i + 1)
+        } else if wordy(c) {
+            let end = max_end(token_end(s, i), i + 1)
+            if parse_keyword(s[i..end]) {
+                return false
+            }
+            names += 1
+            i = past_gap(s, end)
+        } else {
+            return names > 0 and c == '('
+        }
+    }
+    return false
+}
+
+// Where a < has closed on its line, or -1.
+fn angle_end(s str, at int) -> int {
+    var depth = 0
+    for i in at..len(s) {
+        if line_break(s[i]) {
+            return -1
+        }
+        depth += (s[i] == '<') as int - (s[i] == '>') as int
+        if depth == 0 {
+            return i
+        }
+    }
+    return -1
 }
 
 // The next offset where no space, line break or comment stands.
