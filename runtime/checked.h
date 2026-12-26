@@ -37,9 +37,28 @@ extern PY_OWN const py_place *py_site;
  * is volatile, so it stays also when only writes follow before the next one. The asm also reads
  * the place, so an earlier write to it stays as well and is made before. The asm has no
  * instructions, and the way of a pointer into the heap does not go through it, so
- * there the compiler keeps all that it knows. */
+ * there the compiler keeps all that it knows.
+ *
+ * Clang copies a record from one place to another without a copy on the stack between them, but
+ * only if nothing in between can change the first place, and a store that it knows nothing of
+ * could. So for a record of more than a page a function of the heap makes the store. The
+ * program sees one that only reads, which is what it does to all memory that the program
+ * knows, so nothing it writes moves past the call, and the access needs its result. */
+#ifndef PY_HEAP
+__attribute__((pure))
+#endif
+void *py_followed(const void *p, const py_place *site);
+#ifdef __clang__
+#define PY_QUIET(p) (sizeof(*(p)) > 4096)
+#else
+#define PY_QUIET(p) false
+#endif
 #define PY_FOLLOW(p, site) do { \
         const py_place **at_; \
+        if (PY_QUIET(p)) { \
+            (p) = (__typeof__(p))py_followed(p, site); \
+            break; \
+        } \
         __asm__("" : "+r"(p), "=r"(at_) : "1"(&py_site), "m"(*(p))); \
         *(const py_place *volatile *)at_ = (site); \
     } while (0)

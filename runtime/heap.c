@@ -58,6 +58,10 @@ PY_OWN const py_place *py_here, *py_site;
 PY_OWN uint64_t py_changes;
 py_change py_latest[1024];
 uint64_t py_epoch = 1;
+void *py_followed(const void *p, const py_place *site) {
+    *(const py_place *volatile *)&py_site = site;
+    return (void *)(uintptr_t)p;
+}
 /* The innermost arena of this thread, whose address also tells threads apart, and the
  * one that new memory belongs to. */
 static PY_OWN py_region *py_inner, *py_now;
