@@ -193,8 +193,9 @@ struct Cleanup {
     user bool
     // Whether it frees what its variable holds by then, and not a copy from before.
     direct bool
-    // The call, or null for own.
+    // The call and the whole statement, or null for own.
     call *Node
+    statement *Node
     next *Cleanup
 }
 
@@ -246,6 +247,13 @@ struct Scope {
     // Whether one of them may leave a loop or stop, and up to where that is known.
     astray bool
     astray_until int
+    // Whether they surely never come to the end of the block, and up to where that is known.
+    endless bool
+    endless_until int
+    // Where the last statement is that may depart, or -1, and whether it was sought. See
+    // may_depart.
+    departs int
+    sought bool
     // The first statement of the block, and where the last one is that may have left it, as
     // long as deferred calls have users.
     first *Node
@@ -288,6 +296,8 @@ struct Body {
     emit bool
     constant bool
     script bool
+    // What stands for the function that the script is. See outer_of.
+    top *Decl
     serial int
     // How many names hints gave to results that nothing uses, and where the last one stands.
     results int
@@ -342,6 +352,8 @@ struct Body {
     tracks []*Track
     track_count int
     gathered bool
+    // Whether each name of the function has its track too. See fresh_name.
+    named bool
     // Counts the calls and assignments so far that could change something through a pointer.
     epoch int
     // Counts the calls of library functions that could change the items of a collection.
@@ -355,6 +367,9 @@ struct Body {
     // nothing asked yet.
     after_error int
     watched int
+    // What the call got that advice is about, or null for the advice of a checked run, which
+    // notices any collection that was taken.
+    about *Passed
     // What the statement changes, the last change first.
     turns *Turn
     // Whether the part of a statement that is looked at may be skipped by a run of it.
@@ -366,6 +381,8 @@ struct Body {
     deferred bool
     against *Cleanup
     ending *Scope
+    // Whether the function may not come to that deferred call.
+    unsure bool
     // One more than the place of the cause of the last warning about a skipped path.
     blamed int
 }

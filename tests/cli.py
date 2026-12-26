@@ -4415,10 +4415,53 @@ m.set("k", concat("v"))
             text + "{\ndefer println(s) }\nfree(s)",
             "fn stop() { panic(1) }\n" + text + "defer println(s)\ndefer stop()\nfree(s)",
         ])
+        # Whether the block comes to its end does not matter for the order of its deferred calls.
+        reverse = "the deferred call on line 3 uses 's' after this one has freed it, because deferred calls run in reverse order, so this is a mistake whenever it runs. Move this defer above line 3"
+        self.rejects("fn count() { var k = 0\nwhile k < 2 { k += 1 } }\n", [
+            (text + "defer println(s)\ndefer free(s)\nwhile argc() > 0 {}", reverse.replace("3", "4"), 3),
+            (text + "defer println(s)\ndefer free(s)\ncount()", reverse.replace("3", "4"), 3),
+            (text + "defer println(s)\ndefer free(s)\nwhile true { if argc() == 0 { break } }", reverse.replace("3", "4"), 3),
+            (text + "defer println(s)\ndefer free(s)\nif argc() > 9 { return }\npanic(1)", reverse.replace("3", "4"), 3),
+            (text + "defer free(s)\ndefer free(s)\ncount()", "the defer on line 4 already frees 's', so this is a mistake whenever it runs. Remove one of the two", 3),
+            (text + "defer free(s)\nif argc() == 0 {\ndefer free(s)\ncount() }\nprintln(1)", "the defer on line 4 already frees 's', so this is a mistake whenever it runs. Remove one of the two", 4),
+            # The error is at the defer, not at the last line of its block.
+            (text + "defer println(s)\n{\ndefer free(s)\nprintln(1)\nwhile argc() > 9 {\nprintln(2)\n} }\nprintln(3)", reverse.replace("3", "4"), 4),
+        ])
+        self.accepts("fn count() { var k = 0\nwhile k < 2 { k += 1 } }\nfn stop() { exit(0) }\n", [
+            # None of these comes to the deferred calls.
+            text + "defer println(s)\ndefer free(s)\nexit(0)",
+            text + "defer free(s)\ndefer free(s)\ncount()\nstop()",
+            text + "defer println(s)\ndefer free(s)\nwhile true { if argc() == 0 { exit(0) } }",
+            # Or maybe none ever does, although nothing is wrong.
+            text + "defer println(s)\ndefer free(s)\nif argc() > 9 { return }\nexit(0)",
+            text + "defer println(s)\ndefer free(s)\nif argc() == 0 { stop() }",
+            "fn serve() { while true { println(1) } }\n" + text + "defer free(s)\ndefer free(s)\nserve()",
+            "extern fn _exit(status i32)\n" + text + "defer free(s)\ndefer free(s)\n_exit(0)",
+            "fn a(n int) { if n > 0 { b(n) } else { panic(1) } }\nfn b(n int) { a(n - 1) }\n" + text + "defer free(s)\ndefer free(s)\na(3)",
+            # Here the free runs, and maybe not what was deferred before it.
+            text + "defer free(s)\nif argc() == 0 {\ndefer free(s) }\ncount()\nexit(0)",
+            text + "defer println(s)\nif argc() == 0 {\ndefer free(s)\ncount() }",
+            text + "defer println(s)\nfree(s)\ncount()\nstop()",
+            'var s = concat("ab")\ndefer free(s)\ndefer free(s)\nwhile argc() > 9 { s = "b" }\nexit(0)',
+        ])
         # A checked run stops at each kind.
-        for code in (text + "free(s)\ndefer println(s)", text + "defer println(s)\ndefer free(s)"):
+        for code in (text + "free(s)\ndefer println(s)", text + "defer println(s)\ndefer free(s)", text + "defer println(s)\ndefer free(s)\nvar k = 0\nwhile k < 2 { k += 1 }"):
             self.source.write_text(code + "\n")
             self.invoke("run", "main.pylos", status=1)
+
+    def test_a_method_that_never_returns_goes_by_the_type_of_its_receiver(self):
+        types = "struct Quit { n int }\nstruct Show { n int }\nstruct Box { q Quit, w Show }\n"
+        methods = ["fn Quit.end(q Quit) { println(q.n); exit(0) }\n", "fn Show.end(w Show) { println(w.n) }\n", "fn Quit.far(q Quit) { q.end() }\n", "fn make() -> Quit => Quit { n: 1 }\n"]
+        body = 'let s = concat("ab")\ndefer free(s)\ndefer free(s)\nlet q = Quit { n: 1 }\nlet w = Show { n: 2 }\nlet box = Box { q: q, w: w }\nlet qs = [q]\nprintln(box.q.n, w.n, qs[0].n)\n'
+        double = "already frees 's', so this is a mistake whenever it runs. Remove one of the two"
+        for start, end in (("fn go() {\n", "\n}\n"), ("", "\n"), ('test "t" {\n', "\n}\n")):
+            for call, error in (("q.end()", None), ("w.end()", double), ("q.far()", None), ("make().end()", None), ("box.q.end()", None), ("box.w.end()", double),
+                                # Only a check of the receiver can tell its type, so nothing is certain.
+                                ("qs[0].end()", None)):
+                code = start + body + call + end
+                for text in (types + "".join(methods) + code, code + "".join(reversed(methods)) + types):
+                    with self.subTest(start=start, call=call, text=text):
+                        self.check(text, error)
 
     def test_a_change_counts_wherever_the_call_stands(self):
         pre = "fn two(a int, b int) -> int => a + b\nfn f() -> int {\nvar xs List[int] = List.new()\nxs.push(1)\nxs.push(2)\nvar ys = [0, 0]\nlet v = xs[..]\n"
@@ -4461,7 +4504,7 @@ h.push(1)
         taken = "a later part of the same expression changes this "
         self.rejects(pre, [
             ("println(xs, xs.remove(0))", taken + "List after it was taken, in List.remove. Write let value = xs.remove(0) on the line before, and use value there", 1),
-            ("if argc() > 9 { println(xs, xs.remove(0)) }", taken + "List after it was taken, in List.remove, so this is a mistake whenever it runs. Write let value = xs.remove(0) on the line before, and use value there", 1),
+            ("if argc() > 9 { println(xs, xs.remove(0)) }", taken + "List after it was taken, in List.remove, so this is a mistake whenever it runs. Make that change in a statement of its own before this one", 1),
             ("while concat(xs, xs.remove(0)) == \"\" { println(1) }", taken + "List after it was taken, in List.remove. A line before the loop would run only once, so write while true, "
              "make that change in the first line of the loop, and test the condition after it", 1),
             ("println(argc() > 9 and concat(xs, xs.remove(0)) == \"\")", taken + "List after it was taken, in List.remove, so this is a mistake whenever it runs. A run may skip that part, "
@@ -4548,8 +4591,11 @@ let q = &m
                 found = json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"]
                 self.assertEqual([(w["code"], w["line"]) for w in found], [("stale-argument", 21)])
                 call = re.sub(r" else 0$|^\*", "", later)
-                self.assertRegex(found[0]["message"], rf"^a later part of the same expression may change this (Map|List) after it was taken, in {re.escape(call)}\. "
-                                 rf"Write let {name} = {re.escape(later)} on the line before, and use {name} there$")
+                # What calls something before the change could show that it runs earlier.
+                advice = f"Write let {name} = {later} on the line before, and use {name} there"
+                if "same(" in value or "len(" in value:
+                    advice = "An earlier part of this statement has an effect or reads what may change, so give each part a line of its own before it, in the order meant"
+                self.assertRegex(found[0]["message"], rf"^a later part of the same expression may change this (Map|List) after it was taken, in {re.escape(call)}\. {re.escape(advice)}$")
                 self.source.write_text(pre + f"let {name} = {later}\nprintln(" + value.replace("@", name) + ")\n}\n")
                 self.assertEqual(json.loads(self.invoke("check", "--json", "main.pylos").stdout)["warnings"], [])
         self.source.write_text(pre + "show(t.text, t.text.take())\n}\n")
@@ -4561,6 +4607,75 @@ let q = &m
         # How far apart the two arguments are does not matter.
         self.source.write_text(pre + "println(m, " + "1, " * 200 + 'intern(&m, "a"))\n}\n')
         self.assertIn(b"may change this Map", self.invoke("check", "main.pylos").stderr)
+
+    def test_advice_about_a_later_argument_fits_where_it_stands(self):
+        """The name is free in the whole function, there is a line before, and nothing sees that the call runs earlier."""
+        pre = """enum Mode { Fast, Slow }
+struct Point { x int, mode Mode }
+const limit = 4
+fn add(xs *List[int]) -> int { xs.push(1); return 1 }
+fn both(xs *List[int], n *int) -> int { xs.push(1); *n += 1; return *n }
+fn size(xs List[int], n int) -> int => len(xs) + n
+fn show(a int, xs List[int], n int) -> int => a + len(xs) + n
+fn slow(mode Mode, xs List[int], n int) { println(mode == Mode.Slow, len(xs), n) }
+fn items(xs List[int], all []int) { println(len(xs), all) }
+fn hidden(xs *List[int]) -> int { let n = len(*xs); { var xs List[int] = List.new(); xs.push(n); xs.free() }; return n }
+fn looped(xs *List[int]) -> int { var ys List[int] = List.new(); for xs in [&ys] { xs.push(1) }; ys.free(); return len(*xs) }
+fn other(xs *List[int], ys *List[int]) -> int { xs.push(1); *ys = List.new(); return 1 }
+fn after(xs *List[int]) -> int { { var xs List[int] = List.new(); xs.push(1); xs.free() }; xs.push(1); return 1 }
+"""
+        start = "var xs List[int] = List.new()\nvar t = 1\nvar p = Point { x: 1, mode: Mode.Slow }\nlet k = [1, 2]\n"
+        before = "Write let {0} = {1} on the line before, and use {0} there"
+        order = "An earlier part of this statement has an effect or reads what may change, so give each part a line of its own before it, in the order meant"
+        plain = "Make that change in a statement of its own before this one"
+        for code, advice in (
+            ("t = size(xs, add(&xs))", [before.format("n", "add(&xs)")]),
+            ("let n = size(xs, add(&xs))\nprintln(n)", [before.format("result", "add(&xs)")]),
+            ("t = size(xs, add(&xs))\nlet n = 2\nprintln(n)", [before.format("result", "add(&xs)")]),
+            ("for n in 0..2 { println(n) }\nt = size(xs, add(&xs))", [before.format("result", "add(&xs)")]),
+            ("t = size(xs, size(xs, add(&xs)))", [before.format("n", "size(xs, add(&xs))"), before.format("result", "add(&xs)")]),
+            ("t = size(xs, add(&xs))\nt = size(xs, add(&xs))\nt = size(xs, add(&xs))", [before.format(name, "add(&xs)") for name in ("n", "result", "result2")]),
+            ("t = size(\nxs, add(&xs))", ["Write let n = add(&xs) above line 18, and use n there"]),
+            # Nothing before it can change.
+            ("t = show(limit + 1, xs, add(&xs))", [before.format("n", "add(&xs)")]),
+            ("t += show(p.x * -2 + k[1], xs, add(&xs))", [before.format("n", "add(&xs)")]),
+            ("p.x = show(t, xs, add(&xs))", [before.format("n", "add(&xs)")]),
+            ("slow(Mode.Slow, xs, add(&xs))", [before.format("n", "add(&xs)")]),
+            ("println(xs, -t, \"a\", add(&xs))", [before.format("value", "add(&xs)")]),
+            # Something may.
+            ("t = show(size(xs, 1), xs, add(&xs))", [order]),
+            ("t = show(t, xs, both(&xs, &t))", [order]),
+            ("t += show(1, xs, both(&xs, &t))", [order]),
+            ("t = show(p.x, xs, both(&xs, &p.x))", [order]),
+            ("println(add(&xs), size(xs, add(&xs)))", [order]),
+            ("var ys List[int] = List.new()\nprintln(ys, xs, other(&xs, &ys))", [order]),
+            ("let q = &p\nt = show(q.x, xs, add(&xs))", [order]),
+            ("while show(add(&xs), xs, add(&xs)) < 0 { break }", ["A line before the loop would run only once, so write while true, give each part of the condition a line of its own at the start of the loop, in the order meant, and test the condition after them"]),
+            ("defer println(add(&xs), xs, add(&xs))", ["Both run at the end of the block, so write a function that gives each part a line of its own, in the order meant, and defer a call of it"]),
+            # There is no line before.
+            ("match t {\n1 => println(xs, add(&xs))\n_ => {}\n}", ["Put { } around this arm. " + plain]),
+            ("match t {\n1 => println(add(&xs), xs, add(&xs))\n_ => {}\n}", ["Put { } around this arm. " + order]),
+            ("match t {\n1 => {\nprintln(xs, add(&xs))\n}\n_ => {}\n}", [before.format("value", "add(&xs)")]),
+            ("if t == 1 { println(xs, add(&xs)) }", [plain]),
+            ("println(1); println(xs, add(&xs))", [plain]),
+            ("println(xs, add(&xs) + add(&xs) + add(&xs) + add(&xs) + add(&xs) + add(&xs) + add(&xs))", [plain]),
+            ("items(xs, [add(&xs)])", [plain]),
+            ("println(xs, add(&xs), t, add(&xs))", [plain]),
+            ("println(xs, max(add(&xs),\n1))", [plain]),
+            # Another variable of that name is changed.
+            ("t = size(xs, hidden(&xs))", []),
+            ("t = size(xs, looped(&xs))", []),
+            ("t = size(xs, after(&xs))", [before.format("n", "after(&xs)")]),
+        ):
+            with self.subTest(code=code):
+                self.source.write_text(pre + start + code + "\n")
+                found = json.loads(self.invoke("check", "--json", "main.pylos").stdout)
+                self.assertEqual([], found["diagnostics"])
+                self.assertEqual([w["code"] for w in found["warnings"]], ["stale-argument"] * len(advice))
+                for item, words in zip(found["warnings"], advice):
+                    self.assertRegex(item["message"], r"^a later part of the same expression may change this List after it was taken, in \w+\(&xs.*?\)\. " + re.escape(words) + "$")
+        self.source.write_text(pre + "fn total(xs *List[int]) -> int => size(*xs, add(xs))\nvar xs List[int] = List.new()\nprintln(total(&xs))\nxs.free()\n")
+        self.assertIn(b"in add(xs). Write this function with { } and return in the place of =>. Make that change in a statement of its own before this one", self.invoke("check", "main.pylos").stderr)
 
     def test_a_collection_that_a_call_took_stays_as_it_was(self):
         """A later argument may give the variable another one, or fill an empty one that has no storage."""

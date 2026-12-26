@@ -44,6 +44,8 @@ struct Type {
     inner *Type
     count int
     fields *Member
+    // The field of a struct that was asked for last. See member.
+    near *Member
     // The cases of an enum, in order.
     variants *Node
     // The struct or enum that declares it, unless that is generic.
@@ -203,8 +205,14 @@ struct Decl {
     // parameter that was looked at. See alters_of.
     asked uint
     alters *Alter
+    // A bit for each parameter that was looked at for a variable of its name in a block of the
+    // body, and one for each that has it.
+    looked uint
+    hidden uint
     // Whether a call may end the program. See may_end.
     ending Ending
+    // The same without what only an error does. See may_depart.
+    parting Ending
     // Whether a call never returns. See is_final.
     finality Finality
     final_turn int
@@ -504,10 +512,23 @@ fn type_decl(ty *Type) -> *Decl => match ty.generic == null {
     false => ty.generic,
 }
 
+// Look from the field that was asked for last. An expression is asked about several times, and
+// code often goes through the fields in order.
 fn member(ty *Type, name str) -> *Member {
-    var f = ty.fields
+    var f = ty.near
     while f != null and f.name != name {
         f = f.next
+    }
+    if f != null {
+        ty.near = f
+        return f
+    }
+    f = ty.fields
+    while f != null and f.name != name {
+        f = f.next
+    }
+    if ty.kind == T.Record {
+        ty.near = f
     }
     return f
 }
@@ -901,6 +922,7 @@ fn instantiate(p *Program, src *Source, at int, d *Decl, args *TypeArg) -> *Decl
             a = a.next
         }
         item.ty.fields = members(p, item)
+        item.ty.near = null
     } else {
         p.type_id += 1
         // No source name starts with a digit.
@@ -1198,6 +1220,7 @@ fn reject_endless(p *Program, last *Type) {
         if endless(p, t, t) {
             // Later bodies can use it too, so leave it without its fields.
             t.fields = null
+            t.near = null
             endless_error(p, t, t)
         }
         t = t.next

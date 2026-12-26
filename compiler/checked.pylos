@@ -315,7 +315,7 @@ fn note_taken(b *Body, list *Taken, part *Node, name str) {
         return
     }
     let m = b.mem
-    line(b, cat5(m, "{ static const py_place site = {", c_quote(m, earlier_line(b, part, name)), ", ", loc(b, part.at), "};"))
+    line(b, cat5(m, "{ static const py_place site = {", c_quote(m, earlier_line(b, null, part, name)), ", ", loc(b, part.at), "};"))
     var taken = list
     while taken != null {
         line(b, cat5(m, "py_note_taken(", taken.changes, ", &", taken.same, ", &site);"))

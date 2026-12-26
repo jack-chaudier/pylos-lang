@@ -515,6 +515,10 @@ fn look(ids Map[str, int], name str) -> int => ids.get(name) else -1
 struct Table { ids Map[str, int], xs List[int] }
 fn Table.intern(t *Table, name str) -> str { return intern(&t.ids, name) }
 fn grow(t *Table) -> int { t.xs.push(1); return len(t.xs) }
+fn more(xs *List[int]) -> int { xs.push(1); return 1 }
+fn note(xs *List[int], n int) -> int { println("note ", n); return more(xs) }
+fn count(xs *List[int], n *int) -> int { *n += more(xs); return *n }
+fn skip(n int, xs List[int], m int) -> int { println("skip ", n, m); return n }
 """
 S = 'let s = concat("ab ")\n'
 X = "var xs = List.from([1, 2, 3])\n"
@@ -535,7 +539,14 @@ MEMORY = [start + body for start in (S, S.replace("let", "var")) for body in (
     if not (place == "p" and ("look" in use or "println(@," in use))] + [
     M + "defer ids.free()\nprintln(look(same(ids), intern(&ids, \"a\")))", M + "defer ids.free()\nprintln(look(if c { same(ids) } else { ids }, intern(&ids, \"a\")))", M + "defer ids.free()\nprintln(ids, *ids.at(\"a\"))",
     M + "let p = &ids\ndefer p.free()\nprintln(*p, p.remove(\"a\") else 0)", M + "defer ids.free()\nlet p = &ids\nprintln(look(*p, intern(p, \"a\")))", "var t Table = Table { .. }\ndefer t.ids.free()\nprintln(t.ids.get(t.intern(\"a\")) else -1)",
-    "var t Table = Table { .. }\ndefer t.xs.free()\nprintln(size(t.xs, grow(&t)))"]
+    "var t Table = Table { .. }\ndefer t.xs.free()\nprintln(size(t.xs, grow(&t)))"] + [
+    X + "defer xs.free()\n" + body for body in ("println(size(xs, size(xs, more(&xs))))", "let n = size(xs, more(&xs))\nprintln(n)", "println(size(xs, more(&xs)))\nlet n = 5\nprintln(n)", "println(size(xs, more(&xs)), 1)\nprintln(size(xs, more(&xs)))",
+        "println(1, len(X), xs, more(&xs))".replace("len(X)", '"a"'), "var i = 1\ni += size(xs, more(&xs))\nprintln(i)", "println(\n1,\nsize(xs, more(&xs)))", "match len(xs) {\n3 => {\nprintln(size(xs, more(&xs)))\n}\n_ => {}\n}")]
+# These print the same after each step, because the call does not look at the old value of the list.
+ORDER = [X + "var i = 1\ndefer xs.free()\n" + body for body in (
+    "skip(1, xs, note(&xs, 2))", "skip(i, xs, more(&xs))", "skip(i, xs, count(&xs, &i))", "skip(note(&xs, 1), xs, note(&xs, 2))", "println(note(&xs, 1), skip(1, xs, note(&xs, 2)))", "skip(1, xs, skip(note(&xs, 3), xs, note(&xs, 2)))",
+    "i += skip(1, xs, count(&xs, &i))\nprintln(i)", "match i {\n1 => skip(1, xs, note(&xs, 2))\n_ => {}\n}", "if i == 1 { skip(1, xs, note(&xs, 2)) }", "let n = skip(1, xs, skip(2, xs, note(&xs, 2)))\nprintln(n)",
+    "let p = &i\nskip(*p, xs, count(&xs, p))", "var ys = [1, 2]\nskip(ys[1], xs, count(&xs, &ys[1]))", "var ys = [1, 2]\nskip(ys[1], xs, note(&xs, 2))")]
 
 
 def follow_memory(lines, message, line):
@@ -549,10 +560,14 @@ def follow_memory(lines, message, line):
         above = int(found[3]) - 1 if found[3] else at
         lines[gone] = ""
         lines.insert(above, found[2])
-    elif found := re.search(r"Write let (\w+) = (.*) on the line before, and use \1 there$", message):
-        assert found[2] in text, (message, text)
-        head, _, tail = text.rpartition(found[2])
-        lines[at:at + 1] = [f"let {found[1]} = {found[2]}", head + found[1] + tail]
+    elif found := re.search(r"Write let (\w+) = (.*) (?:on the line before|above line (\d+)), and use \1 there$", message):
+        above = int(found[3]) - 1 if found[3] else at
+        while found[3] and found[2] not in lines[at]:
+            at += 1
+        assert found[2] in lines[at], (message, text)
+        head, _, tail = lines[at].rpartition(found[2])
+        lines[at] = head + found[1] + tail
+        lines.insert(above, f"let {found[1]} = {found[2]}")
     elif re.search(r"[Rr]emove (this free|one of the two|it or this free)$", message, re.IGNORECASE):
         lines[at] = ""
     elif message.endswith("Move the free after the last use"):
@@ -565,12 +580,15 @@ def follow_memory(lines, message, line):
 
 def memory_failures(compiler, folder, workers=4):
     """Every mistake with memory that is accepted, or whose advice does not lead to a program that runs, frees
-    everything once and has no warning, and how many there were of each kind."""
+    everything once and has no warning, and how many there were of each kind. One of ORDER also has to print the same."""
     def go(job):
         number, body = job
         source = pathlib.Path(folder) / f"memory{number}.pylos"
         lines = (MEMORY_START + "fn f(c bool) {\n" + body + "\n}\nf(no())\n").split("\n")
-        given, said = "\n".join(lines), []
+        given, said, shown = "\n".join(lines), [], None
+        if number >= len(MEMORY):
+            source.write_text(given)
+            shown = subprocess.run([compiler, "run", str(source)], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL).stdout
         for step in range(6):
             source.write_text("\n".join(lines))
             found = json.loads(subprocess.run([compiler, "check", "--json", str(source)], capture_output=True, text=True, timeout=600).stdout)
@@ -583,12 +601,12 @@ def memory_failures(compiler, folder, workers=4):
                 return "without code", [], said
             lines = following
         result = subprocess.run([compiler, "run", "--leaks", str(source)], capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
-        if not said or found or result.returncode or result.stderr:
+        if not said or found or result.returncode or result.stderr or (shown is not None and (shown == "" or result.stdout != shown)):
             return "wrong", [(given, said, "\n".join(lines), result.stderr[:600])], said
         return "followed", [], said
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(go, enumerate(MEMORY)))
+        results = list(pool.map(go, enumerate(MEMORY + ORDER)))
     return [x for _, bad, _ in results for x in bad], collections.Counter(outcome for outcome, _, _ in results), [said for outcome, _, said in results if outcome == "without code"]
 
 

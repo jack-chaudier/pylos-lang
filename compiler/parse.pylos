@@ -813,6 +813,8 @@ fn parse_item(p *Parser, kind K) -> *Node {
             item.b = parse_block(p)
         } else {
             item.b = parse_statement(p)
+            // It has no line of its own. See earlier_line.
+            item.flag = true
         }
     } else {
         if kind == K.Param and unnamed(p) {

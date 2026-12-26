@@ -368,6 +368,7 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
         }
         if k == K.Struct or k == K.Enum {
             d.ty.fields = members(p, d)
+            d.ty.near = null
         } else if k == K.Fn {
             signature(p, d, prototypes)
         } else if k == K.Test {

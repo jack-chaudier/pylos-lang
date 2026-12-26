@@ -112,6 +112,11 @@ struct Events {
 struct Track {
     name str
     deeds [5]Events
+    // For the names in advice: whether the function has the name, what the advice about the
+    // place that is written in the name called its result, and how many numbers were tried.
+    present bool
+    given str
+    tried int
     next *Track
 }
 
@@ -784,6 +789,7 @@ fn note_defer(b *Body, item *Cleanup, n *Node) {
     item.link = released(b, n)
     item.user = calls_own(b, n)
     item.call = n
+    item.statement = b.statement
     item.direct = n.a != null and item.link.at == n.a.at
     count_cleanup(item)
 }
@@ -1006,7 +1012,11 @@ fn keep_marks(b *Body) {
             while root.users != null and root.users.item.at > item.at {
                 root.users = root.users.next
             }
-            check_users(b, root)
+            // The error belongs to the defer, not to the last statement of the block.
+            let last = b.statement
+            b.statement = item.statement
+            check_users(b, root, false)
+            b.statement = last
         }
         user = user or item.user
         item = item.next
@@ -1397,7 +1407,7 @@ fn reject_deferred(b *Body, n *Node, item *Binding, found *Mark) {
     }
     let inner = b.scope
     b.scope = b.ending
-    b.apart = false
+    b.apart = b.unsure
     blame(b, user.at, b.statement, what, "", advice)
     b.scope = inner
 }
@@ -1927,7 +1937,7 @@ fn note_done(b *Body, n *Node, turns *Turn) {
     var turn = turns
     while turn != null and b.viewed {
         if turn.sure {
-            check_users(b, turn.root)
+            check_users(b, turn.root, false)
         }
         turn = turn.next
     }
@@ -1954,12 +1964,12 @@ fn note_done(b *Body, n *Node, turns *Turn) {
         let item = find_binding(b, x.name)
         if item != link.root and not shared(b, item) {
             add_mark(b, item, by, n.a.at, "")
-            check_users(b, item)
+            check_users(b, item, false)
         }
     }
     if still_now(b, &link, n.a.at) {
         add_mark(b, link.root, by, n.a.at, "")
-        check_users(b, link.root)
+        check_users(b, link.root, false)
     }
 }
 
@@ -2379,6 +2389,186 @@ fn gets_to(b *Body, last *Scope) -> bool {
     return false
 }
 
+// Whether a call that this statement defers surely runs before the deferred calls of an outer
+// block, or of the current one if that is the last, whenever those run. The deferred calls of
+// one block run together or not at all, so a loop or a call that may not end does not matter
+// in the rest of the block. It does after the block, where only this call may have run. It
+// also does after a free that is not deferred: free(s) is right before a call that ends the
+// program, although the function has a deferred call that uses s.
+fn runs_before(b *Body, last *Scope) -> bool {
+    let inner = b.scope
+    if rest_after(b.p, inner) != Rest.Unsure or never_ends(b, inner) {
+        return false
+    }
+    if inner != last {
+        if inner.loop and inner.prev.now.kind == K.While {
+            return false
+        }
+        b.scope = inner.prev
+        let gets = gets_to(b, last)
+        b.scope = inner
+        if not gets {
+            return false
+        }
+    }
+    b.unsure = true
+    return true
+}
+
+// Whether running this may stop the program where nothing is wrong, or go on for ever: exit, a
+// function of C, a loop without an end, functions that call each other in a circle, or the join
+// of a thread. A program can always take that way, so a mistake after it is not certain.
+fn may_depart(p *Program, d *Decl, first *Node) -> bool {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.While and n.a.kind == K.Bool and n.a.flag and not leaves(n.b, false) {
+            return true
+        }
+        // To find the method takes a look at the whole function, so first see if it matters.
+        if k == K.Method and methods_named(p, n.name) != null and any_departs(p, n.name) {
+            let method = spelled_method(p, d, n, 0)
+            if method == null or departs(p, method) {
+                return true
+            }
+        }
+        if (k == K.Call or k == K.Spawn) and n.name != "" {
+            let called = find(p, n.src, n.name, null, -1)
+            if called == null or standard(called.src) {
+                if n.name == "exit" or (n.name == "join" and n.a != null and n.a.next == null) {
+                    return true
+                }
+            } else if called.n.kind == K.Fn and departs(p, called) {
+                return true
+            }
+        }
+        if may_depart(p, d, n.a) or may_depart(p, d, n.b) or may_depart(p, d, n.c) or may_depart(p, d, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn departs(p *Program, d *Decl) -> bool {
+    if standard(d.src) or constructed(d.n) != null {
+        return false
+    }
+    // After an error, a body can be without the statement that matters.
+    if d.n.flag or p.log.restarts > 0 {
+        return true
+    }
+    if d.parting == Ending.Unknown {
+        // This is the answer for a function that calls itself.
+        d.parting = Ending.Perhaps
+        if not may_depart(p, d, d.n.c) {
+            d.parting = Ending.Never
+        }
+    }
+    return d.parting == Ending.Perhaps
+}
+
+// Whether one of the methods with this name may do so, or never returns. If only a check of the
+// receiver can say which one a call means, nothing is certain.
+fn any_departs(p *Program, name str) -> bool {
+    var item = methods_named(p, name).first
+    while item != null {
+        if departs(p, item.d) or is_final(p, item.d) {
+            return true
+        }
+        item = item.next
+    }
+    return false
+}
+
+// The function or test that a body belongs to. For a script it is one that is made up, with
+// the statements of the script and no parameters.
+fn outer_of(b *Body) -> *Decl {
+    if not b.script {
+        return b.p.current
+    }
+    if b.top == null {
+        b.top = take(b.mem, sizeof(Decl)) as *Decl
+        b.top.src = b.src
+        b.top.n = node(b.src, K.Fn, 0)
+        b.top.n.c = b.p.script
+    }
+    return b.top
+}
+
+// Settle for each function that a statement calls whether it returns, so that comes_to_end
+// only has to look at the statement itself.
+fn settle_calls(p *Program, first *Node) {
+    var n = first
+    while n != null {
+        if n.kind == K.Call and n.name != "" {
+            let d = find(p, n.src, n.name, null, -1)
+            if d != null {
+                is_final(p, d)
+            }
+        } else if n.kind == K.Method {
+            let methods = methods_named(p, n.name)
+            var item *Listed = null
+            if methods != null {
+                item = methods.first
+            }
+            while item != null {
+                is_final(p, item.d)
+                item = item.next
+            }
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            settle_calls(p, part)
+        }
+        n = n.next
+    }
+}
+
+// Whether the statements after the current one surely stop the program, or may do so where
+// nothing is wrong. Then maybe no deferred call of the block runs in any run. Which method a
+// call means goes by the type of its receiver, as in is_final. The answer is kept as in
+// rest_after.
+fn never_ends(b *Body, s *Scope) -> bool {
+    let outer = outer_of(b)
+    if not s.sought {
+        s.sought = true
+        s.departs = -1
+        settle_calls(b.p, s.now.next)
+        var x = s.now.next
+        while x != null {
+            let next = x.next
+            x.next = null
+            if may_depart(b.p, outer, x) {
+                s.departs = x.at
+            }
+            x.next = next
+            x = next
+        }
+    }
+    if s.now.at < s.departs {
+        return true
+    }
+    if s.now.at < s.endless_until {
+        return s.endless
+    }
+    s.endless = false
+    s.endless_until = ever
+    var n = s.now.next
+    while n != null {
+        let next = n.next
+        n.next = null
+        s.endless = comes_to_end(b.p, outer, n)
+        let left = s.endless or leaves(n, false)
+        n.next = next
+        if left {
+            s.endless_until = n.at
+            return s.endless
+        }
+        n = next
+    }
+    return false
+}
+
 // Reject a free of memory that a deferred call will surely free again.
 fn check_again(b *Body, link *Bond, x *Node, at int, deferred bool) {
     let root = link.root
@@ -2420,7 +2610,8 @@ fn check_both(b *Body, link *Bond, x *Node, at int, deferred bool, s *Scope, ite
         return
     }
     // Look at the rest of the function last, because that takes the longest.
-    if not still_now(b, link, at) or not gets_to(b, s) {
+    b.unsure = false
+    if not still_now(b, link, at) or not (gets_to(b, s) or (deferred and runs_before(b, s))) {
         return
     }
     let m = b.mem
@@ -2429,7 +2620,10 @@ fn check_both(b *Body, link *Bond, x *Node, at int, deferred bool, s *Scope, ite
     }
     let other = cat(m, "the defer on line ", line_of(b, item.at))
     if deferred {
+        let outer = b.apart
+        b.apart = b.unsure
         blame(b, item.at, x, cat4(m, other, " already frees '", root.name, "'"), "", "Remove one of the two")
+        b.apart = outer
         return
     }
     blame(b, item.at, x, cat4(m, other, " frees '", root.name, "' again"), "", "Remove it or this free")
@@ -2459,7 +2653,7 @@ fn check_defer(b *Body, item *Cleanup, n *Node) {
             true => "List.free",
             false => ""
         })
-        check_users(b, root)
+        check_users(b, root, true)
         drop_last(b, mark)
     }
 }
@@ -2506,8 +2700,8 @@ fn add_user(b *Body, on *Binding, call *Cleanup) {
 }
 
 // Reject the end of a value or of a view that a deferred call will surely use. Its mark is
-// there already.
-fn check_users(b *Body, on *Binding) {
+// there already. deferred says whether a deferred call is the one that ends it.
+fn check_users(b *Body, on *Binding, deferred bool) {
     if b.deferring or on.users == null {
         return
     }
@@ -2525,7 +2719,8 @@ fn check_users(b *Body, on *Binding) {
         if not always_from(b, user.item.at, user.scope) {
             return
         }
-        if gets_to(b, user.scope) {
+        b.unsure = false
+        if gets_to(b, user.scope) or (deferred and runs_before(b, user.scope)) {
             item = next_user(b, item, from, user)
         } else {
             item = null
@@ -3264,7 +3459,7 @@ fn check_passed(b *Body, passed *Passed, x *Node, param *Node) {
         entry.item = null
         let outer = b.apart
         b.apart = outer or not surely_evaluates(b.statement, item)
-        blame(b, entry.root.at, item, cat5(m, "a later part of the same expression changes this ", owner_name(entry.root.v.ty), " after it was taken, in ", found.name, ""), "", earlier_line(b, x, name))
+        blame(b, entry.root.at, item, cat5(m, "a later part of the same expression changes this ", owner_name(entry.root.v.ty), " after it was taken, in ", found.name, ""), "", earlier_line(b, entry, x, name))
         b.apart = outer
     }
     if warns(b) {
@@ -3398,25 +3593,272 @@ fn declared_call(b *Body, n *Node) -> *Node {
     return call
 }
 
-// How to evaluate a part of an expression before the rest.
-fn earlier_line(b *Body, part *Node, name str) -> str {
+// How to evaluate a part of an expression before the rest. Advice with code can be followed to
+// the letter: the name is free in the whole function, there is a line before the statement, and
+// nothing before the part shows that it runs earlier now.
+fn earlier_line(b *Body, about *Passed, part *Node, name str) -> str {
+    b.about = about
     let now = b.statement
-    if now != null and now.kind == K.While and surely_evaluates(now.a, part) {
+    if now == null {
+        return "Make that change in a statement of its own before this one"
+    }
+    let alone = goes_first(b, now, part)
+    if now.kind == K.While and surely_evaluates(now.a, part) {
+        if not alone {
+            return "A line before the loop would run only once, so write while true, give each part of the condition a line of its own at the start of the loop, in the order meant, and test the condition after them"
+        }
         return "A line before the loop would run only once, so write while true, make that change in the first line of the loop, and test the condition after it"
     }
-    if now != null and now.kind == K.Defer {
+    if now.kind == K.Defer {
+        if not alone {
+            return "Both run at the end of the block, so write a function that gives each part a line of its own, in the order meant, and defer a call of it"
+        }
         return "Both run at the end of the block, so write a function that makes that change in its first line, and defer a call of it"
     }
-    if now != null and not surely_evaluates(now, part) {
+    if not surely_evaluates(now, part) {
         return "A run may skip that part, so do not move it before this statement. Write an if around what needs it, and make that change in a line of its own there"
     }
     let m = b.mem
-    let text = source_of(b, part)
-    if len(text) > 60 or text == "" {
-        return "Make that change in a statement of its own before this one"
+    var braces = ""
+    if now.kind == K.Return and now.a != null and now.at == now.a.at {
+        braces = "Write this function with { } and return in the place of =>. "
+    } else if arm_without_braces(b, now) {
+        braces = "Put { } around this arm. "
     }
-    let result = free_name(b, name, "result")
-    return cat5(m, "Write let ", result, " = ", text, cat3(m, " on the line before, and use ", result, " there"))
+    if not alone {
+        return cat(m, braces, "An earlier part of this statement has an effect or reads what may change, so give each part a line of its own before it, in the order meant")
+    }
+    let text = source_of(b, part)
+    // An array for a slice needs a var and [..].
+    let ty = probe(b, part).ty
+    if braces != "" or len(text) > 60 or text == "" or ty == null or ty.kind == T.Array or not starts_line(b.src.text, now.at) or not once(b.src.text, now.at, part, text) {
+        return cat(m, braces, "Make that change in a statement of its own before this one")
+    }
+    var before = "on the line before"
+    if line_of(b, now.at) != line_of(b, part.at) {
+        before = cat(m, "above line ", line_of(b, now.at))
+    }
+    let result = fresh_name(b, part, name)
+    return cat5(m, "Write let ", result, " = ", text, cat5(m, " ", before, ", and use ", result, " there"))
+}
+
+// Whether a statement is all of an arm, as in 0 => f(x).
+fn arm_without_braces(b *Body, n *Node) -> bool {
+    let outer = b.scope.prev
+    if outer == null or outer.now == null or outer.now.kind != K.Switch {
+        return false
+    }
+    var arm = outer.now.b
+    while arm != null and arm.b != n {
+        arm = arm.next
+    }
+    return arm != null and arm.flag
+}
+
+// Whether only spaces come before a place in its line.
+fn starts_line(s str, at int) -> bool {
+    var i = at - 1
+    while i >= 0 and (s[i] == ' ' or s[i] == '\t') {
+        i -= 1
+    }
+    return i < 0 or s[i] == '\n'
+}
+
+// Whether the text of a part stands in one line, and only once from the start of its statement
+// to the end of that line. Otherwise "use n there" does not say where.
+fn once(s str, from int, part *Node, text str) -> bool {
+    if s[part.at..part.end] != text {
+        return false
+    }
+    var i = from
+    while i < len(s) and (i < part.end or s[i] != '\n') {
+        if i != part.at and s[i] == text[0] and i + len(text) <= len(s) and s[i..i + len(text)] == text {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// A name for the value of a part of an expression that the function has nowhere yet: this one
+// if it can be, or result. The part keeps it when advice about it is asked for again, and no
+// other part gets it.
+fn fresh_name(b *Body, part *Node, name str) -> str {
+    if not b.named {
+        b.named = true
+        if b.p.current != null {
+            keep_names(b, b.p.current.n.a)
+            keep_names(b, b.p.current.n.d)
+        }
+        keep_names(b, whole_body(b))
+    }
+    let about = named_track(b, number(b.mem, part.at))
+    if about.given != "" {
+        return about.given
+    }
+    var found = name
+    let results = named_track(b, "result")
+    while found == "_" or named_track(b, found).present or intrinsic(found) or find(b.p, b.src, found, null, -1) != null {
+        results.tried += 1
+        found = match results.tried {
+            1 => "result",
+            _ => cat(b.mem, "result", number(b.mem, results.tried))
+        }
+    }
+    named_track(b, found).present = true
+    about.given = found
+    return found
+}
+
+fn named_track(b *Body, name str) -> *Track {
+    let track = track_of(b, name)
+    if track == null {
+        return new_track(b, name)
+    }
+    return track
+}
+
+fn keep_names(b *Body, first *Node) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if n.name != "" and k != K.Str and k != K.Unary and k != K.Binary and k != K.Assign and k != K.Field and k != K.Method and k != K.Init {
+            named_track(b, n.name).present = true
+        }
+        keep_names(b, n.a)
+        keep_names(b, n.b)
+        keep_names(b, n.c)
+        keep_names(b, n.d)
+        n = n.next
+    }
+}
+
+// Whether a part of a statement could as well run before everything else in it: what comes
+// before it has no effect, and is nothing that the part may change.
+fn goes_first(b *Body, now *Node, part *Node) -> bool {
+    var seen = false
+    if now.kind == K.Let or now.kind == K.Var {
+        comes_to(b, now.b, part, &seen)
+    } else if now.kind == K.Assign {
+        if comes_to(b, now.a, part, &seen) {
+            return not seen and unmoved(b, now.b, part)
+        }
+        // The value of a place that only gets a new one is not read.
+        seen = seen and (now.name != "=" or not place_stays(b, now.a, part))
+        comes_to(b, now.b, part, &seen)
+    } else if now.kind == K.Range {
+        let _ = comes_to(b, now.a, part, &seen) or comes_to(b, now.b, part, &seen) or comes_to(b, now.c, part, &seen)
+    } else {
+        comes_to(b, now.a, part, &seen)
+    }
+    return not seen
+}
+
+// Go through expressions in the order in which they are evaluated, up to a part of one. The
+// result says whether it is in one of them, and seen whether something before it can tell that
+// the part runs earlier.
+fn comes_to(b *Body, first *Node, part *Node, seen *bool) -> bool {
+    var n = first
+    while n != null {
+        var x = n
+        if n.kind == K.Init {
+            x = n.a
+        }
+        if x == part or (x.at == part.at and x.end == part.end) {
+            return true
+        }
+        if x.at <= part.at and part.end <= x.end {
+            if not (comes_to(b, x.a, part, seen) or comes_to(b, x.b, part, seen) or comes_to(b, x.c, part, seen) or comes_to(b, x.d, part, seen)) {
+                *seen = true
+            }
+            return true
+        }
+        if not *seen and not unmoved(b, x, part) {
+            *seen = true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether an expression gives the same if a part of the statement that comes after it runs
+// before it, and that is certain. It has no call then.
+fn unmoved(b *Body, n *Node, part *Node) -> bool {
+    return match n.kind {
+        K.Int, K.Float, K.Str, K.Bool, K.Null, K.None, K.SizeOf => true,
+        K.Name => taken_too(b, n, part) or name_stays(b, n),
+        K.Field => taken_too(b, n, part) or (kind_of(b, n.a) != T.Ptr and (n.a.kind == K.Name or n.a.kind == K.Field) and unmoved(b, n.a, part)),
+        K.Index => kind_of(b, n.a) == T.Array and unmoved(b, n.a, part) and unmoved(b, n.b, part),
+        K.Unary => match n.name {
+            "&" => place_stays(b, n.a, part),
+            "*" => taken_too(b, n, part),
+            _ => unmoved(b, n.a, part)
+        },
+        K.Binary => numeric(probe(b, n.a).ty) and numeric(probe(b, n.b).ty) and unmoved(b, n.a, part) and unmoved(b, n.b, part),
+        K.Cast => unmoved(b, n.a, part),
+        _ => false
+    }
+}
+
+fn kind_of(b *Body, n *Node) -> T {
+    let ty = probe(b, n).ty
+    if ty == null {
+        return T.Void
+    }
+    return ty.kind
+}
+
+// Whether a place itself, and not what it holds, stays the same.
+fn place_stays(b *Body, n *Node, part *Node) -> bool {
+    return match n.kind {
+        K.Name => true,
+        K.Field => match kind_of(b, n.a) == T.Ptr {
+            true => unmoved(b, n.a, part),
+            false => place_stays(b, n.a, part)
+        },
+        K.Index => kind_of(b, n.a) == T.Array and place_stays(b, n.a, part) and unmoved(b, n.b, part),
+        K.Unary => n.name == "*" and unmoved(b, n.a, part),
+        _ => false
+    }
+}
+
+// Whether this is what the advice is about: its old value is the mistake.
+fn taken_too(b *Body, n *Node, part *Node) -> bool {
+    let ty = probe(b, n).ty
+    if ty == null or ty.kind != T.Record {
+        return false
+    }
+    var path = ""
+    let root = place_root(b, n, &path)
+    if root == null or b.about == null {
+        return root != null and shares_items(ty) and names_root(b, part, root)
+    }
+    return root == b.about.root and path == b.about.path
+}
+
+// Whether an expression names a variable, or a pointer to it that place_root knows.
+fn names_root(b *Body, first *Node, root *Binding) -> bool {
+    var n = first
+    while n != null {
+        var path = ""
+        if (n.kind == K.Name and place_root(b, n, &path) == root) or names_root(b, n.a, root) or names_root(b, n.b, root) or names_root(b, n.c, root) or names_root(b, n.d, root) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether nothing but an assignment to a variable can change it, or it is no variable.
+fn name_stays(b *Body, n *Node) -> bool {
+    let item = find_binding(b, n.name)
+    if item == null {
+        return find(b.p, b.src, n.name, null, -1) != null
+    }
+    if item.v.storage == Storage.Immutable {
+        return true
+    }
+    return item.v.storage == Storage.Local and not shared(b, item) and not does(b, Deed.Part, item.name, item.at - 1, ever)
 }
 
 // The call in an expression that surely runs and surely changes a list which the call got by
@@ -3507,7 +3949,7 @@ fn warn_lent(b *Body, n *Node, entry *Passed, x *Node, name str) {
     }
     let m = b.mem
     let ty = pointee(probe(b, entry.item).ty)
-    warn_passed(b, entry.item, cat5(m, "a later part of the same expression may change this ", owner_name(ty), " after it was taken, in ", source_of(b, n), cat(m, ". ", earlier_line(b, x, name))))
+    warn_passed(b, entry.item, cat5(m, "a later part of the same expression may change this ", owner_name(ty), " after it was taken, in ", source_of(b, n), cat(m, ". ", earlier_line(b, entry, x, name))))
     entry.item = null
 }
 
@@ -3617,8 +4059,18 @@ fn find_alters(p *Program, d *Decl, index int, first *Node, name str, depth int)
                 at += 1
             }
         }
-        for part in [n.a, n.b, n.c, n.d] {
-            find_alters(p, d, index, part, name, depth)
+        // In a block that declares the name again it is another variable.
+        let again = n.name == name
+        find_alters(p, d, index, n.a, name, depth)
+        if not ((again and (k == K.If or k == K.While or k == K.Each)) or (k == K.Each and n.c != null and n.c.name == name)) {
+            find_alters(p, d, index, n.b, name, depth)
+        }
+        find_alters(p, d, index, n.c, name, depth)
+        if not (again and k == K.Range) {
+            find_alters(p, d, index, n.d, name, depth)
+        }
+        if again and (k == K.Let or k == K.Var) {
+            return
         }
         n = n.next
     }
@@ -3628,10 +4080,21 @@ fn find_alters(p *Program, d *Decl, index int, first *Node, name str, depth int)
 // declared with, or null.
 fn method_of(p *Program, d *Decl, n *Node) -> *Decl {
     var param = d.n.a
+    var index = 0
     while param != null and param.name != n.a.name {
         param = param.next
+        index += 1
     }
-    if param == null or param.a == null {
+    if param == null or param.a == null or index > 60 {
+        return null
+    }
+    let bit = 1 as uint << index as uint
+    if (d.looked & bit) == 0 {
+        d.looked |= bit
+        d.hidden |= bit * rebinds(d.n.c, param.name) as uint
+    }
+    if (d.hidden & bit) != 0 {
+        // Another variable of a different type may have the name here.
         return null
     }
     var ty = param.a

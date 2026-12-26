@@ -399,6 +399,10 @@ fn begin_arena(b *Body, n *Node) {
 }
 
 fn cleanup(b *Body, stop *Scope) {
+    if not b.emit {
+        // Without code to write, no return has to go through all of them.
+        return
+    }
     var s = b.scope
     while s != stop {
         var item = s.defers
