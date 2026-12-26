@@ -42,29 +42,52 @@ jobs:
           fi
       - run: make -j4 check
       - run: make sanitize
-      # For now: where the time of a sanitized program goes on arm64. The library tests take
-      # 160 seconds under the sanitizer there and 20 to 30 on x86 with the same compiler, and
-      # the compiler needs over a minute to check itself where x86 needs a second.
-      - name: Measure a sanitized program
+      # For now: whether the sanitizer still finds a use of a local after its function has returned
+      # on arm64, early and after three million calls. Looking for it makes a sanitized program 40
+      # to 200 times slower there, and this is to say what that buys.
+      - name: Probe a use after return
         if: always() && matrix.os == 'ubuntu-22.04-arm'
         run: |
           set +e
-          measure() {
-            name=$1; shift
-            start=$(date +%s%N)
-            timeout 90 "$@" > /dev/null 2>&1
-            echo "$name: status $?, $(( ($(date +%s%N) - start) / 1000000 )) ms"
+          cat > probe.pylos <<'EOF'
+          struct Kept {
+              s str
           }
-          small="./pylos test --sanitize --timeout 80 --filter lays\\ out\\ what tests/std.pylos"
-          deep="./pylos test --sanitize --timeout 80 --filter JSON\\ nests tests/std.pylos"
-          self="target/bootstrap/instrumented check compiler/main.pylos"
-          measure "building the tests and one small test" sh -c "$small"
-          measure "building the tests and the deep JSON test" sh -c "$deep"
-          for options in detect_stack_use_after_return=0 malloc_context_size=0; do
-            ASAN_OPTIONS=$options measure "building the tests and the deep JSON test, $options, next to three others" sh -c "$deep" &
-            ASAN_OPTIONS=detect_leaks=0:$options measure "the compiler checks itself, $options, next to three others" sh -c "$self" &
+
+          fn name() -> Kept {
+              var room = ['x' as byte; 40]
+              var kept = Kept { s: "" }
+              kept.s = text(room[..])
+              return kept
+          }
+
+          fn warm(i int) -> int {
+              var room = ['y' as byte; 40]
+              room[i % 40] = 'z' as byte
+              return len(text(room[..])) + i % 3
+          }
+
+          let calls = arg(0, "0").to_int() else 0
+          var sum = 0
+          for i in 0..calls {
+              sum += warm(i)
+          }
+          println(sum)
+          let kept = name()
+          println(kept.s)
+          EOF
+          ./pylos build --sanitize probe.pylos -o probe
+          for calls in 0 3000000; do
+            for options in "" detect_stack_use_after_return=0; do
+              start=$(date +%s%N)
+              ASAN_OPTIONS=$options timeout 120 ./probe $calls > /dev/null 2> probe.err
+              status=$?
+              found=$(grep -c 'ERROR: AddressSanitizer: stack-use-after-return' probe.err)
+              other=$(grep 'ERROR: AddressSanitizer' probe.err | grep -vc stack-use-after-return)
+              echo "calls $calls, options '$options': status $status, $(( ($(date +%s%N) - start) / 1000000 )) ms, use after return reported: $found, other reports: $other"
+            done
           done
-          wait
+          rm -f probe probe.pylos probe.err
           true
       # These systems have a clang, which compiles checked runs when CC is not set.
       # One system is enough to test them with GCC as well.
