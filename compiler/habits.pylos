@@ -10,6 +10,7 @@ import "expr"
 import "families"
 import "lex"
 import "library"
+import "lifetime"
 import "methods"
 import "parse"
 import "program"
@@ -132,31 +133,297 @@ fn undecided(m *Arena, text str) -> str {
     return cat(m, content(&out), either)
 }
 
-// Whether every use of a variable after its declaration only reads it, so that own is right
-// for it. Say no to every form that is not known.
-fn only_read(b *Body, from int, name str) -> bool {
-    let s = b.src.text
-    var l = Lexer { src: b.src, s: s, i: from }
-    var last = ""
-    // A statement outside of functions can use the variable after them too.
-    let row = row_start(s, from)
-    let within = after_space(s, row) > row
-    var t = lex_next(&l)
-    while t.kind != TK.Eof and not (within and last == "\n" and declares_at(s, t.start)) {
-        if t.kind == TK.Ident and t.value == name and last != "." and not reads_only(b, t.start, t.end) {
+// What the rest of its block does with a variable: whether every use is one that cannot
+// keep the value, whether the block itself frees it on every path, and whether anything does.
+struct Later {
+    reads bool
+    freed bool
+    frees bool
+    // Whether the free is a method, which only a var has.
+    method bool
+}
+
+// The functions that do not keep what they are given, by their source. No other one is
+// known: what it is given can go to a place that lasts longer. A function of the program is
+// never one of them, whatever it does today. While parsing, b is null and the program is not
+// known, so only the built-in functions that no program can replace are left.
+fn call_reads(b *Body, name str) -> bool => not may_replace(b, name) and match name {
+    "print", "println", "eprint", "eprintln", "len", "concat", "join", "clone", "count", "sum", "sort", "reverse" => true,
+    "io_read", "io_write", "io_append", "io_exists", "io_remove", "io_make_dir", "io_rename", "io_list", "io_lines", "io_env" => true,
+    _ => false
+}
+
+fn may_replace(b *Body, name str) -> bool {
+    if b != null {
+        return has_own(b, name)
+    }
+    return not intrinsic(name) or gives_way(name) or name == "join"
+}
+
+// The methods of the library that keep no argument. No type of the program may have one of
+// that name, because the type of the receiver is not known here.
+fn method_reads(b *Body, name str) -> bool => b != null and methods_named(b.p, name) == null and match name {
+    "find", "contains", "starts_with", "ends_with", "count", "has", "get", "remove", "replace", "add" => true,
+    _ => false
+}
+
+// The methods of the library whose result does not refer to the memory of the receiver.
+fn receiver_reads(b *Body, name str) -> bool => (b == null or methods_named(b.p, name) == null) and match name {
+    "find", "contains", "starts_with", "ends_with", "count", "char_count", "to_int", "to_float", "utf8_error", "to_upper", "to_lower", "replace" => true,
+    "has", "get", "set", "remove", "push", "pop", "insert", "last", "clear", "reserve", "truncate", "add", "add_byte" => true,
+    _ => false
+}
+
+// Where a bracket that opens at an offset has closed, or -1.
+fn bracket_end(s str, at int) -> int {
+    let last = closing(s, at, len(s))
+    return last + (last >= 0) as int
+}
+
+// The token at an offset or after the spaces there.
+fn sign_at(s str, at int) -> str {
+    let from = after_space(s, at)
+    return s[from..token_end(s, from)]
+}
+
+fn compares(word str) -> bool => match word {
+    "==", "!=", "<", "<=", ">", ">=" => true,
+    _ => false
+}
+
+// Whether what stands between two offsets is used in a way that cannot keep it. last is
+// the token before it, and call the function or .method in whose parentheses it stands. byte
+// says that an index gives a byte. Only the forms named here are known.
+fn passing_use(b *Body, src *Source, call str, last str, to int, bytes bool) -> bool {
+    let s = src.text
+    var gives = bytes
+    var i = to
+    if last == "&" {
+        return false
+    }
+    while sign_at(s, i) == "[" or sign_at(s, i) == "." {
+        let from = after_space(s, i)
+        if s[from] == '[' {
+            i = bracket_end(s, from)
+            if i < 0 {
+                return false
+            }
+            if not has_any(s[from..i], [".."]) {
+                if gives {
+                    return true
+                }
+                gives = false
+            }
+            continue
+        }
+        let word = right_of(s, from + 1)
+        i = after_space(s, from + 1) + len(word)
+        if right_of(s, i) != "(" {
+            gives = false
+            continue
+        }
+        if b == null and from > after_space(s, to) {
             return false
         }
-        last = match t.kind {
-            TK.Newline => "\n",
-            _ => s[t.start..t.end]
+        if (word != "view" and word != "trim") or b == null or methods_named(b.p, word) != null {
+            return receiver_reads(b, word)
         }
+        i = bracket_end(s, after_space(s, i))
+        if i < 0 {
+            return false
+        }
+    }
+    let next = sign_at(s, i)
+    if compares(last) or compares(next) or last == "if" or last == "while" or last == "not" or last == "and" or last == "or" or next == "and" or next == "or" {
+        return true
+    }
+    if operates(next) or last == "+" or last == "/" or last == "%" or (last == "in" and next == "{") {
+        return true
+    }
+    if last != "(" and last != "," {
+        return false
+    }
+    var l = Lexer { src: src, s: s, i: i }
+    var t = lex_next(&l)
+    while t.kind == TK.Newline or t.kind == TK.LineComment or t.kind == TK.BlockComment {
         t = lex_next(&l)
     }
-    return true
+    let after = s[t.start..t.end]
+    if after != ")" and after != "," {
+        return false
+    }
+    return len(call) > 0 and match call[0] == '.' {
+        true => method_reads(b, call[1..]),
+        false => call_reads(b, call)
+    }
+}
+
+// The function whose ( follows the last token, with the point before the name of a method.
+fn called_name(s str, from int, last str, before str) -> str {
+    if last == "" or not wordy(last[0]) or before == "spawn" {
+        return ""
+    }
+    if before != "." {
+        return last
+    }
+    return match from > 0 and s[from - 1] == '.' {
+        true => s[from - 1..from + len(last)],
+        false => ""
+    }
+}
+
+// Where free(name) or name.free() at an offset ends, or -1.
+fn free_ends(s str, at int, name str) -> int {
+    var words = ["free", "(", name, ")"]
+    var i = at
+    if right_of(s, at) != "free" or name == "free" {
+        words = [name, ".", "free", "("]
+    }
+    for word in words {
+        if right_of(s, i) != word {
+            return -1
+        }
+        i = after_space(s, i) + len(word)
+    }
+    if words[1] == "." {
+        return match right_of(s, i) == ")" {
+            true => after_space(s, i) + 1,
+            false => -1
+        }
+    }
+    return i
+}
+
+// How the rest of the block uses the variable that is declared before an offset. bytes says
+// that an index of it gives a byte. b is null while parsing.
+fn later_uses(b *Body, src *Source, from int, name str, bytes bool) -> Later {
+    let s = src.text
+    var found = Later { reads: true, freed: false, frees: false, method: false }
+    // The calls and brackets that are open.
+    let open = view(take(src.mem, 64 * sizeof(str)) as *str, 64)
+    var depth = 0
+    let row = row_start(s, from)
+    let within = after_space(s, row) > row
+    // Whether the block can be left or the variable can have another value already.
+    var left = false
+    var gone = false
+    var before = ""
+    var last = "\n"
+    var at = from
+    var l = Lexer { src: src, s: s, i: from }
+    var t = lex_next(&l)
+    while t.kind != TK.Eof {
+        let word = s[t.start..t.end]
+        if t.kind == TK.LineComment or t.kind == TK.BlockComment {
+            t = lex_next(&l)
+            continue
+        }
+        if last == "\n" and declares_at(s, t.start) {
+            if within {
+                break
+            }
+            // A function sees no variable of a script.
+            while t.kind != TK.Eof and t.kind != TK.Newline and s[t.start] != '{' {
+                t = lex_next(&l)
+            }
+            if t.kind == TK.Symbol {
+                l.i = max_end(bracket_end(s, t.start), t.end)
+            }
+            t = lex_next(&l)
+            continue
+        }
+        if (word == name or word == "free") and last != "." and t.kind == TK.Ident {
+            let end = free_ends(s, t.start, name)
+            if end >= 0 {
+                found.frees = true
+                found.method = word == name
+                let whole = depth == 0 and (last == "\n" or last == ";" or (last == "defer" and (before == "\n" or before == ";")))
+                found.freed = whole and not left and not found.freed
+                left = left or not found.freed
+                found.reads = false
+                gone = last != "defer"
+                l.i = end
+                before = last
+                last = ")"
+                t = lex_next(&l)
+                continue
+            }
+        }
+        if word == name and t.kind == TK.Ident and last != "." and not ((last == "{" or last == "," or last == "\n") and right_of(s, t.end) == ":") {
+            let call = match depth > 0 {
+                true => open[depth - 1],
+                false => ""
+            }
+            found.reads = found.reads and passing_use(b, src, call, last, t.end, bytes)
+            if gone or last == "let" or last == "var" or last == "own" or sign_at(s, t.end) == "=" {
+                found.freed = false
+                left = true
+            }
+        }
+        if word == "(" or word == "[" or word == "{" {
+            if depth == len(open) {
+                found.reads = false
+                found.freed = false
+                break
+            }
+            open[depth] = match word == "(" {
+                true => called_name(s, at, last, before),
+                false => ""
+            }
+            depth += 1
+        } else if word == ")" or word == "]" or word == "}" {
+            if depth == 0 {
+                break
+            }
+            depth -= 1
+        } else if word == "return" or word == "break" or word == "continue" {
+            left = true
+        }
+        before = last
+        last = match t.kind {
+            TK.Newline => "\n",
+            _ => word
+        }
+        at = t.start
+        t = lex_next(&l)
+    }
+    left_out_uses(src, from, t.start, name, &found)
+    return found
+}
+
+// A statement with an error in syntax is not in the text that is checked. What it does with
+// a variable counts all the same, because it will do that once it is repaired.
+fn left_out_uses(src *Source, from int, to int, name str, found *Later) {
+    if data(src.text) == data(src.given) {
+        return
+    }
+    for i in from..min_end(to, min_end(len(src.text), len(src.given))) {
+        if src.text[i] == ' ' and wordy(src.given[i]) and (i == 0 or not wordy(src.given[i - 1])) {
+            let word = right_of(src.given, i)
+            if word == name {
+                found.reads = false
+            }
+            if word == name or word == "return" or word == "break" or word == "continue" {
+                found.freed = false
+            }
+        }
+    }
+}
+
+// Whether text that makes a value makes a str, so that an index gives a byte.
+fn makes_text(text str) -> bool {
+    for start in ["concat(", "join("] {
+        if begins(text, start) and closing(text, len(start) - 1, len(text)) == len(text) - 1 {
+            return true
+        }
+    }
+    return len(text) > 11 and (text[len(text) - 11..] == ".to_upper()" or text[len(text) - 11..] == ".to_lower()")
 }
 
 // How to write a value that has to be freed where an expression stands, or "" if nothing
-// there would free it.
+// there would free it. An own alone stands only where every use is one that cannot keep the
+// value, and a let or var alone only where the same block frees it. Otherwise the reader
+// has to choose.
 fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
     let m = b.mem
     let s = b.src.text
@@ -169,12 +436,15 @@ fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
     let word = right_of(s, start)
     let whole = ends_statement(s, n.end)
     if whole and left_of(s, n.at) == "=" and (word == "let" or word == "var" or word == "own") and not has_any(s[start..n.at], [";", "{", "(", "=="]) {
-        // A program that frees the variable itself goes on to do so.
-        let declared = right_of(s, start + len(word))
+        let later = later_uses(b, b.src, n.end, right_of(s, start + len(word)), makes_text(text))
         var kind = "own"
-        if word != "own" and freed_later(s[n.end..], declared) {
-            kind = word
-        } else if word != "own" and not only_read(b, n.end, declared) {
+        if later.freed {
+            // The block frees the variable itself and goes on to do so.
+            kind = match word == "var" or later.method {
+                true => "var",
+                false => "let"
+            }
+        } else if not later.reads {
             return glue(m, [before, s[start + len(word) + 1..n.at], text, match word {
                         "var" => either_var,
                         _ => either
@@ -195,34 +465,28 @@ fn owned_form(b *Body, n *Node, before str, text str, name str) -> str {
             _ => ""
         }
     }
-    if whole and before == "" and in_owned_match(s, start, n.at) {
+    if whole and before == "" and in_owned_match(s, start, n.at) and later_uses(b, b.src, n.end, right_of(s, start + len(word)), false).reads {
         return rewrite(b, n, text)
     }
-    if not reads_only(b, n.at, n.end) {
+    var passes = false
+    let place = place_before(b, n.at, n.end, makes_text(text), &passes)
+    if place == "" {
         return ""
     }
     let use = free_name(b, name, "made")
-    return glue(m, [before, "own ", use, " = ", text, " in a line before this one, and ", use, " here"])
+    let line = glue(m, [use, " = ", text, place, ", and ", use, " here"])
+    return match passes {
+        true => glue(m, [before, "own ", line]),
+        false => match before {
+            "" => cat(m, line, either),
+            _ => ""
+        }
+    }
 }
 
 // Whether an expression is an arm of a match on the same line that gives an own variable.
 fn in_owned_match(s str, start int, at int) -> bool =>
 right_of(s, start) == "own" and left_of(s, at) == ">" and has_any(s[start..at], ["= match "]) and not has_any(s[start..at], ["{ {", "=> {"])
-
-// Whether the program frees a variable later on.
-fn freed_later(s str, name str) -> bool {
-    var at = 0
-    while at + len(name) + 6 <= len(s) {
-        if s[at..at + len(name)] == name and s[at + len(name)..at + len(name) + 6] == ".free(" {
-            return at == 0 or not wordy(s[at - 1])
-        }
-        if at + len(name) + 6 <= len(s) and s[at..at + 5] == "free(" and s[at + 5..at + 5 + len(name)] == name and s[at + 5 + len(name)] == ')' {
-            return true
-        }
-        at += 1
-    }
-    return false
-}
 
 fn operates(word str) -> bool => match word {
     "+", "-", "*", "/", "%" => true,
@@ -235,10 +499,10 @@ fn ends_statement(s str, at int) -> bool => match right_of(s, at) {
     _ => false
 }
 
-// Whether an own in a line before a statement can hold what the expression at an offset
-// needs. The statement must evaluate the expression once and in any case, and nothing in it
-// may keep the value for longer. Say no to every form that is not known.
-fn reads_only(b *Body, at int, to int) -> bool {
+// Where a line can stand that makes what the expression between two offsets needs, or "".
+// The statement must evaluate the expression once and in any case. Say no to every form that
+// is not known. passes is set where the statement only passes it to what cannot keep it.
+fn place_before(b *Body, at int, to int, bytes bool, passes *bool) -> str {
     let s = b.src.text
     let from = row_start(s, at)
     var end = from
@@ -247,50 +511,47 @@ fn reads_only(b *Body, at int, to int) -> bool {
     }
     if end > 0 and s[end - 1] != '}' and s[end - 1] != '{' and s[end - 1] != ')' and s[end - 1] != '"' and not wordy(s[end - 1]) and s[end - 1] != ']' {
         // The line goes on with what an earlier one began.
-        return false
+        return ""
     }
     var l = Lexer { src: b.src, s: s, i: from }
-    // The names of the calls that are open, and how a statement starts.
-    let open = view(take(b.mem, 32 * sizeof(str)) as *str, 32)
+    // The calls and brackets that are open, and how a statement starts.
+    let open = view(take(b.mem, 64 * sizeof(str)) as *str, 64)
     var depth = 0
     var first = ""
+    var begin = from
+    var inside = false
+    var before = ""
     var last = ""
-    var owner = ""
+    var last_at = from
     var known = true
-    // Whether a variable gets the value of the statement, and so perhaps a view.
-    var named = false
     var t = lex_next(&l)
     while t.kind != TK.Eof and t.start < at {
         let word = s[t.start..t.end]
         if t.kind == TK.LineComment or t.kind == TK.BlockComment {
-            // It changes nothing.
-        } else if word == "{" and depth == 0 and known and (last == "else" or first == "if" or first == "while" or first == "for" or first == "fn") {
+            t = lex_next(&l)
+            continue
+        }
+        if word == "{" and depth == 0 and known and (last == "else" or first == "if" or first == "while" or first == "for" or first == "fn") {
             first = ""
-            named = false
+            inside = true
         } else if (word == ";" or word == "}") and depth == 0 {
             first = ""
             known = true
-            named = false
         } else {
             if first == "" {
                 first = word
+                begin = t.start
             }
             match word {
-                "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", "&", ":", "{", "}", ";" => known = false,
-                "=" => {
-                    known = known and (first == "let" or first == "var" or first == "own" or first == "if") and depth == 0
-                    named = true
-                },
-                "(" => {
-                    known = known and depth < len(open) and (not wordy(last[0]) or takes_view(b, owner, last))
-                    if depth < len(open) {
-                        open[depth] = last
+                "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", ":", "{", "}", ";" => known = false,
+                "=" => known = known and (first == "let" or first == "var" or first == "own" or first == "if") and depth == 0,
+                "(", "[" => {
+                    if depth == len(open) {
+                        return ""
                     }
-                    depth += 1
-                },
-                "[" => {
-                    if depth < len(open) {
-                        open[depth] = word
+                    open[depth] = match word {
+                        "(" => called_name(s, last_at, last, before),
+                        _ => ""
                     }
                     depth += 1
                 },
@@ -299,79 +560,26 @@ fn reads_only(b *Body, at int, to int) -> bool {
                 },
                 _ => {}
             }
-            if word == "." {
-                owner = last
-            } else if last != "." {
-                owner = ""
-            }
-            last = word
         }
+        before = last
+        last = word
+        last_at = t.start
         t = lex_next(&l)
     }
-    let next = right_of(s, to)
-    if first == "" and next != "." and next != "[" {
-        // An assignment, or a field on a line of its own.
-        return false
+    let call = match depth > 0 {
+        true => open[depth - 1],
+        false => ""
     }
-    if first == "for" and last == "in" and next == "." {
-        // The items can be views that the body keeps.
-        return false
+    if not known or first == "" or (last == "in" and first != "for") {
+        return ""
     }
-    if named {
-        var plain = false
-        for i in 0..min_end(depth, len(open)) {
-            plain = plain or gives_no_view(b, open[i])
-        }
-        known = known and plain
+    *passes = passing_use(b, b.src, call, last, to, bytes)
+    if after_space(s, from) == begin {
+        return " in a line before this one"
     }
-    // An array or an index can go on to anything.
-    while depth > 0 and depth <= len(open) and open[depth - 1] != "[" {
-        depth -= 1
-    }
-    return known and depth == 0
-}
-
-// Whether what a call returns cannot refer to what it was given.
-fn gives_no_view(b *Body, name str) -> bool {
-    let d = find(b.p, b.src, name, null, -1)
-    if d != null and not standard(d.src) {
-        return d.n.kind == K.Fn and (d.n.b == null or (d.n.b.kind == K.Named and scalar_name(d.n.b.name) and d.n.b.name != "str"))
-    }
-    return match name {
-        "len", "concat", "join", "has", "get", "remove", "find", "starts_with", "ends_with", "contains", "count" => true,
-        _ => false
-    }
-}
-
-// Whether a call only reads a str for as long as it runs, or gives a view of it. The name
-// before the point is empty for a function.
-fn takes_view(b *Body, owner str, name str) -> bool {
-    if owner == "" {
-        let d = find(b.p, b.src, name, null, -1)
-        if d == null or standard(d.src) {
-            return name == "print" or name == "println" or name == "eprint" or name == "eprintln" or name == "concat" or name == "len" or
-            name == "assert" or name == "min" or name == "max" or name == "if" or name == "join"
-        }
-        if d.n.kind != K.Fn {
-            return false
-        }
-        // What is behind a pointer can last longer.
-        var param = d.n.a
-        while param != null {
-            if param.a != null and param.a.kind == K.Ptr {
-                return false
-            }
-            param = param.next
-        }
-        return true
-    }
-    let d = find(b.p, b.src, owner, null, -1)
-    if d != null and find_binding(b, owner) == null {
-        return d.n.kind == K.Enum
-    }
-    return not in_program(b.p, name) and match name {
-        "get", "has", "remove", "find", "starts_with", "ends_with", "contains", "count" => true,
-        _ => false
+    return match inside {
+        true => " before this statement, inside the same { }",
+        false => " before this statement"
     }
 }
 
@@ -1290,10 +1498,17 @@ fn first_value(p *Parser, name str, typed int) -> str {
             }])
 }
 
+// Whether a value calls a function of the library that gives new memory. Without types this
+// goes by the names.
+fn names_new(text str) -> bool => has_any(text, ["concat(", "join(", "clone(", ".to_upper(", ".to_lower(", ".replace(", ".new(", ".from(", ".to_list(", ".entries", ".take(", ".pretty(", "io_read", "io_list(", "io_lines(", "json_parse(", "stdin("])
+
 // const, or a name in brackets after let, inside a function.
 fn local_const(p *Parser) -> str {
     let end = value_end(p, p.i, "")
     if parse_word_at(p, p.i + 2) == "=" {
+        if names_new(between(p, p.i + 3, end, "")) {
+            return glue(p.src.mem, ["const belongs at the top level of a file. In a function write ", between(p, p.i + 1, end, "s = concat(t)"), either])
+        }
         swap(p, p.i, p.i + 1, "let")
         certain(p.src)
     }
@@ -1633,7 +1848,10 @@ fn foreign_syntax(p *Parser, msg str) -> str {
     }
     if word == "?" and after == "." {
         let value = between(p, chain_start(p, p.i), p.i, "value")
-        return glue(mem, ["there is no ?. for an optional. Unwrap it first, as in if let x = ", value, " { ... x", between(p, p.i + 1, p.i + 3, ".name"), " ... }"])
+        return glue(mem, ["there is no ?. for an optional. Unwrap it first, as in if let x = ", value, " { ... x", between(p, p.i + 1, p.i + 3, ".name"), " ... }", match names_new(value) {
+                    true => ". If this block has to free it, write own in place of let",
+                    false => ""
+                }])
     }
     let ends_type = listed or msg == "expected ',' or '}'" or msg == "expected '{'" or msg == "expected ']'" or msg == "expected ','"
     if word == "[" and after == "]" and (msg == "expected '='" or ends_type) and scalar_name(before) {
@@ -1865,6 +2083,9 @@ fn question(p *Parser, msg str) -> str {
         return ""
     }
     if not passes_none(p) {
+        if names_new(value) {
+            return glue(mem, ["there is no ? after a value. Nothing takes a none from here, so write x = ", value, " else die(\"why\")", either])
+        }
         return glue(mem, ["there is no ? after a value. Nothing takes a none from here, so write (", value, " else other) for a default, or let x = ", value, " else die(\"why\")"])
     }
     if parse_word_at(p, from - 1) == "=" {
@@ -2079,11 +2300,19 @@ fn called_type(b *Body, n *Node, d *Decl) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
     if find(b.p, b.src, cat(m, n.name, ".new"), d, -1) != null {
+        if n.a == null and not standard(d.src) {
+            // What new of the program gives can need a free or not.
+            let made = cat(m, n.name, ".new()")
+            if find(b.p, b.src, cat(m, n.name, ".free"), d, -1) == null or owned_there(b, n.at) {
+                reject(b.src, n.at, cat4(m, prefix, ", it is a type. Write ", rewrite(b, n, made), ""))
+            }
+            reject(b.src, n.at, cat5(m, prefix, ", it is a type. Write ", made, ". If this block has to free it, declare it with own", ""))
+        }
         if n.a == null {
             var made = owned_value(b, n, cat(m, n.name, ".new()"), "x")
             let start = after_space(b.src.text, row_start(b.src.text, n.at))
             // Beside a name without a type, nothing would say what is in it.
-            if d.n.kind == K.Struct and d.n.d != null and (not begins(made, "Write ") or has_any(made, [" in a line before"]) or untyped(b.src.text, start)) {
+            if d.n.kind == K.Struct and d.n.d != null and (not begins(made, "Write ") or has_any(made, [" here"]) or untyped(b.src.text, start)) {
                 b.src.fix = null
                 made = match n.name {
                     "Map" => cat(m, "Give its variable the types, as in m Map[str, int] = Map.new()", either_var),
@@ -2127,14 +2356,28 @@ fn called_type(b *Body, n *Node, d *Decl) {
 
 // Whether the value of an expression goes by itself to an own variable or to one that the
 // program frees.
-fn owned_there(s str, at int) -> bool {
+fn owned_there(b *Body, at int) -> bool {
+    let s = b.src.text
     let start = after_space(s, row_start(s, at))
     let word = right_of(s, start)
     if in_owned_match(s, start, at) {
         return true
     }
     return left_of(s, at) == "=" and not has_any(s[start..at], [";", "{", "(", "=="]) and
-    (word == "own" or (word == "var" and freed_later(s[at..], right_of(s, start + len(word)))))
+    (word == "own" or ((word == "let" or word == "var") and later_uses(b, b.src, at, right_of(s, start + len(word)), false).frees))
+}
+
+// Whether nothing keeps the value that stands between two offsets, or that of the variable
+// that it declares.
+fn only_passes(b *Body, at int, to int) -> bool {
+    let s = b.src.text
+    let start = after_space(s, row_start(s, at))
+    let word = right_of(s, start)
+    if left_of(s, at) == "=" and ends_statement(s, to) and (word == "let" or word == "var") and not has_any(s[start..at], [";", "{", "(", "=="]) {
+        return later_uses(b, b.src, to, right_of(s, start + len(word)), true).reads
+    }
+    var passes = false
+    return place_before(b, at, to, true, &passes) != "" and passes
 }
 
 // The form that character_of gives.
@@ -2151,8 +2394,11 @@ fn write_character(b *Body, n *Node, given *Node, among bool) -> str {
 
 // x.to_string() on a str. What frees the result needs a copy.
 fn text_already(b *Body, n *Node, value *Node) -> str {
-    if owned_there(b.src.text, n.at) {
+    if owned_there(b, n.at) {
         return glue(b.mem, ["It is a str already. Write ", rewrite(b, n, glue(b.mem, ["concat(", source_of(b, value), ")"])), " for a copy"])
+    }
+    if not only_passes(b, n.at, n.end) {
+        return glue(b.mem, ["It is a str already. Write ", operand(b, value), ", or concat(", source_of(b, value), ") for a copy, which something has to free after the last use"])
     }
     return cat(b.mem, "It is a str already. Write ", rewrite(b, n, operand(b, value)))
 }
@@ -2831,6 +3077,10 @@ fn check_declared(b *Body, n *Node) {
         reject(b.src, name.at, glue(b.mem, ["own needs a name, as in own s = ", source_of(b, n.b)]))
     }
     let given = glue(b.mem, [name.name, " = ", source_of(b, n.b)])
+    let ty = probe(b, n.b).ty
+    if ty != null and refers(ty) and may_be_new(b, n.b) {
+        reject(b.src, name.at, glue(b.mem, ["unknown name '", name.name, "'. To declare it, write ", given, ". Put own before it if nothing needs it after this block, or let if something keeps it and has to free it later. Where it changes, var takes the place of let"]))
+    }
     reject(b.src, name.at, glue(b.mem, ["unknown name '", name.name, "'. To declare it, write let ", given, ", or var ", given, " where it changes"]))
 }
 

@@ -917,24 +917,28 @@ fn parse_rest(p *Parser) {
     }
 }
 
-fn var_or_own(word str) -> str => match word {
-    "own" => "own ",
-    _ => "var "
-}
-
 // var xs List[int] asks for an empty one.
 fn parse_empty(p *Parser, word str, name str, from int) {
     let head = p.tokens[from].value
     if (head == "List" or head == "Map" or head == "Builder" or head == "Heap") and not declared_here(p, head, "struct") and not declared_here(p, head, "enum") {
         let end = p.tokens[p.i - 1].end
-        if p.tokens[from - 2].value == word {
-            // An empty one has no memory yet, so var decides nothing that it did not before.
-            offer(p.src, p.tokens[from - 2].start, end, cat5(p.src.mem, var_or_own(word), name, p.src.text[p.tokens[from - 1].end..end], cat3(p.src.mem, " = ", head, ".new()"), ""))
+        var known = ""
+        if p.tokens[from - 2].value == word or p.tokens[from - 2].value == "let" {
+            let later = later_uses(null, p.src, p.tokens[p.i - 1].end, name, false)
+            // var stays where the block frees it, and own where nothing keeps it.
+            if later.reads {
+                known = "own "
+            } else if later.freed and word != "own" {
+                known = "var "
+            }
+        }
+        if known != "" {
+            offer(p.src, p.tokens[from - 2].start, end, cat5(p.src.mem, known, name, p.src.text[p.tokens[from - 1].end..end], cat3(p.src.mem, " = ", head, ".new()"), ""))
         }
         let ty = p.src.text[p.tokens[from].start..p.tokens[p.i - 1].end]
         let made = cat5(p.src.mem, name, " ", ty, " = ", cat(p.src.mem, head, ".new()"))
-        if word == "own" {
-            parse_error(p, cat(p.src.mem, "a variable needs a value. Write own ", made))
+        if known != "" {
+            parse_error(p, cat4(p.src.mem, "a variable needs a value. Write ", known, made, ""))
         }
         parse_error(p, cat3(p.src.mem, "a variable needs a value. Write ", made, either_var))
     }

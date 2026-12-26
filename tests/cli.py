@@ -2642,7 +2642,7 @@ fn change(k *Kind) -> int {
             ("let v = Value.Text", "'Value.Text' has fields. To make one, write Value.Text(...)"),
             ("let v = Value.Null()", "'Value.Null' has no fields. Write it without parentheses"),
             ('let v = Value.Text("a", "b")', "'Value.Text' expects 1 argument, got 2. It takes (text str)"),
-            ("let v = Value.Text(1)", "expected str, found int. concat makes it in new memory, which something has to free after the last use"),
+            ("let v = Value.Text(1)", "expected str, found int. Write s = concat(1) in a line before this one, and s here. Put own before it if nothing needs it after this block, or let if something keeps it and has to free it later"),
             ('let v = Value.Text(text: "a")', "arguments have no names. Pass them in order"),
             ('let v = Text("a")', "unknown function 'Text'. It is a case of Value, written Value.Text(...)"),
             ("let v = Null", "unknown name 'Null'. It is a case of Value, written Value.Null"),
@@ -2848,15 +2848,15 @@ fn keep[T](x T) { own y = make(x) }
             (maybe + 'let other = "x"\nown s = f(1) else other', "Write concat(other), or leave there", 3),
             (maybe + 'own s = f(1) else f(2) else "d"', 'Write concat("d"), or leave there', 2),
             ('import "std/io"\nown s = io_env("HOME") else ""', "Write let s, or own a copy, as in own s = concat(io_env(\"HOME\") else \"\")", 2),
-            ("fn f() -> ?[]int => none\nlet a = alloc(int, 1)\nown b = f() else a", "Write let b, or leave there, as in else return", 3),
-            ('own s = match argc() {\n    0 => "zero",\n    _ => concat(1)\n}', 'Write concat("zero"), or let s', 2),
-            ('own s = match argc() {\n    0 => concat(1),\n    1 => match argc() { 0 => "", _ => "b" },\n    _ => "c"\n}', 'Write concat("b"), or let s', 3),
-            (maybe + 'own s = match argc() { 0 => f(1) else "x", _ => "" }', 'Write concat("x"), or let s', 2),
+            ("fn f() -> ?[]int => none\nlet a = alloc(int, 1)\nown b = f() else a", "Leave there, as in else return, or give a new value", 3),
+            ('own s = match argc() {\n    0 => "zero",\n    _ => concat(1)\n}', 'this one is borrowed. Write concat("zero")', 2),
+            ('own s = match argc() {\n    0 => concat(1),\n    1 => match argc() { 0 => "", _ => "b" },\n    _ => "c"\n}', 'this one is borrowed. Write concat("b")', 3),
+            (maybe + 'own s = match argc() { 0 => f(1) else "x", _ => "" }', 'this one is borrowed. Write concat("x")', 2),
             # An item stays in its collection.
             ('var m Map[str, List[int]] = Map.new()\nown xs = m.get("a") else return', "this one is borrowed. "
-             'Write let xs, or take the item out with m.remove("a")', 2),
-            ('var m Map[str, str] = Map.new()\nown s = m.get("a") else ""', 'take the item out with m.remove("a")', 2),
-            ("var xs List[str] = List.new()\nown x = xs[0]", "take the item out with xs.remove(0)", 2),
+             'Write let xs. If this block has to free the item, take it out with m.remove("a")', 2),
+            ('var m Map[str, str] = Map.new()\nown s = m.get("a") else ""', 'Write let s. If this block has to free the item, take it out with m.remove("a")', 2),
+            ("var xs List[str] = List.new()\nown x = xs[0]", "Write let x. If this block has to free the item, take it out with xs.remove(0)", 2),
             ("fn f(xs []str) { own x = xs[0] }", "Write let x, or own a copy, as in own x = concat(xs[0])", 1),
             ("fn f(rows []Text) { own x = rows[0].s }", "own a copy, as in own x = concat(rows[0].s)", 1),
             ("fn f(p *List[int]) { own x = *p }", "this one is borrowed. Write let x", 1),
@@ -2866,7 +2866,7 @@ fn keep[T](x T) { own y = make(x) }
             # The owner is another variable.
             ("fn f(s str) { own x = s }", "this one is borrowed. Write let x. If the function is to free its parameter, write defer free(s)", 1),
             ("fn f(xs List[int]) { own x = xs }", "write defer xs.free()", 1),
-            ("let a = concat(1)\nown x = a\nfree(a)", "Write let x, or declare a with own", 2),
+            ("let a = concat(1)\nown x = a\nfree(a)", "Write let x. If this block has to free the value, declare a with own", 2),
             ("for x in [concat(1)] { own y = x }", "Write let y, or own a copy, as in own y = concat(x)", 1),
             ("const name = \"a\"\nown x = name", "own a copy, as in own x = concat(name)", 2),
             ("fn f(s str) { own x = same(s) }", "own a copy, as in own x = concat(same(s))", 1),
@@ -7903,7 +7903,7 @@ println(stale(&xs))
             with self.subTest(code=wrong):
                 imports = f'import "std/{dict(List="list", Map="map", Builder="text")[head]}"\n'
                 repair = f"own {name} = {head}.new()"
-                self.check(imports + wrong, f"Write {repair[4:]}. Put own before it if nothing needs it after this block, or var if something keeps it")
+                self.check(imports + wrong, f"a variable needs a value. Write {repair}")
                 self.check(imports + repair)
         for wrong in ("var n", "const N int"):
             self.check(wrong, "a variable needs a value. Add = and the value")
@@ -8277,7 +8277,7 @@ fn f(xs List[R], ps *List[R], sl []R, h H, mr *Map[int, R], one [2]R) {
             ("for x in fixed", "'x' is a copy of the element. First declare fixed with var. Loop over the indexes with for i in 0..len(fixed) and change fixed[i]"),
             # These have no name or cannot change. The program has other items.
             ("for x in one", first.format("var values = one")),
-            ("for x in made()", first.format("own values = made()")),
+            ("for x in made()", "'x' is a copy of the element. First give made() a variable values before the loop, with own if this block has to free it and with let if not. Loop over the indexes with for i in 0..len(values) and change values[i]"),
             ("for x in ar[..]", first.format("let values = ar[..]")),
         ]
         entry = "'e' is a copy of the entry. Change its value with mr.set(e.key, value) or through the pointer mr.at(e.key)"
@@ -8355,7 +8355,7 @@ rs[0].h.free()
             ("let x = if own y = v { y } else { 2 }", 20, plain),
             ("let p = P { x: 1 }; let x = if p == P { x: 1 } { 1 } else { 2 }", 43, record),
             ("let x = if a { die(s) } else { panic(s) }", 13, "no branch of this if gives a value. Write it as a statement"),
-            ("own x = if a { owned() } else { s }", 37, "own frees a value at the end of its block, and this one is borrowed. Write concat(s), or let x"),
+            ("own x = if a { owned() } else { s }", 37, "own frees a value at the end of its block, and this one is borrowed. Write concat(s)"),
             ("let x = match 3 { if a => 1, _ => 2 }", 23, guard),
             ("defer if a { f(a, v, s) } else { f(a, v, s) }", 11, "defer expects a call"),
             # A statement that starts with if stays one.
@@ -9088,7 +9088,7 @@ fn long(n int) {
                 self.source.write_text(after)
                 self.invoke("run", "--leaks", "main.pylos")
         for code, error in (
-            ("fn f(s str) {}\nf(5)", "Write own s = concat(5) in a line before this one, and s here"),
+            ("fn f(s str) {}\nf(5)", "Write s = concat(5) in a line before this one, and s here. Put own before it if"),
             ("fn f(n int) -> str => n", "Write concat(n), which the caller has to free"),
             ('let s = read_file("a")', "Write s = io_read(path) else { ... }. Put own before it if"),
             ("let s = input()", "Write line = io_read_line() else { ... }. Put own before it if"),
@@ -9695,8 +9695,13 @@ fn main() {
                 if known:
                     text, = [edit["text"] for edit in (found.get("fix") or found["suggest"])["edits"]]
                     self.check(f"{before}fn main() {{\n    {text}\n    println(1)\n}}")
-                    if ty == "List[int]":
-                        self.check("fn main() {\n    " + text + "\n    g = List.from([1])\n    println(g)\n    g.free()\n}")
+        # Where the block frees it, it stays a var. Where something can keep it, the reader has to choose.
+        for after, wanted in (("g.push(1)\n    println(g)", "own g List[int] = List.new()"), ("g.push(1)\n    println(g)\n    g.free()", "var g List[int] = List.new()"), ("let k = g\n    println(k)", None), ("g = List.from([1])\n    println(g)\n    g.free()", None)):
+            found = self.first(f"fn main() {{\n    var g List[int]\n    {after}\n}}")
+            self.assertEqual("suggest" in found, wanted is not None)
+            if wanted:
+                self.assertEqual(found["suggest"]["edits"][0]["text"], wanted)
+                self.check(f"fn main() {{\n    {wanted}\n    {after}\n}}")
 
     def test_a_syntax_error_hides_only_the_names_it_can_declare(self):
         self.source.write_text("fn bad() {\n    let = 1\n}\nfn good() {\n    println(lost)\n    println(True)\n}\ngood()\nbad()\n")
@@ -11249,7 +11254,7 @@ fn cyclic() -> List[N] {
             (own_char + 'let c = "abc"[0]\n', "let x str = c\nprintln(x)", 'Write own x str = concat(pad("", 1, c))', 'own x str = concat(pad("", 1, c))\nprintln(x)', "a\n"),
             (own_char + 'let letter = "abc"[0]\n', "println(len(chr(letter)))", 'Write own character = concat(pad("", 1, letter)) in a line before this one, and character here',
              'own character = concat(pad("", 1, letter))\nprintln(len(character))', "1\n"),
-            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Write own parts = make() and own xs List[int] = List.from(parts[..])",
+            ("fn make() -> []int {\n    var a = [1, 2]\n    return clone(a[..])\n}\n", "own xs List[int] = make()\nprintln(xs)", "Give make() a variable before this, with own if this block has to free it and with let if not. List.from then makes the new value from it, in new memory",
              "own parts = make()\nown xs List[int] = List.from(parts[..])\nprintln(xs)", "[1, 2]\n"),
             ("fn front(xs []int) -> []int => xs[..1]\nvar a = [1, 2]\n", "own xs List[int] = front(a[..])\nprintln(xs)", "Write own xs List[int] = List.from(front(a[..]))",
              "own xs List[int] = List.from(front(a[..]))\nprintln(xs)", "[1]\n"),
@@ -11260,7 +11265,7 @@ fn cyclic() -> List[N] {
             (words + "let line = 1\nlet joined = 2\nlet joined2 = 3\n", "println(ws.join())", 'Write own joined3 = join(ws[..], ", ") in a line before this one, and joined3 here',
              'own joined3 = join(ws[..], ", ")\nprintln(joined3, line + joined + joined2)', "a, b6\n"),
             ('fn many() -> []str {\n    var a = ["a", "b"]\n    return clone(a[..])\n}\n',
-             'println(many().join("-"))', 'Write own parts = many() and own line = join(parts[..], "-")',
+             'println(many().join("-"))', "Give many() a variable before this, with own if this block has to free it and with let if not. join(parts, separator) then makes the new value from it, in new memory",
              'own parts = many()\nown line = join(parts[..], "-")\nprintln(line)', "a-b\n"),
             ('let s = "abc"\n', "println(s[0])", "Write char(s[0]) for the character", "println(char(s[0]))", "a\n"),
             ("fn make() -> [2]int => [1, 2]\n", "own xs List[int] = make()\nprintln(xs)", "Write var parts = make() and own xs List[int] = List.from(parts[..])",
@@ -11290,7 +11295,7 @@ fn cyclic() -> List[N] {
             ('let a = "x"\nlet n = 1\n', "let s = a + a + n\nprintln(s)", "Write own s = concat(a, a, n)", "own s = concat(a, a, n)\nprintln(s)", "xx1\n"),
             ("", "println(1)\nexit()", "Write exit(0)", "println(1)\nexit(0)", "1\n"),
             ("let n = 3\n", "let s = str(n)\nprintln(len(s))", "Write own s = concat(n)", "own s = concat(n)\nprintln(len(s))", "1\n"),
-            ("let n = 13\n", "println(n.to_string().len())", "Write own s = concat(n) in a line before this one, and s here", "own s = concat(n)\nprintln(len(s))", "2\n"),
+            ("let n = 13\n", "println(n.to_string().len())", "Write s = concat(n) in a line before this one, and s here. Put own before it if", "own s = concat(n)\nprintln(len(s))", "2\n"),
             ("let x = 2.5\n", "println(x.toFixed(2))", "Write fixed(x, 2)", "println(fixed(x, 2))", "2.50\n"),
             ("", "println(format_float(2.5, 2))", "Write fixed(2.5, 2)", "println(fixed(2.5, 2))", "2.50\n"),
             ("", "dbg([1, 2])", "Write println([1, 2])", "println([1, 2])", "[1, 2]\n"),
@@ -11354,6 +11359,54 @@ fn cyclic() -> List[N] {
             bad, seen = hints.edited(str(PYLOS), folder, short=True)
         self.assertEqual(bad, [])
         self.assertGreater(seen["followed"], 400)
+
+    def test_a_hint_names_who_frees_a_value_only_where_it_is_certain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen = hints.owner_file_failures(str(PYLOS), folder)
+            self.assertEqual(bad, [])
+            self.assertEqual((seen["followed"], seen["choice"]), (10, 17))
+            bad, seen = hints.owner_failures(str(PYLOS), folder, step=331)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["followed"], 10)
+        self.assertGreater(seen["choice"], 30)
+
+    def test_a_hint_says_own_or_let_or_names_both(self):
+        both = "s = name.to_upper(). Put own before it if nothing needs it after this block, or let if something keeps it and has to free it later"
+        start = 'let name = "bob"\nlet n = argc()\nlet s = name.toUpperCase()\n'
+        # Nothing here can keep s.
+        for use in ("", "println(s)", "println(len(s), s[0] as int, s == name)", 'if s == "A" and not s.contains("x") { println(1) }', "for c in s { println(c as int) }", "own t = concat(s)\nprintln(t)",
+                    "println(s[1..], s.trim())", "defer println(s)", "// free(s)", 'println(" free(s) ")', "fn done(s str) {\n    free(s)\n}", 'let _ = io_write(name, s)'):
+            found = self.first(start + use + "\n")
+            self.assertEqual((found["message"], found["suggest"]["edits"][0]["text"]), ("str has no method 'toUpperCase'. Write own s = name.to_upper()", "own s = name.to_upper()"), use)
+        # The same block frees it, whatever else it does.
+        for use in ("free(s)", "println(s)\nfree(s)", "defer free(s)\nprintln(s)", "println(s.trim()) // s\nfree(s)"):
+            self.assertEqual(self.first(start + use + "\n")["suggest"]["edits"][0]["text"], "let s = name.to_upper()", use)
+        # Something can keep it, or a free is not sure to come.
+        for use in ("f(s)", "println(f(s))", "let t = s", "let t = s[1..]", "let p = &s", "st.name = s", "xs.push(s)", "let r = R { s: s }", "match s { _ => {} }", "let t = if n > 0 { s } else { name }", "spawn f(s)", 'for t in s.split(",") { println(t) }',
+                    # A statement with an error in syntax counts too.
+                    "println(1) f(s)", "println(1)\\f(s)", "if n > 5 { return 1 2 }\nfree(s)",
+                    "assert(f(s) > 0)", "if n > 5 { free(s) }", "println(s)\nif n > 5 { exit(1) }\nlet t = s\nfree(t)", "free(s)\nprintln(s)", "for i in 0..n {\n    if i > 0 { return }\n}\nfree(s)", "let k = min(s, name)", "s.keep()"):
+            found = self.first("fn f(s str) -> int => 1\nfn str.keep(s str) {}\n" + start + use + "\n")
+            self.assertEqual(found["message"], "str has no method 'toUpperCase'. Write " + both, use)
+            self.assertNotIn("suggest", found)
+            self.assertNotIn("fix", found)
+
+    def first(self, code):
+        """The first error of a program."""
+        self.source.write_text(code)
+        return json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"][0]
+
+    def test_a_hint_says_where_a_line_belongs(self):
+        for code, place in (
+            ('let s = "a"\nprintln(s.upper())\n', "in a line before this one"),
+            ('let xs []str = []\nif len(xs) > 0 { println(xs[0].upper()) }\n', "before this statement, inside the same { }"),
+            ('let o ?str = "a"\nif let v = o { println(v.upper()) }\n', "before this statement, inside the same { }"),
+            ('fn f(s str) { println(s.upper()) }\nf("a")\n', "before this statement, inside the same { }"),
+            ('let s = "a"\nprintln(1); println(s.upper())\n', "before this statement")):
+            self.assertRegex(self.first(code)["message"], r"Write own t = \S+\.to_upper\(\) " + re.escape(place) + ", and t here$")
+        # A program function can give what is its own, or a part of something else.
+        self.assertIn("Give get(r) a variable before this, with own if this block has to free it and with let if not. ",
+                      self.first('struct R { parts []str }\nfn get(r R) -> []str => r.parts\nlet r = R { parts: [] }\nprintln(",".join(get(r)))\n')["message"])
 
     def test_hints_say_how_a_loop_can_change_what_it_is_over(self):
         with tempfile.TemporaryDirectory() as folder:

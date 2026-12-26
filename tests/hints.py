@@ -5,7 +5,7 @@ program that check --strict accepts and that frees what it makes. This puts each
 expression in each position, does what the message says, and checks and runs the result.
 tests/cli.py runs a part of it. For all of it: python3 tests/hints.py COMPILER
 """
-import collections, concurrent.futures, json, pathlib, re, subprocess, sys, tempfile
+import collections, concurrent.futures, itertools, json, pathlib, re, subprocess, sys, tempfile
 
 PRELUDE = """struct R[T] { t T, k int }
 enum E[T] { Text(t T), None }
@@ -129,6 +129,8 @@ ABOUT = re.compile(r"expected (str|List\[int\]), found|has no method '(join|to_s
 # What a message says where the writer has to choose who frees the value.
 CHOICE = re.compile(r"\. Put own before it if nothing needs it after this block, or (let|var) if something keeps it and has to free it later$")
 WITHOUT_CODE = "in new memory, which something has to free after the last use"
+# Where a message says that a declaration belongs.
+BEFORE = r"(?: in a line before this one| before this statement(?:, inside the same \{ \})?)"
 
 
 # The hints about numbers, truths and slices of numbers stand in the same positions. For
@@ -198,13 +200,19 @@ def program(prelude, cases, numbers):
     return prelude + "".join(cases) + START + "".join(f"case{number}({ARGUMENTS})\n" for number in numbers)
 
 
-def advice(message):
+# The positions that store what they are given, or pass on what holds it. There a line before
+# the statement is a let, and its free belongs to the end of what holds the value.
+KEEPS = {"push", "set", "keyset", "ptr", "method", "argid"}
+
+
+def advice(message, position=""):
     """What a message says to write, as (own or let, lines before, text), or None for advice without code."""
     if WITHOUT_CODE in message:
         return None
     choice = CHOICE.search(message)
     if choice:
         message = message[:choice.start()]
+    message = re.sub(r", or concat\(.*\) for a copy, which something has to free after the last use$", "", message)
     if found := re.search(r"For the character write (.*?), for its number (write )?(.*)$", message):
         parts = [found[1], found[3] if found[2] else None]
     elif found := re.search(r"For its number (write )?(.*)$", message):
@@ -219,13 +227,17 @@ def advice(message):
         text = re.sub(r", which is .*$|, or pass several values to print.*$| for a copy$", "", text)
         owner = "own" if text.endswith(", which the caller has to free") else "let"
         text = text.replace(", which the caller has to free", "")
-        if found := re.match(r"(.*) in a line before this one, and (\w+) here$", text):
-            forms.append((owner, re.split(r" and (?=(?:own|let|var) )", found[1]), found[2]))
+        if found := re.match(r"(.*?)" + BEFORE + r", and (\w+) here$", text):
+            if choice and position in KEEPS:
+                return None
+            # The other positions that get this choice call a function that keeps nothing.
+            line = "own " + found[1] if choice else found[1]
+            forms.append((owner, re.split(r" and (?=(?:own|let|var) )", line), found[2]))
         else:
             *before, text = re.split(r" and (?=(?:own|let|var|return) |\w+(?: \S+)? = )", text)
             if choice and re.match(r"\w+(?: \S+)? = ", text):
                 # The positions that get this message keep the value or call something that could.
-                owner, text = "own", f"{choice[1]} {text}"
+                owner, text = "own", f"{'own' if position == 'readlater' else choice[1]} {text}"
             forms.append((owner, before, text))
     return forms
 
@@ -306,7 +318,7 @@ def failures(compiler, folder, short=False, workers=4):
             there = any(line[at:at + len(expression)] == expression and at <= column <= at + len(expression) for at in range(len(line)))
             if not there or "own frees" in message or not ABOUT.search(message):
                 return [("other", job, message, "")]
-            forms = advice(message)
+            forms = advice(message, position)
             if not forms:
                 return [("without code", job, message, "")]
             for owner, before, text in forms:
@@ -390,7 +402,7 @@ def edited(compiler, folder, short=False, workers=4):
                 first = found[0]
                 said.append(f'{first["line"]}: {first["message"]}')
                 repair = first.get("fix") or first.get("suggest")
-                before_this = re.search(r"\. Write (own .*?) in a line before this one, and (\w+) here$", first["message"])
+                before_this = re.search(r"\. Write (own .*?)" + BEFORE + r", and (\w+) here$", first["message"])
                 if repair:
                     text = repaired(text, repair["edits"])
                 elif before_this and kind and text == before:
@@ -457,6 +469,8 @@ def follow_loop(text, message):
     # The brace of the body is the first one outside of brackets.
     end = next(at for at in range(loop.end(), len(text)) if text[at:at + 2] == " {" and text[loop.end():at].count("[") == text[loop.end():at].count("]"))
     head = text[loop.start():end]
+    if given := re.search(r"First give (.*?) a variable (\w+) before the loop, with own if this block has to free it and with let if not\. ", message):
+        return text[:loop.start()] + f"own {given[2]} = {given[1]}; " + text[loop.start():loop.end()] + given[2] + text[end:]
     if first and first[2]:
         text = text.replace(f"let {first[2]} =", f"var {first[2]} =")
         return text
@@ -657,6 +671,292 @@ def unwrap_failures(compiler, folder, workers=4):
         return [x for found in pool.map(go, enumerate(UNWRAPS)) for x in found], len(UNWRAPS)
 
 
+# Who frees a value. A message may write own alone only where nothing can keep the value, and
+# let or var alone only where the same block frees it. Each wrong value stands in each use and
+# each context below. st keeps what is given to it, and the program prints that afterwards.
+OWNER_START = """extern fn usleep(us u32) -> i32
+struct St[T] { slot []T, held T, kept List[T], list *List[T], keys *Map[str, int], n int }
+struct Rec[T] { v T, k int }
+struct Wrap[T] { d []T }
+struct Hold[T] { out *List[T], k int }
+enum Msg[T] { Empty, Text(v T) }
+fn store[T](dst []T, v T) { dst[0] = v }
+fn store2[T](dst []T, v T) { store(dst, v) }
+fn store3[T](st *St[T], v T) { st.held = v }
+fn put[T](dst []T, v T) -> int { dst[0] = v; return 1 }
+fn puts[T](dst []T, v T) -> bool { dst[0] = v; return true }
+fn keep[T](xs List[T], v T) { var ys = xs; ys.push(v) }
+fn push_to[T](xs *List[T], v T) { xs.push(v) }
+fn put_in[T](w Wrap[T], v T) { w.d[0] = v }
+fn Wrap.put[T](w Wrap[T], v T) { w.d[0] = v }
+fn add_to[T](h Hold[T], v T) { h.out.push(v) }
+fn pick[T](r Rec[T]) -> T => r.v
+fn start[T](v T) { let t = spawn look(v); join(t) }
+fn id[T](v T) -> T => v
+fn look[T](v T) -> int => 1
+fn St.put[T](st *St[T], v T) { st.slot[0] = v }
+fn str.stash(v str, dst []str) { dst[0] = v }
+fn later[T](st *St[T], v T) { usleep(2000); println("later ", v, st.n) }
+fn fire[T](st *St[T], v T) { let _ = spawn later(st, v) }
+struct Bag { xs List[int] }
+fn Bag.new() -> Bag => Bag { xs: List.from([1, 2]) }
+fn Bag.free(b *Bag) { b.xs.free() }
+"""
+# For each type: an empty value, what frees one, and wrong values that a message puts right. q
+# is what an if let or a loop declares.
+OWNER_KINDS = {
+    "str": ('""', "free(V)", ["name.toUpperCase()", 'q.lower()', "str(n)", '"x" + name', "n.to_string()", "name.copy()", '"-" * 3', 'q.clone()', 'words.join(",")', "2.5.toFixed(1)"]),
+    "[]int": ("[]", "free(V)", ["v.clone()", "v[1..].clone()"]),
+    "List[int]": ("List.new()", "V.free()", ["v", "[4, 5]", "List()"]),
+    "Map[str, int]": ("Map.new()", "V.free()", ["Map()"]),
+    "Bag": ("Bag { xs: List.new() }", "V.free()", ["Bag()"]),
+}
+# What the block does with x afterwards. Z is an empty value, FREE frees x, and FREE(y) another.
+OWNER_USES = {
+    "nothing": "println(n)", "print": "println(x)", "print2": 'println("a ", x, 1)', "twice": "println(x)\nprintln(x)", "count": "println(len(x))", "while": "var i = 0\nwhile i < len(x) { i += 1 }\nprintln(i)",
+    "copy": "own y = concat(x)\nprintln(y)", "equal": "println(x == x)", "find": 'println(x.contains("A"), x.starts_with("b"))', "trim": "println(x.trim())", "first": "println(x[0] as int)", "first1": "let c = x[0]\nprintln(c as int)", "sum": "println(sum(x))", "sums": "println(sum(x[..]))",
+    "sort": "sort(x)\nprintln(x)", "sorts": "sort(x[..])\nprintln(x)", "for": "for c in x { println(c as int) }", "add": "println((x[0] + 1) as int)", "if": 'if len(x) > 1 { println(x) }', "ifeq": 'if x == "a" { println(1) }', "push": "x.push(1)\nprintln(x)", "set": 'x.set("a", 1)\nprintln(x)', "has": 'println(x.has("a"))',
+    "mapof": "own ids Map[str, int] = Map.new()\nprintln(ids.has(x), ids.get(x) else 0)", "build": "own out = Builder.new()\nout.add(x)\nprintln(out)", "keepcopy": "st.list.push(concat(x))\nfree(st.list.pop() else \"\")", "defer": "defer println(x)\nprintln(n)", "slice": "println(x[..1])",
+    # These keep it, or call something that could.
+    "store": "store(st.slot, x)", "store2": "store2(st.slot, x)", "store3": "store3(st, x)", "put": "println(put(st.slot, x))", "puts": "if puts(st.slot, x) { println(1) }", "assert": "assert(puts(st.slot, x))", "match": "match put(st.slot, x) { _ => {} }", "keep": "keep(st.kept, x)",
+    "pushto": "push_to(st.list, x)", "look": "println(look(x))", "method": "st.put(x)", "stash": "x.stash(st.slot)", "wrap": "put_in(Wrap { d: st.slot }, x)", "wrap2": "let w = Wrap { d: st.slot }\nw.put(x)", "hold": "add_to(Hold { out: st.list, k: 1 }, x)", "hold2": "let h = Hold { out: st.list, k: 1 }\nadd_to(h, x)", "pick": "st.held = pick(Rec { v: x, k: 1 })", "start": "start(x)", "key": "st.keys.set(x, 1)",
+    "lookid": "println(look(id(x)))", "elseline": "let o ?T = none\nlet y = o else\n    x\nst.held = y", "held": "st.held = x", "heldid": "st.held = id(x)", "heldslice": "st.held = x[..1]", "heldtrim": "st.held = x.trim()", "slot": "st.slot[0] = x", "keeppush": "st.list.push(x)", "record": "let r = Rec { v: x, k: 1 }\nst.held = r.v",
+    "enum": "let e = Msg.Text(x)\nmatch e {\nMsg.Text => st.held = e.v,\n_ => {}\n}", "array": "let a = [x]\nst.held = a[0]", "alias": "let y = x\nst.held = y", "ptr": "let p = &x\nst.held = *p", "ifval": "st.held = if n > 0 { x } else { Z }", "ifval2": "let y = if n > 0 {\nx\n} else {\nZ\n}\nst.held = y", "matchval": "st.held = match n { 0 => Z, _ => x }",
+    "matcharm": "let y = match n {\n0 => Z,\n_ => {\nx\n}\n}\nst.held = y", "ifstore": "if n > 0 { store(st.slot, x) }", "ifstore2": "if n > 0 {\nstore(st.slot, x)\n}", "after": "println(x)\nstore(st.slot, x)", "lines": "st.held =\nx", "comment": "st.held = /* c */ x", "semi": "println(1); st.held = x", "split": 'for part in x.split(",") {\nst.held = part\n}',
+    "shadow": "if n > 0 {\nlet x = 1\nprintln(x)\n}\nprintln(x)", "deferred": "defer look(x)\nprintln(n)", "thread": "let t = spawn look(x)\njoin(t)", "fire": "fire(st, x)", "mixed": "println(len(x), put(st.slot, x))", "else": "let o ?T = none\nlet y = o else x\nst.held = y",
+    # The program frees it, frees it sometimes, or only looks as if it did.
+    "free": "println(x)\nFREE", "deferfree": "defer FREE\nprintln(x)", "keptfree": "st.held = x\nst.held = Z\nFREE", "freeif": "println(x)\nif n < 0 {\nFREE\n}", "freealias": "let y = x\nprintln(x)\nFREE(y)", "freetext": 'println(x, " FREE ")', "freecomment": "println(x)\n// FREE",
+    "freeother": "println(x)\nlet r = Rec { v: concat(\"a\"), k: 1 }\nfree(r.v)", "freelater": "println(x)\nif n > 0 {\nlet x = concat(\"a\")\nfree(x)\n}", "freeleave": "if n < 0 { return }\nprintln(x)\nFREE", "freereturn": "println(x)\nif n > 0 { return }\nFREE", "freeset": "x = Z\nFREE", "freedeep": "{\nFREE\n}\nprintln(n)",
+}
+# Uses of the value where it stands, as @.
+OWNER_PLACES = {
+    "print": "println(@)", "count": "println(len(@))", "equal": "println(@ == Z)", "if": "if @ == Z { println(1) }", "iflen": "if len(@) > 0 { println(1) }", "let": "let k = len(@)\nprintln(k)", "for": "for c in @ { println(c as int) }", "copy": "own y = concat(@)\nprintln(y)", "sum": "println(sum(@))",
+    "look": "println(look(@))", "store": "store(st.slot, @)", "put": "println(put(st.slot, @))", "puts": "if puts(st.slot, @) { println(1) }", "assert": "assert(puts(st.slot, @))", "held": "st.held = @", "heldid": "st.held = id(@)", "slot": "st.slot[0] = @", "push": "st.list.push(@)", "keep": "keep(st.kept, @)",
+    "method": "st.put(@)", "record": "let r = Rec { v: @, k: 1 }\nst.held = r.v", "array": "let a = [@]\nst.held = a[0]", "arg": "let y = id(@)\nst.held = y", "guard": "if n > 0 { println(@) }", "guard2": "println(1); println(@)", "while": "var i = 0\nwhile i < len(@) { i += 1 }\nprintln(i)", "and": "if n > 0 and len(@) > 0 { println(1) }",
+    "matcharm": "match n { 7 => println(@), _ => {} }", "ifval": "st.held = if n > 0 { @ } else { Z }", "fire": "fire(st, @)", "join": 'st.held = id(@)\nprintln(1)', "trim": "st.held = (@).trim()", "nested": "println(look(id(@)))", "lines": "println(\n@\n)",
+}
+# What makes each type rightly. A use that this does not fit is no use of the type.
+OWNER_MADE = {"str": "concat(name)", "[]int": "clone(v)", "List[int]": "List.from(v)", "Map[str, int]": "Map.new()", "Bag": "Bag.new()"}
+OWNER_CONTEXTS = {
+    "function": "fn inN(ARGS) {\nBODY\n}", "loop": "fn inN(ARGS) {\nfor _ in 0..2 {\nBODY\n}\n}", "method": "struct MN { k int }\nfn MN.go(m MN, ARGS) {\nBODY\n}\nfn inN(PASSED) { MN { k: 1 }.go(st, name, q, n, v, words) }", "one": "fn inN(ARGS) {\nif n > 0 { ONE }\n}",
+    "iflet": "fn inN(ARGS0) {\nlet o ?str = name\nif let q = o {\nBODY\n}\n}", "ifletone": "fn inN(ARGS0) {\nlet o ?str = name\nif let q = o { ONE }\n}", "forone": "fn inN(ARGS0) {\nfor q in words { ONE }\n}", "arm": "fn inN(ARGS) {\nmatch n {\n7 => {\nBODY\n},\n_ => {}\n}\n}", "armone": "fn inN(ARGS) {\nmatch n { 7 => { ONE }, _ => {} }\n}",
+    "thread": "fn workN(ARGS) {\nBODY\n}\nfn inN(ARGS) { let t = spawn workN(st, name, q, n, v, words); join(t) }", "block": "fn inN(ARGS) {\n{\nBODY\n}\n}", "arrow": "fn inN(ARGS) => ONE", "script": "", "test": "",
+}
+OWNER_ARGS = "st *St[T], name str, q str, n int, v []int, words []str"
+
+
+def owner_program(cases):
+    """A program of cases, each as (number, type, context, body). The body has a line for each statement."""
+    whole, start, tests = OWNER_START, 'let name = "bo,b"\nlet q = "Cd"\nlet n = 7\nvar numbers = [3, 1, 2]\nlet v = numbers[..]\nvar two = ["a", "b"]\nlet words = two[..]\n', ""
+    for number, kind, context, body in cases:
+        zero = OWNER_KINDS[kind][0]
+        state = f"var list List[{kind}] = List.new()\nown slot = alloc({kind}, 1)\nslot[0] = {zero}\nvar keys Map[str, int] = Map.new()\nvar state St[{kind}] = St {{ slot: slot, held: {zero}, kept: List.new(), list: &list, keys: &keys, n: 1 }}\nlet st = &state\n"
+        shown = "println(st.slot, st.held, st.kept, *st.list, keys)\nst.kept.free()\nlist.free()\nkeys.free()\n"
+        if context in ("script", "test"):
+            text = state + ("{\n" + body + "\n}\n" if context == "test" else body + "\n") + shown
+            for word in ("list", "slot", "state", "keys", "st"):
+                text = re.sub(rf"(?<![.\w]){word}\b(?!:)", f"{word}{number}", text)
+            if context == "test":
+                whole += f'test "t{number}" {{\n{start}{text}}}\n'
+            else:
+                tests += text
+            continue
+        one = "; ".join(body.split("\n"))
+        text = OWNER_CONTEXTS[context].replace("ARGS0", OWNER_ARGS.replace("q str, ", "")).replace("ARGS", OWNER_ARGS).replace("PASSED", OWNER_ARGS)
+        text = re.sub(r"\bT\b", kind, text).replace("BODY", body).replace("ONE", one)
+        text = re.sub(r"\b(in|work|M)N\b", rf"\g<1>{number}", text)
+        given = "st, name, n, v, words" if "ARGS0" in OWNER_CONTEXTS[context] else "st, name, q, n, v, words"
+        whole += text + "\n"
+        whole += f"fn case{number}(name str, q str, n int, v []int, words []str) {{\n{state}in{number}({given})\n{shown}}}\n"
+        tests += f"case{number}(name, q, n, v, words)\n"
+    return whole + start + tests
+
+
+def owner_jobs():
+    for kind, (zero, free, values) in OWNER_KINDS.items():
+        for context in OWNER_CONTEXTS:
+            for value in values:
+                for use, body in OWNER_USES.items():
+                    if value == "List()" and re.search(r"x\[(0|\.\.1)", body):
+                        continue
+                    if context == "arrow" or (context in ("one", "ifletone", "forone", "armone") and re.search(r"//|[{(,=]$", body, re.M)):
+                        continue
+                    for word in ("let", "var", "own"):
+                        if word == "own" and "FREE" in body or word != "var" and re.search(r"^x = |^x\.(push|set)", body) or (word == "var" and use not in ("print", "store", "free", "freeset", "push", "set", "look")):
+                            continue
+                        typed = f" {kind}" if kind in ("List[int]", "Map[str, int]") else ""
+                        text = re.sub(r"FREE\((\w)\)", lambda m: free.replace("V", m[1]), body).replace("FREE", free.replace("V", "x"))
+                        yield kind, context, value, f"{word}:{use}", f"{word} x{typed} = {value}\n" + re.sub(r"\bT\b", kind, re.sub(r"\bZ\b", zero, text))
+                for place, body in OWNER_PLACES.items():
+                    if (context == "arrow" and ("\n" in body or not body.startswith(("println(", "store(", "st.put(")))) or (context in ("one", "ifletone", "forone", "armone") and re.search(r"[(]$", body, re.M)):
+                        continue
+                    yield kind, context, value, place, re.sub(r"\bT\b", kind, re.sub(r"\bZ\b", zero, body)).replace("@", value)
+
+
+def taken(text, found, value):
+    """The program after what a message about a wrong value says word for word, or None if it names no word for who frees it."""
+    message, repair = found["message"], found.get("fix") or found.get("suggest")
+    said = re.search(r"\b[Ww]rite ((?:own|let|var) \w+.*?)(?:, or pass several.*)?$", message)
+    if repair and (said or re.search(r"\b(own|let|var) ", " ".join(edit["text"] for edit in repair["edits"]))):
+        return repaired(text, repair["edits"])
+    if repair or not said:
+        return None
+    lines = text.split("\n")
+    row = found["line"] - 1
+    if before := re.match(r"(.*?)" + BEFORE + r", and (\w+) here$", said[1]):
+        at = lines[row].index(value) if lines[row].count(value) == 1 else found["column"] - 1
+        head, start, end = lines[row][:at], 0, "\n"
+        if "before this statement" in message:
+            start, end = max(head.rfind(mark) + len(mark) for mark in ("{ ", "; ") if mark in head), "; "
+        lines[row] = head[:start] + end.join(re.split(r" and (?=(?:own|let|var) )", before[1])) + end + head[start:] + before[2] + lines[row][at + len(value):]
+        return "\n".join(lines)
+    line = re.search(rf"(?:let|var|own) \w+[^=\n;]*= {re.escape(value)}", lines[row])
+    if not line:
+        return None
+    lines[row] = lines[row].replace(line[0], said[1].replace(" and own ", "; own "), 1)
+    return "\n".join(lines)
+
+
+# Programs in which one word alone was wrong once. The wrong value stands between two @.
+_LOOP = 'fn main() {\n    let name = "bob"\n    own slot = alloc(str, 1)\n    slot[0] = ""\n    for _ in 0..1 {\n        let s = @name.toUpperCase()@\n        USE\n    }\n    println(slot[0])\n}\n'
+_ONE = 'fn main() {\n    let name = "bob"\n    let s = @name.toUpperCase()@\n    USE\n}\n'
+_JOIN = 'struct R { parts []str }\nfn get(r R) -> []str => r.parts\nfn main() {\n    own ps = alloc(str, 2)\n    ps[0] = "a"\n    ps[1] = "b"\n    let r = R { parts: ps }\n    USE\n    println(ps[0])\n}\n'
+OWNER_FILES = [start + body.replace("USE", use) for start, body, use in (
+    ("fn store(dst []str, s str) { dst[0] = s }\n", _LOOP, "store(slot, s)"), ("fn put(d []str, s str) { if len(s) > 0 { d[0] = s } }\n", _LOOP, "put(slot, s)"), ("fn put2(d []str, s str) { d[0] = s }\nfn put(d []str, s str) { put2(d, s) }\n", _LOOP, "put(slot, s)"),
+    ("fn put(d []str, s str) -> int { d[0] = s; return 1 }\n", _LOOP, "println(put(slot, s))"), ("fn put(d []str, s str) -> int { d[0] = s; return 1 }\n", _LOOP, "match put(slot, s) { _ => {} }"), ("fn put(d []str, s str) -> bool { d[0] = s; return true }\n", _LOOP, "if put(slot, s) { println(1) }"),
+    ("fn put(d []str, s str) -> bool { d[0] = s; return true }\n", _LOOP, "assert(put(slot, s))"), ("fn put(d []str, s str) { d[0] = s }\n", _LOOP, "println(1)\n        put(slot, s)"), ("struct H { d []str }\nfn H.put(h H, s str) { h.d[0] = s }\n", _LOOP, "let h = H { d: slot }\n        h.put(s)"),
+    ("fn str.stash(s str, dst []str) { dst[0] = s }\n", _LOOP, "s.stash(slot)"), ("extern fn usleep(us u32) -> i32\nfn worker(s str) {\n    usleep(20000)\n    println(s)\n}\nfn fire(s str) { let t = spawn worker(s) }\n", _LOOP, "fire(s)\n        usleep(1)"), ("", _LOOP, "slot[0] = if len(name) > 0 { s } else { \"\" }"),
+    ("", _ONE, "println(s)\n    // was: free(s)"), ("", _ONE, 'println(s, " call free(s) later")'), ("fn drop(s str) { free(s) }\n", _ONE, "println(s)"), ("", _ONE + "fn drop(s str) {\n    defer free(s)\n}\n", "println(s)"), ("struct W { s List[int] }\n", _ONE, "var w = W { s: List.new() }\n    println(s)\n    w.s.free()"),
+    ("", _ONE, 'println(s)\n    if len(s) > 1 {\n        let s = concat("a")\n        free(s)\n    }'), ("", _ONE, "println(s)\n    if len(s) > 9 { free(s) }"), ("", _ONE, "println(s)\n    free(s)"),
+    ("", _JOIN, 'println(@",".join(get(r))@)'), ("", _JOIN, 'println(@get(r).join(",")@)'), ("", _JOIN, 'println(@",".join(ps)@)'),
+    ("", _ONE, 'let xs []str = []\n    if len(xs) > 0 { println(xs[0].toUpperCase()) }'.replace("xs[0].toUpperCase()", "@xs[0].toUpperCase()@")), ("", _ONE, 'let o ?str = "a"\n    if let v = o { println(@v.toUpperCase()@) }'), ("", _ONE, 'let xs = ["a", "b"]\n    for x in xs { println(@x.toUpperCase()@) }'),
+    ("fn store(dst []([]int), s []int) { dst[0] = s }\n".replace("[]([]int)", "[][]int"), "fn main() {\n    let xs = [3, 1]\n    own slot = alloc([]int, 1)\n    for _ in 0..1 {\n        let ys = @xs[..].clone()@\n        USE\n    }\n    println(slot[0])\n}\n", "store(slot, ys)"),
+)]
+
+
+def owner_file_failures(compiler, folder, workers=4):
+    """The programs above whose message does not hold, and how many of each outcome there were."""
+    def go(numbered):
+        number, given = numbered
+        source = pathlib.Path(folder) / f"file{number}.pylos"
+
+        def run(*arguments):
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+        # The expression that comes last is the one that the message is about.
+        *_, value, _ = given.split("@")
+        text = given.replace("@", "")
+        if given.count("@") > 2:
+            text = text.replace("let s = name.toUpperCase()", 'let s = "a"')
+        source.write_text(text)
+        found = json.loads(run("check", "--json").stdout)["diagnostics"][0]
+        new = taken(text, found, value)
+        if not new or CHOICE.search(found["message"]):
+            return ("choice", "") if "fix" not in found and "suggest" not in found else ("choice with an edit", text + found["message"])
+        source.write_text(new)
+        for arguments in (("check", "--strict"), ("run",), ("run", "--leaks")):
+            result = run(*arguments)
+            if result.returncode or result.stderr:
+                return "wrong", new + found["message"] + "\n" + result.stderr[:600]
+        return "followed", ""
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(go, enumerate(OWNER_FILES)))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
+def owner_failures(compiler, folder, step=1, workers=4):
+    """Every message with own, let or var for a new value that does not hold where it is followed to the letter,
+    and how many of each outcome there were."""
+    folder = pathlib.Path(folder)
+
+    def run(*arguments):
+        return subprocess.run([compiler, *map(str, arguments)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+    def follow(numbered):
+        number, (kind, context, value, use, body) = numbered
+        source = folder / f"owner{number}.pylos"
+        # In a script the names of one case are not those of another.
+        named = re.sub(r"(?<!\")\bx\b(?!:)", f"x{number}", body) if context == "script" else body
+        text = owner_program([(number, kind, context, named)])
+        source.write_text(text)
+        found = json.loads(run("check", "--json", source).stdout)["diagnostics"]
+        about = (kind, context, value, use)
+        if not found:
+            return "accepted", about, "", None
+        message, repair = found[0]["message"], found[0].get("fix") or found[0].get("suggest")
+        if CHOICE.search(message) or WITHOUT_CODE in message or "with own if this block" in message or "declare it with own" in message:
+            return ("choice with an edit" if repair else "choice"), about, message, None
+        new = taken(text, found[0], value)
+        if not new:
+            return "no word", about, message, None
+        source.write_text(new)
+        checked = run("check", "--strict", source)
+        if checked.returncode:
+            return "refused", about, message, new + (checked.stdout + checked.stderr)[:600]
+        return "followed", about, message, (number, kind, context, new)
+
+    def runs(cases):
+        """The cases that fail or leak. Programs that pass run together."""
+        source = folder / f"owners{cases[0][0]}_{len(cases)}.pylos"
+        bodies, begin = [], None
+        whole = OWNER_START
+        first = cases[0][3]
+        begin = first[first.index('let name = "bo,b"\n'):first.index("let words = two[..]\n") + 20]
+        test = cases[0][2] == "test"
+        for _, _, _, text in cases:
+            rest = text[len(OWNER_START):]
+            if test:
+                whole += rest[:rest.rindex(begin)]
+            else:
+                whole += rest[:rest.index(begin)]
+                bodies.append(rest[rest.index(begin) + len(begin):])
+        source.write_text(whole + begin + "".join(bodies))
+        failed = ""
+        for arguments in (("test", source),) if test else (("run", source), ("run", "--leaks", source)):
+            result = run(*arguments)
+            if result.returncode or result.stderr:
+                failed = result.stderr[:600] + result.stdout[-300:]
+                break
+        if not failed:
+            return []
+        if len(cases) == 1:
+            return [(cases[0], failed)]
+        half = len(cases) // 2
+        return runs(cases[:half]) + runs(cases[half:])
+
+    def fits(numbered):
+        number, (kind, value, body) = numbered
+        source = folder / f"fits{number}.pylos"
+        typed = body.replace(f" x {kind} = {value}", f" x = {value}").replace(value, OWNER_MADE[kind])
+        for word in ("own", "let", "var"):
+            source.write_text(owner_program([(number, kind, "function", re.sub(r"^(let|var|own) x = ", f"{word} x {kind} = ", typed))]))
+            if run("check", source).returncode == 0:
+                return True
+        return False
+
+    jobs = list(itertools.islice(enumerate(owner_jobs(), 1), 0, None, step))
+    shapes = {}
+    for _, (kind, _, value, use, body) in jobs:
+        shapes.setdefault((kind, use), (kind, value, body))
+    seen, bad, good = collections.Counter(), [], collections.defaultdict(list)
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        fitting = {shape for shape, fine in zip(shapes, pool.map(fits, enumerate(shapes.values()))) if fine}
+        jobs = [job for job in jobs if (job[1][0], job[1][3]) in fitting]
+        said = {}
+        for outcome, about, message, more in pool.map(follow, jobs):
+            seen[outcome] += 1
+            if outcome == "followed":
+                good[about[1] if about[1] in ("test", "script") else ""].append(more)
+                said[more[0]] = (about, message)
+            elif outcome in ("refused", "choice with an edit"):
+                bad.append((outcome, about, message, more or ""))
+        groups = [cases[at:at + 40] for cases in good.values() for at in range(0, len(cases), 40)]
+        for found in pool.map(runs, groups):
+            bad += [("wrong when run", *said[case[0]], case[3] + error) for case, error in found]
+    return bad, seen
+
+
 if __name__ == "__main__":
     compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
@@ -667,9 +967,15 @@ if __name__ == "__main__":
         loops, count = loop_failures(compiler, folder)
         memory, kinds, _ = memory_failures(compiler, folder)
         unwraps, unwrapped = unwrap_failures(compiler, folder)
+        files, _ = owner_file_failures(compiler, folder)
+        owners, owned = owner_failures(compiler, folder, step=7)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
+    for text in files:
+        print(text)
+    for outcome, about, message, code in owners:
+        print(f"{outcome}: {about}: {message}\n{code}")
     for given, said, text, error in loops + memory + unwraps:
         print(f"{given}\n{said}\n{text}\n{error}")
-    print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps))
+    print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners))

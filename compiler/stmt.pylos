@@ -314,12 +314,15 @@ fn part_repair(b *Body, n *Node, part *Node, fallback bool, copied bool) -> str 
         repair = cat3(m, "Write concat(", source_of(b, part), ")")
     }
     if fallback {
-        return cat(m, repair, ", or leave there, as in else return")
+        return match copied {
+            true => cat(m, repair, ", or leave there, as in else return"),
+            false => "Leave there, as in else return, or give a new value"
+        }
     }
     if copied {
-        return cat3(m, repair, ", or let ", n.name)
+        return repair
     }
-    return repair
+    return cat(m, "Give a new value there. If nothing here has to be freed, write let ", n.name)
 }
 
 // What to write for a value that own cannot free.
@@ -338,7 +341,7 @@ fn borrowed_repair(b *Body, n *Node, from *Node, part *Node, copied bool) -> str
         }
         let removes = (owner == "List" and part.kind == K.Index) or owner == "Map"
         if key != null and removes and standard(type_decl(pointee(place)).src) {
-            return cat5(m, keep, ", or take the item out with ", source_of(b, part.a), cat3(m, ".remove(", source_of(b, key), ")"), "")
+            return cat5(m, keep, ". If this block has to free the item, take it out with ", source_of(b, part.a), cat3(m, ".remove(", source_of(b, key), ")"), "")
         }
     }
     if part.kind == K.Name {
@@ -352,12 +355,15 @@ fn borrowed_repair(b *Body, n *Node, from *Node, part *Node, copied bool) -> str
                 return cat5(m, keep, ". If the function is to free its parameter, write defer ", call, "", "")
             }
             if item.advice == "" and item.v.origin == Origin.Unknown {
-                return cat5(m, keep, ", or declare ", part.name, " with own", "")
+                return cat5(m, keep, ". If this block has to free the value, declare ", part.name, " with own", "")
             }
         }
     }
-    if copied {
+    if copied and later_uses(b, b.src, from.end, n.name, true).reads {
         return cat5(m, keep, ", or own a copy, as in own ", n.name, cat3(m, " = concat(", source_of(b, from), ")"), "")
+    }
+    if copied {
+        return cat5(m, keep, ", or make a copy with concat(", source_of(b, from), "), which something has to free after the last use", "")
     }
     return keep
 }
@@ -465,16 +471,19 @@ fn run_call(b *Body, n *Node, deferred bool) {
     var advice = match ty.kind {
         T.Bool => cat3(m, "Write if not ", source_text, " { ... }"),
         // Nothing kept what this drops, so the block can free it.
-        T.Option => glue(m, ["Write if ", match or_own(b, n, ty.inner) == "" {
-                    true => "let",
-                    false => "own"
-                }, " x = ", source_text, " { ... }"]),
+        T.Option => match surely_new(b, n) {
+            true => glue(m, ["Write if own x = ", source_text, " { ... }"]),
+            false => glue(m, ["Write if let x = ", source_text, " { ... }", or_own(b, n, ty.inner)])
+        },
         _ => cat5(m, "Write let ", result_name(b, n.at), " = ", source_text, " and test it")
     }
     var ignore = ", or let _ = "
     if deferred {
         advice = "Defer a function of your own that tests it"
         ignore = ", or has let _ = "
+    }
+    if not deferred and (ty.kind == T.Record or ty.kind == T.Tagged) and free_in(b.p, b.viewer, ty) != null {
+        reject(b.src, n.at, cat3(m, msg, advice, or_own(b, n, ty)))
     }
     // What the optional holds may be owned, and ignoring it would leak.
     if ty.kind == T.Option and not numeric(ty.inner) and ty.inner.kind != T.Bool and ty.inner.kind != T.Enum {
@@ -1175,13 +1184,16 @@ fn collection_advice(b *Body, n *Node, map bool) -> Original {
             return result
         }
     }
-    var word = "let "
+    result.from = free_name(b, "items", "values")
     if ty.kind != T.Array and not array_literal(place) and borrowed_part(b, place) == null {
-        word = "own "
-    } else if whole {
+        // Only the reader knows whether it is new, and whether the loop keeps a part of it.
+        result.first = glue(m, ["give ", source_of(b, place), " a variable ", result.from, " before the loop, with own if this block has to free it and with let if not"])
+        return result
+    }
+    var word = "let "
+    if whole {
         word = "var "
     }
-    result.from = free_name(b, "items", "values")
     result.first = cat5(m, "write ", word, result.from, " = ", cat(m, source_of(b, place), " before the loop"))
     return result
 }

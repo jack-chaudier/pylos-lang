@@ -435,7 +435,7 @@ fn hashable(ty *Type) -> bool => ty.kind == T.Str or integer(ty) or ty.kind == T
 
 fn reject_free(b *Body, n *Node, item *Binding) {
     let block = cat3(b.mem, "' at the end of its block", whenever(b, item.at), ". Remove this call, or declare ")
-    reject(b.src, n.at, cat5(b.mem, "own already frees '", item.name, block, item.name, " with let"))
+    reject(b.src, n.at, cat5(b.mem, "own already frees '", item.name, block, item.name, " with let and free it yourself wherever the function can end"))
 }
 
 // The place whose address or value an argument is.
@@ -1094,7 +1094,7 @@ fn character_of(b *Body, n *Node, place *Node, among bool) -> str {
     }
     if viewed != "" {
         // An own variable takes only a copy.
-        if not among and owned_there(s, place.at) {
+        if not among and owned_there(b, place.at) {
             viewed = cat3(m, "concat(", viewed, ")")
         }
         return rewrite(b, place, viewed)

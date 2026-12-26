@@ -320,11 +320,11 @@ fn unknown_method(b *Body, n *Node) {
         }
         if parts != null {
             let ty = probe(b, parts).ty
-            var how = Spread { before: "", given: operand(b, parts) }
+            var how = Spread { before: "", given: operand(b, parts), unsure: false }
             var item *Type = null
             if ty != null and method(b, ty, "to_list") != null {
                 let name = free_name(b, "parts", "copied")
-                how = Spread { before: cat5(m, "own ", name, " = ", source_of(b, parts), ".to_list() and "), given: cat(m, name, "[..]") }
+                how = Spread { before: cat5(m, "own ", name, " = ", source_of(b, parts), ".to_list() and "), given: cat(m, name, "[..]"), unsure: false }
                 item = b.p.str_ty
             } else if ty != null and (owner_name(ty) == "List" or ty.kind == T.Array or ty.kind == T.Slice) {
                 how = as_items(b, parts, ty)
@@ -338,6 +338,9 @@ fn unknown_method(b *Body, n *Node) {
             }
             if item != b.p.str_ty {
                 reject(b.src, n.at, cat4(m, msg, ". join(parts, separator) takes only str items, and these are ", item.name, ". Add them to a Builder in a loop"))
+            }
+            if how.unsure {
+                reject(b.src, n.at, cat3(m, msg, ". ", named_first(b, parts, "join(parts, separator)")))
             }
             var between = "\", \""
             if separator != null {

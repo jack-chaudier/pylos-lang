@@ -131,7 +131,13 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
             _ => "return ..."
         }
         let msg = cat4(m, "expected ", want.name, ", found ", got.name)
-        reject(b.src, n.at, cat5(m, msg, ". Unwrap it with (value else default), if let x = value { ... }, or let x = value else { ", leave, " }", or_own(b, n, want)))
+        let owns = or_own(b, n, want)
+        // Nothing would free what (value else default) gives then.
+        let ways = match owns == "" {
+            true => ". Unwrap it with (value else default), if let x = value { ... }, or let x = value else { ",
+            false => ". Unwrap it with if let x = value { ... }, or let x = value else { "
+        }
+        reject(b.src, n.at, cat5(m, msg, ways, leave, " }", owns))
     }
     if got.kind == T.Array and want.kind == T.Slice and got.inner == want.inner {
         need_slice(b, n, v, cat4(m, "expected ", want.name, ", found ", got.name))
@@ -145,6 +151,9 @@ fn wrong_type(b *Body, n *Node, want *Type, v Value) {
         let how = as_items(b, n, got)
         let made = cat3(m, "List.from(", how.given, ")")
         let copied = ". A List has a copy of the items. "
+        if how.unsure {
+            reject(b.src, n.at, cat3(m, msg, copied, named_first(b, n, "List.from")))
+        }
         reject(b.src, n.at, cat3(m, msg, copied, write_owned(b, n, how.before, made, free_name(b, "xs", "items"))))
     }
     if want == b.p.bool_ty and not only_literals(n) and n.kind != K.Str {
@@ -193,16 +202,42 @@ fn bytes_and_text(b *Body, n *Node, wanted *Type, got *Type) {
         if n.kind != K.Name and n.kind != K.Field {
             name = free_name(b, "s", "whole")
             first = cat5(m, "let ", name, " = ", given, " and then ")
+            if may_be_new(b, n) {
+                first = cat4(m, name, " = ", given, ", which something has to free after the last use, and then ")
+            }
         }
         let bytes = cat5(m, "view(data(", name, "), len(", name, "))")
         reject(b.src, n.at, cat4(m, msg, ". A str has functions of its own, which pylos doc str lists. For its bytes, only to read, write ", first, bytes))
     }
 }
 
+// Whether a value can be new memory, which something has to free.
+fn may_be_new(b *Body, n *Node) -> bool => (n.kind == K.Call or n.kind == K.Method) and borrowed_part(b, n) == null
+
+// Whether a value surely is new memory that nothing else frees. What a function of the
+// program returns, or what comes out of a collection, can belong to something else.
+fn surely_new(b *Body, n *Node) -> bool {
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return false
+    }
+    if built_in(b, call) {
+        return call.name == "concat" or call.name == "stdin"
+    }
+    let d = global(b.p, call)
+    return d != null and standard(d.src) and gives_owned(d.n.name) and match d.n.name {
+        "Heap.pop", "List.pop", "List.remove", "Map.remove" => false,
+        _ => true
+    }
+}
+
 // What a message about a missing value adds where let would leak it: a call can give memory
 // that the block has to free.
 fn or_own(b *Body, n *Node, inner *Type) -> str {
-    if inner != null and refers(inner) and (n.kind == K.Call or n.kind == K.Method) and borrowed_part(b, n) == null {
+    if inner != null and refers(inner) and may_be_new(b, n) {
         return ". If this block has to free it, write own in place of let"
     }
     return ""
@@ -360,17 +395,22 @@ fn has_place(b *Body, n *Node) -> bool {
 struct Spread {
     before str
     given str
+    // Whether something has to free the value, or something else does, is not known.
+    unsure bool
 }
+
+// The advice for a value that only the reader knows to be new memory or a part of another.
+fn named_first(b *Body, n *Node, name str) -> str => glue(b.mem, ["Give ", source_of(b, n), " a variable before this, with own if this block has to free it and with let if not. ", name, " then makes the new value from it, in new memory, which something has to free after the last use"])
 
 fn as_items(b *Body, n *Node, ty *Type) -> Spread {
     let m = b.mem
     // Something has to free a new slice after its items are copied.
     let made = ty != null and ty.kind != T.Array and not array_literal(n) and borrowed_part(b, n) == null
     if array_literal(n) or ty == null or (ty.kind == T.Slice and not made) {
-        return Spread { before: "", given: source_of(b, n) }
+        return Spread { before: "", given: source_of(b, n), unsure: false }
     }
     if ty.kind == T.Array and has_place(b, n) or (ty.kind != T.Array and n.kind != K.Call and n.kind != K.Method) {
-        return Spread { before: "", given: cat(m, operand(b, n), "[..]") }
+        return Spread { before: "", given: cat(m, operand(b, n), "[..]"), unsure: false }
     }
     let name = free_name(b, "parts", "copied")
     var word = "let "
@@ -379,7 +419,7 @@ fn as_items(b *Body, n *Node, ty *Type) -> Spread {
     } else if made {
         word = "own "
     }
-    return Spread { before: cat4(m, word, name, " = ", cat(m, source_of(b, n), " and ")), given: cat(m, name, "[..]") }
+    return Spread { before: cat4(m, word, name, " = ", cat(m, source_of(b, n), " and ")), given: cat(m, name, "[..]"), unsure: made and not surely_new(b, n) }
 }
 
 // How to write an operand as another number type.
