@@ -5115,9 +5115,11 @@ defer free(d{0})
         code = 'import "std/list"\nfn main() {\nlet c = argc() > 9\nvar xs List[int] = List.new()\n'
         code += "".join(step.format(i) for i in range(20000 // step.count("\n"))) + "xs.free()\n}\n"
         self.assertGreater(code.count("\n"), 19990)
-        start = time.monotonic()
+        import resource
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
         self.check(code)
-        self.assertLess(time.monotonic() - start, 2)
+        # The time of its processor, which other programs on the machine do not change much.
+        self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 2)
 
     def test_certain_mistakes_with_an_owned_value_are_rejected(self):
         pre = """import "std/list"
@@ -9210,9 +9212,11 @@ fn long(n int) {
         self.assertIn(b"fn f() {}", self.source.read_bytes())
         # The repairs of one check are made at once, so many broken functions take a few checks.
         self.source.write_text("".join(f"def f{i}(a int) -> int {{ return a }}\n" for i in range(5000)))
-        started = time.monotonic()
+        import resource
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
         self.assertEqual(self.invoke("check", "--fix", "main.pylos", status=1).stderr.count(b": def -> fn\n"), 100)
-        self.assertLess(time.monotonic() - started, 9)
+        # The time of its processor, which other programs on the machine do not change much.
+        self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 9)
 
     def fixed(self, code):
         """What --fix leaves of a program, and its report."""
