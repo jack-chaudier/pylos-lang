@@ -9551,11 +9551,11 @@ fn long(n int) {
         def last(code, name="main.pylos", *args):
             (self.root / name).write_text(code)
             return self.invoke("check", *args, name, status=1).stderr.decode().splitlines()[-1]
-        self.assertEqual(last("println(True)\n"), "pylos check --fix main.pylos can repair it")
-        self.assertEqual(last("println(True)\nprintln(False)\n"), "pylos check --fix main.pylos can repair both")
-        self.assertEqual(last("println(True)\nprintln(False)\nassert_eq(1, 1)\n"), "pylos check --fix main.pylos can repair all of them")
-        self.assertEqual(last("println(True)\nprintln(qq)\n"), "pylos check --fix main.pylos can repair 1 of 2")
-        self.assertEqual(last("println(True)\n", "a b.pylos"), "pylos check --fix 'a b.pylos' can repair it")
+        self.assertEqual(last("println(True)\n"), "pylos check --fix main.pylos makes each certain repair that works. It has one")
+        self.assertEqual(last("println(True)\nprintln(False)\n"), "pylos check --fix main.pylos makes each certain repair that works. Both have one")
+        self.assertEqual(last("println(True)\nprintln(False)\nassert_eq(1, 1)\n"), "pylos check --fix main.pylos makes each certain repair that works. All of them have one")
+        self.assertEqual(last("println(True)\nprintln(qq)\n"), "pylos check --fix main.pylos makes each certain repair that works. 1 of 2 has one")
+        self.assertEqual(last("println(True)\n", "a b.pylos"), "pylos check --fix 'a b.pylos' makes each certain repair that works. It has one")
         # Nothing to repair, a repair in another file, and output for programs.
         self.assertIn("^", last("println(qq)\n"))
         self.source.write_text("println(True)\n")

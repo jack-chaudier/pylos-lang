@@ -96,11 +96,13 @@ main.pylos:9: def -> fn
 repaired 2 errors in main.pylos
 ```
 
-Without `--fix` and `--json`, the output of `check` ends with a line that names this command when it can repair an error of the file:
+Without `--fix` and `--json`, the output of `check` ends with a line that names this command when an error of the file has a certain repair:
 
 ```text
-pylos check --fix main.pylos can repair 2 of 3
+pylos check --fix main.pylos makes each certain repair that works. 2 of 3 have one
 ```
+
+It counts the errors that this check reports. Only `--fix` finds out whether a repair is one to take back. After it, the next check can find more errors, so `--fix` can make more repairs than this line counts.
 
 With `--fix --json` the object also has `fixed`, the number of repairs, the lists `edits` and `undone`, and `stopped_at_limit`, which is true when there are more repairs to make. The entries of the lists have `line`, `old` and `new`, and those of `undone` have the error that was left or came as `message`. Lines count in the file as it was written.
 

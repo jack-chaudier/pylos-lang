@@ -300,15 +300,20 @@ fn fix_line(log *Log) -> str {
     if path != task.input and has_part(task.input, "'") {
         return ""
     }
-    let count = match log.sure == log.count {
+    let count = number(log.mem, log.sure)
+    let sure = match log.sure == log.count {
         true => match log.count {
-            1 => "it",
-            2 => "both",
-            _ => "all of them"
+            1 => "It has",
+            2 => "Both have",
+            _ => "All of them have"
         },
-        false => cat3(log.mem, number(log.mem, log.sure), " of ", number(log.mem, log.count))
+        false => cat4(log.mem, count, " of ", number(log.mem, log.count), match log.sure {
+            1 => " has",
+            _ => " have"
+        })
     }
-    return cat5(log.mem, "pylos check --fix ", path, " can repair ", count, "\n")
+    // One that gives or leaves an error is taken back, which only the run itself can tell.
+    return cat5(log.mem, "pylos check --fix ", path, " makes each certain repair that works. ", sure, " one\n")
 }
 
 // Write the reports and end the run.
