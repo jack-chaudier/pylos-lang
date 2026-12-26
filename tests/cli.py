@@ -3090,6 +3090,19 @@ fn go(n int, other str) {
             "let ts = alloc(thread, 2); ts[0] = spawn show(s); ts[1] = spawn show(s); for t in ts { join(t) }",
             "var ts [4]thread = [spawn show(s); 4]; for i in 1..4 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
             "let ts = [spawn show(s), spawn show(s[1..])]; for t in ts { join(t) }",
+            # Each store has a place of its own.
+            "let ts = alloc(thread, 9); for i in 0..n { ts[i] = spawn show(s) }; for i in n..9 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); let k = len(xs); for i in 0..k { ts[i] = spawn show(s) }; println(xs[..]); for i in k..9 { ts[i] = spawn idle() }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 1..=8 { ts[i - 1] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); ts[0] = spawn show(s); for i in 1..9 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 8..=0 by -1 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i, x in xs { println(x); ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var i = 8; while i >= 0 { ts[i] = spawn show(s); i -= 1 }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var k = 0; for x in xs { if x > 0 { ts[k] = spawn show(s); k += 1 } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..3 { for j in 0..n { ts[j + i * n] = spawn show(s) } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for _ in 0..2 { for i in 0..9 { ts[i] = spawn show(s) }; for t in ts { join(t) } }",
+            "let ts = alloc(thread, 9); ts[n + 1] = spawn show(s); for t in ts { join(t) }",
+            "{ var ts = [spawn idle()]; wait(ts[..]) }; let ts = alloc(thread, 9); ts[0] = spawn show(s); for t in ts { join(t) }",
             "var ts List[thread] = List.new(); defer ts.free(); for _ in 0..4 { ts.push(spawn show(s)) }; for t in ts { join(t) }; if n > 0 { return }",
             "var ts List[thread] = List.new(); ts.push(spawn show(s)); for t in ts { if n > 0 { join(t); continue }; join(t) }; ts.push(spawn show(s)); for t in ts { join(t) }",
             # Nothing is freed after a loop that does not end.
@@ -3169,7 +3182,41 @@ fn go(n int, other str) {
             "let ts = alloc(thread, 2); for _ in 0..2 { for i in 0..2 { ts[i] = spawn show(s) } }; for t in ts { join(t) }",
             "let ts = alloc(thread, 2); for i in 0..2 { ts[i] = spawn show(s) }; for i in 0..2 { ts[i] = spawn idle() }; for t in ts { join(t) }",
             "let ts = alloc(thread, 2); for i in 0..2 { ts[i] = spawn show(s); ts[i] = spawn idle() }; for t in ts { join(t) }",
+            # Maybe in the same place.
+            "let ts = alloc(thread, 9); var m = 2; for i in 0..m { ts[i] = spawn show(s) }; m = 1; for i in m..9 { ts[i] = spawn idle() }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var m = 2; let p = &m; for i in 0..m { ts[i] = spawn show(s) }; *p = 1; for i in m..9 { ts[i] = spawn idle() }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..len(xs) { ts[i] = spawn show(s) }; for i in len(xs)..9 { ts[i] = spawn idle() }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); let k = 0; for i in 0..3 { ts[i] = spawn show(s); ts[k] = spawn idle() }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..3 { ts[i + 1] = spawn show(s); ts[i] = spawn idle() }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..3 { ts[i] = spawn show(s); for j in 0..1 { ts[j] = spawn idle() } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..3 { for j in 0..3 { ts[i + j] = spawn show(s) } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..3 { ts[i * 0] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); let w = 3; for i in 0..n { for j in 0..w { ts[i * n + j] = spawn show(s) } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..2 { let w = 3 - i; for j in 0..w { ts[i * w + j] = spawn show(s) } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..2 { for _ in 0..2 { for j in 0..2 { ts[i * 2 + j] = spawn show(s) } } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var i = 0; while i < 4 { ts[i] = spawn show(s); i += 0 }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var i = 0; while i < 4 { ts[i] = spawn show(s); i += n }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var i = 0; while i < 4 { ts[i] = spawn show(s); i += 2; i -= 1 }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var i = 0; let p = &i; while i < 4 { ts[i] = spawn show(s); *p = 0; i += 1 }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); var i = 0; while i < 4 { ts[i] = spawn show(s); if n == i { continue }; i += 1 }; for t in ts { join(t) }",
+            "var m Map[int, int] = Map.new(); let ts = alloc(thread, 9); for k, _ in m { ts[k] = spawn show(s) }; for t in ts { join(t) }",
+            "let us = alloc(thread, 2); let ts = us; ts[0] = spawn show(s); for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); let us = ts; ts[0] = spawn show(s); us[0] = spawn idle(); for t in ts { join(t) }",
+            "var ts = [spawn show(s), spawn idle()]; let us = ts[..]; us[0] = spawn idle(); for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); for i in 0..2 { ts.insert(0, spawn show(s)); ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn idle()); for i in 0..2 { ts[i] = spawn show(s); ts.insert(0, spawn idle()) }; for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn idle()); for t in ts { join(t); ts[0] = spawn show(s) }",
+            "var ts List[thread] = List.new(); defer ts.push(spawn show(s))",
         ), messages)
+        # What the message says when a join is no help.
+        advice = ("Give each thread a place of its own: ts.push(spawn f(x)) on a List, or ts[i] = spawn f(x) with the variable of the for around it. "
+                  "Two such loops need ranges like 0..n and n..m, with numbers or let names. Or declare s with let and free it after the join")
+        for code, reason in (("let ts = alloc(thread, 2)\nts[0] = spawn show(s)\nts[0] = spawn idle()", "The store on line 27 may take its place in ts. "),
+                             ("let ts = alloc(thread, 2)\nfor i in 0..2 {\nts[i * 0] = spawn show(s) }", "A later run of this line may store in the same place of ts. "),
+                             ("let ts = alloc(thread, 2)\nts[0] = spawn show(s)\nwait(ts)", "Something else may store in ts through its use on line 27. "),
+                             ("let ts = same_list(alloc(thread, 2))\nts[0] = spawn show(s)", "Something else may store in ts, because this function did not make it with alloc, List.new() or [ ]. ")):
+            with self.subTest(code=code):
+                self.check("fn same_list(ts []thread) -> []thread => ts; " + self.THREADS + self.BLOCKS[0][1] + code + "\nfor t in ts { join(t) }\n} }", messages["own"] + reason + advice)
         # The list outlives what the threads use.
         self.check(self.THREADS + "var ts List[thread] = List.new()\nfor i in 0..3 { own s = concat(i); ts.push(spawn show(s)) }\nfor t in ts { join(t) } }",
                    messages["own"] + "After the last spawn, write for t in ts { join(t) } before that on every way")

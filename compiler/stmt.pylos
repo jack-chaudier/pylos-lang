@@ -1377,6 +1377,8 @@ fn iterator_loop(b *Body, n *Node, from *Node, source Value, next Accessor) {
 
 fn each_loop(b *Body, n *Node) {
     let m = b.mem
+    // Set for a Map, whose first name is a key and not a position.
+    n.number = 0
     var from = n.a
     if not inert(b, from) {
         from = settle(b, from)
@@ -1394,6 +1396,7 @@ fn each_loop(b *Body, n *Node) {
     if found.method != null and seq.ty.kind == T.Record and standard(found.method.src) {
         // The view of a Map. Its next would take a call for each entry.
         gone = seq.code
+        n.number = 1
         advice = value_advice(b, n)
         fixed = value_text(b, n, advice)
         seq = plain(seq.ty.fields.ty, cat(m, gone, ".f__entries"))

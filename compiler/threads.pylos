@@ -11,6 +11,7 @@ import "checked"
 import "core"
 import "enums"
 import "expr"
+import "lifetime"
 import "methods"
 import "program"
 import "stmt"
@@ -37,11 +38,23 @@ struct Thread {
     name str
     made *Node
     many bool
+    // Whether the function uses that array, slice or List in a way that can change what is in
+    // it, or give it a second name, once known. See list_strays.
+    strays Known
+    stray *Node
     // What the function declares later has a higher order.
     order int
     next *Thread
+    // The store that may take its place in the list, or null.
+    clash *Node
     // The one before it in the same place of Body.places.
     chain *Thread
+}
+
+enum Known {
+    Unknown,
+    No,
+    Yes
 }
 
 // A return that gives an owned variable to the caller.
@@ -589,11 +602,16 @@ struct Flow {
     // change its index.
     ranges *Around
     moving int
+    // Those loops, by the part of the index that they change. See Place.
+    row *Node
+    column *Node
     // How many loops there are around this, and the states that arrive at the end of the
     // innermost one by a break and by a continue.
     depth int
     broken int
     continued int
+    // The index of a store that may take the place of the thread in the list, or null.
+    clash *Node
     // Where a thread may be left behind.
     leaves *Node
     late bool
@@ -659,15 +677,278 @@ fn alike(x *Node, y *Node) -> bool {
 
 fn names(n *Node, name str) -> bool => n != null and ((n.kind == K.Name and n.name == name) or names(n.a, name) or names(n.b, name))
 
-// Whether different values of its variables make different indexes.
-fn distinct(n *Node) -> bool {
-    if n.kind == K.Binary and (n.name == "+" or n.name == "-" or n.name == "*") {
-        return distinct(n.a) and distinct(n.b)
-    }
-    return n.kind == K.Name or n.kind == K.Int
+// An index of a list of threads that is different whenever its variables are: a variable, one
+// plus or minus a number, or row * width + column. ok is not set for any other.
+struct Place {
+    ok bool
+    row str
+    column str
+    width *Node
 }
 
-fn some_name(n *Node) -> bool => n != null and (n.kind == K.Name or some_name(n.a) or some_name(n.b))
+fn no_place() -> Place => Place { ok: false, row: "", column: "", width: null }
+
+fn form_of(n *Node) -> Place {
+    if n.kind == K.Name {
+        return Place { ok: true, row: n.name, column: "", width: null }
+    }
+    if n.kind != K.Binary or (n.name != "+" and n.name != "-") {
+        return no_place()
+    }
+    var row = n.a
+    var other = n.b
+    if n.name == "+" and (row.kind == K.Int or other.kind == K.Binary) {
+        row = n.b
+        other = n.a
+    }
+    if row.kind == K.Name and other.kind == K.Int {
+        return Place { ok: true, row: row.name, column: "", width: null }
+    }
+    if n.name == "-" or row.kind != K.Binary or row.name != "*" or other.kind != K.Name {
+        return no_place()
+    }
+    if row.a.kind == K.Name and (row.b.kind == K.Int or row.b.kind == K.Name) and row.a.name != other.name {
+        return Place { ok: true, row: row.a.name, column: other.name, width: row.b }
+    }
+    if row.b.kind == K.Name and row.a.kind == K.Int and row.b.name != other.name {
+        return Place { ok: true, row: row.b.name, column: other.name, width: row.a }
+    }
+    return no_place()
+}
+
+// Count the places of a function that give a name a meaning, and keep the last.
+fn count_meanings(first *Node, name str, count *int, last **Node) {
+    var n = first
+    while n != null {
+        let k = n.kind
+        let binds = k == K.Let or k == K.Var or k == K.If or k == K.While or k == K.Range or k == K.Each
+        if (binds and n.name == name) or (k == K.Each and n.c != null and n.c.name == name) or ((k == K.Case or k == K.Arm) and in_pattern(n.a, name)) {
+            *count += 1
+            *last = n
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            count_meanings(part, name, count, last)
+        }
+        n = n.next
+    }
+}
+
+// Whether a name stands anywhere in a pattern, which can give it a meaning.
+fn in_pattern(first *Node, name str) -> bool {
+    var n = first
+    while n != null {
+        if n.name == name or in_pattern(n.a, name) or in_pattern(n.b, name) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// What declares a name if only one thing in the function does, or null.
+fn only_meaning(b *Body, name str) -> *Node {
+    let outer = outer_of(b)
+    var last *Node = null
+    var count = 0
+    var param = outer.n.a
+    while param != null {
+        if param.name == name {
+            count += 1
+            last = param
+        }
+        param = param.next
+    }
+    count_meanings(outer.n.c, name, &count, &last)
+    if count != 1 {
+        return null
+    }
+    return last
+}
+
+// Whether an expression has one value in the whole function: a number, a const, or a let or
+// parameter. Nothing can change those, and no other name there looks the same.
+fn fixed(b *Body, n *Node) -> bool {
+    if n.kind == K.Int {
+        return true
+    }
+    if n.kind != K.Name {
+        return false
+    }
+    let made = only_meaning(b, n.name)
+    if made != null {
+        return made.kind == K.Let or made.kind == K.Param
+    }
+    let d = find(b.p, n.src, n.name, null, -1)
+    if d == null or d.n.kind != K.Const {
+        return false
+    }
+    var last *Node = null
+    var count = 0
+    count_meanings(outer_of(b).n.c, n.name, &count, &last)
+    return count == 0
+}
+
+// Whether the index of a thread is a variable that only gets another value by an assignment
+// that names it. step_value takes a second declaration of the name for a change.
+fn counts(b *Body, name str, thread *Node) -> bool {
+    let outer = outer_of(b)
+    var param = outer.n.a
+    while param != null and param.name != name {
+        param = param.next
+    }
+    return param == null and only_vars(outer.n.c, name, thread) and not lent(outer.n.c, name)
+}
+
+// Whether each declaration of a name is a var, and nothing else around a thread binds it.
+fn only_vars(first *Node, name str, thread *Node) -> bool {
+    var n = first
+    while n != null {
+        let k = n.kind
+        if k == K.Let and n.name == name {
+            return false
+        }
+        let binds = ((k == K.If or k == K.While or k == K.Range or k == K.Each) and (n.name == name or (n.c != null and n.c.kind == K.Name and n.c.name == name))) or (k == K.Case and in_pattern(n.a, name))
+        if binds and contains(n, thread) {
+            return false
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            if not only_vars(part, name, thread) {
+                return false
+            }
+        }
+        n = n.next
+    }
+    return true
+}
+
+// Whether no += or -= in the function goes the other way than this one.
+fn one_way(first *Node, step *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Assign and named(n.a, step.a.name) and (n.name == "+=" or n.name == "-=") and n.name != step.name {
+            return false
+        }
+        for part in [n.b, n.c, n.d] {
+            if not one_way(part, step) {
+                return false
+            }
+        }
+        n = n.next
+    }
+    return true
+}
+
+// Whether the address of a variable is taken, also for a method call.
+fn lent(first *Node, name str) -> bool {
+    var n = first
+    while n != null {
+        if ((n.kind == K.Unary and n.name == "&") or n.kind == K.Method) and n.a != null and n.a.kind == K.Name and n.a.name == name {
+            return true
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            if lent(part, name) {
+                return true
+            }
+        }
+        n = n.next
+    }
+    return false
+}
+
+// The variable at the start of a place, or null.
+fn base_of(n *Node) -> *Node {
+    var x = n
+    while x != null and (x.kind == K.Field or x.kind == K.Index or x.kind == K.Slice) {
+        x = x.a
+    }
+    return x
+}
+
+fn named(n *Node, name str) -> bool => n != null and n.kind == K.Name and n.name == name
+
+// Where a function uses a list of threads in another way than to store in an item, read one,
+// add one, take one out, go over them, ask for the length or free it, or null. Something else
+// can then store in it.
+fn list_strays(b *Body, first *Node, name str) -> *Node {
+    var n = first
+    while n != null {
+        let k = n.kind
+        var inner = n.a
+        if named(n, name) {
+            return n
+        }
+        if (k == K.Unary and n.name == "&") or k == K.Method {
+            let direct = named(n.a, name) and k == K.Method and match n.name {
+                "push", "insert", "reserve", "pop", "last", "remove", "truncate", "clear", "free" => true,
+                _ => false
+            }
+            if direct {
+                inner = n.a.next
+            } else if named(base_of(n.a), name) {
+                return n
+            }
+        } else if k == K.Index and named(n.a, name) {
+            inner = null
+        } else if k == K.Call and (n.name == "len" or n.name == "free") and built_in(b, n) and named(n.a, name) {
+            inner = null
+        } else if k == K.Each and (named(n.a, name) or ((n.a.kind == K.Slice or (n.a.kind == K.Method and n.a.name == "view")) and named(n.a.a, name))) {
+            inner = null
+        } else if k == K.Assign and named(n.a, name) {
+            if n.name != "=" or not new_list(b, n.b) {
+                return n
+            }
+            inner = null
+        }
+        for part in [inner, n.b, n.c, n.d] {
+            let found = list_strays(b, part, name)
+            if found != null {
+                return found
+            }
+        }
+        n = n.next
+    }
+    return null
+}
+
+// Whether this is a list that nothing else has.
+fn new_list(b *Body, n *Node) -> bool {
+    if n == null {
+        return false
+    }
+    if n.kind == K.Alloc or n.kind == K.Array or n.kind == K.Repeat {
+        return true
+    }
+    if n.kind == K.Method {
+        return n.name == "new" and named(n.a, "List")
+    }
+    return n.kind == K.Call and n.name == "List.new"
+}
+
+// Whether only this function, by this name, can store in the list that keeps a thread.
+fn sole_keeper(b *Body, thread *Thread) -> bool {
+    if thread.strays == Known.Unknown {
+        // The answer is the same for each thread of the list.
+        var other = b.threads
+        while other != null and (other.made != thread.made or other.strays == Known.Unknown) {
+            other = other.next
+        }
+        if other != null {
+            thread.strays = other.strays
+            thread.stray = other.stray
+        } else {
+            let made = thread.made
+            thread.strays = Known.Yes
+            if made != null and (made.kind == K.Let or made.kind == K.Var) and new_list(b, made.b) {
+                // Only what follows in its block can name it.
+                thread.stray = list_strays(b, made.next, thread.name)
+                if thread.stray == null {
+                    thread.strays = Known.No
+                }
+            }
+        }
+    }
+    return thread.strays == Known.No
+}
 
 fn is_name(f *Flow, n *Node) -> bool => f.name != "" and not f.hidden and n != null and n.kind == K.Name and n.name == f.name
 
@@ -686,7 +967,9 @@ fn risky(f *Flow, n *Node) -> bool {
         }
     }
     if n.kind == K.Method and is_name(f, n.a) and not (f.many and match n.name {
-            "push", "insert", "reserve", "view" => true,
+            "push", "reserve", "view", "last" => true,
+            // This moves the items after it, so an index no longer finds them.
+            "insert" => f.slot == null,
             _ => false
         }) {
         return true
@@ -789,28 +1072,58 @@ fn started(f *Flow, state int, slot *Node, span Span) -> int {
     let clear = turn(state, later_state, free_state)
     f.slot = slot
     f.span = span
-    let next = match slot != null and distinct(slot) and some_name(slot) {
-        true => fresh_state,
-        false => stuck_state
+    var next = stuck_state
+    if slot != null {
+        let place = form_of(slot)
+        // The loops around it change the index, or the assignment of a variable does.
+        if f.moving > 0 or (place.ok and place.column == "" and counts(f.b, place.row, f.thread.n)) {
+            next = fresh_state
+        }
+    }
+    if slot != null and (clear & (fresh_state | stuck_state)) != 0 {
+        note_clash(f, slot)
     }
     return turn(turn(clear, fresh_state | stuck_state, lost_state), free_state | moved_state, next)
 }
 
 fn no_span() -> Span => Span { low: null, high: null, whole: false, known: false }
 
-// The range that an index is in.
+// The range that an index is in, if its bounds have the same value wherever they stand.
 fn span_of(f *Flow, n *Node) -> Span {
     if n.kind == K.Int {
         return Span { low: n, high: n, whole: true, known: true }
     }
+    if n.kind != K.Name {
+        return no_span()
+    }
+    let loop = loop_of(f, n.name)
+    if loop == null or loop.kind != K.Range or loop.c != null or rebinds(loop.d, n.name) or not fixed(f.b, loop.a) or not fixed(f.b, loop.b) {
+        return no_span()
+    }
+    return Span { low: loop.a, high: loop.b, whole: loop.flag, known: true }
+}
+
+// The innermost loop around this whose index has this name, or null.
+fn loop_of(f *Flow, name str) -> *Node {
     var around = f.ranges
-    while n.kind == K.Name and around != null {
-        if around.n.name == n.name {
-            return Span { low: around.n.a, high: around.n.b, whole: around.n.flag, known: around.n.c == null }
-        }
+    while around != null and index_name(around.n) != name {
         around = around.prev
     }
-    return no_span()
+    if around == null {
+        return null
+    }
+    return around.n
+}
+
+// The name that a loop gives to a number that is another one in each pass, or "".
+fn index_name(n *Node) -> str {
+    if n.kind == K.Range {
+        return n.name
+    }
+    if n.kind == K.Each and n.c != null and n.number == 0 {
+        return n.c.name
+    }
+    return ""
 }
 
 // Whether one range ends before another starts.
@@ -826,27 +1139,31 @@ fn replaced_item(f *Flow, slot *Node, from *Node, state int) -> int {
     if (state & kept_states) == 0 {
         return state
     }
-    let lost = turn(state, kept_states, lost_state)
-    if from.kind != K.Spawn {
-        return lost
-    }
-    if f.slot == null {
-        // A push has put it at the end.
-        return lost
-    }
-    if f.moving > 0 and distinct(slot) and some_name(slot) {
-        // Both are in the loop that changes the index.
-        if alike(slot, f.slot) {
+    if from.kind == K.Spawn and f.slot != null {
+        let place = form_of(slot)
+        if f.moving > 0 and alike(slot, f.slot) and same_loop(f, place.row, f.row) and same_loop(f, place.column, f.column) {
+            // Each pass has a place of its own.
+            if (state & (fresh_state | stuck_state)) != 0 {
+                note_clash(f, slot)
+            }
             return turn(state, fresh_state | stuck_state, lost_state)
         }
-        return state
+        let span = span_of(f, slot)
+        if span.known and f.span.known and (before(span, f.span) or before(f.span, span)) {
+            return state
+        }
     }
-    let span = span_of(f, slot)
-    if span.known and f.span.known and (before(span, f.span) or before(f.span, span)) {
-        return state
-    }
-    return lost
+    note_clash(f, slot)
+    return turn(state, kept_states, lost_state)
 }
+
+fn note_clash(f *Flow, slot *Node) {
+    if f.clash == null {
+        f.clash = slot
+    }
+}
+
+fn same_loop(f *Flow, name str, loop *Node) -> bool => name == "" or (loop != null and loop_of(f, name) == loop)
 
 fn step(f *Flow, n *Node, state int) -> int {
     let k = n.kind
@@ -870,7 +1187,10 @@ fn step(f *Flow, n *Node, state int) -> int {
         return after(f, call, state)
     }
     if k == K.Defer {
-        // What it calls runs when the block ends.
+        // What it calls runs when the block ends, where only a join in the same call can follow.
+        if f.thread != null and contains(n, f.thread.n) and not (n.a.kind == K.Call and n.a.name == "join" and n.a.a == f.thread.n and built_in(f.b, n.a)) {
+            return lost_state
+        }
         return state
     }
     if k == K.Return {
@@ -963,7 +1283,8 @@ fn step_value(f *Flow, n *Node, state int) -> int {
             false => n.name
         }
         if name != "" and names(f.slot, name) {
-            if n.kind == K.Assign and (n.name == "+=" or n.name == "-=") {
+            if n.kind == K.Assign and (n.name == "+=" or n.name == "-=") and n.b.kind == K.Int and n.b.number > 0 and one_way(outer_of(f.b).n.c, n) {
+                // A variable that only grows, or only shrinks, does not come back to an index.
                 ready = turn(ready, fresh_state, moved_state)
             } else if (n.kind != K.Assign or n.a.kind == K.Name) and f.moving == 0 {
                 ready = turn(ready, kept_states, stuck_state)
@@ -982,32 +1303,23 @@ fn step_loop(f *Flow, n *Node, state int) -> int {
     if n.kind == K.Range {
         ready = after(f, n.c, after(f, n.b, ready))
     }
-    let clears = f.many and joins_all(f, n)
+    // One that the loop starts itself can be left at its end.
+    let starts = f.many and f.thread != null and n.kind != K.While and contains(n, f.thread.n)
+    let clears = f.many and not starts and joins_all(f, n)
     // Whether each pass changes the index of the thread that it starts.
     var moves = false
-    if n.kind == K.Range or n.kind == K.Each {
-        var index = n.name
-        if n.kind == K.Each {
-            index = ""
-            if n.c != null {
-                index = n.c.name
-            }
+    if starts {
+        if f.slot == null {
+            // The thread was not started yet. Find out where it goes.
+            f.slot = slot_in(body, f.thread.n)
         }
-        if f.thread != null and index != "" and contains(n, f.thread.n) {
-            if f.slot == null {
-                // The thread was not started yet. Find out where it goes.
-                f.slot = slot_in(body, f.thread.n)
-            }
-            moves = f.slot != null and names(f.slot, index)
-        }
+        moves = f.slot != null and drives(f, n, body)
     }
     if moves and f.moving == 0 {
         ready = turn(ready, kept_states, stuck_state)
     }
     var around = Around { n: n, prev: f.ranges }
-    if n.kind == K.Range {
-        f.ranges = &around
-    }
+    f.ranges = &around
     f.depth += 1
     f.moving += moves as int
     let broken = f.broken
@@ -1033,8 +1345,11 @@ fn step_loop(f *Flow, n *Node, state int) -> int {
     f.continued = continued
     f.moving -= moves as int
     f.depth -= 1
-    if n.kind == K.Range {
-        f.ranges = around.prev
+    f.ranges = around.prev
+    if moves and f.moving > 0 {
+        // The next run of this loop takes the same places, unless a loop around it changes them.
+        entry = turn(entry, moved_state, fresh_state)
+        out = turn(out, moved_state, fresh_state)
     }
     if n.kind == K.While and n.name == "" and n.a.kind == K.Bool and n.a.flag {
         return out
@@ -1043,6 +1358,60 @@ fn step_loop(f *Flow, n *Node, state int) -> int {
         entry = turn(entry, kept_states, free_state)
     }
     return entry | out
+}
+
+// Whether each pass of a loop around the start of the thread gives it a place of its own.
+fn drives(f *Flow, n *Node, body *Node) -> bool {
+    let place = form_of(f.slot)
+    let index = index_name(n)
+    if not place.ok or index == "" or index == "_" or (index != place.row and index != place.column) or rebinds(body, index) {
+        return false
+    }
+    if place.column != "" {
+        // Two pairs can have the same place unless the column stays below the width.
+        var across = n
+        if index == place.row {
+            if place.width.kind == K.Name and rebinds(body, place.width.name) {
+                return false
+            }
+            across = range_in(body, place.column, f.thread.n)
+            if across == null {
+                across = loop_of(f, place.column)
+            }
+        }
+        if across == null or across.kind != K.Range or across.flag or across.a.kind != K.Int or across.a.number != 0 or not alike(across.b, place.width) or
+        not fixed(f.b, place.width) or rebinds(across.d, place.column) {
+            return false
+        }
+    }
+    if index == place.row {
+        f.row = n
+    } else {
+        f.column = n
+    }
+    return true
+}
+
+// The innermost loop over a range with this name around the start of a thread in a block, or
+// null.
+fn range_in(first *Node, name str, thread *Node) -> *Node {
+    var n = first
+    while n != null and not contains(n, thread) {
+        n = n.next
+    }
+    if n == null {
+        return null
+    }
+    for part in [n.a, n.b, n.c, n.d] {
+        let found = range_in(part, name, thread)
+        if found != null {
+            return found
+        }
+    }
+    if n.kind == K.Range and n.name == name {
+        return n
+    }
+    return null
 }
 
 // The place in a list that a thread goes to somewhere in a block, or null.
@@ -1097,7 +1466,7 @@ fn rebinds(first *Node, name str) -> bool {
     var n = first
     while n != null and name != "" {
         let binds = n.kind == K.Let or n.kind == K.Var or n.kind == K.If or n.kind == K.While or n.kind == K.Range or n.kind == K.Each
-        if (binds and (n.name == name or (n.c != null and n.c.kind == K.Name and n.c.name == name))) or
+        if (binds and (n.name == name or (n.c != null and n.c.kind == K.Name and n.c.name == name))) or (n.kind == K.Case and in_pattern(n.a, name)) or
         (n.kind == K.Assign and n.a.kind == K.Name and n.a.name == name) or rebinds(n.b, name) or rebinds(n.c, name) or rebinds(n.d, name) {
             return true
         }
@@ -1171,9 +1540,33 @@ fn escapes(b *Body, thread *Thread, item *Binding, first *Node, leaves **Node) -
     f.name = thread.name
     f.made = thread.made
     f.many = thread.many
+    if thread.many and not sole_keeper(b, thread) {
+        // No join is sure to find it. That matters only if the block can end or leave.
+        f.many = false
+        f.name = ""
+    }
     let end = flow(&f, first, free_state)
     *leaves = f.leaves
+    if thread.clash == null {
+        thread.clash = f.clash
+    }
     return f.late or (end & live_states) != 0
+}
+
+// Why a join of the whole list may miss a thread.
+fn clash_reason(b *Body, thread *Thread) -> str {
+    let m = b.mem
+    let name = thread.name
+    if thread.strays == Known.Yes and thread.stray == null {
+        return cat3(m, "Something else may store in ", name, ", because this function did not make it with alloc, List.new() or [ ].")
+    }
+    if thread.strays == Known.Yes {
+        return cat5(m, "Something else may store in ", name, " through its use on line ", line_of(b, thread.stray.at), ".")
+    }
+    if thread.clash.at < thread.n.at and location(b.src, thread.clash.at) == location(b.src, thread.n.at) {
+        return cat3(m, "A later run of this line may store in the same place of ", name, ".")
+    }
+    return cat5(m, "The store on line ", line_of(b, thread.clash.at), " may take its place in ", name, ".")
 }
 
 fn reject_thread(b *Body, thread *Thread, item *Binding, leaves *Node) {
@@ -1189,6 +1582,10 @@ fn reject_thread(b *Body, thread *Thread, item *Binding, leaves *Node) {
         way = cat3(m, ". The way out on line ", number(m, location(b.src, leaves.at)), " has no join before it. ")
     }
     var repair = "Keep it, as in let t = spawn f(x), and write join(t) before that"
+    if thread.many and (thread.strays == Known.Yes or thread.clash != null) {
+        // A join is no help here.
+        reject(b.src, thread.n.at, cat5(m, what, cat(m, ". ", clash_reason(b, thread)), cat5(m, " Give each thread a place of its own: ", thread.name, ".push(spawn f(x)) on a List, or ", thread.name, "[i] = spawn f(x) with the variable of the for around it"), ". Two such loops need ranges like 0..n and n..m, with numbers or let names. Or ", other))
+    }
     if thread.many {
         repair = cat5(m, "After the last spawn, write for t in ", thread.name, " { join(t) } before that on every way", "", "")
     } else if thread.name != "" {
