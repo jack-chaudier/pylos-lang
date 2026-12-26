@@ -11503,13 +11503,28 @@ fn cyclic() -> List[N] {
         self.source.write_text(code)
         return json.loads(self.invoke("check", "--json", "main.pylos", status=1).stdout)["diagnostics"]
 
+    def test_a_hint_names_a_place_only_where_the_same_condition_holds(self):
+        without = "str has no method 'toUpperCase'. ws[0].to_upper makes it in new memory, which something has to free after the last use"
+        for code in ("let yes = len(ws) > 0 and\n    len(ws[0].toUpperCase()) > 0\n", "let yes = len(ws) == 0 or\n    len(ws[0].toUpperCase()) > 0\n", "let yes = len(ws) > 1 and\n    len(ws) > 0 and\n    len(ws[0].toUpperCase()) > 0\n",
+                     "let n = if len(ws) > 0 {\n    len(ws[0].toUpperCase())\n} else { 0 }\n", "let n = match len(ws) {\n    0 => 0,\n    _ => len(ws[0].toUpperCase())\n}\n", "match len(ws) {\n    0 => {},\n    _ => println(ws[0].toUpperCase())\n}\n",
+                     "fn f(ws []str) -> int => len(ws[0].toUpperCase())\n", "fn f(ws []str) -> int =>\n    len(ws[0].toUpperCase())\n"):
+            self.assertEqual(self.first("let ws []str = []\n" + code)["message"], without, code)
+        # A statement over several lines has one place, before its first line.
+        self.assertTrue(self.first('let s = "a"\nlet n = 1 +\n    2 +\n    len(s.toUpperCase())\n')["message"].endswith("Write own t = s.to_upper() in a line before this statement, and t here"))
+        with tempfile.TemporaryDirectory() as folder:
+            bad, seen = hints.place_failures(str(PYLOS), folder, step=9)
+        self.assertEqual(bad, [])
+        self.assertGreater(seen["followed"], 8)
+
     def test_a_hint_says_where_a_line_belongs(self):
         for code, place in (
             ('let s = "a"\nprintln(s.upper())\n', "in a line before this one"),
             ('let xs []str = []\nif len(xs) > 0 { println(xs[0].upper()) }\n', "before this statement, inside the same { }"),
             ('let o ?str = "a"\nif let v = o { println(v.upper()) }\n', "before this statement, inside the same { }"),
             ('fn f(s str) { println(s.upper()) }\nf("a")\n', "before this statement, inside the same { }"),
-            ('let s = "a"\nprintln(1); println(s.upper())\n', "before this statement")):
+            ('let s = "a"\nprintln(1); println(s.upper())\n', "before this statement"),
+            ('let s = "a"\nif s == "a" { println(1) }; println(s.upper())\n', "before this statement"),
+            ('let s = "a"\n/* it\'s\n   don\'t */\nprintln(s.upper())\n', "in a line before this one")):
             self.assertRegex(self.first(code)["message"], r"Write own t = \S+\.to_upper\(\) " + re.escape(place) + ", and t here$")
         # A program function can give what is its own, or a part of something else.
         self.assertIn("Give get(r) a variable before this, with own if this block has to free it and with let if not. ",

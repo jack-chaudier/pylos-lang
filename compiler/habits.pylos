@@ -661,87 +661,140 @@ fn ends_statement(s str, at int) -> bool => match right_of(s, at) {
 }
 
 // Where a line can stand that makes what the expression between two offsets needs, or "".
-// The statement must evaluate the expression once and in any case. Say no to every form that
-// is not known. passes is set where the statement only passes it to what cannot keep it.
+// That is right before the innermost statement, which must evaluate the expression once and
+// in any case. A branch or arm that is one value is a part of its statement. Say no to every
+// form that is not known. passes is set where the statement only passes it to what cannot
+// keep it.
 fn place_before(b *Body, at int, to int, bytes bool, passes *bool) -> str {
     let s = b.src.text
-    let from = row_start(s, at)
-    var end = from
-    while end > 0 and (s[end - 1] == ' ' or line_break(s[end - 1])) {
-        end -= 1
-    }
-    if end > 0 and s[end - 1] != '}' and s[end - 1] != '{' and s[end - 1] != ')' and s[end - 1] != '"' and not wordy(s[end - 1]) and s[end - 1] != ']' {
-        // The line goes on with what an earlier one began.
+    if b.statement == null or b.statement.src != b.src or b.statement.at > at {
         return ""
     }
-    var l = Lexer { src: b.src, s: s, i: from }
-    // The calls and brackets that are open, and how a statement starts.
+    let begin = statement_start(s, b.statement.at)
+    let row = row_start(s, begin)
+    let alone = after_space(s, row) == begin
+    var inside = 0
+    var last = last_sign(s, row, begin, &inside)
+    var above = row
+    while alone and last == "" and above > 0 {
+        // Above, past lines that have only a comment.
+        let to = above
+        above = row_start(s, above - 1)
+        last = last_sign(s, above, to, null)
+    }
+    if last == "=>" or (not alone and last != ";" and last != "{") {
+        // It is the body of an arm or of a function with =>.
+        return ""
+    }
+    var l = Lexer { src: b.src, s: s, i: begin }
+    var t = lex_next(&l)
+    // The calls and brackets that are open.
     let open = view(take(b.mem, 64 * sizeof(str)) as *str, 64)
     var depth = 0
-    var first = ""
-    var begin = from
-    var inside = false
+    let first = s[t.start..t.end]
     var before = ""
-    var last = ""
-    var last_at = from
-    var known = true
-    var t = lex_next(&l)
+    last = ""
+    var last_at = begin
     while t.kind != TK.Eof and t.start < at {
         let word = s[t.start..t.end]
         if t.kind == TK.LineComment or t.kind == TK.BlockComment {
             t = lex_next(&l)
             continue
         }
-        if word == "{" and depth == 0 and known and (last == "else" or first == "if" or first == "while" or first == "for" or first == "fn") {
-            first = ""
-            inside = true
-        } else if (word == ";" or word == "}") and depth == 0 {
-            first = ""
-            known = true
-        } else {
-            if first == "" {
-                first = word
-                begin = t.start
+        if t.kind == TK.Newline {
+            if depth == 0 and not runs_on(last) {
+                return ""
             }
-            match word {
-                "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", ":", "{", "}", ";" => known = false,
-                "=" => known = known and (first == "let" or first == "var" or first == "own" or first == "if") and depth == 0,
-                "(", "[" => {
-                    if depth == len(open) {
-                        return ""
-                    }
-                    open[depth] = match word {
-                        "(" => called_name(s, last_at, last, before),
-                        _ => ""
-                    }
-                    depth += 1
-                },
-                ")", "]" => {
-                    if depth > 0 { depth -= 1 }
-                },
-                _ => {}
-            }
+            t = lex_next(&l)
+            continue
+        }
+        match word {
+            "=>", "return", "while", "defer", "spawn", "const", "and", "or", "else", "&&", "||", ":", "{", "}", ";" => return "",
+            "=" => {
+                if depth > 0 or (first != "let" and first != "var" and first != "own" and first != "if") {
+                    return ""
+                }
+            },
+            "(", "[" => {
+                if depth == len(open) {
+                    return ""
+                }
+                open[depth] = match word {
+                    "(" => called_name(s, last_at, last, before),
+                    _ => ""
+                }
+                depth += 1
+            },
+            ")", "]" => {
+                if depth == 0 {
+                    return ""
+                }
+                depth -= 1
+            },
+            _ => {}
         }
         before = last
         last = word
         last_at = t.start
         t = lex_next(&l)
     }
+    if last == "in" and first != "for" {
+        return ""
+    }
     let call = match depth > 0 {
         true => open[depth - 1],
         false => ""
     }
-    if not known or first == "" or (last == "in" and first != "for") {
-        return ""
-    }
     *passes = not own_free(b, b.src) and passing_use(b, b.src, "", call, last, to, bytes)
-    if after_space(s, from) == begin {
-        return " in a line before this one"
+    if alone {
+        return match row == row_start(s, at) {
+            true => " in a line before this one",
+            false => " in a line before this statement"
+        }
     }
-    return match inside {
+    return match inside > 0 {
         true => " before this statement, inside the same { }",
         false => " before this statement"
     }
+}
+
+// The last token between two offsets that is no part of a comment, or "". blocks counts the {
+// that stay open. The first token can stand in a comment, so this does not read the text with
+// the Lexer.
+fn last_sign(s str, from int, to int, blocks *int) -> str {
+    var last = ""
+    var i = from
+    while i < to {
+        if s[i] == '/' and i + 1 < len(s) and (s[i + 1] == '/' or s[i + 1] == '*') {
+            i = past_comment(s, i)
+            continue
+        }
+        let end = max_end(token_end(s, i), i + 1)
+        if s[i] != ' ' and s[i] != '\t' and not line_break(s[i]) {
+            last = s[i..end]
+            if blocks != null {
+                *blocks += (last == "{") as int - (last == "}") as int
+            }
+        }
+        i = end
+    }
+    return last
+}
+
+// Where a statement starts whose node stands at an offset, which can be behind its first word.
+fn statement_start(s str, at int) -> int {
+    let row = row_start(s, at)
+    var from = at
+    while from > row and s[from - 1] != ';' and s[from - 1] != '{' and s[from - 1] != '}' {
+        from -= 1
+    }
+    return after_space(s, from)
+}
+
+// Whether a statement goes on in the next line after a sign.
+fn runs_on(word str) -> bool => match word {
+    "=", ",", "+", "-", "*", "/", "%" => true,
+    _ => compares(word)
 }
 
 // The same where only a whole statement can be replaced.

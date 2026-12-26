@@ -742,6 +742,9 @@ OWNER_PLACES = {
     "look": "println(look(@))", "store": "store(st.slot, @)", "put": "println(put(st.slot, @))", "puts": "if puts(st.slot, @) { println(1) }", "assert": "assert(puts(st.slot, @))", "held": "st.held = @", "heldid": "st.held = id(@)", "slot": "st.slot[0] = @", "push": "st.list.push(@)", "keep": "keep(st.kept, @)",
     "method": "st.put(@)", "record": "let r = Rec { v: @, k: 1 }\nst.held = r.v", "array": "let a = [@]\nst.held = a[0]", "arg": "let y = id(@)\nst.held = y", "guard": "if n > 0 { println(@) }", "guard2": "println(1); println(@)", "while": "var i = 0\nwhile i < len(@) { i += 1 }\nprintln(i)", "and": "if n > 0 and len(@) > 0 { println(1) }",
     "matcharm": "match n { 7 => println(@), _ => {} }", "ifval": "st.held = if n > 0 { @ } else { Z }", "fire": "fire(st, @)", "join": 'st.held = id(@)\nprintln(1)', "trim": "st.held = (@).trim()", "nested": "println(look(id(@)))", "lines": "println(\n@\n)",
+    # Statements that go on in the next line, and branches and arms that are one value.
+    "andline": "let k = n > 0 and\nlen(@) > 0\nprintln(k)", "orline": "let k = n < 0 or\nlen(@) > 0\nprintln(k)", "three": "let k = 1 +\n2 +\nlen(@)\nprintln(k)", "args": "println(\n1,\n@\n)",
+    "branch": "let k = if n > 0 {\nlen(@)\n} else { 0 }\nprintln(k)", "armvalue": "let k = match n {\n7 => len(@),\n_ => 0\n}\nprintln(k)", "armline": "match n {\n7 => println(@),\n_ => {}\n}", "elseif": "if n < 0 {\nprintln(1)\n} else if len(@) > 0 {\nprintln(2)\n}",
 }
 # What makes each type rightly. A use that this does not fit is no use of the type.
 OWNER_MADE = {"str": "concat(name)", "[]int": "clone(v)", "List[int]": "List.from(v)", "Map[str, int]": "Map.new()", "Builder": "Builder.new()", "Heap[int]": "Heap.new()", "Bag": "Bag.new()"}
@@ -1021,6 +1024,56 @@ def claim_failures(compiler, folder, step=1, workers=4):
     return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
 
 
+# Statements with a str that is only there where a condition holds, or that has no line of its
+# own before it. @ is the str, and ws is empty.
+PLACE_FILES = [
+    "let k = len(ws) > 0 and\n    len(@) > 0\nprintln(k)", "let k = len(ws) == 0 or\n    len(@) > 0\nprintln(k)", "let k = n > 0 and\n    len(ws) > 0 and\n    len(@) > 0\nprintln(k)", "if true and\n    len(ws) > 0 and len(@) > 0 {\n    println(1)\n}",
+    "let k = not (len(ws) == 0\n    or len(@) > 0)\nprintln(k)", "let k = (len(ws) > 0 and\n    len(@) > 0)\nprintln(k)", "println(len(ws) > 0 and\n    len(@) > 0)", "while len(ws) > n and\n    len(@) > 0 { println(1) }",
+    "let k = if len(ws) > 0 {\n    len(@)\n} else { 0 }\nprintln(k)", "let k = if len(ws) == 0 { 0 } else {\n    len(@)\n}\nprintln(k)", "var k = 0\nk = if len(ws) > 0 {\n    len(@)\n} else { 0 }\nprintln(k)", "println(if len(ws) > 0 {\n    len(@)\n} else { 0 })", "println(if len(ws) > 0 { len(@) } else { 0 })",
+    "let k = match len(ws) {\n    0 => 0,\n    _ => len(@)\n}\nprintln(k)", "match len(ws) {\n    0 => {},\n    _ => println(@)\n}", "match len(ws) {\n    0 => {},\n    _ => {\n        println(@)\n    }\n}", "match len(ws) { 0 => {}, _ => { println(1); println(@) } }",
+    "if len(ws) == 0 {\n    println(1)\n} else if len(@) > 0 {\n    println(2)\n}", "if len(ws) == 0 {\n    println(1)\n} else {\n    println(@)\n}", "for w in ws { println(len(w), @) }", "for i in 0..len(ws) {\n    println(i +\n        1 +\n        len(@))\n}", "while len(ws) > n { println(@) }",
+    "let o ?int = 1\nlet k = o else len(@)\nprintln(k)", "let o ?int = 1\nlet k = o else {\n    println(@)\n    return\n}\nprintln(k)", "if len(ws) > 0 { println(1); println(@) }", "if len(ws) > 0 {\n    let k = 1 +\n        2 +\n        len(@)\n    println(k)\n}", "if len(ws) > 0 {\n    println(\n        1,\n        @\n    )\n}",
+    # These always run, so the str is one that is there.
+    "let k = 1 +\n    2 +\n    len($)\nprintln(k)", "println(\n    1,\n    $\n)", "println(1); println($)", "if n == 0 { println(1) }; println($)", "let k =\n    len($)\nprintln(k)", "let k = [1,\n    len($)]\nprintln(k)", "{\n    println($)\n}", "for i in 0..len($) { println(i) }", "let k = if len($) > 0 { 1 } else { 2 }\nprintln(k)",
+    "match len($) { 0 => {}, _ => println(1) }", "if len($) == 0 { println(1) } else if n == 0 { println(2) }", "arena {\n    println($)\n}", "println(1)\n// and\nprintln($)", 'println("and")\nprintln($)', "let band = 1\nprintln(band)\nprintln($)",
+]
+
+
+def place_failures(compiler, folder, step=1, workers=4):
+    """Places of PLACE_FILES that do not compile or mean something else, and how many of each outcome there were."""
+    wholes = {"function": ("fn f(name str, n int, ws []str) {\n", "\n}\nlet none_there []str = []\nf(\"bob\", 0, none_there)\n", "    "), "script": ('let name = "bob"\nlet n = 0\nlet ws []str = []\n', "\n", ""),
+              "loop": ("fn f(name str, n int, ws []str) {\n    for _ in 0..2 {\n", "\n    }\n}\nlet none_there []str = []\nf(\"bob\", 0, none_there)\n", " " * 8), "test": ('test "t" {\n    let name = "bob"\n    let n = 0\n    let ws []str = []\n', "\n}\n", "    ")}
+
+    def follow(numbered):
+        number, (body, whole) = numbered
+        source = pathlib.Path(folder) / f"place{number}.pylos"
+        start, end, indent = wholes[whole]
+        body = indent + body.replace("\n", "\n" + indent)
+
+        def run(text, *arguments):
+            source.write_text(text)
+            return subprocess.run([compiler, *arguments, str(source)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
+
+        value = "ws[0].toUpperCase()" if "@" in body else "name.toUpperCase()"
+        right = start + re.sub("[@$]", value.replace("toUpperCase", "to_upper"), body) + end
+        wrong = start + re.sub("[@$]", value, body) + end
+        if whole == "script" and "return" in body or run(right, "check").returncode:
+            return "not accepted", None
+        said = json.loads(run(wrong, "check", "--json").stdout)["diagnostics"][0]
+        new = taken(wrong, said, value)
+        if not new:
+            return ("no place", None) if WITHOUT_CODE in said["message"] else ("no advice", wrong + said["message"])
+        mode = ["test"] if whole == "test" else ["run"]
+        want, got = run(right, *mode), run(new, *mode, *(["--leaks"] if mode == ["run"] else []))
+        if got.returncode or got.stderr and whole != "test" or (got.stdout != want.stdout and whole != "test"):
+            return "wrong", new + said["message"] + "\n" + got.stderr[:600]
+        return "followed", None
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(follow, itertools.islice(enumerate(itertools.product(PLACE_FILES, wholes)), 0, None, step)))
+    return [more for _, more in results if more], collections.Counter(outcome for outcome, _ in results)
+
+
 if __name__ == "__main__":
     compiler = str(pathlib.Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
@@ -1034,14 +1087,15 @@ if __name__ == "__main__":
         files, _ = owner_file_failures(compiler, folder)
         owners, owned = owner_failures(compiler, folder, step=7)
         claims, claimed = claim_failures(compiler, folder)
+        places, placed = place_failures(compiler, folder)
     for outcome, kind, expression, position, message, code in bad:
         print(f"{outcome}: {expression} as {position}: {message}\n{code}")
-    for text in files + claims:
+    for text in files + claims + places:
         print(text)
     for outcome, about, message, code in owners:
         print(f"{outcome}: {about}: {message}\n{code}")
     for given, said, text, error in loops + memory + unwraps:
         print(f"{given}\n{said}\n{text}\n{error}")
     print(dict(seen), len(bad), "wrong,", count, "loops,", len(loops), "wrong,", dict(kinds), "about memory,", unwrapped, "with if var,", len(unwraps), "wrong,", dict(owned), "about who frees a value,", len(files + owners), "wrong,",
-          dict(claimed), "with a method of the program,", len(claims), "wrong")
-    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims))
+          dict(claimed), "with a method of the program,", len(claims), "wrong,", dict(placed), "about places,", len(places), "wrong")
+    sys.exit(bool(bad or loops or memory or unwraps or files or owners or claims or places))
