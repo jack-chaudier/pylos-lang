@@ -2983,7 +2983,7 @@ fn keep[T](x T) { own y = make(x) }
             ("struct Both { all [2]str }\nfn f() -> Both { " + make + 'return Both { all: ["", s[1..]] } }', "this refers to 's', which is freed here", 3),
             # A thread may use it until it is joined.
             (show + "fn f() { " + make + "let t = spawn show(s)\nif len(s) > 0 { return }\njoin(t) }", "this thread uses 's', which is freed at the end of its block. The way out on line 22 has no join before it. "
-             "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts. Or declare s with let and free it after the join", 3),
+             "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts. Or declare s with let, and free it only where t has been joined", 3),
             (show + "fn f() -> thread { " + make + "return spawn show(s) }", used + "Keep it, as in let t = spawn f(x), and write join(t) before that. No other", 3),
             (show + "fn f() -> thread { " + make + "let t = spawn show(s[1..])\nreturn t }", used + "The way out on line 22 has no join", 3),
             (show + "fn f() { " + make + "spawn show(s) }", used + "Keep it", 3),
@@ -3052,6 +3052,16 @@ fn same(s str) -> str => s
 fn maybe(s str) -> ?str => s
 fn keep(r *Row, s str) { r.s = s }
 fn wait(ts []thread) { for t in ts { join(t) } }
+fn idle_list() -> []thread => []
+fn clob(ts []thread) -> int { ts[0] = spawn idle(); return 0 }
+fn clob_it(ts []thread) { ts[0] = spawn idle() }
+fn reverse(ts []thread) {}
+fn sort(ts []thread) {}
+fn swap(ts []thread, i int, j int) {}
+fn show_at(s str, n int) {}
+fn maybe_int(n int) -> ?int => n
+fn arg_count() -> int => argc()
+const SIZE = 5
 fn start(s str) -> thread => spawn show(s)
 fn Pool.wait(p *Pool) { for t in p.ts { join(t) } }
 fn go(n int, other str) {
@@ -3089,6 +3099,7 @@ fn go(n int, other str) {
             "let ts = alloc(thread, 4); for i in 0..2 { ts[i] = spawn show(s) }; for i in 2..4 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
             "let ts = alloc(thread, 2); ts[0] = spawn show(s); ts[1] = spawn show(s); for t in ts { join(t) }",
             "var ts [4]thread = [spawn show(s); 4]; for i in 1..4 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = [spawn show(s); 1]; for t in ts { join(t) }",
             "let ts = [spawn show(s), spawn show(s[1..])]; for t in ts { join(t) }",
             # Each store has a place of its own.
             "let ts = alloc(thread, 9); for i in 0..n { ts[i] = spawn show(s) }; for i in n..9 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
@@ -3208,15 +3219,120 @@ fn go(n int, other str) {
             "var ts List[thread] = List.new(); ts.push(spawn idle()); for t in ts { join(t); ts[0] = spawn show(s) }",
             "var ts List[thread] = List.new(); defer ts.push(spawn show(s))",
         ), messages)
-        # What the message says when a join is no help.
-        advice = ("Give each thread a place of its own: ts.push(spawn f(x)) on a List, or ts[i] = spawn f(x) with the variable of the for around it. "
-                  "Two such loops need ranges like 0..n and n..m, with numbers or let names. Or declare s with let and free it after the join")
-        for code, reason in (("let ts = alloc(thread, 2)\nts[0] = spawn show(s)\nts[0] = spawn idle()", "The store on line 27 may take its place in ts. "),
-                             ("let ts = alloc(thread, 2)\nfor i in 0..2 {\nts[i * 0] = spawn show(s) }", "A later run of this line may store in the same place of ts. "),
-                             ("let ts = alloc(thread, 2)\nts[0] = spawn show(s)\nwait(ts)", "Something else may store in ts through its use on line 27. "),
-                             ("let ts = same_list(alloc(thread, 2))\nts[0] = spawn show(s)", "Something else may store in ts, because this function did not make it with alloc, List.new() or [ ]. ")):
+        # What the message says when a join is no help. It never offers let, because the thread can
+        # still run after the join.
+        places = ("Give each thread a place of its own: ts.push(spawn f(x)) with var ts List[thread] = List.new(), or ts[i] = spawn f(x) with the variable of the for around it, "
+                  "or ts[i * w + j] with for j in 0..w inside. Two such loops need ranges like 0..n and n..m, with numbers or let names, and three or more need numbers")
+        two = "let ts = alloc(thread, 2)\n"
+        line = (self.THREADS + self.BLOCKS[0][1]).count("\n") + 3
+        for code, reason in ((two + "ts[0] = spawn show(s)\nts[0] = spawn idle()", "The store on line 0 may take its place in ts. " + places),
+                             (two + "for i in 0..2 {\nts[i * 0] = spawn show(s) }", "A later run of this line may store in the same place of ts. " + places),
+                             (two + "for i in 0..n { ts[i] = spawn show(s) }\n{ let n = 1; for i in n..2 { ts[i] = spawn idle() } }",
+                              "The store on line 0 may take its place in ts, because n has two declarations and is another value there. Give one of them its own name. " + places),
+                             (two + "ts[0] = spawn show(s)\nwait(ts)", "ts is given to a call on line 0, which may store in it. "
+                              "Join the threads in the function that starts them, with for t in ts { join(t) }, and give ts to no other"),
+                             (two + "ts[0] = spawn show(s)\nlet us = ts\nprintln(len(us))", "Something else may store in ts through its use on line 0. "
+                              "Only store threads in ts, ask for its length, join them all with for t in ts { join(t) } and free it"),
+                             (two + "ts[0] = spawn show(s)\nif n > 0 { defer free(ts) }", "The deferred call on line 0 uses ts at the end of an inner block, which can be before the join. "
+                              "Write that defer in the block that declares ts"),
+                             ("var ts List[thread] = List.new()\nts.push(spawn show(s))\nts.clear()",
+                              "Line 0 may take it out of ts or move it before it is joined. Do that after for t in ts { join(t) }"),
+                             ("let ts = [spawn show(s); 4]", "[spawn f(x); 4] starts one thread and stores it 4 times. Write [spawn f(x)] for one, or start each with ts.push(spawn f(x)) on a List"),
+                             ("let ts = same_list(alloc(thread, 2))\nts[0] = spawn show(s)", "Something else may store in ts, because this function did not make it with alloc, List.new() or [ ]. "
+                              "Make the list and join its threads in the function that starts them")):
             with self.subTest(code=code):
-                self.check("fn same_list(ts []thread) -> []thread => ts; " + self.THREADS + self.BLOCKS[0][1] + code + "\nfor t in ts { join(t) }\n} }", messages["own"] + reason + advice)
+                found = self.check("fn same_list(ts []thread) -> []thread => ts; " + self.THREADS + self.BLOCKS[0][1] + code + "\nfor t in ts { join(t) }\n} }", messages["own"] + reason.replace("ine 0", "ine %d" % line))
+                self.assertNotIn("with let", found["message"])
+        # A program that follows each of them is right.
+        self.threads((
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); ts.push(spawn idle()); for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); for i in 0..2 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 4); let w = 2; for i in 0..2 { for j in 0..w { ts[i * w + j] = spawn show(s) } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..n { ts[i] = spawn show(s) }; { let k = 1; println(k); for i in n..2 { ts[i] = spawn idle() } }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 9); for i in 0..2 { ts[i] = spawn show(s) }; for i in 2..4 { ts[i] = spawn show(s) }; for i in 4..9 { ts[i] = spawn show(s) }; for t in ts { join(t) }",
+            "let ts = alloc(thread, 2); defer free(ts); ts[0] = spawn show(s); println(len(ts)); for t in ts { join(t) }",
+            "var ts List[thread] = List.new(); ts.push(spawn show(s)); for t in ts { join(t) }; ts.clear()",
+            "let ts = [spawn show(s)]; for t in ts { join(t) }",
+        ), None)
+        # One thread that is only not joined has no other place to go wrong.
+        for kind, block in self.BLOCKS:
+            other = {"own": "Or declare s with let, and free it only where t has been joined", "arena": "Or allocate what the thread uses before the arena"}[kind]
+            self.check(self.THREADS + block + "let t = spawn show(s) } }", messages[kind] + "Write join(t) before that on every way, or defer join(t) after this line. No other form of join counts. " + other)
+        self.check(self.THREADS + "let s = concat(1); let t = spawn show(s); join(t); free(s) }")
+
+    def test_a_name_in_a_list_of_threads_is_its_declaration(self):
+        # The same words for something else are another place, and the same place in other words is not.
+        end = "; for t in ts { join(t) }"
+        self.threads([code + end for code in (
+            "let ts = alloc(thread, 9); let n = 4; match len(ts) { n => {}, _ => {} }; for i in 0..n { ts[i] = spawn show(s) }; for i in n..9 { ts[i] = spawn show(s) }",
+            "{ let n = 3; println(n) }; let ts = alloc(thread, 9); for i in 0..n { ts[i] = spawn show(s) }; for i in n..9 { ts[i] = spawn show(s) }",
+            "let ts = alloc(thread, 9); for i in 0..2 { ts[i] = spawn show(s); { let i = 0; println(i) } }",
+            "let ts = alloc(thread, 9); var k = 0; while k < 4 { ts[k] = spawn show(s); { var k = 9; k -= 1; println(k) }; k += 1 }",
+            "{ let ts = [1]; println(ts[0]) }; let ts = alloc(thread, 2); ts[0] = spawn show(s)",
+            "let ts = alloc(thread, 2); ts[0] = spawn show(s); { let ts = [idle_list()]; wait(ts[0]) }",
+        )], None)
+        self.threads([code + end for code in (
+            "let ts = alloc(thread, 9); { let n = 3; for i in 0..n { ts[i] = spawn show(s) } }; for i in n..9 { ts[i] = spawn idle() }",
+            "let ts = alloc(thread, 9); for i in 0..n { ts[i] = spawn show(s) }; { let n = 0; for i in n..9 { ts[i] = spawn idle() } }",
+            "let ts = alloc(thread, 9); for i in 0..SIZE { ts[i] = spawn show(s) }; { let SIZE = 0; for i in SIZE..9 { ts[i] = spawn idle() } }",
+            "let ts = alloc(thread, 9); for n in 0..2 { ts[n] = spawn show(s) }; for i in n..9 { ts[i] = spawn idle() }",
+            "let ts = alloc(thread, 9); for _ in 0..2 { let k = arg_count(); for i in 0..k { ts[i] = spawn show(s) } }",
+            "let ts = alloc(thread, 9); for r in 0..2 { let k = r; for i in 0..k { ts[i] = spawn show(s) }; for i in k..9 { ts[i] = spawn show(s) } }",
+            "let ts = alloc(thread, 9); for i in 0..2 { let w = 3; for j in 0..w { let w = 1; ts[i * w + j] = spawn show(s) } }",
+            "let ts = alloc(thread, 9); for i in 0..3 { let n = 2 - i; for j in 0..n { ts[i * n + j] = spawn show(s) } }",
+            "let ts = alloc(thread, 9); for i in 0..2 { { let i = 0; ts[i] = spawn show(s) } }",
+            "let ts = alloc(thread, 9); for i in 0..2 { for i in 0..2 { ts[i] = spawn show(s) } }",
+            "let ts = alloc(thread, 9); var k = 0; for _ in 0..2 { { var k = 0; ts[k] = spawn show(s); k += 1 }; k += 1 }",
+            "let ts = alloc(thread, 9); var k = 0; for _ in 0..2 { ts[k] = spawn show(s); { var k = 0; k += 1; println(k) } }",
+            "let ts = alloc(thread, 9); ts[0] = spawn show(s); { let ts = [spawn idle()]; for t in ts { join(t) } }; if n > 0 { return }",
+        )] + ["let ts = alloc(thread, 2); ts[0] = spawn show(s); { let ts = [spawn idle()]; for t in ts { join(t) } }"],
+            {"own": "this thread uses 's'", "arena": "this thread uses memory of the arena"})
+
+    def test_each_use_of_a_list_of_threads_counts(self):
+        messages = {"own": "this thread uses 's'", "arena": "this thread uses memory of the arena"}
+        fill = "for i in 0..2 { ts[i] = spawn show(s) }; "
+        lists = "let ts = alloc(thread, 2); "
+        # A call in each kind of expression.
+        for code in ("for i in 0..clob(ts) { println(i) }", "for i in clob(ts)..3 { println(i) }", "for x in xs[clob(ts)..] { println(x) }", "for x in xs[..clob(ts)] { println(x) }",
+                     "for i in 0..9 by clob(ts) { println(i) }", "if clob(ts) > 0 {}", "while clob(ts) > 0 { break }", "println(xs[clob(ts)])", "xs[clob(ts)] = 1", "xs[0] = clob(ts)", "xs[0] += clob(ts)",
+                     "println(xs[..][clob(ts)])", "let k = maybe_int(n) else clob(ts); println(k)", "var k = 0; k = maybe_int(n) else { clob(ts); return }; println(k)", "println(-clob(ts))",
+                     "println(match n { 0 => clob(ts), _ => 1 })", "println(match clob(ts) { 0 => 1, _ => 2 })", "println(if n > 0 { clob(ts) } else { 1 })", "match clob(ts) { 0 => {}, _ => {} }",
+                     "println([clob(ts), 1])", "println([clob(ts); 2])", "println(Row { n: clob(ts), .. }.n)", "println(clob(ts) as float)", "defer clob(ts)", "if n > 9 { return clob_it(ts) }", "join(spawn clob_it(ts))",
+                     "for x in xs[..len(ts[..clob(ts)])] { println(x) }", "println(len(ts), clob(ts))", "let other_name = ts; println(len(other_name))", "println(len(ts[..]))", "let p = &ts[0]; join(*p)", "{ println(n + clob(ts)) }"):
+            self.threads([lists + fill + code + "; for t in ts { join(t) }"], messages)
+        for code in ("for t in ts[clob(ts)..] { join(t) }", "for t in ts { join(t); clob(ts) }", "for i in 0..len(ts) { join(ts[i]); clob(ts) }"):
+            self.threads([lists + fill + code + "; for t in ts { join(t) }"], messages)
+        for code in ("ts[clob(ts)] = spawn show(s)", "ts[0] = spawn show_at(s, clob(ts))"):
+            self.threads([lists + code + "; for t in ts { join(t) }"], messages)
+        self.threads(["var ts = alloc(thread, 2); var us = alloc(thread, 2); " + fill + "us = ts; for t in ts { join(t) }", "var ts = alloc(thread, 2); let p = &ts; " + fill + "println(len(*p)); for t in ts { join(t) }"], messages)
+        # Whatever takes one out or moves one, and where a deferred call runs.
+        push = "var ts List[thread] = List.new(); ts.push(spawn show(s)); "
+        for call in ("ts.clear()", "ts.truncate(0)", "if ts.pop() == none {}", "ts.remove(0)", "ts.insert(0, spawn idle())", "ts.free()", "reverse(ts[..])", "sort(ts[..])", "swap(ts[..], 0, 1)"):
+            for code in (call, "{ " + call + " }", "if n > 0 { " + call + " }", "for _ in 0..2 { " + call + " }"):
+                self.threads([push + code + "; for t in ts { join(t) }"], messages)
+        for call in ("ts.clear()", "ts.truncate(0)", "ts.free()", "free(ts)"):
+            start = "let ts = alloc(thread, 2); ts[0] = spawn show(s); " if call == "free(ts)" else push
+            for code in ("{ defer " + call + " }", "if n > 0 { defer " + call + " }", "for _ in 0..2 { defer " + call + " }", "match n { 0 => { defer " + call + " }, _ => {} }")[call == "free(ts)":]:
+                self.threads([start + code + "; for t in ts { join(t) }"], messages)
+            self.threads([start + "defer " + call + "; for t in ts { join(t) }", start.replace("ts.push(", "defer " + call + "; ts.push(").replace("ts[0]", "defer " + call + "; ts[0]") + "for t in ts { join(t) }"], None)
+        self.threads([push + "ts.reserve(9); println(len(ts)); for t in ts { join(t) }; ts.clear(); ts.push(spawn show(s)); for t in ts { join(t) }",
+                      lists + "for i in 0..2 { ts[i] = if i == n { spawn show(s) } else { spawn idle() } }; for t in ts { join(t) }",
+                      lists + "for i in 0..2 { ts[i] = match n { 0 => spawn show(s), 1 => spawn idle(), _ => spawn show(s) } }; for t in ts { join(t) }",
+                      push + "ts.push(if n > 0 { spawn show(s) } else { spawn idle() }); for t in ts { join(t) }"], None)
+        self.threads([lists + "let u = spawn idle(); ts[0] = if n > 0 { spawn show(s) } else { u }; for t in ts { join(t) }",
+                      lists + "for i in 0..2 { ts[0] = if i == n { spawn show(s) } else { spawn idle() } }; for t in ts { join(t) }"], messages)
+
+    def test_the_index_of_a_row_can_be_written_in_any_order(self):
+        rows = "let ts = alloc(thread, 9); let w = 3; for i in 0..3 { for j in 0..w { ts[%s] = spawn show(s) } }; for t in ts { join(t) }"
+        self.threads([rows % index for index in ("i * w + j", "w * i + j", "j + i * w", "j + w * i")], None)
+        self.threads([rows % index for index in ("j * w + i", "w * j + i", "i * w - j", "i * j + w", "w * w + j", "i * w + i", "i * w + j + 0")],
+                     {"own": "or ts[i * w + j] with for j in 0..w inside", "arena": "or ts[i * w + j] with for j in 0..w inside"})
+        self.threads(["let ts = alloc(thread, 9); var k = 0; ts[k] = spawn show(s); k += 1; ts[k] = spawn show(s); for t in ts { join(t) }"],
+                     {"own": "Give each thread a place of its own", "arena": "Give each thread a place of its own"})
+
+    def test_a_list_of_threads_can_outlive_what_they_use(self):
+        messages = {"own": "this thread uses 's', which is freed at the end of its block. ",
+                    "arena": "this thread uses memory of the arena, which is released when the block ends. "}
         # The list outlives what the threads use.
         self.check(self.THREADS + "var ts List[thread] = List.new()\nfor i in 0..3 { own s = concat(i); ts.push(spawn show(s)) }\nfor t in ts { join(t) } }",
                    messages["own"] + "After the last spawn, write for t in ts { join(t) } before that on every way")

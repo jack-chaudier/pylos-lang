@@ -2361,7 +2361,8 @@ fn note_use(p *Program, n *Node, bound *Node) {
         p.uses = table
     }
     let use = take(p.mem, sizeof(Use)) as *Use
-    *use = Use { n: n, bound: bound, ty: null, next: null }
+    use.n = n
+    use.bound = bound
     link_use(p.uses, use)
     p.use_count += 1
 }
@@ -4316,6 +4317,32 @@ fn method_of(p *Program, d *Decl, n *Node) -> *Decl {
         return null
     }
     return find(p, n.src, cat3(p.mem, ty.name, ".", n.name), owner, -1)
+}
+
+// Whether a block gives a name another meaning or value.
+fn rebinds(first *Node, name str) -> bool {
+    var n = first
+    while n != null and name != "" {
+        let binds = n.kind == K.Let or n.kind == K.Var or n.kind == K.If or n.kind == K.While or n.kind == K.Range or n.kind == K.Each
+        if (binds and (n.name == name or (n.c != null and n.c.kind == K.Name and n.c.name == name))) or (n.kind == K.Case and in_pattern(n.a, name)) or
+        (n.kind == K.Assign and n.a.kind == K.Name and n.a.name == name) or rebinds(n.b, name) or rebinds(n.c, name) or rebinds(n.d, name) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether a name stands anywhere in a pattern, which can give it a meaning.
+fn in_pattern(first *Node, name str) -> bool {
+    var n = first
+    while n != null {
+        if n.name == name or in_pattern(n.a, name) or in_pattern(n.b, name) {
+            return true
+        }
+        n = n.next
+    }
+    return false
 }
 
 // Whether every run of a statement evaluates an expression in it.

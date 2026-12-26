@@ -237,7 +237,51 @@ struct Use {
     bound *Node
     // For a variable without a type beside its name, the one that its value spells, or null.
     ty *Node
+    // What study finds about a declaration. The first use of a list that may store in it, whether
+    // that gives it to a call, and whether it is a deferred call that can run too early.
+    stray *Node
+    given bool
+    early bool
+    // Whether some line stores in an item of the list.
+    filled bool
+    // The first statement of the block that declares it.
+    block *Node
+    // The statement that this is or stands in, those that name the variable, and those that
+    // give it a value.
+    step *Step
+    named *Mention
+    set *Mention
+    // Whether a pointer to it is taken, and whether some line has += or -= for it.
+    lent bool
+    grows bool
+    shrinks bool
+    // For the first statement of a function, whether study was there.
+    studied bool
+    // For a loop, whether each pass joins an item, once asked.
+    asked bool
+    joins bool
+    // The threads of a list, a *Group. See threads.pylos.
+    group *byte
+    // The last round that asked for the statements that set it.
+    round int
     next *Use
+}
+
+// A statement of a function that starts threads. A walk for one variable passes over it if no
+// way leaves from it and the round is not that of the walk.
+struct Step {
+    n *Node
+    up *Step
+    next *Step
+    leaves bool
+    round int
+    // For += or -= with a number, the variable.
+    counts *Node
+}
+
+struct Mention {
+    at *Step
+    next *Mention
 }
 
 struct Binder {
@@ -307,6 +351,8 @@ struct Program {
     // through. While it does, binders are the bindings in scope by name, the last one first.
     uses []*Use
     use_count int
+    // The last walk that marked statements. See threads.pylos.
+    round int
     binders []*Binder
     binder *Binder
     // For is_final: the turn, whether it found a function, and the functions without an answer.

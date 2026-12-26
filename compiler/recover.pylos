@@ -1498,6 +1498,12 @@ fn can_declare(log *Log, name str) -> bool {
     return false
 }
 
+// Whether an error about memory at this place would be left out, because the function had another
+// one before. See follows.
+fn had_error(log *Log, src *Source, at int) -> bool {
+    return log.restarts > 0 and (find_part(log, src.path, unit_around(src, at)) != null or not in_declaration(src, at))
+}
+
 // Whether an error can come from what an earlier one took out of the program.
 fn follows(log *Log, src *Source, at int, msg str) -> bool {
     if log.restarts == 0 {

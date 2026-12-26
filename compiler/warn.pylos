@@ -1531,3 +1531,11 @@ fn widened(b *Body, n *Node, wide str) -> str {
     }
     return cat5(m, left, " ", n.name, " ", right)
 }
+
+// Whether two expressions are written alike.
+fn alike(x *Node, y *Node) -> bool {
+    if x == null or y == null {
+        return x == y
+    }
+    return x.kind == y.kind and x.name == y.name and x.number == y.number and alike(x.a, y.a) and alike(x.b, y.b) and alike(x.c, y.c) and alike(x.next, y.next)
+}
