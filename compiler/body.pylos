@@ -354,6 +354,8 @@ struct Body {
     gathered bool
     // Whether each name of the function has its track too. See fresh_name.
     named bool
+    // Whether threads.pylos has counted the uses of each name.
+    counted bool
     // Counts the calls and assignments so far that could change something through a pointer.
     epoch int
     // Counts the calls of library functions that could change the items of a collection.

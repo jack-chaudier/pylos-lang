@@ -117,6 +117,14 @@ struct Track {
     present bool
     given str
     tried int
+    // For threads.pylos: how often the function declares the name, and the first statement of
+    // the last block that does, whether its address is taken or a method may change it,
+    // whether it has another use than of an item, and how many calls push to it.
+    made int
+    home *Node
+    lent bool
+    spread bool
+    pushes int
     next *Track
 }
 
