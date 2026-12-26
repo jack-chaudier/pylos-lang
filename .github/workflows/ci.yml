@@ -40,7 +40,42 @@ jobs:
             make seed
             git diff --exit-code --stat -- bootstrap/pylos.c
           fi
+      # For now: what it costs here when a program ends by a signal. The check on Ubuntu 24.04
+      # stopped finishing when the tests began to end several hundred programs that way.
+      - name: Measure what a crash costs
+        run: |
+          set +e
+          make -j4 > /dev/null
+          echo "kernel $(uname -r), $(nproc) processors"
+          echo "core_pattern: $(cat /proc/sys/kernel/core_pattern)"
+          echo "core_pipe_limit: $(cat /proc/sys/kernel/core_pipe_limit)"
+          echo "core limit: $(ulimit -c), hard $(ulimit -Hc)"
+          state() { echo "    memory used $(free -m | awk 'NR==2{print $3}') MiB, available $(free -m | awk 'NR==2{print $7}') MiB, disk used $(df -m / | awk 'NR==2{print $3}') MiB"; }
+          measure() {
+            name=$1; shift
+            start=$(date +%s%N)
+            status=$( (for i in 1 2 3 4 5 6 7 8 9 10; do "$@" > /dev/null 2>&1; done; echo $?) 2> /dev/null )
+            echo "$name: 10 crashes in $(( ($(date +%s%N) - start) / 1000000 )) ms, the last with status $status"
+            state
+          }
+          printf 'let p = (64 + argc()) as *int\nprintln(*p)\n' > wild.pylos
+          ./pylos build --checked wild.pylos -o wild-checked
+          ./pylos run wild.pylos > /dev/null 2>&1
+          state
+          measure "built with --checked" ./wild-checked
+          measure "pylos run" ./pylos run wild.pylos
+          measure "built with --checked, core limit 1" prlimit --core=1 ./wild-checked
+          measure "pylos run, core limit 1" prlimit --core=1 ./pylos run wild.pylos
+          sudo sh -c 'ls -la /var/crash /var/lib/apport/coredump /var/lib/systemd/coredump 2>&1 | head -30; tail -n 6 /var/log/apport.log 2>&1; dmesg | tail -n 6'
+          rm -f wild.pylos wild-checked
+          true
       - run: make -j4 check
+      - name: State of the machine after the tests
+        if: always()
+        run: |
+          free -m; df -m /
+          ps -eo rss,etimes,stat,args --sort=-rss | head -n 12 | cut -c1-200
+          sudo sh -c 'ls -la /var/crash /var/lib/apport/coredump /var/lib/systemd/coredump 2>&1 | head -30; dmesg | tail -n 8' || true
       - run: make sanitize
       # These systems have a clang, which compiles checked runs when CC is not set.
       # One system is enough to test them with GCC as well.
