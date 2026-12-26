@@ -229,6 +229,20 @@ struct Decl {
     site_at int
 }
 
+struct Use {
+    n *Node
+    // The parameter, statement or loop that gives the name its value, or null.
+    bound *Node
+    next *Use
+}
+
+struct Binder {
+    name str
+    n *Node
+    next *Binder
+    under *Binder
+}
+
 struct Program {
     mem *Arena
     checking bool
@@ -285,6 +299,12 @@ struct Program {
     making *Decl
     // The methods that the program declares, by name. See lifetime.pylos.
     methods []*Methods
+    // What the names in a body are bound to, by node, for the bodies that index_names went
+    // through. While it does, binders are the bindings in scope by name, the last one first.
+    uses []*Use
+    use_count int
+    binders []*Binder
+    binder *Binder
     // For is_final: the turn, whether it found a function, and the functions without an answer.
     final_turn int
     final_found bool

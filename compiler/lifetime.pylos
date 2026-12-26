@@ -135,6 +135,7 @@ struct Listed {
 }
 
 const method_slots = 256
+const binder_slots = 4096
 const ever = 0x7fff_ffff_ffff_ffff
 
 fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0, order: 0, key: null }
@@ -2112,14 +2113,6 @@ fn calls_final(p *Program, outer *Decl, n *Node) -> bool {
         if methods_named(p, n.name) == null {
             return false
         }
-        // The type matters only if one of them never returns.
-        var item = methods_named(p, n.name).first
-        while item != null and not look_final(p, item.d) {
-            item = item.next
-        }
-        if item == null {
-            return false
-        }
         let method = spelled_method(p, outer, n, 0)
         return method != null and look_final(p, method)
     }
@@ -2167,17 +2160,12 @@ fn spelled_type(p *Program, outer *Decl, n *Node, depth int) -> *Node {
         if outer == null {
             return null
         }
-        var bound *Node = null
-        var param = outer.n.a
-        while param != null {
-            if param.name == n.name {
-                bound = param
-            }
-            param = param.next
-        }
-        if not find_bound(outer.n.c, n, &bound) {
+        index_names(p, outer)
+        let use = name_use(p, n)
+        if use == null {
             return null
         }
+        let bound = use.bound
         if bound == null {
             // The type itself, as in Log.fail(). A constant has no spelled type.
             return named_node(p, outer, n)
@@ -2246,46 +2234,125 @@ fn named_node(p *Program, within *Decl, given *Node) -> *Node {
     return n
 }
 
-// Go through statements to the place where a name is used, and say whether it is among them.
-// Then bound is what the name means there, as for find_binding: the innermost block around
-// it decides, and in that the statement before it. At the start it is the parameter or null.
-fn find_bound(first *Node, used *Node, bound **Node) -> bool {
-    let around = *bound
+// Find what each name in the body of a function is bound to, once, because a look through the
+// body for each call takes too long in a long one. The statements have to be all there.
+fn index_names(p *Program, outer *Decl) {
+    if outer.n.c == null or name_use(p, outer.n.c) != null {
+        return
+    }
+    if len(p.binders) == 0 {
+        p.binders = view(take(p.mem, binder_slots * sizeof(*Binder)) as **Binder, binder_slots)
+    }
+    note_use(p, outer.n.c, null)
+    var param = outer.n.a
+    while param != null {
+        push_binder(p, param.name, param)
+        param = param.next
+    }
+    index_uses(p, outer.n.c)
+    pop_binders(p, null)
+}
+
+// A name means what find_binding would find there: the innermost block around it decides, and
+// in that the statement before it.
+fn index_uses(p *Program, first *Node) {
+    let around = p.binder
     var n = first
     while n != null {
-        if n == used {
-            return true
-        }
         let k = n.kind
-        let binds = (k == K.Let or k == K.Var or k == K.If or k == K.While or k == K.Range or k == K.Each) and
-        (n.name == used.name or (k == K.Each and n.c != null and n.c.name == used.name))
-        // The block that a condition or a loop gives its name to. Its other parts are outside.
+        if k == K.Name {
+            var binder = p.binders[bucket(n.name, binder_slots)]
+            while binder != null and binder.name != n.name {
+                binder = binder.next
+            }
+            var bound *Node = null
+            if binder != null {
+                bound = binder.n
+            }
+            note_use(p, n, bound)
+        }
+        // The block that a condition or a loop gives its names to. Its other parts are outside.
         var own = 0
-        if k == K.If or k == K.While or k == K.Each {
+        if k == K.Each or ((k == K.If or k == K.While) and n.name != "") {
             own = 2
         } else if k == K.Range {
             own = 4
         }
-        let before = *bound
+        let before = p.binder
         var part = 0
         for inner in [n.a, n.b, n.c, n.d] {
             part += 1
-            *bound = match binds and part == own {
-                true => n,
-                false => before
+            if part == own {
+                push_binder(p, n.name, n)
+                if k == K.Each and n.c != null {
+                    push_binder(p, n.c.name, n)
+                }
             }
-            if find_bound(inner, used, bound) {
-                return true
-            }
+            index_uses(p, inner)
+            pop_binders(p, before)
         }
-        *bound = before
-        if binds and own == 0 {
-            *bound = n
+        if k == K.Let or k == K.Var {
+            push_binder(p, n.name, n)
         }
         n = n.next
     }
-    *bound = around
-    return false
+    pop_binders(p, around)
+}
+
+fn push_binder(p *Program, name str, n *Node) {
+    let slot = &p.binders[bucket(name, binder_slots)]
+    let binder = take(p.mem, sizeof(Binder)) as *Binder
+    *binder = Binder { name: name, n: n, next: *slot, under: p.binder }
+    *slot = binder
+    p.binder = binder
+}
+
+fn pop_binders(p *Program, last *Binder) {
+    while p.binder != last {
+        p.binders[bucket(p.binder.name, binder_slots)] = p.binder.next
+        p.binder = p.binder.under
+    }
+}
+
+// What is known of a name in a body, or null. The first statement stands for the whole body.
+fn name_use(p *Program, n *Node) -> *Use {
+    if p.use_count == 0 {
+        return null
+    }
+    var use = p.uses[(hash_of(n as uint) & ((len(p.uses) - 1) as uint)) as int]
+    while use != null and use.n != n {
+        use = use.next
+    }
+    return use
+}
+
+fn note_use(p *Program, n *Node, bound *Node) {
+    if p.use_count == len(p.uses) {
+        var size = p.use_count * 2
+        if size == 0 {
+            size = 256
+        }
+        let table = view(take(p.mem, size * sizeof(*Use)) as **Use, size)
+        for head in p.uses {
+            var use = head
+            while use != null {
+                let next = use.next
+                link_use(table, use)
+                use = next
+            }
+        }
+        p.uses = table
+    }
+    let use = take(p.mem, sizeof(Use)) as *Use
+    *use = Use { n: n, bound: bound, next: null }
+    link_use(p.uses, use)
+    p.use_count += 1
+}
+
+fn link_use(table []*Use, use *Use) {
+    let slot = &table[(hash_of(use.n as uint) & ((len(table) - 1) as uint)) as int]
+    use.next = *slot
+    *slot = use
 }
 
 // Whether some method of the program with this name never returns.
@@ -2457,7 +2524,6 @@ fn may_depart(p *Program, d *Decl, first *Node) -> bool {
         if k == K.While and n.a.kind == K.Bool and n.a.flag and not leaves(n.b, false) {
             return true
         }
-        // To find the method takes a look at the whole function, so first see if it matters.
         if k == K.Method and methods_named(p, n.name) != null and any_departs(p, n.name) {
             let method = spelled_method(p, d, n, 0)
             if method == null or departs(p, method) {
@@ -2566,6 +2632,8 @@ fn never_ends(b *Body, s *Scope) -> bool {
         s.sought = true
         s.departs = -1
         settle_calls(b.p, s.now.next)
+        // Before a statement is taken out of the list.
+        index_names(b.p, outer)
         var x = s.now.next
         while x != null {
             let next = x.next

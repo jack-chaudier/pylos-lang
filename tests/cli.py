@@ -2314,9 +2314,9 @@ println(s.contains(needle))
 assert(not s.contains(needle), "found")
 """)
         for mode in ([], ["run", "--release"]):
-            start = time.monotonic()
+            before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
             result = self.invoke(*mode, "main.pylos", status=1)
-            self.assertLess(time.monotonic() - start, 20)
+            self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 20)
             self.assertEqual(result.stdout, b"true\n")
             self.assertTrue(result.stderr.endswith(b' = ..."' + b"a" * 119 + b'b"...)\n'), result.stderr)
 
@@ -11663,6 +11663,20 @@ fn some_r() -> ?R => r()
         self.check('fn fail(m str) { die(m, oops) }\nfn g() -> int { fail("a") }\nlet x = "1".to_int() else fail("b")\nprintln(x)', "unknown name 'oops'")
         # What it does before it ends still counts, as in 1.0.
         self.check("fn fail() { exit(1) }\nfn f(s str, c bool) -> int {\n    if c { fail() } else { fail() }\n    return len(s)\n}\nprintln(f(\"\", true))")
+
+    def test_many_calls_and_variables_in_one_function_are_checked_in_time(self):
+        # What a receiver means is found once for the whole function, not again for each call.
+        types = "struct A { n int }\nstruct B { n int }\nfn A.stop(a A) { exit(3) }\nfn B.stop(b B) { println(b.n) }\n"
+        count = 16000
+        calls = "b.stop()\n" * count
+        names = "".join(f"let x{i} = B {{ n: {i} }}\n" for i in range(count))
+        both = "".join(f"let x{i} = b\nx{i}.stop()\n" for i in range(count))
+        for name, body in (("calls", calls), ("names", names + "x0.stop()\n"), ("both", both)):
+            with self.subTest(name):
+                self.source.write_text(f"{types}fn f(b B) {{\n{body}}}\nf(B {{ n: 1 }})\n")
+                before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+                self.invoke("check", "main.pylos")
+                self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before, 3)
 
     def test_lines_of_a_file_are_read_one_at_a_time(self):
         self.source.write_text("""own lines = io_lines(arg(0)) else die("cannot read ", arg(0))
