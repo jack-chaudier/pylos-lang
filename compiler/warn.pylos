@@ -69,6 +69,10 @@ fn add_warning(p *Program, place **Warning, src *Source, at int, end int, code s
 // that never runs makes none.
 fn warns(b *Body) -> bool => b.dead == 0 and b.p.warns and not standard(b.src)
 
+// Whether constants are asked if code can run. A build has to know the same as check, because
+// blame and threads.pylos say nothing about code that never runs.
+fn knows_dead(b *Body) -> bool => b.dead == 0 and not standard(b.src)
+
 // What constants make of a number, a bool as 0 or 1, or the case of an enum without fields.
 // Nothing is lowered, and a let counts only if it is a plain number or bool.
 fn constant_of(b *Body, n *Node) -> ?int {
@@ -224,7 +228,7 @@ struct Arms {
 
 fn first_arm(b *Body, n *Node) -> Arms {
     var arms = Arms { subject: none, around: b.dead, taken: false }
-    if warns(b) {
+    if knows_dead(b) {
         arms.subject = constant_of(b, n.a)
     }
     return arms
@@ -233,14 +237,15 @@ fn first_arm(b *Body, n *Node) -> Arms {
 // Called before the condition of an arm, and again for the arm itself.
 fn next_arm(b *Body, arms *Arms, arm *Node) {
     b.dead = arms.around + arms.taken as int
-    if arm.c != null and warns(b) {
+    if arm.c != null and knows_dead(b) {
         // Written as an else if.
         arms.subject = constant_of(b, arm.c)
     }
 }
 
 fn begin_arm(b *Body, arms *Arms, arm *Node, ty *Type) {
-    if not warns(b) {
+    arm.number = arms.taken as uint
+    if not knows_dead(b) {
         return
     }
     if arm.a == null {
@@ -267,6 +272,7 @@ fn begin_arm(b *Body, arms *Arms, arm *Node, ty *Type) {
         x = x.next
     }
     b.dead += sure as int
+    arm.number = sure as uint
 }
 
 fn warn(b *Body, n *Node, code str, msg str) {

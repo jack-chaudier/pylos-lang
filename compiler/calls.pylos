@@ -66,7 +66,7 @@ fn check_view(b *Body, n *Node) {
     if place.kind == K.Name and count > 1 {
         let item = find_binding(b, place.name)
         if item != null {
-            blame(b, -1, n, cat5(m, "this view has ", number(m, count), " elements, but '", place.name, "' is one variable"), "goes past it", glue(m, ["Take the memory from alloc, as in let xs = alloc(", item.v.ty.name, ", ", number(m, count), "), or write view(&", place.name, ", 1)"]))
+            blame(b, -1, n, cat5(m, "this view has ", number(m, count), " elements, but '", place.name, "' is one variable"), "goes past it", view_advice(b, item, count))
         }
         return
     }
@@ -82,6 +82,22 @@ fn check_view(b *Body, n *Node) {
     }
     let length = number(m, array.v.ty.count)
     blame(b, -1, n, glue(m, ["this view has ", number(m, count), " elements from index ", number(m, start), ", but '", place.a.name, "' has ", length]), "goes past it", glue(m, ["Write ", place.a.name, "[", number(m, start), "..] for the rest of it"]))
+}
+
+fn view_advice(b *Body, item *Binding, count int) -> str {
+    let m = b.mem
+    let one = cat3(m, "rite view(&", item.name, ", 1)")
+    if item.v.ty.kind == T.Array {
+        var end = ""
+        if count < item.v.ty.count {
+            end = number(m, count)
+        }
+        return glue(m, ["Write ", item.name, "[..", end, "] for its items, or w", one])
+    }
+    if count > 1_000_000 {
+        return cat(m, "W", one)
+    }
+    return glue(m, ["Take the memory from alloc, as in own xs = alloc(", item.v.ty.name, ", ", number(m, count), "), or w", one])
 }
 
 // The value of a number that is written out or of a constant.
@@ -476,7 +492,7 @@ fn hashable(ty *Type) -> bool => ty.kind == T.Str or integer(ty) or ty.kind == T
 
 fn reject_free(b *Body, n *Node, item *Binding) {
     let block = cat3(b.mem, "' at the end of its block", whenever(b, item.at), ". Remove this call, or declare ")
-    reject(b.src, n.at, cat5(b.mem, "own already frees '", item.name, block, item.name, " with let and free it yourself wherever the function can end"))
+    reject_memory(b, n.at, cat5(b.mem, "own already frees '", item.name, block, item.name, " with let and free it yourself wherever the function can end"))
 }
 
 // The place whose address or value an argument is.
@@ -782,7 +798,7 @@ fn reject_store(b *Body, n *Node, item *Binding, place *Node, root *Binding) {
         repair = cat5(m, repair, ", declare ", root.name, " after ", item.name)
     }
     repair = cat4(m, repair, ", or declare ", item.name, " with let and free it yourself")
-    reject(b.src, n.at, cat4(m, what, " at the end of its block, and ", source_of(b, place), repair))
+    reject_memory(b, n.at, cat4(m, what, " at the end of its block, and ", source_of(b, place), repair))
 }
 
 // Whether a library function leaves alone what its receiver holds.
@@ -1620,7 +1636,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         if n.a.kind == K.Call and n.a.name == "view" and n.a.a.kind == K.Name {
             repair = cat3(m, "write free(", n.a.a.name, ")")
         }
-        reject(b.src, n.a.at, cat(m, "cannot free borrowed storage, ", repair))
+        reject_memory(b, n.a.at, cat(m, "cannot free borrowed storage, ", repair))
     }
     if name == "free" {
         check_borrowed(b, n.a)

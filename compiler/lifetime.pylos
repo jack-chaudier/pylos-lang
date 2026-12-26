@@ -140,11 +140,21 @@ const ever = 0x7fff_ffff_ffff_ffff
 
 fn unlinked(b *Body) -> Bond => Bond { tie: Tie.None, root: null, at: 0, loop: null, epoch: 0, order: 0, key: null }
 
+// Reject a use of memory that is a mistake, but not in code that never runs.
+fn reject_memory(b *Body, at int, msg str) {
+    if b.dead == 0 {
+        reject(b.src, at, msg)
+    }
+}
+
 // Report a mistake at an expression or statement. from is where its cause is: the free, the
 // change, the defer or the declaration. effect says what the place does whenever a run gets
 // there, or is empty if what already says that. This is the one place that decides whether a
 // run may skip the statement, for the words and for what skipped_path_is_error makes of it.
 fn blame(b *Body, from int, n *Node, what str, effect str, advice str) {
+    if b.dead > 0 {
+        return
+    }
     // What a statement that was taken out would have changed is not known, and looking on
     // finds the other errors of the function. See follows.
     if b.after_error == 0 {
@@ -2829,7 +2839,7 @@ fn check_both(b *Body, link *Bond, x *Node, at int, deferred bool, s *Scope, ite
     }
     let m = b.mem
     if item.owned {
-        reject(b.src, x.at, cat3(m, "own frees '", root.name, "' again at the end of its block. Remove this free"))
+        reject_memory(b, x.at, cat3(m, "own frees '", root.name, "' again at the end of its block. Remove this free"))
     }
     let other = cat(m, "the defer on line ", line_of(b, item.at))
     if deferred {
@@ -3328,7 +3338,7 @@ fn check_put(b *Body, n *Node) {
     }
     let what = cat3(m, "this stores a reference to '", name, "', which ")
     if item.owned {
-        reject(b.src, n.at, cat3(m, what, "own frees at the end of its block. Store ", way))
+        reject_memory(b, n.at, cat3(m, what, "own frees at the end of its block. Store ", way))
     }
     blame(b, item.at, n, cat4(m, what, "the defer on line ", line_of(b, item.at), " frees"), "", cat(m, "Store ", way))
 }

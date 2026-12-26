@@ -6,6 +6,7 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "lifetime"
 import "methods"
 import "program"
 import "types"
@@ -266,9 +267,9 @@ fn reject_kept(b *Body, value *Node, place *Node, verb str) {
         if verb == "keep" and (place.kind == K.Index or place.kind == K.Field) {
             other = cat5(m, ", or write ", from, " = ", name, cat(m, ".new() and fill ", from))
         }
-        reject(b.src, value.at, cat5(m, msg, "Make the ", name, " before the arena and fill it inside", other))
+        reject_memory(b, value.at, cat5(m, msg, "Make the ", name, " before the arena and fill it inside", other))
     }
-    reject(b.src, value.at, cat(m, msg, "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena to where nothing needs this later"))
+    reject_memory(b, value.at, cat(m, msg, "Collect numbers in a List or text in a Builder that is made before the arena, or move the arena to where nothing needs this later"))
 }
 
 // The part of a value that is memory of an arena further in than this one, or null. It looks
@@ -314,7 +315,7 @@ fn check_arena(b *Body, n *Node) {
     if n.kind == K.Return and n.a != null {
         let part = arena_part(b, n.a, 0)
         if part != null {
-            reject(b.src, part.at, "cannot return memory of the arena, which is released when the block ends. Put the arena in the caller, around everything that uses the result, or fill a List, Map or Builder that is made before it")
+            reject_memory(b, part.at, "cannot return memory of the arena, which is released when the block ends. Put the arena in the caller, around everything that uses the result, or fill a List, Map or Builder that is made before it")
         }
     }
     if n.kind == K.Assign and n.name == "=" {
@@ -344,7 +345,7 @@ fn check_kept(b *Body, n *Node, d *Decl) {
         let part = arena_part(b, item, around)
         if part != null and item == n.a.next and (name == "Map.set" or name == "Map.at") {
             let from = source_of(b, place)
-            reject(b.src, part.at, cat5(b.mem, "cannot store memory of the arena as a key of ", from, ", which outlives it. It is released when the block ends, and a new key stays in the map. Make the key before the arena, or make ", from, " in the arena"))
+            reject_memory(b, part.at, cat5(b.mem, "cannot store memory of the arena as a key of ", from, ", which outlives it. It is released when the block ends, and a new key stays in the map. Make the key before the arena, or make ", from, " in the arena"))
         }
         if part != null {
             reject_kept(b, part, place, "store")

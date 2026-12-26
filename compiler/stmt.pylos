@@ -899,13 +899,13 @@ fn check_status(b *Body, n *Node, v Value) {
 fn reject_return(b *Body, n *Node, item *Binding) {
     let m = b.mem
     if not is_whole(b, n, item) {
-        reject(b.src, n.at, cat4(m, "this refers to '", item.name, "', which is freed here. Return ", copy_of(b, n)))
+        reject_memory(b, n.at, cat4(m, "this refers to '", item.name, "', which is freed here. Return ", copy_of(b, n)))
     }
     var instead = "a copy"
     if item.v.ty == b.ret or (b.ret.kind == T.Option and b.ret.inner == item.v.ty) {
         instead = cat(m, item.name, " itself or a copy")
     }
-    reject(b.src, n.at, cat5(m, "this refers to '", item.name, "', which is freed here. Return ", instead, cat3(m, ", or declare ", item.name, " with let")))
+    reject_memory(b, n.at, cat5(m, "this refers to '", item.name, "', which is freed here. Return ", instead, cat3(m, ", or declare ", item.name, " with let")))
 }
 
 // Whether a value can be an owned name or a record with one, by a path of its own.
@@ -1020,7 +1020,7 @@ fn return_value(b *Body, n *Node) {
             if keeper != null {
                 reject_return(b, n.a, keeper)
             }
-            reject(b.src, n.a.at, cat(b.mem, "cannot return a reference to local storage", whenever(b, -1)))
+            reject_memory(b, n.a.at, cat(b.mem, "cannot return a reference to local storage", whenever(b, -1)))
         }
         var result = v
         if not once {
@@ -1036,7 +1036,7 @@ fn return_value(b *Body, n *Node) {
         let found = stored(b, n.a)
         if found != null {
             let name = found.name
-            reject(b.src, n.a.at, cat5(b.mem, "this refers to '", name, "', which is freed here. Store a copy of ", name, cat3(b.mem, " instead, or declare ", name, " with let")))
+            reject_memory(b, n.a.at, cat5(b.mem, "this refers to '", name, "', which is freed here. Store a copy of ", name, cat3(b.mem, " instead, or declare ", name, " with let")))
         }
         if b.ret.kind != T.Void {
             check_returned(b, n.a)
@@ -1596,8 +1596,15 @@ fn branches(b *Body, first *Node) -> bool {
         var holds ?int = none
         if n.name == "" {
             let cond = value(b, n.a, b.p.bool_ty)
-            if warns(b) {
+            if knows_dead(b) {
                 holds = constant_of(b, n.a)
+            }
+            n.number = 0
+            if let truth = holds {
+                n.number = never_runs
+                if truth != 0 {
+                    n.number = always_runs
+                }
             }
             line(b, cat3(b.mem, "if (", cond.code, ") {"))
             enter(b, false)
@@ -1803,9 +1810,9 @@ fn statements(b *Body, first *Node) -> bool {
             let dead = b.dead
             if n.name == "" {
                 let cond = value(b, n.a, b.p.bool_ty)
-                if warns(b) and constant_of(b, n.a) == 0 {
-                    b.dead += 1
-                }
+                let never_true = knows_dead(b) and constant_of(b, n.a) == 0
+                n.number = never_true as uint
+                b.dead += never_true as int
                 line(b, cat3(b.mem, "if (!(", cond.code, ")) break;"))
             } else {
                 let v = optional(b, n.a, null)

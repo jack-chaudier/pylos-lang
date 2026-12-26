@@ -288,8 +288,8 @@ struct Use {
     early bool
     // The function of the program that has the name of one of the library and gets the list, or "".
     own str
-    // The deferred call that gets a pointer to the variable, or null.
-    late *Node
+    // Whether that use only reads an item, for another thread.
+    item bool
     // Whether some line stores in an item of the list.
     filled bool
     // The first statement of the block that declares it.
@@ -321,10 +321,11 @@ struct Use {
     next *Use
 }
 
-// A statement of a function that starts threads. A walk for one variable passes over it if no
-// way leaves from it and the round is not that of the walk.
+// A statement of a function that starts threads, or an arm of a match. A walk for one variable
+// passes over it if no way leaves from it and the round is not that of the walk.
 struct Step {
     n *Node
+    // The statement or arm around it.
     up *Step
     next *Step
     // The first statement of its block, and the next one there that has leaves.
@@ -334,6 +335,21 @@ struct Step {
     order int
     last int
     leaves bool
+    // Whether no way goes on from it to the next one, whether some statement of the block that
+    // this one starts is like that, and for a loop, whether something breaks out of it.
+    halts bool
+    stops bool
+    broken bool
+    // The first if of a chain of else if, or null for a statement that is in none.
+    chain *Step
+    // The first arm of a match. From an if or arm, the next one of its chain or match, whether
+    // a way leaves from its own block, and the next one like that.
+    arms *Step
+    further *Step
+    parts bool
+    jump *Step
+    // How many blocks go on from that one to the last of the chain or match.
+    goes int
     round int
     // For += or -= with a number, the variable.
     counts *Node
