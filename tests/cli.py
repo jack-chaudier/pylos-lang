@@ -3371,6 +3371,22 @@ fn go(n int, other str) {
         # The same with one mistake in it.
         self.check(self.THREADS + start + "; ".join(f"ts[{i * 7919 % 99991}] = spawn show(s)" for i in range(500)) + "; ts[7919] = spawn show(s); " + join + " }", "may take its place in ts")
 
+    def test_a_view_past_a_variable_or_an_array_is_rejected(self):
+        for code, message in (
+            ("var x = 5\nprintln(view(&x, 1000)[0])", "this view has 1000 elements, but 'x' is one variable. Take the memory from alloc, as in let xs = alloc(int, 1000), or write view(&x, 1)"),
+            ("var a = [0; 4]\nprintln(view(&a[0], N)[0])", "this view has 5 elements from index 0, but 'a' has 4. Write a[0..] for the rest of it"),
+            ("var a = [0; 4]\nif N == 4 { println(view(&a[1], 4)[0]) }", "this view has 4 elements from index 1, but 'a' has 4, so this goes past it whenever it runs. Write a[1..] for the rest of it"),
+        ):
+            with self.subTest(code=code):
+                found = self.check("const N = 5\n" + code, message)
+                self.assertEqual((found["line"], found["code"]), (3, "out-of-range"))
+        self.accepts("const N = 4\n", [
+            "var x = 5\nprintln(view(&x, 1)[0], len(view(&x, 0)))",
+            "var a = [0; 4]\nprintln(view(&a[0], N)[0], view(&a[1], 3)[0], len(view(&a[3], 1)))",
+            "let n = 9\nvar a = [0; 4]\nprintln(view(&a[0], n)[0])",
+            "let a = alloc(int, 9)\nprintln(view(&a[1], 8)[0])",
+        ])
+
     def test_a_const_is_no_index_of_a_list_of_threads(self):
         self.threads(["let ts = alloc(thread, 99); let w = 3; for j in 0..w { ts[%s] = spawn show(s) }; for t in ts { join(t) }" % index
                       for index in ("SIZE * w + j", "j + w * SIZE", "SIZE")],
@@ -6436,7 +6452,7 @@ fn give(p *S) -> ?int { return p.x }
 
     def test_optimized_checks_stop_a_copy_that_runs_past_a_variable(self):
         # Clang knows the variable, and would make the copy from what it knows of it.
-        uses = ["let _ = memcpy(data(big), &x as *byte, 10000000)", "let _ = memmove(data(big), &r.b as *byte, 10000000)", "println(len(clone(view(&x, 10000000))))"]
+        uses = ["let _ = memcpy(data(big), &x as *byte, 10000000)", "let _ = memmove(data(big), &r.b as *byte, 10000000)", "println(len(clone(view(&x, len(big)))))"]
         self.source.write_text("""extern fn memcpy(to *byte, from *byte, n int) -> *byte
 extern fn memmove(to *byte, from *byte, n int) -> *byte
 struct R { a int, b int }

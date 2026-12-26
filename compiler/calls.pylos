@@ -12,16 +12,17 @@ import "expr"
 import "habits"
 import "lex"
 import "library"
+import "lifetime"
 import "methods"
 import "parse"
 import "program"
 import "repair"
 import "show"
 import "stmt"
-import "lifetime"
 import "threads"
 import "trace"
 import "types"
+import "warn"
 
 const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die", "exit", "char"]
 
@@ -50,6 +51,46 @@ fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and (n.name == "die" or 
 
 // Whether a call of a built-in function ends the program.
 fn never(b *Body, n *Node) -> bool => (n.kind == K.Call and n.name == "panic") or is_die(b, n)
+
+// Reject a view that is known to go past the variable or the fixed array that it starts in.
+// Only numbers and constants count.
+fn check_view(b *Body, n *Node) {
+    let m = b.mem
+    let place = n.a.a
+    if n.a.kind != K.Unary or n.a.name != "&" {
+        return
+    }
+    let count = plain_number(b, n.a.next) else {
+        return
+    }
+    if place.kind == K.Name and count > 1 {
+        let item = find_binding(b, place.name)
+        if item != null {
+            blame(b, -1, n, cat5(m, "this view has ", number(m, count), " elements, but '", place.name, "' is one variable"), "goes past it", glue(m, ["Take the memory from alloc, as in let xs = alloc(", item.v.ty.name, ", ", number(m, count), "), or write view(&", place.name, ", 1)"]))
+        }
+        return
+    }
+    if place.kind != K.Index or place.a.kind != K.Name {
+        return
+    }
+    let start = plain_number(b, place.b) else {
+        return
+    }
+    let array = find_binding(b, place.a.name)
+    if array == null or array.v.ty.kind != T.Array or start < 0 or count < 0 or start >= array.v.ty.count or count <= array.v.ty.count - start {
+        return
+    }
+    let length = number(m, array.v.ty.count)
+    blame(b, -1, n, glue(m, ["this view has ", number(m, count), " elements from index ", number(m, start), ", but '", place.a.name, "' has ", length]), "goes past it", glue(m, ["Write ", place.a.name, "[", number(m, start), "..] for the rest of it"]))
+}
+
+// The value of a number that is written out or of a constant.
+fn plain_number(b *Body, n *Node) -> ?int {
+    if n.kind == K.Int or (n.kind == K.Name and find_binding(b, n.name) == null) {
+        return constant_of(b, n)
+    }
+    return none
+}
 
 // Whether a call ends the program, so that no value is needed from it. It can also be of a
 // function of the program that never returns. 1.0 did not know those, so a statement may
@@ -1644,6 +1685,7 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
             if ty.kind != T.Ptr {
                 reject(b.src, n.at, "view expects a pointer and a length")
             }
+            check_view(b, n)
             ret = slice_type(p, ty.inner)
             let test_code = cat5(m, "if (", c, " < 0 || (", c, " && !(")
             line(b, cat5(m, test_code, a, "))) py_fail(", where, ", \"invalid view\");"))
