@@ -4560,6 +4560,60 @@ m.set("k", concat("v"))
                         with self.subTest(start=start, call=call, text=text):
                             self.check(text, error)
 
+    # Two deferred calls of the same free, where a way to them may be missed.
+    TWICE = """struct Inner { m int }
+struct Pair { n int, sub Inner }
+fn few() -> bool => argc() == 0
+fn opt() -> ?int { if few() { return none }; return 1 }
+fn word() -> ?str { if few() { return none }; return concat("w") }
+"""
+    PLACES = "var x = 1\nvar xs = [1, 2]\nvar p = Pair { n: 1, sub: Inner { m: 2 } }\nvar y = 3\nlet q = &y\nprintln(x, xs[0], p.n, p.sub.m, *q)\n"
+
+    def ways_out(self, body, error, kinds=("fn", "test", "script")):
+        start = self.PLACES + 'let s = concat("ab")\ndefer free(s)\ndefer free(s)\n'
+        for kind in kinds:
+            before, after = {"fn": ("fn go() {\n", "\n}\ngo()\n"), "test": ('test "t" {\n', "\n}\n"), "script": ("", "\n")}[kind]
+            with self.subTest(kind=kind, body=body):
+                self.check(self.TWICE + before + start + body + after, "already frees 's'" if error else None)
+
+    def test_a_way_out_counts_in_the_else_of_each_statement(self):
+        values = [f"x {op} opt()" for op in ("=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=")]
+        values += [f"{place} = opt()" for place in ("p.n", "p.sub.m", "xs[0]", "xs[len(xs) - 1]", "*q")] + ["let v = opt()", "var v = opt()", "own v = word()"]
+        for value in values:
+            use = "; println(v)" if " v " in value else ""
+            for leave in ("else return", "else { println(1); return }"):
+                self.ways_out(f"{value} {leave}{use}\nexit(0)", True, ("fn", "test"))
+            for leave in ("else break", "else { println(1); break }"):
+                self.ways_out(f"while true {{ {value} {leave}{use} }}", True)
+            self.ways_out(f"while true {{ {value} else continue{use}; exit(0) }}", False, ("fn",))
+            self.ways_out(f"{value} else {{ exit(1) }}{use}\nexit(0)", False, ("fn",))
+            # A function that leaves this way is not one that never returns.
+            for leave, never in (("else return", False), ("else { exit(1) }", True)):
+                with self.subTest(value=value, leave=leave):
+                    self.check(self.TWICE + "fn last() {\n" + self.PLACES + f"{value} {leave}{use}\nexit(0)\n}}\n" + 'fn go() {\nlet s = concat("ab")\ndefer free(s)\ndefer free(s)\nlast()\n}\ngo()\n',
+                               None if never else "already frees 's'")
+
+    def test_a_way_out_counts_as_a_statement_in_each_block(self):
+        blocks = ("{ %s }", "arena { %s }", "if few() { %s }", "if few() { println(1) } else { %s }", "if few() { println(1) } else if x == 1 { %s }", "if let v = opt() { println(v); %s }", "if own v = word() { println(v); %s }",
+                  "match x { 1 => { %s }, _ => {} }", "match x { 1 => %s, _ => {} }", "x = opt() else { %s }", "if few() { arena { x += opt() else { %s } } }")
+        for block in blocks:
+            self.ways_out(block % "return" + "\nexit(0)", True, ("fn", "test"))
+            self.ways_out("while true { " + block % "break" + "; println(2) }" if block[0] not in "{a" else "while true { " + block % "break" + " }", True)
+            self.ways_out("while true { " + block % "continue" + ("; println(2) }" if block[0] not in "{a" else " }"), False)
+        for loop in ("while few() { %s }", "while let v = opt() { println(v); %s }", "while own v = word() { println(v); %s }", "for i in 0..x { println(i); %s }", "for v in xs { println(v); %s }"):
+            self.ways_out(loop % "return" + "\nexit(0)", True, ("fn", "test"))
+            self.ways_out(loop % "break", True)
+            self.ways_out("while true { " + loop % "break" + " }", False)
+            self.ways_out("while true { " + loop % "continue" + " }", False)
+
+    def test_a_leaving_statement_stands_in_no_expression(self):
+        # So the values of a statement have no way out.
+        for code in ("println(opt() else return)", "x = 1 + (opt() else return)", "if (opt() else return) > 0 {}", "for i in 0..(opt() else return) {}", "return opt() else return", "defer println(opt() else return)", "v := opt() else return"):
+            with self.subTest(code=code):
+                self.check(self.TWICE + "fn go() {\n" + self.PLACES + code + "\n}\n", "else return ends a let, var or assignment and stays on its line")
+        self.check(self.TWICE + "fn go() {\n" + self.PLACES + "x = match x { 1 => return, _ => 2 }\n}\n", "every arm is a value. To return from an arm")
+        self.check(self.TWICE + "fn go() {\n" + self.PLACES + "x = if few() { return } else { 1 }\n}\n", "a branch of an if that gives a value is one value")
+
     def test_a_change_counts_wherever_the_call_stands(self):
         pre = "fn two(a int, b int) -> int => a + b\nfn f() -> int {\nvar xs List[int] = List.new()\nxs.push(1)\nxs.push(2)\nvar ys = [0, 0]\nlet v = xs[..]\n"
         end = "\nreturn 0 }\nprintln(f())"

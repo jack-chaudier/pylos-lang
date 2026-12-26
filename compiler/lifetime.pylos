@@ -2537,6 +2537,7 @@ const way_on = 1
 const way_break = 2
 const way_continue = 4
 const way_out = 8
+const way_any = 15
 
 // All ways through the statements of a block of d. No condition is looked into, except true.
 fn ways(p *Program, d *Decl, first *Node) -> int {
@@ -2549,10 +2550,19 @@ fn ways(p *Program, d *Decl, first *Node) -> int {
     return out
 }
 
+// All ways through one statement. This is the only list of what a statement can do, and what is
+// not in it can go on in every way. return, break and continue are statements, and also stand
+// after the else of a let, var or assignment. The parser takes them in no other expression.
 fn ways_at(p *Program, d *Decl, n *Node) -> int {
     let k = n.kind
-    if k == K.Block or k == K.Arena {
-        return ways(p, d, n.b)
+    let values = match k {
+        K.Range => only_values(n.a) and only_values(n.b) and only_values(n.c),
+        K.Let, K.Var => only_values(n.b),
+        K.Assign => only_values(n.a) and only_values(n.b),
+        _ => only_values(n.a)
+    }
+    if not values {
+        return way_any
     }
     if k == K.Break {
         return way_break
@@ -2560,23 +2570,19 @@ fn ways_at(p *Program, d *Decl, n *Node) -> int {
     if k == K.Continue {
         return way_continue
     }
-    if k == K.While or k == K.Range or k == K.Each {
-        if stops(p, d, n.a) or (k == K.Range and (stops(p, d, n.b) or stops(p, d, n.c))) {
-            return 0
-        }
-        let inside = ways(p, d, match k == K.Range {
-            true => n.d,
-            false => n.b
-        })
-        let forever = k == K.While and n.name == "" and n.a.kind == K.Bool and n.a.flag
-        if forever and (inside & way_break) == 0 {
-            return inside & way_out
-        }
-        return way_on | (inside & way_out)
+    if k == K.Block or k == K.Arena {
+        return ways(p, d, n.b)
     }
     // A deferred call runs before those that were deferred earlier, on each way from here.
-    if stops(p, d, n.a) or ((k == K.Let or k == K.Var or k == K.Assign) and stops(p, d, n.b)) {
+    if stops(p, d, n.a) or ((k == K.Let or k == K.Var or k == K.Assign or k == K.Range) and stops(p, d, n.b)) or (k == K.Range and stops(p, d, n.c)) {
         return 0
+    }
+    if k == K.Expr or k == K.Defer {
+        return way_on
+    }
+    if k == K.Let or k == K.Var or k == K.Assign {
+        // The block after else, or null.
+        return way_on | ways(p, d, n.c)
     }
     if k == K.Return {
         return way_out
@@ -2593,11 +2599,36 @@ fn ways_at(p *Program, d *Decl, n *Node) -> int {
         }
         return out
     }
-    if (k == K.Let or k == K.Var) and n.flag {
-        // The block after else.
-        return way_on | ways(p, d, n.c)
+    if k == K.While or k == K.Range or k == K.Each {
+        let inside = ways(p, d, match k == K.Range {
+            true => n.d,
+            false => n.b
+        })
+        let forever = k == K.While and n.name == "" and n.a.kind == K.Bool and n.a.flag
+        if forever and (inside & way_break) == 0 {
+            return inside & way_out
+        }
+        return way_on | (inside & way_out)
     }
-    return way_on
+    return way_any
+}
+
+// Whether expressions have only values in them, and no statement that could leave.
+fn only_values(first *Node) -> bool {
+    var n = first
+    while n != null {
+        let known = match n.kind {
+            K.Int, K.Float, K.Str, K.Bool, K.Null, K.None, K.Name, K.Unary, K.Binary, K.Call, K.Method, K.Field, K.Index, K.Slice => true,
+            K.Cast, K.Array, K.Repeat, K.Record, K.Init, K.Match, K.Arm, K.Alloc, K.SizeOf, K.Spawn, K.Default, K.Held => true,
+            K.Named, K.Ptr, K.SliceType, K.ArrayType, K.OptionType => true,
+            _ => false
+        }
+        if not known or not only_values(n.a) or not only_values(n.b) or not only_values(n.c) or not only_values(n.d) {
+            return false
+        }
+        n = n.next
+    }
+    return true
 }
 
 // Whether an expression surely calls something that never returns.
