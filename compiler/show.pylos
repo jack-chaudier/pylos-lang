@@ -426,8 +426,7 @@ fn show_json(h *Body, v Value, variant *Node) {
     let f = member(v.ty, variant.a.name)
     let part = plain(f.ty, cat(m, "v.f_", f.name))
     if variant.name == "Number" {
-        check_text(h, part, 0)
-        print_value(h, "(*out)", part)
+        print_value(h, "(*out)", check_text(h, part, 0))
     } else if variant.name == "Object" {
         line(h, cat5(m, shower(h, f.ty, true), "(out, ", part.code, ", up);", ""))
     } else {
@@ -448,8 +447,7 @@ fn print_whole(b *Body, out str, v Value, at int) {
         if whole(b, ty.inner) {
             print_whole(b, out, held, at)
         } else {
-            check_text(b, held, at)
-            print_value(b, out, held)
+            print_value(b, out, check_text(b, held, at))
         }
         line(b, "} else {")
         say(b, cat(m, "&", out), "none")
@@ -458,8 +456,7 @@ fn print_whole(b *Body, out str, v Value, at int) {
     }
     if has_elements(b, ty) and elements(b, ty).result.kind == T.Str {
         let text = viewed(b, v)
-        check_text(b, text, at)
-        print_value(b, out, text)
+        print_value(b, out, check_text(b, text, at))
         return
     }
     note_place(b, at)

@@ -55,24 +55,40 @@ fn check_named(b *Body, name str) -> str => match b.where {
     _ => cat3(b.mem, "(", name, ")(")
 }
 
-// The same, and give the variable of C that holds the place of the check when the address is
-// outside of the heap, where the check cannot say if there is memory, and is null otherwise.
-fn check_far(b *Body, code str, at int) -> str {
+// The same for a place in memory that the program is about to use. The result is the place
+// for it to use, and says whether the address is outside of the heap, where the check cannot
+// know if there is memory. In an optimized program the place is behind a pointer of its own:
+// the check then makes sure that a report of the access names this line, see PY_FOLLOW.
+fn follow_place(b *Body, v Value, at int) -> Value {
     if not sited(b.p) or not b.emit or b.where != "" {
-        check_live(b, code, at)
-        return ""
+        check_live(b, cat3(b.mem, "&(", v.code, ")"), at)
+        return v
     }
-    let far = fresh(b)
+    return check_site(b, v, "", "", at)
+}
+
+// slice and seen are those of check_item, or empty.
+fn check_site(b *Body, given Value, slice str, seen str, at int) -> Value {
+    let m = b.mem
+    let lead = fresh(b)
+    var v = given
+    v.code = cat3(m, "(*", lead, ")")
+    v.far = fresh(b)
+    line(b, cat5(m, "__auto_type ", lead, " = &(", given.code, ");"))
+    line(b, cat3(m, "bool ", v.far, " = false;"))
     b.check_start = b.out.size
-    line(b, cat3(b.mem, "const py_place *", far, " = NULL;"))
-    line(b, cat5(b.mem, "py_live_far(", code, ", ", far, cat3(b.mem, ", ", loc(b, at), ");")))
+    if slice == "" {
+        line(b, cat5(m, "py_live_far(", lead, ", ", v.far, cat3(m, ", ", loc(b, at), ");")))
+    } else {
+        line(b, cat5(m, "py_live_item(", lead, ", ", slice, cat5(m, ", ", seen, ", ", v.far, cat3(m, ", ", loc(b, at), ");"))))
+    }
     b.check_end = b.out.size
-    return far
+    return v
 }
 
 // The C compiler leaves out a read whose value it does not need. A program without
 // optimization has that read and stops at a wild pointer. So read there for certain, where
-// the program reads this place, and say where that is right before, for the report.
+// the program reads this place.
 fn touch(b *Body, v Value) {
     if v.storage == Storage.Indirect or v.storage == Storage.Local {
         touch_at(b, v.far, v.code)
@@ -81,7 +97,7 @@ fn touch(b *Body, v Value) {
 
 fn touch_at(b *Body, far str, code str) {
     if far != "" {
-        line(b, cat5(b.mem, "if (", far, cat3(b.mem, ") PY_TOUCH(", far, ", &"), code, ");"))
+        line(b, cat5(b.mem, "if (", far, ") PY_TOUCH(&", code, ");"))
         b.check_end = -1
     }
 }
@@ -97,13 +113,12 @@ fn note_place(b *Body, at int) {
 // optimized program can look at all of it now and then, and in between only at whether
 // anything was freed since. The slice is in a variable of C that is set once, or in a
 // field of one. Loops over text and the slots of a map are mostly too short for this, so
-// in the library only lists and sorting do it. The result is that of check_far.
-fn check_item(b *Body, slice str, index str, at int) -> str {
+// in the library only lists and sorting do it. The result is that of follow_place.
+fn check_item(b *Body, v Value, slice str, at int) -> Value {
     let m = b.mem
-    let item = cat5(m, "&(", slice, ").data[", index, "]")
     let long = not standard(b.src) or b.src.path == "<std/list>" or b.src.path == "<std/sort>"
     if not sited(b.p) or not b.emit or not long {
-        return check_far(b, item, at)
+        return follow_place(b, v, at)
     }
     let age = age_of(slice)
     var loop *Scope = null
@@ -115,7 +130,7 @@ fn check_item(b *Body, slice str, index str, at int) -> str {
         s = s.prev
     }
     if loop == null {
-        return check_far(b, item, at)
+        return follow_place(b, v, at)
     }
     var seen = loop.seen
     while seen != null and seen.slice != slice {
@@ -126,12 +141,7 @@ fn check_item(b *Body, slice str, index str, at int) -> str {
         *seen = Seen { slice: slice, name: fresh(b), next: loop.seen }
         loop.seen = seen
     }
-    let far = fresh(b)
-    b.check_start = b.out.size
-    line(b, cat3(m, "const py_place *", far, " = NULL;"))
-    line(b, cat5(m, "py_live_item(", item, ", ", slice, cat5(m, ", ", seen.name, ", ", far, cat3(m, ", ", loc(b, at), ");"))))
-    b.check_end = b.out.size
-    return far
+    return check_site(b, v, slice, seen.name, at)
 }
 
 const ageless = 1 << 62
@@ -198,11 +208,19 @@ fn keep(b *Body, place *Node) {
     }
 }
 
-// Check text before the runtime reads it. A literal needs no check.
-fn check_text(b *Body, v Value, at int) {
-    if b.p.checked and v.ty.kind == T.Str and not (len(v.code) > 10 and v.code[..10] == "((py_str){") {
-        line(b, cat5(b.mem, check_named(b, "py_live_text"), v.code, ", ", loc(b, at), ");"))
+// Check text before the runtime reads it. A literal needs no check. The result is the text to
+// use, as for follow_place.
+fn check_text(b *Body, v Value, at int) -> Value {
+    if not b.p.checked or v.ty.kind != T.Str or (len(v.code) > 10 and v.code[..10] == "((py_str){") {
+        return v
     }
+    var held = v
+    if sited(b.p) and b.where == "" {
+        held.code = fresh(b)
+        line(b, cat5(b.mem, "py_str ", held.code, " = ", v.code, ";"))
+    }
+    line(b, cat5(b.mem, check_named(b, "py_live_text"), held.code, ", ", loc(b, at), ");"))
+    return held
 }
 
 // Note that the program took a view of this slice or string. Collections renew

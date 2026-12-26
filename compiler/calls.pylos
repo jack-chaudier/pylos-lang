@@ -933,6 +933,11 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
             }
         }
         if b.p.checked and d.n.flag and not replaced(b.p, d) and param.ty.kind == T.Ptr {
+            if sited(b.p) {
+                let lead = fresh(b)
+                put(&late, cat5(b.mem, "__auto_type ", lead, " = ", v.code, ";\n"))
+                v.code = lead
+            }
             put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", loc(b, arg_node.at), ");\n"))
         }
         if refers and v.origin == Origin.Local and (returns_parameter(b.p, d, param.index) or reaches_into(b, d, arg_node)) {
@@ -977,7 +982,11 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         return temp(b, b.p.thread_ty, content(&out))
     }
     let here = leave_library(b, d, n.at)
-    var value = call_invoke(b, d.ty, content(&out))
+    var code = content(&out)
+    if sited(b.p) and d.n.flag and d.ty.kind == T.Ptr {
+        code = cat3(b.mem, "PY_APART(", code, ")")
+    }
+    var value = call_invoke(b, d.ty, code)
     return_library(b, here)
     if not brief {
         lend_result(b, d, value)
@@ -1183,8 +1192,8 @@ fn pieces(b *Body, first *Node) -> []Piece {
     }
     drop_passed(passed)
     // Check before the print call locks its stream, which a report needs.
-    for item in items {
-        check_text(b, item.v, first.at)
+    for i in 0..len(items) {
+        items[i].v = check_text(b, items[i].v, first.at)
     }
     return items
 }
@@ -1495,17 +1504,16 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "len" and ty.kind == T.Array {
         return plain(p.int_ty, cat3(m, "INT64_C(", number(m, ty.count), ")"))
     }
-    let a = freeze(b, input).code
+    var a = freeze(b, input).code
     var c = ""
     var origin = Origin.Unknown
     if second != null {
         let other = freeze(b, value(b, n.a.next, second))
-        c = other.code
+        c = check_text(b, other, n.at).code
         origin = other.origin
-        check_text(b, other, n.at)
     }
     if name == "hash_of" {
-        check_text(b, plain(ty, a), n.at)
+        a = check_text(b, plain(ty, a), n.at).code
     }
     if (name == "data" or name == "text") and ty.kind == T.Slice {
         lend(b, a)
@@ -1570,6 +1578,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
             // Read-only by convention, for passing text to C.
             ret = pointer(p, p.byte_ty)
             code = cat3(m, "(uint8_t *)(", a, ").data")
+            if sited(p) {
+                code = cat3(m, "PY_APART(", code, ")")
+            }
         } else {
             reject(b.src, n.at, cat(m, "data expects a slice or str, found ", ty.name))
         }

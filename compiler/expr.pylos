@@ -1232,10 +1232,8 @@ fn expr_float(b *Body, n *Node, hint *Type) -> Value {
 fn expr_deref(b *Body, at int, v Value) -> Value {
     let ptr = freeze(b, v)
     line(b, cat5(b.mem, "py_nonnull(", ptr.code, ", ", loc(b, at), ");"))
-    let far = check_far(b, ptr.code, at)
+    var result = follow_place(b, plain(v.ty.inner, cat3(b.mem, "(*", ptr.code, ")")), at)
     b.borrowed = ""
-    var result = plain(v.ty.inner, cat3(b.mem, "(*", ptr.code, ")"))
-    result.far = far
     result.storage = Storage.Indirect
     if v.origin == Origin.Local {
         result.storage = Storage.Local
@@ -1768,12 +1766,12 @@ fn binary(b *Body, place int, op str, left Value, right Value) -> Value {
     } else if ty != right.ty {
         mismatch(b.src, at, ty, right.ty, null, "")
     }
-    let a = left.code
-    let c = right.code
+    var a = left.code
+    var c = right.code
     let eq = op == "==" or op == "!="
     if expr_compare(op) {
-        check_text(b, left, at)
-        check_text(b, right, at)
+        a = check_text(b, left, at).code
+        c = check_text(b, right, at).code
     }
     if eq and ty.kind == T.Str {
         var head = "py_str_eq("
@@ -2372,7 +2370,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
     if seq.ty.kind == T.Slice or seq.ty.kind == T.Str {
         touch(b, seq)
     }
-    var far = seq.far
+    let far = seq.far
     let borrowed = b.borrowed
     let found = elements(b, seq.ty)
     var low = plain(null, "")
@@ -2397,8 +2395,7 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
         }
         let idx = freeze(b, low)
         line(b, cat5(m, "py_nonnull(", ptr.code, ", ", loc(b, n.at), ");"))
-        var result = plain(ty.inner, cat5(m, "(", ptr.code, ")[", idx.code, "]"))
-        result.far = check_far(b, cat(m, "&", result.code), n.at)
+        var result = follow_place(b, plain(ty.inner, cat5(m, "(", ptr.code, ")[", idx.code, "]")), n.at)
         b.borrowed = ""
         result.storage = Storage.Indirect
         if ptr.origin == Origin.Local {
@@ -2439,22 +2436,21 @@ fn expr_sequence(b *Body, whole *Node) -> Value {
             check = foresee(b, n, low.code, length, check)
         }
         let checked = temp(b, int_ty, check)
-        let code = cat5(m, "(", seq.code, ").data[", checked.code, "]")
+        var result = plain(element, cat5(m, "(", seq.code, ").data[", checked.code, "]"))
+        result.far = far
         b.borrowed = borrowed
         if ty.kind != T.Array {
-            far = check_item(b, seq.code, checked.code, n.at)
+            result = check_item(b, result, seq.code, n.at)
             b.check_end = -1
             b.borrowed = seq.code
         }
         // String storage can alias writable bytes through text().
         if ty.kind == T.Str {
-            let result = temp(b, element, code)
-            touch_at(b, far, code)
-            return result
+            let byte = temp(b, element, result.code)
+            touch_at(b, result.far, result.code)
+            return byte
         }
-        var result = plain(element, code)
         result.storage = storage
-        result.far = far
         return result
     }
     var start = "0"

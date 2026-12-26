@@ -24,9 +24,27 @@ extern PY_OWN const py_place *py_here;
 /* Where it last called C or reached for memory outside of the heap, for reports of a signal.
  * Only optimized programs keep it. See PY_SITES in trace.h. */
 extern PY_OWN const py_place *py_site;
-/* The C compiler sees no use of it, so tell that there is one before what follows. */
+/* Nothing in C orders the store of it and an access through a pointer of the program: a
+ * compiler that finds out that the two are different memory may swap them. So where a check
+ * lets a pointer pass that it knows nothing of, both this pointer and the address of py_site
+ * come out of an asm, and the program's access uses that pointer. To the compiler the asm
+ * could have given any two addresses, also the same one. So it has to keep the access behind
+ * the store, and a later store behind the access, whatever it knows of where the pointer came
+ * from. It cannot begin the access before the asm either, which gives the address. The store
+ * is volatile, so it stays also when only writes follow before the next one. The asm also reads
+ * the place, so an earlier write to it stays as well and is made before. The asm has no
+ * instructions, and the way of a pointer into the heap does not go through it, so
+ * there the compiler keeps all that it knows. */
+#define PY_FOLLOW(p, site) do { \
+        const py_place **at_; \
+        __asm__("" : "+r"(p), "=r"(at_) : "1"(&py_site), "m"(*(p))); \
+        *(const py_place *volatile *)at_ = (site); \
+    } while (0)
+#define PY_AT(call, file, line) \
+    do { static const py_place site = {NULL, file, line}; call; } while (0)
+/* Before a call into C or of a function that follows pointers itself. */
 #define py_note_site(file, line) \
-    do { static const py_place site = {NULL, file, line}; py_site = &site; PY_BARRIER; } while (0)
+    PY_AT(PY_BARRIER; *(const py_place *volatile *)&py_site = &site; PY_BARRIER, file, line)
 #define PY_BARRIER __asm__ volatile("" ::: "memory")
 
 /* A freed block waits in a queue before its address can come back, so an old pointer does
@@ -44,9 +62,15 @@ extern PY_OWN const py_place *py_site;
 #define PY_MARK(p) (py_marks[PY_OFFSET(p) >> 4])
 #define PY_INSIDE(p) (PY_OFFSET(p) < py_extent)
 #define PY_HALF(p) (4 << (PY_OFFSET(p) >> 3 & 1))
-/* Before main, py_reserve sets these for good. */
-extern __attribute__((visibility("hidden"))) uint8_t *py_base, *py_marks;
-extern __attribute__((visibility("hidden"))) size_t py_extent;
+/* Before main, py_reserve sets these for good. So they are constants for an optimized program,
+ * which only the heap sets, and the compiler need not read them again after each store. */
+#ifdef PY_SITES
+#define PY_FINAL const
+#else
+#define PY_FINAL
+#endif
+extern __attribute__((visibility("hidden"))) uint8_t *PY_FINAL py_base, *PY_FINAL py_marks;
+extern __attribute__((visibility("hidden"))) PY_FINAL size_t py_extent;
 void py_reserve(void);
 /* The place of a block is a file and a line. For code in the library it is py_here,
  * with the line zero. While a block is in use, the first bit of note says whether it was
@@ -115,29 +139,23 @@ static inline __attribute__((always_inline)) bool py_unused(const void *p) {
     __asm__("" : "+r"(p));
     return !(PY_MARK(p) & PY_HALF(p));
 }
-/* Only an access outside of the range can fault, and a report of that names py_site. This
- * assumes that the C compiler keeps the store before the access. It does so because it has to
- * expect that the pointer leads to py_site, which needs -fno-strict-aliasing, and no compiler
- * that can tell the two apart. An asm that states the order would do without the assumption,
- * but costs up to 7% more instructions. */
-#define PY_FAST_LIVE(p, site, slow, outside) \
-    if (__builtin_expect(PY_INSIDE(p), 1)) { \
-        if (__builtin_expect(!(PY_MARK(p) & PY_USED), 0) && py_unused(p)) slow; \
-    } else { \
-        py_site = site; \
-        outside; \
-    }
-static inline __attribute__((always_inline)) void py_fast_live(const void *p, const py_place **far, const py_place *site) {
-    PY_FAST_LIVE(p, site, py_dead(p, site->file, site->line, false), *far = site)
+/* Only an access outside of the range can fault, and a report of that names py_site. These
+ * say whether an address is outside, and then the macros below let PY_FOLLOW follow. */
+#define PY_FAST_LIVE(p, slow) \
+    if (__builtin_expect(!PY_INSIDE(p), 0)) return true; \
+    if (__builtin_expect(!(PY_MARK(p) & PY_USED), 0) && py_unused(p)) slow; \
+    return false
+static inline __attribute__((always_inline)) bool py_fast_live(const void *p, const py_place *site) {
+    PY_FAST_LIVE(p, py_dead(p, site->file, site->line, false));
 }
-static inline __attribute__((always_inline)) void py_fast_for_c(const void *p, const py_place *site) {
-    PY_FAST_LIVE(p, site, py_slow_for_c(p, site), (void)0)
+static inline __attribute__((always_inline)) bool py_fast_for_c(const void *p, const py_place *site) {
+    PY_FAST_LIVE(p, py_slow_for_c(p, site));
 }
-static inline __attribute__((always_inline)) void py_fast_text(py_str s, const py_place *site) {
-    if (!s.len) return;
-    PY_FAST_LIVE(s.data, site, py_dead(s.data, site->file, site->line, true), (void)0)
-    const uint8_t *last = s.data + s.len - 1;
-    PY_FAST_LIVE(last, site, py_dead(last, site->file, site->line, true), (void)0)
+static inline __attribute__((always_inline)) bool py_fast_byte(const void *p, const py_place *site) {
+    PY_FAST_LIVE(p, py_dead(p, site->file, site->line, true));
+}
+static inline __attribute__((always_inline)) bool py_fast_text(py_str s, const py_place *site) {
+    return s.len && (py_fast_byte(s.data, site) | py_fast_byte(s.data + s.len - 1, site));
 }
 /* Whether a slice has items and int can hold the number of its bytes. A program can ask for a
  * view of any length, and then each item needs a check of its own. */
@@ -152,13 +170,14 @@ typedef struct { uint64_t epoch; int left; } py_seen;
 #else
 #define PY_EPOCH py_epoch
 #endif
-static inline __attribute__((always_inline)) void py_fast_item(const void *p, const void *data, int64_t len, int64_t size, py_seen *seen, const py_place **far, const py_place *site) {
-    if (seen->epoch == PY_EPOCH) return;
-    py_fast_live(p, far, site);
-    if (--seen->left) return;
+static inline __attribute__((always_inline)) bool py_fast_item(const void *p, const void *data, int64_t len, int64_t size, py_seen *seen, const py_place *site) {
+    if (seen->epoch == PY_EPOCH) return false;
+    bool far = py_fast_live(p, site);
+    if (--seen->left) return far;
     uint64_t now = PY_EPOCH;
     if (py_fitting(len, size) && py_all_live(data, len * size)) seen->epoch = now;
     seen->left = 32;
+    return far;
 }
 static inline __attribute__((always_inline)) void py_fast_renew(void *slot, int64_t bytes, const py_place *site) {
     const uint8_t *old;
@@ -175,20 +194,26 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
     // The storage of a collection starts where its block does.
     if (PY_INSIDE(p) && !(PY_MARK(p) & PY_FIRST && PY_COUNT_OF(p) == PY_COUNTED(count))) py_slow_count(p, count, site);
 }
-#define PY_AT(call, file, line) \
-    do { static const py_place site = {NULL, file, line}; call; } while (0)
-#define py_live(p, file, line) PY_AT(const py_place *far; py_fast_live(p, &far, &site), file, line)
-#define py_live_far(p, far, file, line) PY_AT(py_fast_live(p, &far, &site), file, line)
+/* Whether the C compiler knows that the pointer leads into a variable, with room for the whole
+ * access. That cannot fault. Such a variable then does not have to stay in memory for the sake
+ * of a check. The compiler also knows the size of a constant, which cannot be written, and of
+ * what malloc gives, which can end, so pointers to these go through PY_APART. No function of
+ * the heap may have the attribute alloc_size. */
+#define PY_WITHIN(p) (__builtin_object_size(p, 2) >= sizeof(*(p)))
+/* Each of these gets a variable that holds a pointer, and the access after it has to use that
+ * variable. far then says whether the pointer is outside of the heap. */
+#define py_live_far(p, far, file, line) PY_AT(if ((far = !PY_WITHIN(p) && py_fast_live(p, &site))) PY_FOLLOW(p, &site), file, line)
 #define py_live_item(p, slice, seen, far, file, line) \
-    PY_AT(py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, &far, &site), file, line)
-/* Read a place outside of the heap, also if the program does not use what is there, and say
- * where that is right before. The store before the check is not enough: a C compiler that knows
- * that the pointer came from an allocation may move that store behind the read, and gcc for
- * arm64 does. C keeps the order of two volatile accesses. */
-#define PY_TOUCH(site, p) \
-    (*(const py_place *volatile *)&py_site = (site), (void)*(const volatile uint8_t *)(p))
-#define py_live_text(s, file, line) PY_AT(py_fast_text(s, &site), file, line)
-#define py_live_for_c(p, file, line) PY_AT(py_fast_for_c(p, &site), file, line)
+    PY_AT(if ((far = !PY_WITHIN(p) && py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, &site))) PY_FOLLOW(p, &site), file, line)
+/* Read a place outside of the heap, also if the program does not use what is there. The check
+ * before it has said where that is. */
+#define PY_TOUCH(p) ((void)*(const volatile uint8_t *)(p))
+#define py_live_text(s, file, line) PY_AT(if (py_fast_text(s, &site)) PY_FOLLOW((s).data, &site), file, line)
+/* C may write to more than the place that the pointer leads to. */
+#define py_live_for_c(p, file, line) PY_AT(if (!PY_WITHIN(p) && py_fast_for_c(p, &site)) { PY_BARRIER; PY_FOLLOW(p, &site); }, file, line)
+/* A pointer that the compiler is to know nothing of: one to text, which can be a constant, and a
+ * compiler may read a constant at any time, or one that C gave. */
+#define PY_APART(p) __extension__ ({ __auto_type p_ = (p); __asm__("" : "+r"(p_)); p_; })
 #define py_note_count(p, count, file, line) py_keep_count(p, count)
 #define py_check_count(p, count, file, line) PY_AT(py_fast_check_count(p, count, &site), file, line)
 #define py_renew(slot, bytes, file, line) PY_AT(py_fast_renew(slot, bytes, &site), file, line)

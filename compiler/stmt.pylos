@@ -1414,16 +1414,16 @@ fn each_loop(b *Body, n *Node) {
     let head = cat5(m, "for (int64_t ", i, " = 0; ", i, " < ")
     line(b, cat5(m, head, size, "; ++", i, ") {"))
     enter(b, true)
-    let item = cat5(m, "(", seq.code, ").data[", i, "]")
+    var item = cat5(m, "(", seq.code, ").data[", i, "]")
     if gone != "" {
         // Go to the last one of the removed entries in a row.
         let other = cat5(m, "(", gone, ").f__gone.data[", i, "]")
         line(b, cat5(m, "if (", other, ") {", cat5(m, "if (", other, " > ", i, cat5(m, ") ", i, " = ", other, " - 1;")), " continue; }"))
     }
-    var far = ""
     if ty.kind != T.Array {
-        far = check_item(b, seq.code, i, n.at)
-        touch_at(b, far, item)
+        let place = check_item(b, plain(elem, item), seq.code, n.at)
+        item = place.code
+        touch_at(b, place.far, item)
     }
     var own = item
     let pair = gone != "" and n.c != null

@@ -5831,6 +5831,73 @@ let low = 64
                 self.assertEqual((checked.returncode, checked.stdout, told), (plain.returncode, plain.stdout, said))
                 self.assertEqual(plain.returncode == 0, case.startswith("let p = low as *Rec; let n") or "q = &" in case)
 
+    def same_wild_reports(self, shapes):
+        """Run each shape with p at a small address, far from a block and far from a constant. The
+        default run stops each at its line, and so has to the optimized one."""
+        origins = ["(63 + argc() - 1) as *S", "&data(alloc(S, 2))[1000000000000]", "&(data(\"some text\") as *S)[1000000000000]"]
+        code = """extern fn memset(p *byte, c i32, n int) -> *byte
+extern fn strlen(p *byte) -> int
+struct S { x int, y int, few [4]int, name str }
+struct W { o ?int }
+enum E { No, Num(n ?int) }
+fn both(a *S, b *S) {
+    a.x = 1
+    b.y = 2
+}
+fn take(n ?int) { }
+fn give(p *S) -> ?int { return p.x }
+"""
+        for i, shape in enumerate(shapes):
+            code += f"fn work{i}(p *S, k int) {{\nvar s = S {{ x: 1, y: 2, few: [1, 2, 3, 4], name: \"n\" }}\nvar acc = k\n{shape}\nprintln(acc, s.x)\n}}\n"
+        code += 'let k = arg(1).to_int() else 0\nprintln("go", k)\n'
+        code += "".join(f'if arg(0) == "{i}.{j}" {{ work{i}({origin}, k) }}\n' for i in range(len(shapes)) for j, origin in enumerate(origins))
+        self.source.write_text(code)
+        self.invoke("fmt", "main.pylos")
+        self.invoke("build", "--checked", "main.pylos", "-o", "main")
+        for i, shape in enumerate(shapes):
+            for j, origin in enumerate(origins):
+                with self.subTest(shape=shape, origin=origin):
+                    args = [f"{i}.{j}", "3"]
+                    plain = self.invoke("run", "main.pylos", *args, status=dict.fromkeys((-signal.SIGSEGV, -signal.SIGBUS), ""))
+                    checked = subprocess.run([self.root / "main", *args], capture_output=True)
+                    told = []
+                    for report in (plain.stderr, checked.stderr):
+                        # A copy or comparison can be a call into C in one and not in the other, and
+                        # start with another part of the value.
+                        report = re.sub(rb"\n  called from .*", b"", report)
+                        report = re.sub(rb"( in C code, often for .* its own|\. Run it with --sanitize to find the cause)", b"", report)
+                        told.append(re.sub(rb" at 0x[0-9a-f]+", b" at 0x", report) if j else report)
+                    self.assertIn(b"invalid memory access", told[0])
+                    # For an address that no program can have, x86-64 gives one signal or the other,
+                    # depending on the register that the C compiler took.
+                    self.assertIn(checked.returncode, (-signal.SIGSEGV, -signal.SIGBUS))
+                    self.assertEqual((checked.stdout, told[1]), (plain.stdout, told[0]))
+
+    def test_optimized_checks_name_the_line_of_a_wild_access(self):
+        # The C compiler may move an access away from the note of its line, if it is let.
+        self.same_wild_reports([
+            "p.x = p.y + 1", "p.y = p.y + k", "p.x = 1\np.y = 2", "p.x = 1\np.x = 2", "p.x = 1\nprintln(p.x)", "println(k)\nif p.x > 0 { println(1) }\nprintln(p.y)",
+            "for i in 0..k { acc += p.y + i }\nprintln(acc)", "for i in 0..3 { p.y = p.y + i }", "for i in 0..3 { p.x = i }\np.x = 7", "both(p, &s)", "both(&s, p)", "acc += s.y\nlet v = view(p, 3)\nv[1].x = k\nv[1].y = k",
+            "s.x = 5\nacc += p.x\ns.x = 6\nacc += p.y", "let _ = memset(p as *byte, 0 as i32, 8)\np.x = 1", "acc += strlen(p as *byte)", "let q = &p.y\n*q = 1\nacc += p.x"])
+
+    def test_optimized_checks_name_the_line_of_wild_text(self):
+        self.same_wild_reports([f"let t = text(view(p as *byte, 3))\nprintln(k)\n{use}" for use in (
+            "println(t.to_int() else 1)", "let _ = t.to_int()", "println(t.to_float() else 1.0)", 'println(t == "abc")', 'let e = t < "abc"\nprintln(e)', "println(t)", "println(char(t[1]))", "println(t.trim())", "println(hash_of(t))")])
+
+    def test_optimized_checks_stop_at_a_write_to_a_constant(self):
+        # The memory can be read, so only the write itself stops the program.
+        shapes = ["p[0] = 'x'\np[0] = 'y'", "p[0] = 'x'\nprintln(1)", "*q += 1", "*q += 1\n*q = 3"]
+        self.source.write_text('let p = data("a constant")\nlet q = p as *i32\n' + "".join(f'if arg(0) == "{i}" {{\n{shape}\n}}\n' for i, shape in enumerate(shapes)) + 'println("end")\n')
+        self.invoke("fmt", "main.pylos")
+        self.invoke("build", "--checked", "main.pylos", "-o", "main")
+        for i, shape in enumerate(shapes):
+            with self.subTest(shape=shape):
+                plain = self.invoke("run", "main.pylos", str(i), status={sign * number + base: "" for number in (signal.SIGSEGV, signal.SIGBUS) for sign, base in ((-1, 0), (1, 128))})
+                checked = subprocess.run([self.root / "main", str(i)], capture_output=True)
+                said, told = (re.search(rb"main\.pylos:\d+: runtime error: invalid memory access", report) for report in (plain.stderr, checked.stderr))
+                self.assertTrue(said, plain)
+                self.assertEqual((checked.stdout, told and told[0]), (plain.stdout, said[0]))
+
     def test_optimized_checks_see_what_another_thread_frees(self):
         # The loop calls nothing, so only the other thread can free what it reads.
         self.source.write_text("""extern fn usleep(us u32) -> i32
