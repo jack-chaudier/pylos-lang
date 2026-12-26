@@ -78,9 +78,9 @@ fn check_site(b *Body, given Value, slice str, seen str, at int) -> Value {
     line(b, cat3(m, "bool ", v.far, " = false;"))
     b.check_start = b.out.size
     if slice == "" {
-        line(b, cat5(m, "py_live_far(", lead, ", ", v.far, cat3(m, ", ", loc(b, at), ");")))
+        line(b, cat5(m, "py_live_far(", lead, ", ", v.far, cat3(m, ", ", site_of(b, at), ");")))
     } else {
-        line(b, cat5(m, "py_live_item(", lead, ", ", slice, cat5(m, ", ", seen, ", ", v.far, cat3(m, ", ", loc(b, at), ");"))))
+        line(b, cat5(m, "py_live_item(", lead, ", ", slice, cat5(m, ", ", seen, ", ", v.far, cat3(m, ", ", site_of(b, at), ");"))))
     }
     b.check_end = b.out.size
     return v
@@ -105,7 +105,7 @@ fn touch_at(b *Body, far str, code str) {
 // Say where the program is before a function that belongs to a type follows its pointers.
 fn note_place(b *Body, at int) {
     if sited(b.p) and b.emit and b.where == "" {
-        line(b, cat3(b.mem, "py_note_site(", loc(b, at), ");"))
+        line(b, cat3(b.mem, "py_note_site(", site_of(b, at), ");"))
     }
 }
 
@@ -219,7 +219,7 @@ fn check_text(b *Body, v Value, at int) -> Value {
         held.code = fresh(b)
         line(b, cat5(b.mem, "py_str ", held.code, " = ", v.code, ";"))
     }
-    line(b, cat5(b.mem, check_named(b, "py_live_text"), held.code, ", ", loc(b, at), ");"))
+    line(b, cat5(b.mem, check_named(b, "py_live_text"), held.code, ", ", site_of(b, at), ");"))
     return held
 }
 
@@ -240,7 +240,7 @@ fn renew(b *Body, n *Node) {
     let m = b.mem
     let place = freeze(b, value(b, n.a, null))
     let size = cat5(m, "(int64_t)sizeof(*(", place.code, ")->data) * (", place.code, ")->len")
-    line(b, cat5(m, "py_renew(&(", place.code, ")->data, ", size, cat3(m, ", ", loc(b, n.at), ");")))
+    line(b, cat5(m, "py_renew(&(", place.code, ")->data, ", size, cat3(m, ", ", site_of(b, n.at), ");")))
 }
 
 // _expire(entry) in the library tells a checked run that a part of its storage has no
@@ -263,7 +263,8 @@ fn shared_count(b *Body, n *Node) {
             items = freeze(b, items)
         }
         let count = value(b, n.a.next, b.p.int_ty).code
-        line(b, cat5(m, cat3(m, "py", n.name, "(("), items.code, ").data, ", count, cat3(m, ", ", loc(b, n.at), ");")))
+        let place = site_of(b, n.at)
+        line(b, cat5(m, cat3(m, "py", n.name, "(("), items.code, ").data, ", count, cat3(m, ", ", place, ");")))
     }
 }
 
@@ -271,7 +272,7 @@ fn shared_count(b *Body, n *Node) {
 fn check_map(b *Body, map str) {
     if b.p.checked {
         let m = b.mem
-        line(b, cat5(m, check_named(b, "py_check_count"), changes_of(m, map, "Map"), ", ", loc(b, 0), ");"))
+        line(b, cat5(m, check_named(b, "py_check_count"), changes_of(m, map, "Map"), ", ", site_of(b, 0), ");"))
     }
 }
 
@@ -548,7 +549,17 @@ fn enter_library(b *Body, n *Node, d *Decl) {
     } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag or b.where != "" {
         return
     }
-    line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", loc(b, n.at), "}; py_here = &site; }"))
+    let place = loc(b, n.at)
+    if not b.p.checked {
+        line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", place, "}; py_here = &site; }"))
+        return
+    }
+    // The second is the line that the statement starts on, see site_of.
+    var start = place
+    if b.where == "" and b.starts_on != 0 {
+        start = cat3(b.mem, source_name(b), ", ", number(b.mem, b.starts_on))
+    }
+    line(b, cat5(b.mem, "{ static const py_place site[2] = {{", by, ", ", place, cat3(b.mem, "}, {NULL, ", start, "}}; py_here = site; }")))
 }
 
 // The library calls a function of the program, such as the order of a sort, or C. The
@@ -562,7 +573,7 @@ fn leave_library(b *Body, d *Decl, at int) -> str {
     }
     if d.n.flag and not math_builtin(b.p, d) {
         // C can stop at what it gets. Such a signal does not say where the program was.
-        line(b, cat3(m, "py_note_site(", loc(b, at), ");"))
+        line(b, cat3(m, "py_note_site(", site_of(b, at), ");"))
     }
     if not standard(b.src) or (standard(d.src) and not replaced(b.p, d)) {
         return ""
@@ -595,6 +606,9 @@ fn lend_result(b *Body, d *Decl, v Value) {
 
 fn freeing(b *Body, code str, at int) -> str {
     if b.p.checked {
+        if sited(b.p) and b.emit and b.where == "" and b.starts_on != 0 and b.starts_on != location(b.src, at) {
+            note_place(b, at)
+        }
         return cat5(b.mem, "py_free(", code, ", ", loc(b, at), ")")
     }
     if b.p.arenas {

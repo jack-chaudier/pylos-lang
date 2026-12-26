@@ -5991,6 +5991,31 @@ fn main() {
             "for i in 0..k { acc += p.y + i }\nprintln(acc)", "for i in 0..3 { p.y = p.y + i }", "for i in 0..3 { p.x = i }\np.x = 7", "both(p, &s)", "both(&s, p)", "acc += s.y\nlet v = view(p, 3)\nv[1].x = k\nv[1].y = k",
             "s.x = 5\nacc += p.x\ns.x = 6\nacc += p.y", "let _ = memset(p as *byte, 0 as i32, 8)\np.x = 1", "acc += strlen(p as *byte)", "let q = &p.y\n*q = 1\nacc += p.x"])
 
+    def test_optimized_checks_name_the_line_that_a_statement_starts_on(self):
+        self.same_wild_reports([
+            "let w = S {\nx: 1,\ny: p.x,\nfew: [1, 2, 3, 4],\nname: \"n\" }\nprintln(w.y)", "*p =\ns", "s =\n*p", "acc +=\np.y", "println(k,\np.x)", "both(\np,\n&s)", "take(\np.x)", "acc += strlen(\np as *byte)",
+            "println(text(\nview(p as *byte, 3)).trim()\n.to_int() else 1)", "if k > 0 and\np.x > 1 { println(1) }", "if k < 0 or\nk < 1 or\np.x > 1 { println(1) }", "while k > 0 and\np.x > 1 { println(1) }",
+            "acc = match k {\n0 => 1,\n3 => p.x,\n_ => 2\n}", "acc += match k {\n0 => 1,\n_ => 2\n} + p.x", "match k {\n0 => println(0),\n_ => println(k,\np.x)\n}", "for x in\nview(p, 2) { acc += x.x }"])
+        # The report of an error in the library names the call, and the one of an earlier free its own line.
+        self.source.write_text("""fn both(a int, b int) -> int => a + b
+own xs = List.from([1, 2])
+let old = alloc(int, 2)
+if argc() > 1 { free(old) }
+match arg(0) {
+    "0" => println(both(1,
+        xs.remove(7))),
+    "1" => println(both(1,
+        old[1])),
+    _ => println(both(
+        2, both(3,
+            old[0])))
+}
+""")
+        self.invoke("build", "--checked", "main.pylos", "-o", "main")
+        for args in (["0"], ["1", "x"], ["2", "x"]):
+            plain, checked = self.invoke("run", "main.pylos", *args, status=1), self.started(self.root / "main", *args)
+            self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (1, plain.stdout, plain.stderr))
+
     def test_optimized_checks_name_the_line_of_wild_text(self):
         self.same_wild_reports([f"let t = text(view(p as *byte, 3))\nprintln(k)\n{use}" for use in (
             "println(t.to_int() else 1)", "let _ = t.to_int()", "println(t.to_float() else 1.0)", 'println(t == "abc")', 'let e = t < "abc"\nprintln(e)', "println(t)", "println(char(t[1]))", "println(t.trim())", "println(hash_of(t))")])

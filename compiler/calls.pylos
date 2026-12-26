@@ -938,7 +938,7 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
                 put(&late, cat5(b.mem, "__auto_type ", lead, " = ", v.code, ";\n"))
                 v.code = lead
             }
-            put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", loc(b, arg_node.at), ");\n"))
+            put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", site_of(b, arg_node.at), ");\n"))
         }
         if refers and v.origin == Origin.Local and (returns_parameter(b.p, d, param.index) or reaches_into(b, d, arg_node)) {
             origin = Origin.Local

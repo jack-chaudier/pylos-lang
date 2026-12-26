@@ -313,6 +313,8 @@ struct Body {
     needs_at int
     // Code for the file and line of every report, in a function that is told them.
     where str
+    // The line that the last mark names, see site_of.
+    starts_on int
     // Whether that function is told where the outermost comparison began on the stack.
     deep bool
     // Where the next call lists its arguments, for a failed assertion.
@@ -892,6 +894,21 @@ fn loc(b *Body, at int) -> str {
     return cat3(b.mem, source_name(b), ", ", number(b.mem, location(b.src, at)))
 }
 
+// The same for what can stop the program by a signal or in the library. An optimized program
+// also notes the line that the statement starts on, which is the one that a program with a
+// table of its lines finds.
+fn site_of(b *Body, at int) -> str {
+    let place = loc(b, at)
+    if not sited(b.p) or place == "" or b.where != "" {
+        return place
+    }
+    var start = b.starts_on
+    if start == 0 {
+        start = location(b.src, at)
+    }
+    return cat3(b.mem, place, ", ", number(b.mem, start))
+}
+
 fn line_directive(b *Body, at int) -> str {
     var name = source_name(b)
     let path = b.src.path
@@ -906,6 +923,9 @@ fn line_directive(b *Body, at int) -> str {
 // the table for errors. Do so wherever the line changes, also back to an outer
 // statement, because an error finds the last mark before it.
 fn mark(b *Body, at int) {
+    if b.emit and b.p.checked {
+        b.starts_on = location(b.src, at)
+    }
     if b.emit and b.p.lines {
         put(&b.out, line_directive(b, at))
     }

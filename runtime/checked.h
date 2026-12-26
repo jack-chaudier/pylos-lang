@@ -19,6 +19,9 @@ typedef struct { const char *function, *file; int line; } py_place;
 #else
 #define PY_OWN
 #endif
+/* Each of these two leads to a pair of places: the line of the part of a statement that does
+ * it, and the line that the statement starts on or its arm of a match. A program without
+ * optimization knows only the second where a signal or an error in the library stops it. */
 /* The program's latest call into the library, for reports of what it did there. */
 extern PY_OWN const py_place *py_here;
 /* Where it last called C or reached for memory outside of the heap, for reports of a signal.
@@ -40,11 +43,11 @@ extern PY_OWN const py_place *py_site;
         __asm__("" : "+r"(p), "=r"(at_) : "1"(&py_site), "m"(*(p))); \
         *(const py_place *volatile *)at_ = (site); \
     } while (0)
-#define PY_AT(call, file, line) \
-    do { static const py_place site = {NULL, file, line}; call; } while (0)
+#define PY_AT(call, file, line, start) \
+    do { static const py_place site[2] = {{NULL, file, line}, {NULL, file, start}}; call; } while (0)
 /* Before a call into C or of a function that follows pointers itself. */
-#define py_note_site(file, line) \
-    PY_AT(PY_BARRIER; *(const py_place *volatile *)&py_site = &site; PY_BARRIER, file, line)
+#define py_note_site(file, line, start) \
+    PY_AT(PY_BARRIER; *(const py_place *volatile *)&py_site = site; PY_BARRIER, file, line, start)
 #define PY_BARRIER __asm__ volatile("" ::: "memory")
 
 /* A freed block waits in a queue before its address can come back, so an old pointer does
@@ -202,22 +205,22 @@ static inline __attribute__((always_inline)) void py_fast_check_count(const void
 #define PY_WITHIN(p) (__builtin_object_size(p, 2) >= sizeof(*(p)))
 /* Each of these gets a variable that holds a pointer, and the access after it has to use that
  * variable. far then says whether the pointer is outside of the heap. */
-#define py_live_far(p, far, file, line) PY_AT(if ((far = !PY_WITHIN(p) && py_fast_live(p, &site))) PY_FOLLOW(p, &site), file, line)
-#define py_live_item(p, slice, seen, far, file, line) \
-    PY_AT(if ((far = !PY_WITHIN(p) && py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, &site))) PY_FOLLOW(p, &site), file, line)
+#define py_live_far(p, far, file, line, start) PY_AT(if ((far = !PY_WITHIN(p) && py_fast_live(p, site))) PY_FOLLOW(p, site), file, line, start)
+#define py_live_item(p, slice, seen, far, file, line, start) \
+    PY_AT(if ((far = !PY_WITHIN(p) && py_fast_item(p, (slice).data, (slice).len, sizeof(*(slice).data), &seen, site))) PY_FOLLOW(p, site), file, line, start)
 /* Read a place outside of the heap, also if the program does not use what is there. The check
  * before it has said where that is. */
 #define PY_TOUCH(p) ((void)*(const volatile uint8_t *)(p))
-#define py_live_text(s, file, line) PY_AT(if (py_fast_text(s, &site)) PY_FOLLOW((s).data, &site), file, line)
+#define py_live_text(s, file, line, start) PY_AT(if (py_fast_text(s, site)) PY_FOLLOW((s).data, site), file, line, start)
 /* C may read and write more than the place that the pointer leads to, and how much is not known
  * here. So a pointer to a variable is no exception. */
-#define py_live_for_c(p, file, line) PY_AT(if (py_fast_for_c(p, &site)) { PY_BARRIER; PY_FOLLOW(p, &site); }, file, line)
+#define py_live_for_c(p, file, line, start) PY_AT(if (py_fast_for_c(p, site)) { PY_BARRIER; PY_FOLLOW(p, site); }, file, line, start)
 /* A pointer that the compiler is to know nothing of: one to text, which can be a constant, and a
  * compiler may read a constant at any time, or one that C gave. */
 #define PY_APART(p) __extension__ ({ __auto_type p_ = (p); __asm__("" : "+r"(p_)); p_; })
-#define py_note_count(p, count, file, line) py_keep_count(p, count)
-#define py_check_count(p, count, file, line) PY_AT(py_fast_check_count(p, count, &site), file, line)
-#define py_renew(slot, bytes, file, line) PY_AT(py_fast_renew(slot, bytes, &site), file, line)
+#define py_note_count(p, count, file, line, start) py_keep_count(p, count)
+#define py_check_count(p, count, file, line, start) PY_AT(py_fast_check_count(p, count, site), file, line, start)
+#define py_renew(slot, bytes, file, line, start) PY_AT(py_fast_renew(slot, bytes, site), file, line, start)
 #endif
 void py_lend(const void *p);
 void py_lend_inside(const void *p);

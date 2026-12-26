@@ -20,7 +20,8 @@ enum { PY_FRAME = 15, PY_STACK = 20, PY_PC = 21 };
 #ifdef PY_SITES
 /* An optimizer merges and moves statements, and functions into their callers, so neither an
  * address nor a chain of frames says exactly where a program is. Each check has its line
- * with it. For an error in the library, py_here is the program's call into it. Before the
+ * with it, and the line that its statement starts on. For an error in the library, py_here is
+ * the program's call into it. Before the
  * program reaches for memory that the heap does not know, or calls C, it notes where it is.
  * Nothing else can fault. */
 static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintptr_t high) {
@@ -35,7 +36,7 @@ static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintptr_t hig
         line = item->line;
         f->library.function = item->name;
     }
-    f->at = (py_place){NULL, py_here->file, py_here->line};
+    f->at = py_here[1];
 }
 #ifdef __APPLE__
 extern const char py_image[] __asm__("section$start$__TEXT$__text"), py_image_end[] __asm__("section$end$__TEXT$__text");
@@ -44,7 +45,7 @@ extern const char py_image[] __asm__("__executable_start"), py_image_end[] __asm
 #endif
 static bool py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high) {
     const uintptr_t *words = context;
-    if (py_site) f->at = (py_place){NULL, py_site->file, py_site->line};
+    if (py_site) f->at = py_site[1];
     py_trace(f, 0, fault, high);
 #ifndef PY_CONTEXT
     return true;

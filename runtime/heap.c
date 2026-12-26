@@ -564,11 +564,22 @@ static inline __attribute__((always_inline)) void py_retire(py_block *block, con
     __atomic_store_n(&block->gone, gone, __ATOMIC_RELEASE);
     py_give(block, slot);
 }
+/* The heap calls C for the program. The program has noted where, if its statement starts on
+ * another line. */
+static void py_note_call(py_place at[2], const char *file, int line) {
+    const py_place *noted[] = {py_site, py_here};
+    at[0] = at[1] = (py_place){NULL, file, line};
+    for (int i = 0; i < 2; ++i) {
+        if (noted[i] && noted[i]->line == line && !strcmp(noted[i]->file, file)) at[1] = noted[i][1];
+    }
+    py_site = at;
+}
 static __attribute__((noinline)) void py_free_other(void *p, const char *file, int line) {
     py_not_static(p, file, line);
     py_disown_other(p, "free", file, line);
-    const py_place *was = py_site, at = {NULL, file, line};
-    py_site = &at;
+    const py_place *was = py_site;
+    py_place at[2];
+    py_note_call(at, file, line);
     PY_BARRIER;
     free(p);
     py_site = was;
@@ -693,8 +704,9 @@ void *py_resize(void *old, size_t size, const char *file, int line) {
     if (old && !PY_INSIDE(old)) {
         py_not_static(old, file, line);
         py_region *now = py_now, *owner = py_disown_other(old, "resize", file, line);
-        const py_place *was = py_site, at = {NULL, file, line};
-        py_site = &at;
+        const py_place *was = py_site;
+        py_place at[2];
+        py_note_call(at, file, line);
         PY_BARRIER;
         old = realloc(old, size + !size);
         py_site = was;
