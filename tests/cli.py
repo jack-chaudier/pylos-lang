@@ -821,11 +821,15 @@ free_all([alloc(int, 1)])""", b"str a\nint 7\nbox\nbox\nstr b\n")
                 self.assertEqual((error["message"], error["line"], error["column"]), (message, code.count("\n") + 1, 1))
         self.script(pre + other + "var ys = [S { x: 1 }]\nfor i, _ in ys { ys[i].free(2) }\nm.set(1, ys[0])\nfor key, _ in m { m.at(key).free(3) }", b"12\n13\n")
         self.check(pre + "xs.free_all()", "Call the function as free_all(xs[..])")
-        for code, reason in (("if len(xs) > 0 { free_all(xs[..]) }\nfree_all(xs[..])", "second free of the same memory, in free_all"),
-                             ('xs.push("b")\nfree_all(xs[..])', "free of memory that was not allocated, such as a string literal, in free_all")):
+        # Only the Linux linkers name the program's bounds. Elsewhere the C library stops a free of a literal.
+        literal, status = "free of memory that was not allocated, such as a string literal, in free_all", 1
+        if sys.platform != "linux":
+            literal, status = "stopped by the C library, often for freeing or resizing memory that is not its own, such as memory from alloc, in free_all", -signal.SIGABRT
+        for code, reason, stopped in (("if len(xs) > 0 { free_all(xs[..]) }\nfree_all(xs[..])", "second free of the same memory, in free_all", 1),
+                                      ('xs.push("b")\nfree_all(xs[..])', literal, status)):
             with self.subTest(code=code):
                 self.source.write_text(f'{pre}xs.push(concat("a"))\n{code}')
-                self.assertIn(reason, self.invoke("main.pylos", status=1).stderr.decode())
+                self.assertIn(reason, self.invoke("main.pylos", status=stopped).stderr.decode())
 
     def test_sum_takes_numbers(self):
         pre = """import "std/math"
@@ -1822,15 +1826,19 @@ println(len(s))''')
                     self.assertIn(b"main.pylos:3: runtime error: this system does not give an arena its memory in the way that Pylos expects. Please report this", result.stderr)
 
     def test_a_resize_into_storage_right_behind_copies_no_overlap(self):
-        (self.root / "copy.h").write_text("""#include <stdio.h>
+        # On macOS the runtime declares what it calls itself, and Apple's headers would say it twice.
+        (self.root / "copy.h").write_text("""#if defined(__APPLE__) && defined(__clang__)
+typedef __SIZE_TYPE__ size_t;
+void *memmove(void *, const void *, size_t);
+_Noreturn void exit(int);
+#else
 #include <stdlib.h>
 #include <string.h>
+#endif
 static inline void *checked_copy(void *to, const void *from, size_t size) {
     size_t apart = to > from ? (size_t)((char *)to - (char *)from) : (size_t)((char *)from - (char *)to);
-    if (apart && apart < size) {
-        fputs("overlap\\n", stderr);
-        exit(3);
-    }
+    // The status says that two blocks overlap.
+    if (apart && apart < size) exit(3);
     return memmove(to, from, size);
 }
 #define memcpy checked_copy
@@ -1967,10 +1975,13 @@ fn point(p *[]byte, to []byte) { *p = to }
                 self.assertIn(b"use-after-poison", result.stderr)
 
     def test_many_errors_take_the_memory_of_one(self):
+        # macOS has a pool of memory for each processor, and a program that moves to another
+        # takes new memory there while the freed memory still counts. One pool shows what check keeps.
+        env = {**os.environ, "MallocMaxMagazines": "1"} if sys.platform == "darwin" else os.environ
         def peak(line):
             self.source.write_text("".join(f"struct S{i} {{\n    {line.format(i)}\n}}\n" for i in range(8000)))
             log = os.open(self.root / "errors", os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-            pid = os.posix_spawn(PYLOS, [PYLOS, "check", str(self.source)], os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, log, 2)])
+            pid = os.posix_spawn(PYLOS, [PYLOS, "check", str(self.source)], env, file_actions=[(os.POSIX_SPAWN_DUP2, log, 2)])
             os.close(log)
             _, status, usage = os.wait4(pid, 0)
             errors = (self.root / "errors").read_text().count(": error: ")
@@ -1982,7 +1993,7 @@ fn point(p *[]byte, to []byte) { *p = to }
             with self.subTest(line=line):
                 status, errors, broken = peak(line)
                 self.assertEqual((status, errors), (1, count))
-                self.assertLess(broken, clean + (24 << 20))
+                self.assertLess(broken, clean + (24 << 20), clean)
 
     def test_types_that_double_at_every_level_check_at_once(self):
         # Every look through what a type holds, and all code that is written for each part of one.
@@ -5877,7 +5888,8 @@ var row = Row { n: 1, .. }
             ("var i = 0; while i < 1000 { many[i] = i; i += 1; drop(many, i, 500) }", "use of freed memory", 0),
             ("println(wild(4096 as *Row, &row))", "invalid memory access at 0x1000", 21),
             ("var p = &row; for i in 0..99 { p.n += 1; if i == 50 { p = 4096 as *Row } }", "invalid memory access at 0x1000", 0),
-            ("many[5] = 1; many[7] = strlen(8 as *byte) as int", "invalid memory access at 0x8 in C code", 0),
+            # Apple's strlen starts to read at a multiple of 16.
+            ("many[5] = 1; many[7] = strlen(16 as *byte) as int", "invalid memory access at 0x10 in C code", 0),
             ("var n = 9223372036854775707; for i in 0..1000 { n += many[i] + 1 }", str(2**63 - 1) + " + 1 overflows int", 0),
             ("sort_by(many, order); var none_left List[int] = List.new(); none_left.remove(3)", "assertion failed: at < len(xs) (3 < 0), in List.remove (<std/list>:", 0),
             ("var m Map[int, int] = Map.new(); for i in 0..99 { m.set(i, i) }; let p = m.at(70); for i in 0..99 { *p += 1; if i == 50 { m.remove(70) } }", "use of a removed entry", 0),
@@ -7211,8 +7223,9 @@ arena {
                         self.assertIn(b"  That arena began at main.pylos:4\n", result.stderr)
 
     def test_a_list_without_memory_in_an_arena_names_the_library(self):
-        # The first storage of a list takes another way than a larger one.
-        for code in ("xs.reserve(4000000000000)", "xs.push(1); xs.reserve(4000000000000)"):
+        # The first storage of a list takes another way than a larger one. No system has the
+        # addresses for 320 TB, and macOS has them for 32.
+        for code in ("xs.reserve(40000000000000)", "xs.push(1); xs.reserve(40000000000000)"):
             self.source.write_text("""import "std/list"
 arena {
     var xs List[int] = List.new()
@@ -7278,9 +7291,9 @@ arena {
 }
 """)
         self.invoke("build", "main.pylos")
-        # Each arena once took 64 KiB of addresses and at least a page of memory.
+        # Each arena once took 64 KiB of addresses and at least a page of memory. macOS does not limit the address space.
         limited = lambda: resource.setrlimit(resource.RLIMIT_AS, (300_000_000, 300_000_000))
-        result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited, timeout=45)
+        result = subprocess.run([self.root / "build/main"], capture_output=True, preexec_fn=limited if sys.platform == "linux" else None, timeout=45)
         self.assertEqual((result.returncode, result.stdout), (0, b"200000\n"), result.stderr)
         # A program that starts another passes its own peak on, and that of these tests grows with their number.
         start = "import os, sys; _, status, usage = os.wait4(os.posix_spawn(sys.argv[1], ['main'], os.environ), 0); print(status, usage.ru_maxrss)"
@@ -7291,7 +7304,8 @@ arena {
 
     def test_a_limit_on_addresses_leaves_room_beside_and_in_arenas(self):
         import resource
-        limited = lambda: resource.setrlimit(resource.RLIMIT_AS, (1_000_000_000, 1_000_000_000))
+        # macOS does not limit the address space, and runs the program without a limit.
+        limited = (lambda: resource.setrlimit(resource.RLIMIT_AS, (1_000_000_000, 1_000_000_000))) if sys.platform == "linux" else None
         self.source.write_text("""import "std/list"
 extern fn realloc(p *byte, n uint) -> *byte
 fn fill_blocks(n int) -> int {
@@ -7611,8 +7625,11 @@ println(stale(&xs))
             for place in ("main.pylos:8", "main.pylos:18", "list.pylos:"):
                 self.assertIn(place, err)
         for name in ("<", "<x.pylos", "<>"):
-            (self.root / name).write_text("let p = alloc(int, 1)\nfree(p)\nprintln(p[0])")
-            self.assertIn(name + ":3", self.invoke("run", "--sanitize", name, status=stopped).stderr.decode())
+            # A condition keeps the compiler from finding the mistake first.
+            (self.root / name).write_text("let p = alloc(int, 1)\nif argc() == 0 { free(p) }\nprintln(p[0])")
+            err = self.invoke("run", "--sanitize", name, status=stopped).stderr.decode()
+            self.assertIn("heap-use-after-free", err)
+            self.assertIn(name + ":3", err)
             (self.root / name).unlink()
         # Only builds that keep symbols pay for the names of the lines.
         self.assertNotIn(b"\n#line", self.invoke("emit-c", "main.pylos").stdout)
@@ -11459,6 +11476,10 @@ println(floats == floats, chain(1000) == chain(1000), chain(1000) == chain(1001)
                     small = lambda: resource.setrlimit(resource.RLIMIT_STACK, (1 << 20, 1 << 20)) if name in ("deep", "print") else None
                     self.invoke("build", *([] if mode == "--release" else [mode]), "main.pylos", "-o", "main")
                     result = subprocess.run([self.root / "main"], capture_output=True, timeout=45, preexec_fn=small)
+                    if sys.platform == "darwin" and name in ("deep", "print"):
+                        # The first thread has the stack that Pylos asks the linker for, whatever the limit, and 30000 levels fit.
+                        self.assertEqual((result.returncode, result.stderr), (0, b""))
+                        continue
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(f"main.pylos:37: runtime error: {reason}\n".encode(), result.stderr)
 
