@@ -7,7 +7,7 @@ df_direct	same	df_direct.pylos:6: runtime error: second free of the same memory
 df_direct_ok	same	
 df_items_twice	same	df_items_twice.pylos:19: runtime error: second free of the same memory
 df_items_twice_ok	same	
-df_list_byvalue	same	df_list_byvalue.pylos:16: runtime error: second free of the same memory, in List.free (<std/list>:154)
+df_list_byvalue	same	df_list_byvalue.pylos:16: runtime error: second free of the same memory, in List.free (<std/list>:155)
 df_list_byvalue_ok	same	
 enum_field_ptr	differs (enum)	enum_field_ptr.pylos:13: runtime error: invalid memory access at 0x4d2 in C code, often for a wrong pointer or for freeing or resizing memory that is not its own
 enum_field_ptr_ok	same	
@@ -27,14 +27,14 @@ free_arg	same	free_arg.pylos:9: runtime error: free of memory that was not alloc
 free_arg_ok	same	
 free_borrowed_param	same	free_borrowed_param.pylos:9: runtime error: second free of the same memory
 free_borrowed_param_ok	same	
-free_list_view	same	free_list_view.pylos:6: runtime error: second free of the same memory, in List.free (<std/list>:154)
+free_list_view	same	free_list_view.pylos:6: runtime error: second free of the same memory, in List.free (<std/list>:155)
 free_list_view_ok	same	
 free_literal_direct	refused	status 1
 free_literal_path	same	free_literal_path.pylos:13: runtime error: free of memory that was not allocated, such as a string literal
 free_literal_path_ok	same	
 free_middle_ptr	same	free_middle_ptr.pylos:19: runtime error: free of a part of an allocation
 free_middle_ptr_ok	same	
-free_stack	same	free_stack.pylos:4: runtime error: stopped by the C library, often for freeing or resizing memory that is not its own, such as memory from alloc
+free_stack	differs (stack)	free_stack.pylos:4: runtime error: stopped by the C library, often for freeing or resizing memory that is not its own, such as memory from alloc
 free_stack_ok	same	
 free_subslice	same	free_subslice.pylos:15: runtime error: free of a part of an allocation
 free_subslice_ok	same	
@@ -111,7 +111,7 @@ stale_elem_push	same	stale_elem_push.pylos:12: runtime error: stale view
 stale_elem_push_ok	same	
 stale_for_push	same	stale_for_push.pylos:9: runtime error: stale view
 stale_for_push_ok	same	
-stale_loop_map	same	stale_loop_map.pylos:10: runtime error: a copy of this Map changed the entries that they share, in Map.view (<std/map>:230)
+stale_loop_map	same	stale_loop_map.pylos:10: runtime error: a copy of this Map changed the entries that they share, in Map.view (<std/map>:228)
 stale_loop_map_ok	same	
 stale_map_at	same	stale_map_at.pylos:11: runtime error: stale view
 stale_map_at_ok	same	
