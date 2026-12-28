@@ -45,4 +45,4 @@ The same Pylos sources built by 1.0.1 and by this commit, timed in the same roun
 python3 bench/scorecard/score.py
 ```
 
-It needs `pylos` built in this checkout, `go`, `cargo` and `cc`, and a machine that does nothing else. The first run writes the inputs with `gen.py`, which takes a few seconds. `--old-pylos DIR` also times the same sources built by the `pylos` in another folder. Results go to `results.json`, and builds to `target/scorecard` and to `bin`, `data` and `rust/target` beside each program, which Git ignores.
+It needs `pylos` built in this checkout, `go`, `cargo` and `cc`, and a machine that does nothing else. The first run writes the inputs with `gen.py`, which takes a few seconds. `--old-pylos DIR` also times the sources in `pylos-1.0`, which are the same programs written without the syntax added after 1.0, built by the `pylos` in another folder. Results go to `results.json`, and builds to `target/scorecard` and to `bin`, `data` and `rust/target` beside each program, which Git ignores.

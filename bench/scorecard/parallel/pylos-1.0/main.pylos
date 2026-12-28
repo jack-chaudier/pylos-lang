@@ -1,0 +1,205 @@
+// Prime sieve and Mandelbrot escape counts, each split across threads.
+import "std/list"
+import "std/math"
+import "std/text"
+
+const block = 32768 // odd numbers sieved at a time
+const modulus = 1_000_000_007
+const limit = 200
+
+struct Primes {
+    count int,
+    sum int
+}
+
+struct Escapes {
+    total int,
+    inside int
+}
+
+// The odd primes p with p * p < n.
+fn base_primes(n int) -> List[int] {
+    var root = 1
+    while root * root < n {
+        root += 1
+    }
+    let composite = alloc(bool, root + 1)
+    defer free(composite)
+    var primes List[int] = List.new()
+    for p in 3..=root by 2 {
+        if composite[p] {
+            continue
+        }
+        primes.push(p)
+        for m in p * p..=root by p {
+            composite[m] = true
+        }
+    }
+    return primes
+}
+
+// Sieve the odd numbers 2 * i + 1 for i in first..last.
+fn sieve(base []int, first int, last int, result *Primes) {
+    let composite = alloc(bool, block)
+    defer free(composite)
+    // Where each prime next strikes, relative to the current block.
+    let next = alloc(int, len(base))
+    defer free(next)
+    for k in 0..len(base) {
+        let p = base[k]
+        let square = p * p / 2
+        if square >= first {
+            next[k] = square - first
+        } else {
+            next[k] = (p - (first - square) % p) % p
+        }
+    }
+    var count = 0
+    var sum = 0
+    var low = first
+    while low < last {
+        let size = min(block, last - low)
+        let part = composite[..size]
+        for i in 0..size {
+            part[i] = false
+        }
+        for k in 0..len(base) {
+            let p = base[k]
+            var i = next[k]
+            while i < size {
+                part[i] = true
+                i += p
+            }
+            next[k] = i - size
+        }
+        for i in 0..size {
+            if not part[i] {
+                count += 1
+                sum += 2 * (low + i) + 1
+            }
+        }
+        sum %= modulus
+        low += size
+    }
+    *result = Primes { count: count, sum: sum }
+}
+
+fn mandelbrot(side int, first int, last int, result *Escapes) {
+    let step = 2.5 / side as float
+    var total = 0
+    var inside = 0
+    for row in first..last {
+        let ci = -1.25 + row as float * step
+        for column in 0..side {
+            let cr = -2.0 + column as float * step
+            var zr = 0.0
+            var zi = 0.0
+            var n = 0
+            while n < limit {
+                let rr = zr * zr
+                let ii = zi * zi
+                if rr + ii > 4.0 {
+                    break
+                }
+                zi = 2.0 * zr * zi + ci
+                zr = rr - ii + cr
+                n += 1
+            }
+            total += n
+            if n == limit {
+                inside += 1
+            }
+        }
+    }
+    *result = Escapes { total: total, inside: inside }
+}
+
+fn count_primes(threads int, n int) -> Primes {
+    var base = base_primes(n)
+    defer base.free()
+    let handles = alloc(thread, threads)
+    defer free(handles)
+    let results = alloc(Primes, threads)
+    defer free(results)
+    // Index 0 is the number 1, which is not prime.
+    let odds = n / 2 - 1
+    for t in 0..threads {
+        let first = 1 + odds * t / threads
+        let last = 1 + odds * (t + 1) / threads
+        handles[t] = spawn sieve(base[..], first, last, &results[t])
+    }
+    var all = Primes { count: 1, sum: 2 } // the prime 2
+    for t in 0..threads {
+        join(handles[t])
+        all.count += results[t].count
+        all.sum = (all.sum + results[t].sum) % modulus
+    }
+    return all
+}
+
+fn count_escapes(threads int, side int) -> Escapes {
+    let handles = alloc(thread, threads)
+    defer free(handles)
+    let results = alloc(Escapes, threads)
+    defer free(results)
+    for t in 0..threads {
+        handles[t] = spawn mandelbrot(side, side * t / threads, side * (t + 1) / threads, &results[t])
+    }
+    var all = Escapes { total: 0, inside: 0 }
+    for t in 0..threads {
+        join(handles[t])
+        all.total += results[t].total
+        all.inside += results[t].inside
+    }
+    return all
+}
+
+fn positive(s str) -> ?int {
+    let n = s.to_int() else return none
+    if n < 1 {
+        return none
+    }
+    return n
+}
+
+fn usage() -> int {
+    eprintln("usage: parallel THREADS SIZE [primes | mandelbrot]")
+    return 2
+}
+
+fn main() -> int {
+    if argc() < 2 or argc() > 3 {
+        return usage()
+    }
+    let threads = positive(arg(0)) else return usage()
+    let size = positive(arg(1)) else return usage()
+    var part = "both"
+    if argc() == 3 {
+        part = arg(2)
+    }
+    if part != "both" and part != "primes" and part != "mandelbrot" {
+        return usage()
+    }
+    if part != "mandelbrot" {
+        let primes = count_primes(threads, size * 1_000_000)
+        println("primes ", primes.count, " ", primes.sum)
+    }
+    if part != "primes" {
+        let escapes = count_escapes(threads, size * 4)
+        println("mandelbrot ", escapes.total, " ", escapes.inside)
+    }
+    return 0
+}
+
+test "primes below a million" {
+    for threads in 1..=5 {
+        let primes = count_primes(threads, 1_000_000)
+        assert(primes.count == 78498 and primes.sum == 37550402023 % modulus)
+    }
+}
+
+test "threads do not change the picture" {
+    let one = count_escapes(1, 64)
+    let three = count_escapes(3, 64)
+    assert(one.total == three.total and one.inside == three.inside)
+}

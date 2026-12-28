@@ -25,7 +25,7 @@ LANGS = ["pylos", "go", "rust"]
 ENV = dict(os.environ)
 ENV["PATH"] = REPO + ":" + ENV["PATH"]
 ENV["PYLOS_CACHE"] = os.path.join(WORK, "cache")
-# With --old-pylos, the same Pylos source is also built by an earlier compiler
+# With --old-pylos, the source in pylos-1.0 is also built by an earlier compiler
 # and timed in the same rounds, under the name pylos-old.
 OLD_ENV = None
 
@@ -45,7 +45,7 @@ def build_lines(wdir):
             elif "go build" in s:
                 lines["go"] = s
     if "pylos-old" in LANGS and "pylos" in lines:
-        lines["pylos-old"] = lines["pylos"].replace("-o bin/pylos", "-o bin/pylos-old")
+        lines["pylos-old"] = lines["pylos"].replace("pylos/main.pylos -o bin/pylos", "pylos-1.0/main.pylos -o bin/pylos-old")
     return lines
 
 
@@ -57,9 +57,9 @@ def timed(cmd, cwd, env=None):
 
 def sources(wdir, lang):
     out = []
-    lang = "pylos" if lang == "pylos-old" else lang
-    ext = {"pylos": ".pylos", "go": ".go", "rust": ".rs"}[lang]
-    for base, dirs, files in os.walk(os.path.join(wdir, lang)):
+    ext = {"pylos": ".pylos", "pylos-old": ".pylos", "go": ".go", "rust": ".rs"}[lang]
+    folder = "pylos-1.0" if lang == "pylos-old" else lang
+    for base, dirs, files in os.walk(os.path.join(wdir, folder)):
         dirs[:] = [d for d in dirs if d not in ("target", "vendor")]
         for name in files:
             if name.endswith(ext):

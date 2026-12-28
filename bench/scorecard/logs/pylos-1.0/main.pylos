@@ -1,0 +1,163 @@
+// Statistics over a web access log. SPEC.md describes the input and the output.
+import "std/io"
+import "std/list"
+import "std/map"
+import "std/math"
+import "std/sort"
+import "std/text"
+
+const top_count = 20
+
+struct Request {
+    ip str
+    method str
+    path str
+    status int
+    bytes int
+    latency int
+}
+
+// The keys borrow the text of the log.
+struct Stats {
+    lines int
+    statuses Map[int, int]
+    paths Map[str, int]
+    ips Map[str, int]
+    latencies Map[str, List[int]]
+}
+
+fn Stats.free(s *Stats) {
+    for entry in s.latencies {
+        var list = entry.value
+        list.free()
+    }
+    s.statuses.free()
+    s.paths.free()
+    s.ips.free()
+    s.latencies.free()
+}
+
+// The fields of a line, or none when it does not have exactly seven valid ones.
+fn parse_request(line str) -> ?Request {
+    var fields = line.split(" ")
+    let ip = fields.next() else return none
+    let _ = fields.next() else return none
+    let method = fields.next() else return none
+    let path = fields.next() else return none
+    let status = (fields.next() else "").to_int() else return none
+    let bytes = (fields.next() else "").to_int() else return none
+    let latency = (fields.next() else "").to_int() else return none
+    if fields.next() != none {
+        return none
+    }
+    return Request { ip: ip, method: method, path: path, status: status, bytes: bytes, latency: latency }
+}
+
+// Count every line. The result is the number of the first bad line, or none.
+fn count_requests(log str, stats *Stats) -> ?int {
+    for line in log.lines() {
+        stats.lines += 1
+        let r = parse_request(line) else return stats.lines
+        *stats.statuses.at(r.status) += 1
+        *stats.paths.at(r.path) += 1
+        *stats.ips.at(r.ip) += r.bytes
+        stats.latencies.at(r.method).push(r.latency)
+    }
+    return none
+}
+
+fn larger(a MapEntry[str, int], b MapEntry[str, int]) -> bool {
+    return a.value > b.value or (a.value == b.value and a.key < b.key)
+}
+
+fn lower_key[K, V](a MapEntry[K, V], b MapEntry[K, V]) -> bool => a.key < b.key
+
+fn print_top(title str, counts Map[str, int]) {
+    println()
+    println(title)
+    let entries = counts.entries()
+    defer free(entries)
+    sort_by(entries, larger)
+    for entry in entries[..min(top_count, len(entries))] {
+        println(entry.key, " ", entry.value)
+    }
+}
+
+// The nearest-rank percentile of sorted values, of which there is at least one.
+fn percentile(sorted []int, percent int) -> int => sorted[(percent * len(sorted) + 99) / 100 - 1]
+
+fn print_latencies(latencies Map[str, List[int]]) {
+    println()
+    println("latency by method: p50 p95 p99 mean")
+    let entries = latencies.entries()
+    defer free(entries)
+    sort_by(entries, lower_key)
+    for entry in entries {
+        let values = entry.value[..]
+        sort(values)
+        var sum = 0
+        for value in values {
+            sum += value
+        }
+        println(entry.key, " ", percentile(values, 50), " ", percentile(values, 95), " ",
+            percentile(values, 99), " ", sum / len(values))
+    }
+}
+
+fn print_report(stats *Stats) {
+    println("lines ", stats.lines)
+    println()
+    println("requests by status")
+    let statuses = stats.statuses.entries()
+    defer free(statuses)
+    sort_by(statuses, lower_key)
+    for entry in statuses {
+        println(entry.key, " ", entry.value)
+    }
+    print_top("top paths by requests", stats.paths)
+    print_top("top clients by bytes", stats.ips)
+    println()
+    println("distinct clients ", len(stats.ips))
+    print_latencies(stats.latencies)
+}
+
+fn main() -> int {
+    if argc() != 1 {
+        eprintln("usage: logs FILE")
+        return 2
+    }
+    let log = io_read(arg(0)) else {
+        eprintln("cannot read ", arg(0))
+        return 1
+    }
+    defer free(log)
+    var stats = Stats { lines: 0, statuses: Map.new(), paths: Map.new(), ips: Map.new(), latencies: Map.new() }
+    defer stats.free()
+    if let line = count_requests(log, &stats) {
+        eprintln("bad line ", line)
+        return 1
+    }
+    print_report(&stats)
+    return 0
+}
+
+test "percentile takes the nearest rank" {
+    assert(percentile([7], 50) == 7 and percentile([7], 99) == 7)
+    assert(percentile([1, 2, 3, 4], 50) == 2)
+    assert(percentile([1, 2, 3, 4], 95) == 4)
+}
+
+test "count_requests" {
+    var stats = Stats { lines: 0, statuses: Map.new(), paths: Map.new(), ips: Map.new(), latencies: Map.new() }
+    defer stats.free()
+    let good = "1.1.1.1 T GET /a 200 5 30\n1.1.1.1 T PUT /b 404 7 10\n2.2.2.2 T GET /a 200 1 20\n"
+    assert(count_requests(good, &stats) == none)
+    assert(stats.lines == 3 and stats.statuses.get(200) == 2 and stats.paths.get("/a") == 2)
+    assert(stats.ips.get("1.1.1.1") == 12 and len(stats.ips) == 2)
+    assert(len(*stats.latencies.at("GET")) == 2)
+    assert(count_requests("1.1.1.1 T GET /a 200 x 30\n", &stats) == 4)
+}
+
+test "parse_request refuses a wrong number of fields" {
+    assert(parse_request("a b c d 1 2") == none and parse_request("a b c d 1 2 3 4") == none)
+}
