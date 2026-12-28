@@ -1,6 +1,6 @@
 # Performance
 
-Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93, measured with Pylos 1.0.0. Lower is faster. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc. It measures again and updates the samples, these tables and the front pages.
+Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93, measured with Pylos 1.0.0. Lower is faster. On Linux with GCC 13, version 1.1.0 runs each of the nine programs below within 0.2% of the instructions of 1.0.1 or in fewer: printing takes 48% fewer and the matrices 66%. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc. It measures again and updates the samples, these tables and the front pages.
 
 Four larger programs, each also written in Go and Rust, are in [the scorecard](scorecard/README.md).
 
