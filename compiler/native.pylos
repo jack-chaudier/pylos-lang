@@ -209,13 +209,16 @@ struct Job {
     count int,
     // The result of native_hold, for a program that a signal may end. Null if
     // it has to finish.
-    held *byte
+    held *byte,
+    // How many of the last arguments are for the link alone. They can name files of this
+    // build, so nothing that other programs share has them in its key.
+    linking int
 }
 
 fn native_job(mem *Arena, capacity int) -> Job {
     // The arena is zeroed, including the final null argv entry.
     let argv = view(take(mem, (capacity + 1) * sizeof(*byte)) as **byte, capacity + 1)
-    return Job { mem: mem, argv: argv, count: 0, held: null }
+    return Job { mem: mem, argv: argv, count: 0, held: null, linking: 0 }
 }
 
 fn native_arg(job *Job, s str) {
@@ -834,6 +837,7 @@ fn native_quick_link(mem *Arena, job *Job, files *Source, dir str) {
         native_arg(job, "-nostdlib")
         native_arg(job, "-Wl,-undefined,dynamic_lookup")
         native_arg(job, stub)
+        job.linking = 3
     }
 }
 
@@ -953,7 +957,7 @@ fn native_heap(mem *Arena, root str, dir str, compiler Job, code str, packed *bo
     let object = join_path(mem, dir, "heap.o")
     var job = native_job(mem, compiler.count + 8)
     job.held = compiler.held
-    for i in 0..compiler.count {
+    for i in 0..compiler.count - compiler.linking {
         native_arg(&job, from_c(compiler.argv[i]))
     }
     native_arg(&job, "-O2")
