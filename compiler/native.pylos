@@ -670,7 +670,11 @@ fn native_sign(mem *Arena, root str, stage str, key Key) -> int {
     for c in record[..size] {
         program = program * 10 + (c - '0') as int
     }
-    let used = 4 + native_blocks(program) + native_blocks(len(record))
+    var used = native_blocks(program) + native_blocks(len(record))
+    // The directory of an entry takes a block on the disks of Linux, and none that macOS counts.
+    if not native_darwin(mem) {
+        used += 4
+    }
     if key.shared == "" {
         return used
     }
