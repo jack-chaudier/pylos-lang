@@ -9,7 +9,7 @@ Prefer ordinary Pylos functions to language features. When behavior changes, upd
 3. Have someone else review the pushed diff against its base. Record the reviewed commit, findings and evidence in the pull request. Resolve findings, rerun checks and have the reviewer examine any fixes.
 4. Merge only the reviewed revision after checks pass. Verify the resulting `main` checkout.
 
-No workflow runs when `main` changes. That is safe only while the rule for `main` takes nothing but squashed pull requests that are up to date and passed the `gate` check, with no way around it. If that rule changes, give `.github/workflows/ci.yml` a `push` trigger for `main` again.
+No test runs when `main` changes. Only the site is published again, when a file in `site` changed. That is safe only while the rule for `main` takes nothing but squashed pull requests that are up to date and passed the `gate` check, with no way around it. If that rule changes, give `.github/workflows/ci.yml` a `push` trigger for `main` again.
 
 ## Releasing
 
