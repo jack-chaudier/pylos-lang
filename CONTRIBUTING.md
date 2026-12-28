@@ -14,7 +14,7 @@ No workflow runs when `main` changes. That is safe only while the rule for `main
 ## Releasing
 
 1. Change the version in `compiler/main.pylos`. `make check` names the other places that must match.
-2. Merge that change, then tag the commit on `main` with the version, as in `git tag v1.0.1 && git push origin v1.0.1`.
+2. Merge that change, then tag the commit on `main` with the version, as in `git tag v1.1.0 && git push origin v1.1.0`.
 3. The release workflow tests the tag on each platform and publishes the binaries with checksums. Then write what is new and what breaks, for people who upgrade: `gh release edit TAG --notes-file FILE`.
 
 A release needs every platform. When GitHub has no Mac, the workflow ends after 15 minutes and publishes nothing. Run the missing job again with `gh run rerun RUN --failed`, or build on a Mac and publish by hand within five days, while the Linux builds are kept:

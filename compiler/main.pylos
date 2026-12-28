@@ -432,7 +432,7 @@ fn driver(mem *Arena) -> int {
         return 0
     }
     if first == "version" or first == "--version" or first == "-V" {
-        stdout("pylos 1.0.1\n")
+        stdout("pylos 1.1.0\n")
         return 0
     }
     // For the Makefile. See native_pack.
