@@ -322,8 +322,12 @@ static void py_fault(int number, siginfo_t *info, void *context) {
         overflow = memory && at < spare->top && spare->size && spare->top - at < spare->size + (1 << 23);
 #ifdef PY_SITES
         // Neither tells where the program was: a stack that is used up, and a signal from
-        // another process, which has the code 0.
+        // another process, which has the code 0. On macOS the C library's own stop has it too.
+#if defined(__APPLE__)
+        if (!overflow && (info->si_code || number == SIGABRT)) own = py_trace_signal(&f, context, at, spare->top);
+#else
         if (!overflow && info->si_code) own = py_trace_signal(&f, context, at, spare->top);
+#endif
 #elif defined(PY_TRACED)
         own = py_trace_signal(&f, context, memory ? at : 0, spare->top);
 #endif
