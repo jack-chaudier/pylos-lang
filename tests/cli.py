@@ -1975,25 +1975,26 @@ fn point(p *[]byte, to []byte) { *p = to }
                 self.assertIn(b"use-after-poison", result.stderr)
 
     def test_many_errors_take_the_memory_of_one(self):
-        # macOS has a pool of memory for each processor, and a program that moves to another
-        # takes new memory there while the freed memory still counts. One pool shows what check keeps.
-        env = {**os.environ, "MallocMaxMagazines": "1"} if sys.platform == "darwin" else os.environ
         def peak(line):
             self.source.write_text("".join(f"struct S{i} {{\n    {line.format(i)}\n}}\n" for i in range(8000)))
             log = os.open(self.root / "errors", os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-            pid = os.posix_spawn(PYLOS, [PYLOS, "check", str(self.source)], env, file_actions=[(os.POSIX_SPAWN_DUP2, log, 2)])
+            pid = os.posix_spawn(PYLOS, [PYLOS, "check", str(self.source)], os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, log, 2)])
             os.close(log)
             _, status, usage = os.wait4(pid, 0)
             errors = (self.root / "errors").read_text().count(": error: ")
             return os.waitstatus_to_exitcode(status), errors, usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
         *_, clean = peak("a int")
-        # The program is loaded again after an error, and once kept what each load had read.
+        # The program is loaded again after an error, and once kept what each load had read,
+        # which took 100 MB more here. macOS still counts memory that earlier loads have
+        # freed: check holds less than for the program without errors, and 41 MB more are
+        # counted there.
+        most = (72 if sys.platform == "darwin" else 24) << 20
         for line, count in (("a = 1 2", 20), ("a Missing{}", 20)):
             with self.subTest(line=line):
                 status, errors, broken = peak(line)
                 self.assertEqual((status, errors), (1, count))
-                self.assertLess(broken, clean + (24 << 20), clean)
+                self.assertLess(broken, clean + most, clean)
 
     def test_types_that_double_at_every_level_check_at_once(self):
         # Every look through what a type holds, and all code that is written for each part of one.
