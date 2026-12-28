@@ -1,7 +1,5 @@
 #!/usr/bin/env pylos
 // Count words from a file or a pipeline.
-import "std/io"
-import "std/text"
 
 fn words(s str) -> int {
     var count = 0

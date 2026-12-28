@@ -1,6 +1,3 @@
-import "std/list"
-import "std/text"
-
 const lcg_mul uint = 6364136223846793005
 const lcg_add uint = 1442695040888963407
 const modulus int = 1_000_000_007

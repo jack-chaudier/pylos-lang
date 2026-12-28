@@ -1,5 +1,3 @@
-import "std/math"
-
 // Split a buffer between workers. The caller owns the allocation and
 // waits for both workers before reading it or freeing the storage.
 fn fill(xs []int, start int) {

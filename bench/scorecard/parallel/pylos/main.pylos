@@ -1,7 +1,4 @@
 // Prime sieve and Mandelbrot escape counts, each split across threads.
-import "std/list"
-import "std/math"
-import "std/text"
 
 const block = 32768 // odd numbers sieved at a time
 const modulus = 1_000_000_007

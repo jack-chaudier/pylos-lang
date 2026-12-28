@@ -12,8 +12,6 @@
 Pylos is a small, statically typed language that runs like a script and compiles to native code. It is easy for a coding agent to learn: `pylos guide` prints the whole language on one page.
 
 ```pylos
-import "std/text"
-
 fn average(line str) -> ?float {
     var total = 0
     var count = 0
@@ -42,7 +40,7 @@ for line in ["3,4,8", "3,x,8"] {
 - **Quick to run.** On Linux x86-64 with GCC 13, an unchanged small script starts in about 5 ms. After an edit it first compiles, which takes about 100 ms.
 - **Fast when built.** Nine small programs run between 0.87 and 1.41 times the time of their Rust versions. [See the measurements](bench/README.md).
 - **Failure is a value.** A function that can fail returns an optional such as `?int`, or an enum with the reason. The compiler rejects a result that you ignore.
-- **Memory mistakes have a line.** Memory is managed by hand. A run or a test stops at a use of freed memory and names the lines, and a test that leaks fails. Optimized builds leave these checks out, unless you ask for them with `build --checked`.
+- **Memory without a collector.** `own` frees a value at the end of its block, and `arena { }` frees everything that a block allocates. What you free by hand is checked: `check` rejects a mistake that one function shows, a run or a test stops at a use of freed memory and names the lines, and a test that leaks fails. Optimized builds leave the checks of a run out, unless you ask for them with `build --checked`.
 - **Errors that help.** `pylos check --json` needs no C compiler and answers in a few milliseconds. It reports up to three errors in each broken function or test and in the top-level statements, up to 20 in all, and often gives the code to write. A syntax error does not hide the errors in other declarations.
 - **Self-hosted.** The compiler is written in Pylos and emits C11. There is no VM or garbage collector.
 

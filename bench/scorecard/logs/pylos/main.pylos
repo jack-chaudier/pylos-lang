@@ -1,10 +1,4 @@
 // Statistics over a web access log. SPEC.md describes the input and the output.
-import "std/io"
-import "std/list"
-import "std/map"
-import "std/math"
-import "std/sort"
-import "std/text"
 
 const top_count = 20
 
