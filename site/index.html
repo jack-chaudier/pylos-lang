@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Pylos, a small native language</title>
 <meta name="description" content="A small, statically typed language that runs like a script, compiles to native code and fits on one page.">
 <link rel="icon" href="mark.svg" type="image/svg+xml">
@@ -11,9 +12,13 @@
 <meta property="og:description" content="A small, statically typed language that runs like a script, compiles to native code and fits on one page.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://jack-chaudier.github.io/pylos-lang/">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://jack-chaudier.github.io/pylos-lang/card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Pylos, a small native language">
+<meta name="twitter:card" content="summary_large_image">
 <style>
-:root { --bg: #fbfaf7; --ink: #1f2421; --soft: #626a64; --line: #dedcd3; --panel: #f2f0e9; --accent: #a4431f; --str: #4c6b2f; --type: #2c5f7c; }
+:root { color-scheme: light dark; --bg: #fbfaf7; --ink: #1f2421; --soft: #626a64; --line: #dedcd3; --panel: #f2f0e9; --accent: #a4431f; --str: #4c6b2f; --type: #2c5f7c; }
 @media (prefers-color-scheme: dark) { :root { --bg: #161917; --ink: #e8e6df; --soft: #9aa29c; --line: #303531; --panel: #1e221f; --accent: #e58a62; --str: #a5c486; --type: #86b9d6; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.6 system-ui, sans-serif; }
@@ -36,7 +41,8 @@ td { padding-left: .6rem; }
 th:first-child { text-align: left; }
 thead th { color: var(--soft); font-size: .85rem; }
 .note { color: var(--soft); font-size: .9rem; }
-@media (max-width: 30rem) { pre { font-size: .72rem; padding: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; } }
+footer { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--line); color: var(--soft); font-size: .9rem; }
+@media (max-width: 36rem) { pre { font-size: .72rem; padding: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; } }
 </style>
 </head>
 <body>
@@ -71,7 +77,7 @@ thead th { color: var(--soft); font-size: .85rem; }
 <pre class="output">3,4,8 averages 5
 3,x,8 has a bad number</pre>
 <dl>
-<div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary. <code>check --json</code> reports errors in milliseconds and often gives the code to write.</dd></div>
+<div><dt>Built for agents</dt><dd><code>pylos guide</code> prints the whole language from the binary, and <code>pylos doc NAME</code> explains one name. <code>check --json</code> reports errors in milliseconds and often gives the code to write. <code>check --fix</code> makes the repairs that are certain.</dd></div>
 <div><dt>Quick to run</dt><dd>On Linux x86-64 with GCC 13, an unchanged small script starts in about 5 ms. After an edit it first compiles, which takes about 100 ms.</dd></div>
 <div><dt>Failure is a value</dt><dd>A function that can fail returns an optional, or an enum with the reason. The compiler rejects a result that you ignore.</dd></div>
 <div><dt>Memory without a collector</dt><dd><code>own</code> frees a value at the end of its block, and <code>arena { }</code> frees everything that a block allocates. What you free by hand is checked: a run or a test stops at a use of freed memory and names the lines. Optimized builds leave these checks out, unless you ask for them with <code>build --checked</code>.</dd></div>
@@ -80,17 +86,17 @@ thead th { color: var(--soft); font-size: .85rem; }
 </dl>
 <h2>Next to Rust</h2>
 <table>
-<thead><tr><th>Milliseconds</th><th>Pylos</th><th>Rust</th><th>Ratio</th></tr></thead>
+<thead><tr><th scope="col">Milliseconds</th><th scope="col">Pylos</th><th scope="col">Rust</th><th scope="col">Ratio</th></tr></thead>
 <tbody>
-<tr><th>Integer mix</th><td>80.5</td><td>80.5</td><td>1.00×</td></tr>
-<tr><th>Sieve</th><td>20.8</td><td>23.6</td><td>0.88×</td></tr>
-<tr><th>Floating point</th><td>77.6</td><td>89.4</td><td>0.87×</td></tr>
-<tr><th>Sort 2M integers</th><td>55.2</td><td>56.7</td><td>0.97×</td></tr>
-<tr><th>Print 3M lines</th><td>132.4</td><td>137.3</td><td>0.96×</td></tr>
-<tr><th>Word frequency</th><td>44.7</td><td>49.6</td><td>0.90×</td></tr>
-<tr><th>Five-body gravity</th><td>49.0</td><td>34.7</td><td>1.41×</td></tr>
-<tr><th>Multiply matrices</th><td>27.1</td><td>26.6</td><td>1.02×</td></tr>
-<tr><th>Binary search tree</th><td>59.7</td><td>60.5</td><td>0.99×</td></tr>
+<tr><th scope="row">Integer mix</th><td>80.5</td><td>80.5</td><td>1.00×</td></tr>
+<tr><th scope="row">Sieve</th><td>20.8</td><td>23.6</td><td>0.88×</td></tr>
+<tr><th scope="row">Floating point</th><td>77.6</td><td>89.4</td><td>0.87×</td></tr>
+<tr><th scope="row">Sort 2M integers</th><td>55.2</td><td>56.7</td><td>0.97×</td></tr>
+<tr><th scope="row">Print 3M lines</th><td>132.4</td><td>137.3</td><td>0.96×</td></tr>
+<tr><th scope="row">Word frequency</th><td>44.7</td><td>49.6</td><td>0.90×</td></tr>
+<tr><th scope="row">Five-body gravity</th><td>49.0</td><td>34.7</td><td>1.41×</td></tr>
+<tr><th scope="row">Multiply matrices</th><td>27.1</td><td>26.6</td><td>1.02×</td></tr>
+<tr><th scope="row">Binary search tree</th><td>59.7</td><td>60.5</td><td>0.99×</td></tr>
 </tbody>
 </table>
 <p class="note">Nine small programs on one Apple M1 Pro. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/bench/README.md">Method and limits</a></p>
@@ -103,6 +109,7 @@ curl -fL $url/latest/download/$name.tar.gz | tar xz
 ./$name/pylos guide</pre>
 <p class="note">For <code>macos-arm64</code>, <code>linux-x86_64</code> and <code>linux-arm64</code>. Running programs needs a C11 compiler. <code>pylos guide</code> describes the version you have. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/README.md#install">Install and build from source</a></p>
 <p class="note">The checks find most memory mistakes in the code that runs, not all of them. <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/docs/tooling.md#memory-checks">What they miss</a></p>
+<footer>Pylos is free software under the <a href="https://github.com/jack-chaudier/pylos-lang/blob/main/LICENSE">MIT license</a>. The source is on <a href="https://github.com/jack-chaudier/pylos-lang">GitHub</a>.</footer>
 </main>
 </body>
 </html>

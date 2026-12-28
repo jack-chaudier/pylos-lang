@@ -67,7 +67,7 @@ def rendered(page):
     count = {6: "Six", 7: "Seven", 8: "Eight", 9: "Nine", 10: "Ten"}[len(rust)]
     text = re.sub(r"between [\d.]+ and [\d.]+ times", f"between {ratios[0]} and {ratios[-1]} times", text)
     text = re.sub(r"\w+ small programs", f"{count} small programs", text)
-    rows = "".join(f"<tr><th>{LABELS[name]}</th><td>{a}</td><td>{b}</td><td>{ratio}×</td></tr>\n" for name, a, b, ratio, *_ in rust)
+    rows = "".join(f"<tr><th scope=\"row\">{LABELS[name]}</th><td>{a}</td><td>{b}</td><td>{ratio}×</td></tr>\n" for name, a, b, ratio, *_ in rust)
     text = re.sub(r"(<tbody>\n).*?(</tbody>)", lambda m: m[1] + rows + m[2], text, flags=re.S)
     code, output = (part.rstrip("\n") for part in front_example())
     text = re.sub(r'(<pre class="code">).*?(</pre>)', lambda m: m[1] + highlight(code) + m[2], text, flags=re.S)
