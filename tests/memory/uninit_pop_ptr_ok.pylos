@@ -1,0 +1,16 @@
+// OK twin of uninit_pop_ptr: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var stack List[int] = List.new()
+    defer stack.free()
+    stack.push(1)
+    stack.push(2)
+    let top = stack[1]
+    stack.pop()
+    println(top)
+}
+
+test "run" {
+    main()
+}

@@ -6,6 +6,7 @@ import "core"
 import "enums"
 import "parse"
 import "program"
+import "reach"
 import "types"
 
 // A method is a function named after its type. Give it the type's own name,
@@ -31,7 +32,7 @@ fn method_owner(p *Program, d *Decl) {
     }
     let owner = d.n.name[..dot]
     if builtin_type(p, owner) == null {
-        d.owner = use(p, d.src, owner, null, d.n.at)
+        d.owner = use(p, d.src, owner, null, d.n.at, true)
     }
     if owner == "void" or builtin_type(p, owner) == null and (d.owner == null or (d.owner.n.kind != K.Struct and d.owner.n.kind != K.Enum)) {
         reject(d.src, d.n.at, cat3(p.mem, "unknown type '", owner, "'"))
@@ -43,7 +44,7 @@ fn method_owner(p *Program, d *Decl) {
 fn only_one(p *Program, d *Decl) {
     var other = p.names[bucket(d.n.name, len(p.names))]
     while other != null and not standard(d.src) and not private(d.src, d.n) {
-        if other.src != d.src and other.n.name == d.n.name and other.owner == d.owner and in_view(d.src, other) and not added_later(other) and first_declared(other) != first_declared(d) {
+        if other.src != d.src and other.n.name == d.n.name and other.owner == d.owner and in_view(d.src, other) and not implied(d.src, other) and not added_later(other) and first_declared(other) != first_declared(d) {
             duplicate(p, d, other)
         }
         other = other.chain
@@ -99,7 +100,7 @@ fn declaration(p *Program, src *Source, n *Node) -> *Decl {
     }
     p.last = d
     if n.kind != K.Test {
-        if builtin_type(p, n.name) != null or (intrinsic(n.name) and (n.name != "join" or n.kind != K.Fn)) {
+        if builtin_type(p, n.name) != null or (intrinsic(n.name) and not gives_way(n.name) and (n.name != "join" or n.kind != K.Fn)) {
             reject(src, n.at, cat3(p.mem, "'", n.name, "' is a built-in name. Choose another"))
         }
         let slot = bucket(n.name, len(p.names))
@@ -141,7 +142,7 @@ fn collect(p *Program, files *Source) {
                     d.ty.at = n.at
                 } else if k == K.Enum {
                     if n.a == null {
-                        reject(src, n.at, "an enum needs at least one variant")
+                        reject(src, n.at, "an enum needs at least one case")
                     }
                     if n.flag {
                         declare_cases(p, src, n)
@@ -183,6 +184,11 @@ fn members(p *Program, d *Decl) -> *Member {
     var item = d.n.a
     var count = 0
     while item != null {
+        if item.name == "_home" and k == K.Struct and not p.arenas and standard(d.src) {
+            // Only a program with an arena has to know where a collection belongs.
+            item = item.next
+            continue
+        }
         var prev = first
         while prev != null {
             if prev.name == item.name {
@@ -191,7 +197,7 @@ fn members(p *Program, d *Decl) -> *Member {
                     label = "duplicate parameter '"
                 }
                 if k == K.Enum {
-                    reject(d.src, d.n.at, cat3(p.mem, "duplicate variant '", item.name, "'"))
+                    reject(d.src, item.at, cat3(p.mem, "duplicate case '", item.name, "'"))
                 }
                 reject(d.src, item.at, cat3(p.mem, label, item.name, "'"))
             }
@@ -203,7 +209,7 @@ fn members(p *Program, d *Decl) -> *Member {
         if k == K.Enum {
             f.ty = d.ty
         } else {
-            f.ty = resolve_at(p, d.src, item.a, item.at)
+            f.ty = resolve(p, d.src, item.a)
         }
         if last == null {
             first = f
@@ -245,37 +251,34 @@ fn parameter_list(out *Buf, params *Member, fields bool) {
 }
 
 // Functions that common processors can compute without a library call.
-const math_builtins = ["sqrt", "fabs", "floor", "ceil", "trunc"]
-
 fn math_builtin(p *Program, d *Decl) -> bool {
     if d.ty != p.float_ty or d.params == null or d.params.ty != p.float_ty or d.params.next != null {
         return false
     }
-    for name in math_builtins {
-        if name == d.n.name[method_dot(d.n.name) + 1..] {
-            return true
-        }
+    return match d.n.name[method_dot(d.n.name) + 1..] {
+        "sqrt", "fabs", "floor", "ceil", "trunc" => true,
+        _ => false
     }
-    return false
 }
 
 // Calling these through a fixed signature reads arguments from the wrong place
 // on common platforms.
-const variadic = ["printf", "fprintf", "dprintf", "sprintf", "snprintf", "scanf", "fscanf", "sscanf"]
+fn variadic(symbol str) -> bool => match symbol {
+    "printf", "fprintf", "dprintf", "sprintf", "snprintf", "scanf", "fscanf", "sscanf" => true,
+    _ => false
+}
 
 fn signature(p *Program, d *Decl, prototypes *Buf) {
     let n = d.n
     d.params = members(p, d)
-    d.ty = result_type(p, d.src, n.b, n.at)
+    d.ty = result_type(p, d.src, n.b)
     if n.name == "main" and (d.params != null or (d.ty != p.void_ty and d.ty != p.int_ty and d.ty.name != "i32")) {
         reject(d.src, n.at, "main takes no parameters and returns void, i32 or int")
     }
     if n.flag {
         let symbol = n.name[method_dot(n.name) + 1..]
-        for name in variadic {
-            if symbol == name {
-                reject(d.src, n.at, cat3(p.mem, "'", name, "' takes variable arguments, which a declaration cannot express. Use print or concat"))
-            }
+        if variadic(symbol) {
+            reject(d.src, n.at, cat3(p.mem, "'", symbol, "' takes variable arguments, which a declaration cannot express. Use print or concat"))
         }
         // C has no such type. A mismatched signature would corrupt the call.
         var f = d.params
@@ -311,6 +314,10 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     var out = buffer(p.mem)
     if n.flag {
         put(&out, "extern ")
+    } else if p.traced {
+        // GCC without optimization compiles a static function that nothing calls,
+        // such as most of an imported module, unless it is also inline.
+        put(&out, "static inline ")
     } else {
         put(&out, "static ")
     }
@@ -321,6 +328,7 @@ fn signature(p *Program, d *Decl, prototypes *Buf) {
     parameter_list(&out, d.params, false)
     put(&out, ")")
     d.signature = content(&out)
+    part(prototypes, cat(p.mem, "pyf_", d.symbol))
     if n.flag and math_builtin(p, d) {
         // Let the host compiler replace the call with an instruction.
         put(prototypes, cat5(p.mem, "static inline double pyf_", d.symbol, "(double x) { return __builtin_", n.name[method_dot(n.name) + 1..], "(x); }\n"))
@@ -360,6 +368,7 @@ fn signatures(p *Program, files *Source, prototypes *Buf) {
         }
         if k == K.Struct or k == K.Enum {
             d.ty.fields = members(p, d)
+            d.ty.near = null
         } else if k == K.Fn {
             signature(p, d, prototypes)
         } else if k == K.Test {
@@ -416,8 +425,11 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
         put(out, "py_threads(-1);\n")
     }
     put(out, cat3(m, "py_leave(spare);\nreturn NULL;\n}\nstatic py_thread pyspawn_", name, "("))
-    parameter_list(out, d.params, false)
-    put(out, cat3(m, ") {\n", packet, " *v = py_alloc(sizeof(*v), 1, \"spawn\", 0);\n"))
+    if d.params != null {
+        parameter_list(out, d.params, false)
+        put(out, ", ")
+    }
+    put(out, cat3(m, "const char *file, int line) {\n", packet, " *v = py_alloc_packet(sizeof(*v), \"spawn\", 0);\n"))
     f = d.params
     while f != null {
         let i = number(m, f.index)
@@ -427,5 +439,5 @@ fn wrapper(p *Program, d *Decl, out *Buf) {
     if p.checked {
         put(out, "py_threads(1);\n")
     }
-    put(out, cat3(m, "return py_spawn(pyentry_", name, ", v);\n}\n"))
+    put(out, cat3(m, "return py_spawn(pyentry_", name, ", v, file, line);\n}\n"))
 }

@@ -1,0 +1,22 @@
+// OK twin of df_list_byvalue: the corrected program, no mistake.
+import "std/list"
+
+fn total(xs List[int]) -> int {
+    var n = 0
+    for x in xs {
+        n += x
+    }
+    return n
+}
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.push(1)
+    xs.push(2)
+    println(total(xs))
+}
+
+test "run" {
+    main()
+}

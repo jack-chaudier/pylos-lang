@@ -1,0 +1,18 @@
+// OK twin of ffi_c_keeps_pointer: the corrected program, no mistake.
+extern fn strtok(s *byte, sep *byte) -> *byte
+extern fn strlen(s *byte) -> uint
+
+fn main() {
+    let line = concat("aa,bb,cc\0")
+    defer free(line)
+    let first = strtok(data(line), data(",\0"))
+    println(text(view(first, strlen(first) as int)))
+    let other = concat("zz,yy,xx\0")
+    defer free(other)
+    let second = strtok(null, data(",\0"))
+    println(text(view(second, strlen(second) as int)))
+}
+
+test "run" {
+    main()
+}

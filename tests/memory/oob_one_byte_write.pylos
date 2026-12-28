@@ -1,0 +1,14 @@
+// MISTAKE: a write of one byte past a 5-byte block. mistake-line=6 use-line=9
+fn main() {
+    let a = alloc(byte, 5)
+    let p = data(a)
+    for i in 0..=5 {
+        p[i] = 'x'
+    }
+    println(text(a))
+    free(a)
+}
+
+test "run" {
+    main()
+}

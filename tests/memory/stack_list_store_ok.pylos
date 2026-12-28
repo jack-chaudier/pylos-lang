@@ -1,0 +1,18 @@
+// OK twin of stack_list_store: the corrected program, no mistake.
+import "std/list"
+
+fn add_row(rows *List[[3]int], n int) {
+    rows.push([n, n + 1, n + 2])
+}
+
+fn main() {
+    var rows List[[3]int] = List.new()
+    defer rows.free()
+    add_row(&rows, 10)
+    add_row(&rows, 20)
+    println(rows[0][0], " ", rows[1][0])
+}
+
+test "run" {
+    main()
+}

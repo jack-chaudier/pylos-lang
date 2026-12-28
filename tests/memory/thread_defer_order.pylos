@@ -1,0 +1,27 @@
+// MISTAKE: defer free runs while a thread still uses the buffer, in a function that returns the handle. mistake-line=11 use-line=5
+fn sum_into(xs []int, out *int) {
+    sleep(0.05)
+    for x in xs {
+        *out += x
+    }
+}
+
+fn start(out *int) -> thread {
+    let buf = alloc(int, 3)
+    defer free(buf)
+    for i in 0..3 {
+        buf[i] = i + 1
+    }
+    return spawn sum_into(buf, out)
+}
+
+fn main() {
+    var total = 0
+    let t = start(&total)
+    join(t)
+    println(total)
+}
+
+test "run" {
+    main()
+}

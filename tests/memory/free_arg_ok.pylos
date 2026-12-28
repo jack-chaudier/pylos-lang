@@ -1,0 +1,14 @@
+// OK twin of free_arg: the corrected program, no mistake.
+fn main() {
+    let owned = concat("world")
+    defer free(owned)
+    var name = owned
+    if argc() == 0 {
+        name = "nobody"
+    }
+    println(name)
+}
+
+test "run" {
+    main()
+}

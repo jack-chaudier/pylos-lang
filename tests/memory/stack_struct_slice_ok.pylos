@@ -1,0 +1,23 @@
+// OK twin of stack_struct_slice: the corrected program, no mistake.
+struct Row {
+    cells [4]int
+}
+
+fn row() -> Row {
+    return Row { cells: [1, 2, 3, 4] }
+}
+
+fn noise() -> int {
+    var b [4]int = [7; 4]
+    return b[1] + b[2]
+}
+
+fn main() {
+    let r = row()
+    let n = noise()
+    println(r.cells[2], " ", n)
+}
+
+test "run" {
+    main()
+}

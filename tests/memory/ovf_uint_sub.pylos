@@ -1,0 +1,14 @@
+// MISTAKE: an unsigned subtraction wraps and becomes a view length. mistake-line=7 use-line=8
+fn main() {
+    let a = alloc(byte, 16)
+    defer free(a)
+    let used uint = 4
+    let header uint = 8
+    let rest = used - header
+    let body = view(data(a), rest as int)
+    println(len(body))
+}
+
+test "run" {
+    main()
+}

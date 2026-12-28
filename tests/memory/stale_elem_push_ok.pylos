@@ -1,0 +1,18 @@
+// OK twin of stale_elem_push: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.push(1)
+    for i in 0..20 {
+        xs.push(i)
+    }
+    let first = &xs[0]
+    *first = 100
+    println(xs[0])
+}
+
+test "run" {
+    main()
+}

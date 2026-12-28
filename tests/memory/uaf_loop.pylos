@@ -1,0 +1,16 @@
+// MISTAKE: a loop keeps the previous item and frees it before the next round reads it. mistake-line=10 use-line=7
+fn main() {
+    var prev = ""
+    for i in 0..4 {
+        let cur = concat("item-", i)
+        if i > 0 {
+            println("previous ", prev)
+        }
+        prev = cur
+        free(cur)
+    }
+}
+
+test "run" {
+    main()
+}

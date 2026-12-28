@@ -1,0 +1,12 @@
+// OK twin of uaf_direct: the corrected program, no mistake.
+fn main() {
+    let s = concat("hello ", 1)
+    defer free(s)
+    let t = concat("XXXXX ", 2)
+    defer free(t)
+    println(s)
+}
+
+test "run" {
+    main()
+}

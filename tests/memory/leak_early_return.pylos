@@ -1,0 +1,18 @@
+// MISTAKE: an early return skips the free. mistake-line=3 use-line=6
+fn check(n int) -> bool {
+    let buf = alloc(int, 100)
+    buf[0] = n
+    if buf[0] < 0 {
+        return false
+    }
+    free(buf)
+    return true
+}
+
+fn main() {
+    println(check(1), " ", check(-1))
+}
+
+test "run" {
+    main()
+}

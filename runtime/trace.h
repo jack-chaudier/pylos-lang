@@ -1,3 +1,63 @@
+/* Where an error happened. A program without optimization has a table of its lines, and
+ * an optimized one that checks its use of memory notes places before it uses them. */
+typedef struct { const char *name, *file; int line; } py_function;
+extern const py_function py_functions[]; // the first and the last are empty
+/* Where the registers of an interrupted thread are, in words. The layout belongs to each
+ * system's binary interface. The command-line suite compares it with the headers. */
+#define PY_CONTEXT
+#if defined(__APPLE__) && defined(__aarch64__)
+enum { PY_MACHINE = 6, PY_FRAME = 31, PY_STACK = 33, PY_PC = 34 };
+#elif defined(__APPLE__)
+enum { PY_MACHINE = 6, PY_FRAME = 8, PY_STACK = 9, PY_PC = 18 };
+#elif defined(__linux__) && defined(__aarch64__)
+enum { PY_FRAME = 52, PY_STACK = 54, PY_PC = 55 };
+#elif defined(__linux__) && defined(__x86_64__)
+enum { PY_FRAME = 15, PY_STACK = 20, PY_PC = 21 };
+#else
+#undef PY_CONTEXT
+#endif
+
+#ifdef PY_SITES
+/* An optimizer merges and moves statements, and functions into their callers, so neither an
+ * address nor a chain of frames says exactly where a program is. Each check has its line
+ * with it, and the line that its statement starts on. For an error in the library, py_here is
+ * the program's call into it. Before the
+ * program reaches for memory that the heap does not know, or calls C, it notes where it is.
+ * Nothing else can fault. */
+static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintptr_t high) {
+    int line = 0;
+    (void)pc, (void)frame, (void)high;
+    if (!py_in_library(f->at.file) || !py_here || !py_here->file || py_in_library(py_here->file)) return;
+    f->library = f->at;
+    f->library.function = "the library";
+    // The function that this line of the library is in.
+    for (const py_function *item = py_functions + 1; item->file; ++item) {
+        if (item->line < line || item->line > f->at.line || strcmp(item->file, f->at.file) || !item->name) continue;
+        line = item->line;
+        f->library.function = item->name;
+    }
+    f->at = py_here[1];
+}
+#ifdef __APPLE__
+extern const char py_image[] __asm__("section$start$__TEXT$__text"), py_image_end[] __asm__("section$end$__TEXT$__text");
+#else
+extern const char py_image[] __asm__("__executable_start"), py_image_end[] __asm__("etext");
+#endif
+static bool py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high) {
+    const uintptr_t *words = context;
+    if (py_site) f->at = py_site[1];
+    py_trace(f, 0, fault, high);
+#ifndef PY_CONTEXT
+    return true;
+#else
+#if defined(__APPLE__)
+    words = (const uintptr_t *)words[PY_MACHINE];
+#endif
+    uintptr_t pc = words[PY_PC] & (((uintptr_t)1 << 48) - 1);
+    return pc >= (uintptr_t)py_image && pc < (uintptr_t)py_image_end;
+#endif
+}
+#else
 /* The lines of a debug build, for the places in an error. The table costs no
  * instructions. Each statement leaves its address and line in a section of its
  * own, and a failure looks up the return addresses in the chain of frames.
@@ -32,8 +92,6 @@ extern const int32_t py_lines_start[] __asm__("__start_pylines"), py_lines_end[]
 #endif
 #define PY_LINE(n) PY_NOTE("1:\n" PY_LINES ".long 1b - " PY_ORIGIN ", " #n "\n.popsection")
 #define PY_FUNCTION(symbol, n) PY_NOTE(PY_LINES ".long " PY_SYMBOL symbol " - " PY_ORIGIN ", -" #n "\n.popsection")
-typedef struct { const char *name, *file; int line; } py_function;
-extern const py_function py_functions[];
 
 static bool py_inside(uintptr_t pc) { return pc >= (uintptr_t)py_code_start && pc < (uintptr_t)py_code_end; }
 /* Find the function and line of an address. Only a failure does this, so it
@@ -136,23 +194,13 @@ PY_RAW static void py_trace(py_failure *f, uintptr_t pc, uintptr_t frame, uintpt
     }
     if (looking == LIBRARY) f->library.file = NULL;
 }
-/* Where a signal interrupted a thread. The layout belongs to each system's
- * binary interface. The command-line suite compares it with the headers. The
- * fault is the address that could not be used, or 0. Return whether the thread
- * was in the program's own code. */
+/* Where a signal interrupted a thread. The fault is the address that could not
+ * be used, or 0. Return whether the thread was in the program's own code. */
 PY_RAW static bool py_trace_signal(py_failure *f, const void *context, uintptr_t fault, uintptr_t high) {
     const uintptr_t *words = context;
-#if defined(__APPLE__) && defined(__aarch64__)
-    enum { PY_MACHINE = 6, PY_FRAME = 31, PY_STACK = 33, PY_PC = 34 };
-#elif defined(__APPLE__)
-    enum { PY_MACHINE = 6, PY_FRAME = 8, PY_STACK = 9, PY_PC = 18 };
-#elif defined(__linux__) && defined(__aarch64__)
-    enum { PY_FRAME = 52, PY_STACK = 54, PY_PC = 55 };
-#elif defined(__linux__) && defined(__x86_64__)
-    enum { PY_FRAME = 15, PY_STACK = 20, PY_PC = 21 };
-#else
+#ifndef PY_CONTEXT
     return true;
-#endif
+#else
 #if defined(__APPLE__)
     words = (const uintptr_t *)words[PY_MACHINE];
 #endif
@@ -181,9 +229,12 @@ PY_RAW static bool py_trace_signal(py_failure *f, const void *context, uintptr_t
     }
     py_trace(f, pc, frame, high);
     return own;
+#endif
 }
+#endif
 
-/* Debug builds stop where signed arithmetic does not fit. */
+/* A program stops where signed arithmetic does not fit, unless it is optimized and
+ * does not check its use of memory. */
 PY_COLD _Noreturn void py_overflow(int64_t a, const char *op, int64_t b, const char *advice, const char *file, int line) {
     char text[192];
     snprintf(text, sizeof(text), "%lld %s %lld%s", (long long)a, op, (long long)b, advice);

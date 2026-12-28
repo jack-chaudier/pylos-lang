@@ -23,8 +23,24 @@ struct Frame {
     group Group
     header Group
     matches int
+    // How many headers go on after an if in them that gives a value.
+    around int
     // Whether an arm of a match is past its patterns.
     arrow bool
+    // How far the lines inside are indented.
+    indent int
+    // The same for the last block inside, which an else after it takes over.
+    within int
+    // The line that a call opens on, or -1 for other groups.
+    line int
+    // The word or arrow that starts a header or an arm, or -1.
+    word int
+    // Whether the braces stay on the line they were written on.
+    flat bool
+    // Whether the last block inside did, with each else after it.
+    chain bool
+    // Whether the header being read goes on after an if.
+    linked bool
 }
 
 struct Previous {
@@ -41,17 +57,11 @@ fn braced_list(g Group) -> bool {
 
 fn expanded(g Group) -> bool => g == Group.Block or braced_list(g)
 
-fn delimiter(g Group) -> str {
-    if g == Group.Root {
-        return ""
-    }
-    if g == Group.Params or g == Group.ExternParams or g == Group.Parens {
-        return ")"
-    }
-    if g == Group.ArrayType or g == Group.TypeArgs or g == Group.Brackets {
-        return "]"
-    }
-    return "}"
+fn delimiter(g Group) -> str => match g {
+    Group.Root => "",
+    Group.Params, Group.ExternParams, Group.Parens => ")",
+    Group.ArrayType, Group.TypeArgs, Group.Brackets => "]",
+    _ => "}"
 }
 
 fn dot_operator(s str) -> bool => s == "." or s == ".." or s == "..="
@@ -64,6 +74,10 @@ fn needs_space(prev Previous, s str) -> bool {
     if s == "}" {
         return left != "{"
     }
+    if s == ".." and (left == "," or left == "{") {
+        // The rest of a record, as in Point { x: 1, .. }.
+        return true
+    }
     if dot_operator(left) or dot_operator(s) {
         // Keep separate tokens from turning into a range or a float.
         return (left[len(left) - 1] == '.' and s[0] == '.') or
@@ -75,30 +89,18 @@ fn needs_space(prev Previous, s str) -> bool {
     return not ((s == "(" or s == "[") and prev.operand and not prev.ty)
 }
 
-fn operand_word(s str) -> bool {
-    return match s {
-        "return" => false,
-        "defer" => false,
-        "if" => false,
-        "else" => false,
-        "while" => false,
-        "for" => false,
-        "in" => false,
-        "match" => false,
-        "spawn" => false,
-        "as" => false,
-        "and" => false,
-        "or" => false,
-        "not" => false,
-        "by" => false,
-        _ => true,
-    }
+fn operand_word(s str) -> bool => match s {
+    "return", "defer", "if", "else", "while", "for", "in", "match", "spawn", "as", "and", "or", "not", "by" => false,
+    _ => true
 }
 
 fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
     if left == "else" and s != "{" and s != "if" {
         // A default value follows else in a binding. No block does.
         frame.header = Group.Root
+    }
+    if s == "if" and left != "else" and frame.header == Group.Block {
+        frame.around += 1
     }
     if s == "struct" {
         frame.header = Group.Struct
@@ -145,6 +147,10 @@ fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
         }
         let group = frame.header
         frame.header = Group.Root
+        if left == "else" and frame.around > 0 {
+            frame.around -= 1
+            frame.header = Group.Block
+        }
         if group == Group.Root {
             return Group.Record
         }
@@ -155,18 +161,372 @@ fn next_group(frame *Frame, left str, s str, ty bool, type_name bool) -> Group {
     return Group.Root
 }
 
-fn format_source(src *Source) -> str {
-    let tokens = lex(src)
+// How many of the calls around a block have it in their last argument.
+fn last_argument(src *Source, tokens []Token, calls int) -> int {
+    var ended = 0
+    var level = 0
+    for tok in tokens {
+        if ended == calls {
+            break
+        }
+        let s = src.text[tok.start..tok.end]
+        if s == "(" or s == "[" or s == "{" {
+            level += 1
+        } else if level == 0 and s == "," {
+            break
+        } else if level == 0 and s == ")" {
+            ended += 1
+        } else if s == ")" or s == "]" or s == "}" {
+            level -= 1
+        }
+    }
+    return ended
+}
+
+fn comment_token(tok Token) -> bool => tok.kind == TK.LineComment or tok.kind == TK.BlockComment
+
+// What follows the closing brace of a block or declaration with one plain statement
+// on one line, or -1. Its header starts at word and has its opening brace at open.
+fn short_end(tokens []Token, word int, open int) -> int {
+    var depth = 0
+    for i in word + 1..len(tokens) {
+        let tok = tokens[i]
+        if tok.kind == TK.Eof or tok.kind == TK.Newline or comment_token(tok) {
+            return -1
+        }
+        let s = tok.value
+        if tok.kind == TK.Ident and (s == "if" or s == "while" or s == "for" or s == "match") {
+            return -1
+        }
+        if tok.kind != TK.Symbol {
+            continue
+        }
+        // An arena block goes over several lines, like the loops above.
+        if i == open + 2 and s == "{" and tokens[i - 1].kind == TK.Ident and tokens[i - 1].value == "arena" {
+            return -1
+        }
+        // A block inside follows an else or starts a statement.
+        let inner = s == "{" and i > open and (tokens[i - 1].value == "{" or tokens[i - 1].value == "else")
+        if (s == ";" and depth == 1) or inner {
+            return -1
+        }
+        if i >= open and (s == "(" or s == "[" or s == "{") {
+            depth += 1
+        } else if i > open and (s == ")" or s == "]" or s == "}") {
+            depth -= 1
+            if depth == 0 {
+                return i + 1
+            }
+        }
+    }
+    return -1
+}
+
+// Whether a declaration or a block was written on one line, with every else that
+// follows it. A block holds at most one statement, without another block.
+fn one_line(tokens []Token, word int, open int) -> bool {
+    var start = word
+    var at = short_end(tokens, word, open)
+    while at >= 0 and else_follows(tokens, at) {
+        if tokens[at].kind != TK.Ident {
+            return false
+        }
+        start = at
+        at += 1
+        if tokens[at].kind == TK.Ident and tokens[at].value == "if" {
+            start = at
+            at = header_end(tokens, at)
+        }
+        if tokens[at].kind != TK.Symbol or tokens[at].value != "{" {
+            return false
+        }
+        at = short_end(tokens, start, at)
+    }
+    return at >= 0
+}
+
+// The first brace after a word that is not inside parentheses or brackets.
+fn header_end(tokens []Token, word int) -> int {
+    var depth = 0
+    for i in word..len(tokens) - 1 {
+        if tokens[i].kind == TK.Symbol {
+            let s = tokens[i].value
+            if depth == 0 and s == "{" {
+                return i
+            }
+            if s == "(" or s == "[" or s == "{" {
+                depth += 1
+            } else if s == ")" or s == "]" or s == "}" {
+                depth -= 1
+            }
+        }
+    }
+    return len(tokens) - 1
+}
+
+fn else_follows(tokens []Token, from int) -> bool {
+    for tok in tokens[from..] {
+        if tok.kind != TK.Newline and not comment_token(tok) {
+            return tok.kind == TK.Ident and tok.value == "else"
+        }
+    }
+    return false
+}
+
+// Whether only a line break that fmt adds follows a semicolon, which then says
+// nothing. one_spelling has already dropped one that ends its line.
+fn stray(tokens []Token, i int) -> bool {
+    let next = tokens[i + 1]
+    return next.kind != TK.Eof and next.kind != TK.Newline and not comment_token(next) and
+    not (next.kind == TK.Ident and next.value == "else")
+}
+
+// Whether a word is the start of an arena block. Other uses of the name arena are not
+// followed by a brace, or are records, which start with the name of a field.
+fn opens_arena(src *Source, tokens []Token, frame *Frame, prev Previous, fresh bool) -> bool {
+    if src.text[tokens[0].start..tokens[0].end] != "arena" {
+        return false
+    }
+    let left = prev.spelling
+    let first = left == "" or left == "{" or left == ";" or left == "=>" or (fresh and prev.operand)
+    let block = frame.group == Group.Root or frame.group == Group.Block or (frame.group == Group.Match and left == "=>")
+    if not first or not block {
+        return false
+    }
+    var words = ["", "", ""]
+    var count = 0
+    for i in 1..len(tokens) {
+        let kind = tokens[i].kind
+        if count == 3 or kind == TK.Eof {
+            break
+        }
+        if (kind == TK.Newline and count > 0) or kind == TK.LineComment or kind == TK.BlockComment {
+            continue
+        }
+        words[count] = src.text[tokens[i].start..tokens[i].end]
+        count += 1
+    }
+    return words[0] == "{" and words[2] != ":"
+}
+
+// The next token that is not a line break or a comment.
+fn significant(tokens []Token, from int) -> int {
+    var i = from
+    while tokens[i].kind == TK.Newline or comment_token(tokens[i]) {
+        i += 1
+    }
+    return i
+}
+
+// Where the group that a bracket opens ends, or -1. A header keeps its parentheses if
+// they hold a brace, a default, a comment or a line break.
+fn plain_group(tokens []Token, open int) -> int {
+    var depth = 0
+    for i in open..len(tokens) {
+        let tok = tokens[i]
+        if tok.kind == TK.Eof or tok.kind == TK.Newline or comment_token(tok) or (tok.kind == TK.Ident and tok.value == "else") {
+            return -1
+        }
+        if tok.kind != TK.Symbol {
+            continue
+        }
+        let s = tok.value
+        if s == "{" or s == "}" or (s == "," and depth == 1) {
+            return -1
+        }
+        if s == "(" or s == "[" {
+            depth += 1
+        } else if s == ")" or s == "]" {
+            depth -= 1
+            if depth == 0 {
+                return i
+            }
+        }
+    }
+    return -1
+}
+
+// What a bracket holds, as far as another spelling depends on it.
+enum Inside { Values, Block, Fields, Cases }
+
+enum Naming { Other, Typed, Declared }
+
+// Whether nothing else stands on the line after a semicolon.
+fn ends_line(tokens []Token, semicolon int) -> bool {
+    let after = tokens[significant(tokens, semicolon + 1)]
+    if (after.kind == TK.Ident and after.value == "else") or (after.kind == TK.Symbol and after.value == "{") {
+        return false
+    }
+    for tok in tokens[semicolon + 1..] {
+        if tok.kind == TK.Newline or tok.kind == TK.LineComment or tok.kind == TK.Eof or (tok.kind == TK.Symbol and tok.value == "}") {
+            return true
+        }
+        if tok.kind != TK.Symbol or tok.value != ";" {
+            // What follows a block comment here moves to a line of its own.
+            return false
+        }
+    }
+    return true
+}
+
+// Whether the brace of a body comes next, apart from parentheses that go.
+fn body_after(tokens []Token, gone []bool, from int) -> bool {
+    var i = significant(tokens, from)
+    while gone[i] {
+        i = significant(tokens, i + 1)
+    }
+    return tokens[i].kind == TK.Symbol and tokens[i].value == "{"
+}
+
+// The program with one spelling for what the parser takes in two: and, or and not for
+// their signs, var x = 1 for x := 1, no colon before a type, no parentheses around a
+// whole header and no semicolon at the end of a line.
+fn one_spelling(src *Source, tokens []Token) -> *Source {
+    var out = buffer(src.mem)
+    var copied = 0
+    let stack = alloc(Inside, len(tokens) + 1)
+    defer free(stack)
+    stack[0] = Inside.Block
+    var depth = 0
+    // The closing parentheses to leave out.
+    let gone = alloc(bool, len(tokens))
+    defer free(gone)
+    // The last word that decides what the next brackets hold.
+    var word = ""
+    // The token before this one, without comments, and whether it ends a value.
+    var left = "\n"
+    var operand = false
+    // What a colon or := after this token would mean.
+    var name = Naming.Other
+    for i in 0..len(tokens) {
+        let tok = tokens[i]
+        if tok.kind == TK.Eof {
+            break
+        }
+        if comment_token(tok) {
+            continue
+        }
+        let s = src.text[tok.start..tok.end]
+        let next = tokens[significant(tokens, i + 1)]
+        let inside = stack[depth]
+        let first = left == "\n" or left == "{" or left == ";" or left == "=>"
+        let signs = tok.kind == TK.Symbol
+        // Where a value has to start, these signs are from another language, as in || f(x).
+        // They stay for the message about them.
+        let joins = match left {
+            "(", "[", ",", "=", ":=", "=>", "return", "&&", "||", "!", "and", "or", "not" => false,
+            _ => true
+        }
+        var instead = s
+        if gone[i] {
+            instead = " "
+        } else if signs and s == "&&" and joins {
+            instead = " and "
+        } else if signs and s == "||" and joins {
+            instead = " or "
+        } else if signs and s == "!" and not operand {
+            instead = " not "
+        } else if signs and s == ":=" and name == Naming.Declared {
+            instead = " = "
+        } else if signs and s == ":" and name == Naming.Typed and next.value != ":" {
+            instead = " "
+        } else if signs and s == ";" and inside != Inside.Values and ends_line(tokens, i) {
+            instead = ""
+        } else if signs and s == "(" and (left == "if" or left == "while" or left == "match" or left == "in") {
+            let close = plain_group(tokens, i)
+            if close > i + 1 and body_after(tokens, gone, close + 1) {
+                gone[close] = true
+                gone[i] = true
+                instead = " "
+            }
+        }
+        let named = tok.kind == TK.Ident and next.kind == TK.Symbol
+        if named and next.value == ":=" and first and inside == Inside.Block {
+            instead = cat(src.mem, "var ", s)
+        }
+        if instead != s {
+            put(&out, src.text[copied..tok.start])
+            put(&out, instead)
+            copied = tok.end
+        }
+        if signs and (s == "(" or s == "[" or s == "{") {
+            depth += 1
+            stack[depth] = match s {
+                "{" => match word {
+                    "struct" => Inside.Fields,
+                    "enum" => Inside.Cases,
+                    _ => Inside.Block
+                },
+                "(" => match word == "fn" or inside == Inside.Cases {
+                    true => Inside.Fields,
+                    false => Inside.Values
+                },
+                _ => Inside.Values
+            }
+            if s != "[" {
+                word = ""
+            }
+        } else if signs and depth > 0 and (s == ")" or s == "]" or s == "}") {
+            depth -= 1
+        }
+        if tok.kind == TK.Ident and (s == "struct" or s == "enum" or s == "fn") {
+            word = s
+        }
+        // Whether a colon after this name only separates it from its type.
+        let field = inside == Inside.Fields and (left == "\n" or left == "{" or left == "(" or left == "," or left == ";")
+        name = Naming.Other
+        if tok.kind == TK.Ident and (field or left == "let" or left == "var" or left == "const" or left == "own") {
+            name = Naming.Typed
+        } else if named and instead != s {
+            name = Naming.Declared
+        }
+        if gone[i] {
+            continue
+        }
+        left = match tok.kind {
+            TK.Newline => "\n",
+            _ => s
+        }
+        operand = match tok.kind {
+            TK.Ident => operand_word(s),
+            TK.Symbol => s == ")" or s == "]" or s == "}",
+            _ => tok.kind != TK.Newline
+        }
+    }
+    if copied == 0 {
+        return src
+    }
+    put(&out, src.text[copied..])
+    return source(src.mem, src.path, content(&out), src.json)
+}
+
+fn format_source(given *Source) -> str {
+    let written = lex(given)
+    let src = one_spelling(given, written)
+    var tokens = written
+    if src != given {
+        tokens = lex(src)
+    }
     var out = buffer(src.mem)
     reserve(&out, len(src.text))
     let stack = alloc(Frame, 257)
     defer free(stack)
+    stack[0].line = -1
+    stack[0].word = -1
     var depth = 0
+    var line = 0
     var prev = Previous { spelling: "", operand: false, prefix: false, ty: false, type_name: false }
     var lines = 0
     var split = false
     var comment = false
-    for tok in tokens {
+    // Whether a line ended since the last token that is not a comment.
+    var ended = true
+    // Whether the next brace starts a block that is a statement, which always expands.
+    var alone = false
+    // What the closing brace before this token closed.
+    var closed = Group.Root
+    for i in 0..len(tokens) {
+        let tok = tokens[i]
         if tok.kind == TK.Eof {
             break
         }
@@ -174,27 +534,38 @@ fn format_source(src *Source) -> str {
             if lines < 2 {
                 lines += 1
             }
+            ended = true
             continue
         }
         let s = src.text[tok.start..tok.end]
-        let is_comment = tok.kind == TK.LineComment or tok.kind == TK.BlockComment
+        let is_comment = comment_token(tok)
         let closing = s == ")" or s == "]" or s == "}"
         let group = stack[depth].group
+        // Whether each item goes on a line of its own.
+        let breaks = expanded(group) and not stack[depth].flat
+        var indent = stack[depth].indent
+        if s == ";" and (group == Group.Root or breaks) and tokens[i + 1].value == ";" and tokens[i + 1].kind == TK.Symbol {
+            // The next one says the same.
+            continue
+        }
         if closing {
+            indent -= 1
             if delimiter(group) != s {
                 fail(src, tok.start, cat3(src.mem, "unexpected '", s, "'"))
             }
             depth -= 1
         }
         let left = prev.spelling
-        let expand = closing and expanded(group) and (left != "{" or comment)
-        if out.size != 0 {
+        let expand = closing and breaks and (left != "{" or comment)
+        let dropped = s == ";" and (group == Group.Root or breaks) and stray(tokens, i)
+        if out.size != 0 and not dropped {
             if lines > 0 or expand or (split and not is_comment and not closing) {
+                line += 1
                 push_byte(&out, '\n')
                 if lines == 2 {
                     push_byte(&out, '\n')
                 }
-                for i in 0..depth {
+                for j in 0..indent {
                     put(&out, "    ")
                 }
             } else if is_comment or (comment and s != "," and s != ";" and s != ")" and s != "]") or
@@ -203,37 +574,85 @@ fn format_source(src *Source) -> str {
             }
         }
         let fresh = lines > 0
-        lines = 0
-        put(&out, s)
+        if not dropped {
+            lines = 0
+            put(&out, s)
+        }
         comment = is_comment
         if comment {
+            // The compiler reads a comment over several lines as a line break.
+            for c in s {
+                ended = ended or c == '\n' or c == '\r'
+            }
             continue
         }
 
+        let frame = &stack[depth]
         var pattern = false
         if group == Group.Match and not closing {
             // A line break or a comma ends an arm, but commas join its patterns.
-            let frame = &stack[depth]
             if fresh and (prev.operand or left == "return") {
                 frame.arrow = false
             }
             pattern = s == "," and not frame.arrow
             frame.arrow = s == "=>" or (frame.arrow and s != "," and s != ";")
         }
-        let open = next_group(&stack[depth], left, s, prev.ty, prev.type_name)
+        if opens_arena(src, tokens[i..], frame, prev, fresh) {
+            frame.header = Group.Block
+            alone = true
+        }
+        if s == "{" and frame.header == Group.Root and frame.matches == 0 and (group == Group.Root or group == Group.Block) and
+        (ended or left == ";" or left == "{") {
+            // A block that is a statement. A record starts with its name.
+            frame.header = Group.Block
+            alone = true
+        }
+        ended = false
+        let open = next_group(frame, left, s, prev.ty, prev.type_name)
+        let chained = s == "else" and closed == Group.Block
+        if chained {
+            // An else is on the line of its if when both stay as they were.
+            frame.linked = true
+        }
+        if s == "if" or s == "while" or s == "for" or s == "struct" or s == "enum" or s == "fn" or s == "test" or s == "else" or s == "=>" {
+            frame.word = i
+        }
         if open != Group.Root {
             if depth == 256 {
-                fail(src, tok.start, "nesting too deep")
+                fail(src, tok.start, "brackets nest more than 256 levels deep. Split the expression")
             }
+            // A block that starts on the line of its call is indented once.
+            var calls = 0
+            while s == "{" and stack[depth - calls].line == line {
+                calls += 1
+            }
+            var inside = stack[depth - last_argument(src, tokens[i..], calls)].indent + 1
+            if frame.linked {
+                inside = frame.within
+            }
+            frame.within = inside
             depth += 1
-            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, arrow: false }
+            stack[depth] = Frame { group: open, header: Group.Root, matches: 0, around: 0, arrow: false, indent: inside, within: 0, line: -1, word: -1, flat: false, chain: false, linked: false }
+            if (open == Group.Block and not alone) or open == Group.Struct or open == Group.Enum {
+                stack[depth].flat = match frame.linked {
+                    true => frame.chain,
+                    false => one_line(tokens, frame.word, i)
+                }
+                frame.chain = stack[depth].flat
+                frame.linked = false
+            }
+            alone = false
+            if open == Group.Parens and prev.operand {
+                stack[depth].line = line
+            }
         }
-        split = expanded(open) or (s == "," and braced_list(group) and not pattern) or
-        (s == ";" and (group == Group.Root or expanded(group)))
+        split = (expanded(open) and not stack[depth].flat) or (s == "," and breaks and braced_list(group) and not pattern) or
+        (s == ";" and (group == Group.Root or breaks))
 
         let name = tok.kind == TK.Ident
         let field = group == Group.Params or group == Group.ExternParams or group == Group.Struct
         let typed = name and (left == "let" or left == "var" or left == "const" or
+            (left == "own" and not fresh and not prev.ty and operand_word(s)) or
             (field and (left == "(" or left == "{" or left == "," or left == ";" or fresh)))
         let prefix = s == "!" or s == "~" or s == "?" or
         ((s == "-" or s == "+" or s == "&" or s == "*") and (fresh or not prev.operand or prev.ty))
@@ -242,6 +661,10 @@ fn format_source(src *Source) -> str {
         tok.kind == TK.Str or s == ")" or s == "]" or s == "}"
         let ty = typed or type_end or s == "->" or s == "as" or s == ":" or
         (s == "(" and (left == "alloc" or left == "sizeof")) or ((s == "*" or s == "?") and prev.ty) or open == Group.TypeArgs or (s == "," and group == Group.TypeArgs)
+        closed = match s {
+            "}" => group,
+            _ => Group.Root
+        }
         prev = Previous { spelling: s, operand: operand, prefix: prefix or type_end, ty: ty, type_name: name and prev.ty and not typed }
     }
     if depth != 0 {
@@ -258,6 +681,6 @@ test "formatting preserves comments, literal spelling and line boundaries" {
     defer drop_arena(&mem)
     let code = "// π\r\nfn f(x int)->int{return x+0x1}\nprintln(f(2))"
     let output = format_source(source(&mem, "example", code, false))
-    assert(output == "// π\nfn f(x int) -> int {\n    return x + 0x1\n}\nprintln(f(2))\n")
+    assert(output == "// π\nfn f(x int) -> int { return x + 0x1 }\nprintln(f(2))\n")
     assert(output == format_source(source(&mem, "example", output, false)))
 }

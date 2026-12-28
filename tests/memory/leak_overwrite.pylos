@@ -1,0 +1,13 @@
+// MISTAKE: a var holding an owned str is overwritten in a loop. mistake-line=5 use-line=-
+fn main() {
+    var label = concat("start")
+    for i in 0..3 {
+        label = concat("step ", i)
+    }
+    println(label)
+    free(label)
+}
+
+test "run" {
+    main()
+}

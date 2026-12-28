@@ -1,0 +1,19 @@
+// OK twin of df_alias: the corrected program, no mistake.
+fn main() {
+    let a = alloc(int, 4)
+    let b = a
+    a[0] = 1
+    println(b[0])
+    free(a)
+    let c = alloc(int, 4)
+    let d = alloc(int, 4)
+    c[0] = 1
+    d[0] = 2
+    println(c[0], d[0])
+    free(c)
+    free(d)
+}
+
+test "run" {
+    main()
+}

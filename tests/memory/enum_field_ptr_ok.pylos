@@ -1,0 +1,19 @@
+// OK twin of enum_field_ptr: the corrected program, no mistake.
+enum Value {
+    Num(n int),
+    Name(text str)
+}
+
+fn main() {
+    var v = Value.Num(5)
+    let p = &v.n
+    *p = 1234
+    v = Value.Name("hi")
+    if v == Value.Name {
+        println(len(v.text), " ", v.text)
+    }
+}
+
+test "run" {
+    main()
+}

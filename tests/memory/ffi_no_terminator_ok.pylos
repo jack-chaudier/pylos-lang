@@ -1,0 +1,12 @@
+// OK twin of ffi_no_terminator: the corrected program, no mistake.
+extern fn strlen(s *byte) -> uint
+
+fn main() {
+    let word = concat("abc\0")
+    defer free(word)
+    println(strlen(data(word)))
+}
+
+test "run" {
+    main()
+}

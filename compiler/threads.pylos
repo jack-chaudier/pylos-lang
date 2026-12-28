@@ -1,0 +1,2277 @@
+// Whether a thread is joined before memory that it was given is freed. A variable has a
+// link to each place that its value may come from. A thread that can reach an owned
+// variable or an arena that way must be joined on every way to its release, in one of two
+// forms that Flow recognizes. This rejects a join in any other form, so that nothing that
+// is accepted here has to be believed.
+import "habits"
+import "arena"
+import "ast"
+import "body"
+import "calls"
+import "checked"
+import "core"
+import "enums"
+import "expr"
+import "lifetime"
+import "methods"
+import "program"
+import "recover"
+import "stmt"
+import "trace"
+import "types"
+
+// Something that a value may refer to.
+struct Link {
+    to *Binding
+    // Whether it was read out of the storage of that variable.
+    inside bool
+    // Whether it lies in the storage that the value refers to.
+    holds bool
+    // Whether it is that variable, an array or a record, that the value points to.
+    at bool
+    next *Link
+}
+
+struct Thread {
+    n *Node
+    uses *Link
+    // The variable that keeps it, if it has one of the two forms, and where that was
+    // declared. many is set for an array, slice or List of threads.
+    name str
+    made *Node
+    many bool
+    // What the function declares later has a higher order.
+    order int
+    next *Thread
+    // The next one that the block started, and the threads that it is followed with.
+    later *Thread
+    group *Company
+    mate *Thread
+    // The index of a store that may take its place in the list, or what may take it out.
+    clash *Node
+    taken *Node
+    // The last search that came here, and the store that it found.
+    mark int
+    item *Stored
+    // How many loops had begun when it was first stored, or 0.
+    since int
+    // The one before it in the same place of Body.places.
+    chain *Thread
+}
+
+// A return that gives an owned variable to the caller.
+struct Handed {
+    n *Node
+    item *Binding
+    next *Handed
+}
+
+// The binding that stands for the arena that a variable of a scope belongs to, or null.
+fn arena_owner(from *Scope) -> *Binding {
+    var s = from
+    while s != null and s.owner == null {
+        s = s.prev
+    }
+    if s == null {
+        return null
+    }
+    return s.owner
+}
+
+fn add_link(b *Body, list **Link, to *Binding, inside bool) {
+    if to == null {
+        return
+    }
+    let link = take(b.mem, sizeof(Link)) as *Link
+    link.to = to
+    link.inside = inside
+    link.next = *list
+    *list = link
+}
+
+// Whether what a type holds is read through a pointer.
+fn apart(ty *Type) -> bool => ty != null and (ty.kind == T.Ptr or ty.kind == T.Slice or ty.kind == T.Str or collection(ty))
+
+// Whether this is a List, Heap, Map or Builder of the library, whose free leaves its items.
+fn collection(ty *Type) -> bool {
+    let name = owner_name(ty)
+    if name != "List" and name != "Heap" and name != "Map" and name != "Builder" {
+        return false
+    }
+    let d = type_decl(ty)
+    return d != null and standard(d.src)
+}
+
+// Whether a copy of a value shares the items of a collection in it. Then it is no advice
+// to change a copy, because that can change the original or leave it with freed memory.
+fn shares_items(ty *Type) -> bool {
+    if ty.kind != T.Record or ty.fields == null {
+        return find_shared(ty)
+    }
+    if ty.shares == 0 {
+        ty.shares = 1 + find_shared(ty) as int
+    }
+    return ty.shares == 2
+}
+
+fn find_shared(ty *Type) -> bool {
+    if ty.kind == T.Option or ty.kind == T.Array {
+        return shares_items(ty.inner)
+    }
+    if collection(ty) {
+        return true
+    }
+    if ty.kind == T.Record {
+        var f = ty.fields
+        while f != null {
+            if shares_items(f.ty) {
+                return true
+            }
+            f = f.next
+        }
+    }
+    return false
+}
+
+// List what the value of an expression may refer to. inside is set for a value that is
+// read out of it.
+fn sources(b *Body, n *Node, inside bool, list **Link) {
+    let k = n.kind
+    let ty = probe(b, n).ty
+    if (ty != null and not refers(ty)) or k == K.Str or k == K.Null or k == K.None {
+        return
+    }
+    if k == K.Name {
+        add_link(b, list, find_binding(b, n.name), inside)
+        return
+    }
+    if k == K.Held {
+        if n.a != null {
+            sources(b, n.a, inside, list)
+        }
+        return
+    }
+    if k == K.Alloc {
+        add_link(b, list, arena_owner(b.scope), false)
+        return
+    }
+    if k == K.Unary and n.name == "&" {
+        address(b, n.a, inside, list)
+        return
+    }
+    if k == K.Field or k == K.Index or k == K.Unary {
+        sources(b, n.a, inside or k == K.Unary or apart(probe(b, n.a).ty), list)
+        return
+    }
+    if k == K.Slice and probe(b, n.a).ty != null and probe(b, n.a).ty.kind == T.Array {
+        address(b, n.a, inside, list)
+        return
+    }
+    if k == K.Slice or k == K.Cast {
+        sources(b, n.a, inside, list)
+        return
+    }
+    if k == K.Default or k == K.Binary {
+        sources(b, n.a, inside, list)
+        sources(b, n.b, inside, list)
+        return
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null {
+            sources(b, arm.b, inside, list)
+            arm = arm.next
+        }
+        return
+    }
+    if k == K.Record or k == K.Array or k == K.Repeat or first_part(b, n) != null {
+        if k == K.Record and n.flag and ty != null and collects(b, ty) {
+            // A collection that is not named gets its storage where the record is.
+            add_link(b, list, arena_owner(b.scope), false)
+        }
+        var part = first_part(b, n)
+        while part != null {
+            sources(b, part_value(n, part), inside, list)
+            part = part.next
+        }
+        return
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call != null and call.kind == K.Call {
+        called(b, call, inside, list)
+    }
+}
+
+// The same for a call. The result of a function can be memory that it allocated.
+fn called(b *Body, n *Node, inside bool, list **Link) {
+    if built_in(b, n) {
+        if n.name == "concat" or n.name == "stdin" {
+            add_link(b, list, arena_owner(b.scope), false)
+        } else if n.name == "data" or n.name == "text" or n.name == "view" {
+            sources(b, n.a, inside, list)
+        } else if n.name == "arg" and expr_count(n.a) > 1 {
+            sources(b, n.a.next, inside, list)
+        }
+        return
+    }
+    let d = global(b.p, n)
+    if d == null or d.n.kind != K.Fn {
+        return
+    }
+    let known = standard(d.src)
+    let makes = known and match d.n.name {
+        "io_read", "io_lines", "io_read_line", "io_list", "json_parse", "join", "str.replace", "str.to_lower", "str.to_upper" => true,
+        "List.new", "Heap.new", "Map.new", "Builder.new", "JsonWriter.new", "JsonWriter.pretty" => true,
+        _ => false
+    }
+    if makes or (known and allocates(d)) or (not known and not d.n.flag and not returns_borrowed(b.p, d)) {
+        add_link(b, list, arena_owner(b.scope), false)
+    }
+    if makes {
+        return
+    }
+    var item = n.a
+    var index = 0
+    while item != null {
+        if known {
+            // Ask nothing that would read the body of a library function. The result can
+            // be a view of a text or hold items of a collection.
+            let ty = probe(b, item).ty
+            let whole = match d.n.name {
+                "List.view", "Builder.view", "Builder.take", "Map.view", "Map.at" => true,
+                _ => ty == null or not collection(pointee(ty))
+            }
+            let copies = d.n.name == "clone" or d.n.name == "List.from"
+            var from = item
+            if copies and from.kind == K.Slice {
+                from = from.a
+            }
+            if copies and not apart(probe(b, from).ty) {
+                // The items of an array are in the array itself, and now in the copy.
+                let before = *list
+                sources(b, from, false, list)
+                var link = *list
+                while link != before {
+                    link.holds = true
+                    link = link.next
+                }
+            } else {
+                sources(b, item, inside or copies or not whole, list)
+            }
+        } else if d.n.flag or returns_parameter(b.p, d, index) {
+            sources(b, item, inside, list)
+        }
+        item = item.next
+        index += 1
+    }
+}
+
+// List what a pointer to a place may refer to. A variable in an arena block ends with it.
+fn address(b *Body, place *Node, inside bool, list **Link) {
+    if place.kind == K.Name {
+        var s = b.scope
+        while s != null {
+            let item = local(s, place.name)
+            if item != null {
+                // What is read through a pointer to an array or a record is part of it.
+                let at = not apart(item.v.ty)
+                add_link(b, list, item, inside and not at)
+                (*list).at = at
+                add_link(b, list, arena_owner(s), false)
+                return
+            }
+            s = s.prev
+        }
+        return
+    }
+    if (place.kind == K.Field or place.kind == K.Index) and not apart(probe(b, place.a).ty) {
+        address(b, place.a, inside, list)
+        return
+    }
+    if place.kind == K.Field or place.kind == K.Index or (place.kind == K.Unary and place.name == "*") {
+        sources(b, place.a, inside, list)
+        return
+    }
+    sources(b, place, inside, list)
+}
+
+// A new variable has this value, or an item of it.
+fn link_name(b *Body, name str, from *Node, item bool) {
+    if not b.src.spawns or from == null {
+        return
+    }
+    let made = local(b.scope, name)
+    if made == null or not refers(made.v.ty) {
+        return
+    }
+    var inside = false
+    if item {
+        // An iterator is a record, and gives what it goes over.
+        inside = from.kind != K.Array and from.kind != K.Repeat and apart(probe(b, from).ty)
+    }
+    sources(b, from, inside, &made.links)
+}
+
+// A place gets this value, or what list has if there is none.
+fn link_place(b *Body, place *Node, from *Node, holds bool, list *Link) {
+    if not b.src.spawns {
+        return
+    }
+    var found = list
+    if from != null {
+        sources(b, from, false, &found)
+    }
+    var through = holds
+    var x = place
+    while x.kind != K.Name {
+        if x.kind == K.Method or x.kind == K.Call {
+            through = true
+            if x.kind == K.Method {
+                x = method_call(b, x)
+                if x == null {
+                    return
+                }
+            }
+        } else if x.kind == K.Unary and x.name == "&" {
+            x = x.a
+            continue
+        } else if x.kind != K.Field and x.kind != K.Index and x.kind != K.Slice and x.kind != K.Unary and x.kind != K.Cast {
+            return
+        } else {
+            through = through or x.kind == K.Unary or (x.kind != K.Cast and apart(probe(b, x.a).ty))
+        }
+        x = x.a
+        if x == null {
+            return
+        }
+    }
+    let root = find_binding(b, x.name)
+    if root == null or found == null {
+        return
+    }
+    b.search += 1
+    spread(b, root, found, through, through)
+}
+
+// Store the links in a variable, and in those that it leads to if it is a pointer.
+fn spread(b *Body, item *Binding, found *Link, holds bool, further bool) {
+    if item.direct == b.search {
+        return
+    }
+    item.direct = b.search
+    let before = item.links
+    var link = found
+    while link != null {
+        var old = item.links
+        let held = holds or link.holds
+        while old != null and (old.to != link.to or old.inside != link.inside or old.holds != held or old.at != link.at) {
+            old = old.next
+        }
+        if old == null and link.to != item {
+            add_link(b, &item.links, link.to, link.inside)
+            item.links.holds = held
+            item.links.at = link.at
+        }
+        link = link.next
+    }
+    link = before
+    while link != null and further {
+        spread(b, link.to, found, true, true)
+        link = link.next
+    }
+}
+
+// A function of the program may store its arguments, and memory that it allocates, in
+// what it has a pointer to. The library only does so where only_adds says.
+fn link_call(b *Body, n *Node, d *Decl) {
+    if not b.src.spawns or n.a == null {
+        return
+    }
+    if standard(d.src) {
+        if only_adds(d) or d.n.name == "Map.at" or d.n.name == "fill" {
+            var item = n.a.next
+            while item != null {
+                link_place(b, n.a, item, true, null)
+                item = item.next
+            }
+        }
+        return
+    }
+    var found *Link = null
+    if not d.n.flag {
+        add_link(b, &found, arena_owner(b.scope), false)
+    }
+    var item = n.a
+    while item != null {
+        sources(b, item, false, &found)
+        item = item.next
+    }
+    item = n.a
+    while item != null {
+        let ty = probe(b, item).ty
+        if ty != null and (ty.kind == T.Ptr or ty.kind == T.Slice) and refers(ty.inner) {
+            link_place(b, item, null, true, found)
+        }
+        item = item.next
+    }
+}
+
+// Whether freeing this variable leaves what was read out of its storage.
+fn leaves_items(b *Body, item *Binding) -> bool {
+    var ty = item.v.ty
+    if ty.kind == T.Option {
+        ty = ty.inner
+    }
+    return collection(ty) or ty.kind == T.Array or (allocation(ty) and (ty.kind != T.Ptr or free_method(b, ty.inner) == null))
+}
+
+// Whether what this variable refers to may be memory that goal frees.
+fn leads(b *Body, item *Binding, inside bool, goal *Binding) -> bool {
+    // An arena has no name, and frees the items as well.
+    if item == goal and (item.name == "" or not (inside and leaves_items(b, item))) {
+        return true
+    }
+    // Each variable is looked at twice at most.
+    if inside {
+        if item.inner == b.search or item.direct == b.search {
+            return false
+        }
+        item.inner = b.search
+    } else {
+        if item.direct == b.search {
+            return false
+        }
+        item.direct = b.search
+    }
+    var link = item.links
+    while link != null {
+        if leads(b, link.to, link.inside or (inside and not link.holds and not link.at), goal) {
+            return true
+        }
+        link = link.next
+    }
+    return false
+}
+
+// Remember a thread, what it was given and what keeps it.
+fn note_thread(b *Body, n *Node) {
+    // An expression can be looked at twice.
+    if noted(b, n) != null {
+        return
+    }
+    var call = n
+    if n.flag {
+        call = method_call(b, n.a)
+    }
+    var uses *Link = null
+    var given = call.a
+    while given != null {
+        sources(b, given, false, &uses)
+        given = given.next
+    }
+    if uses == null {
+        return
+    }
+    let thread = take(b.mem, sizeof(Thread)) as *Thread
+    thread.n = n
+    thread.uses = uses
+    thread.order = b.bound
+    thread.next = b.threads
+    b.threads = thread
+    if b.placed == len(b.places) {
+        let size = 16 + b.placed * 3
+        b.places = view(take(b.mem, size * sizeof(*Thread)) as **Thread, size)
+        var item = thread.next
+        while item != null {
+            place_thread(b, item)
+            item = item.next
+        }
+    }
+    b.placed += 1
+    place_thread(b, thread)
+    let at = b.statement
+    if at == null {
+        return
+    }
+    if at.kind == K.Let or at.kind == K.Var {
+        if at.name != "_" and (at.b == n or listed(at.b, n)) {
+            thread.name = at.name
+            thread.made = at
+            thread.many = at.b != n
+        }
+        return
+    }
+    var keeps *Node = null
+    if at.kind == K.Assign and at.name == "=" and at.a.kind == K.Index and one_start(at.b, n) {
+        keeps = at.a.a
+    } else if at.kind == K.Expr and at.a.kind == K.Method and (at.a.name == "push" or at.a.name == "insert") and one_start(last_given(at.a), n) {
+        keeps = at.a.a
+    }
+    if keeps == null or keeps.kind != K.Name {
+        return
+    }
+    let list = find_binding(b, keeps.name)
+    if list != null and (list.v.ty.kind == T.Array or list.v.ty.kind == T.Slice or collection(list.v.ty)) {
+        thread.name = keeps.name
+        thread.made = list.made
+        thread.many = true
+    }
+}
+
+fn place_thread(b *Body, thread *Thread) {
+    let place = &b.places[thread.n.at % len(b.places)]
+    thread.chain = *place
+    *place = thread
+}
+
+// The thread that this expression starts, if it was given something that ends, or null.
+fn noted(b *Body, n *Node) -> *Thread {
+    if b.placed == 0 {
+        return null
+    }
+    var item = b.places[n.at % len(b.places)]
+    while item != null and item.n != n {
+        item = item.chain
+    }
+    return item
+}
+
+fn last_given(call *Node) -> *Node {
+    var last = call.a.next
+    while last != null and last.next != null {
+        last = last.next
+    }
+    return last
+}
+
+// Whether the value of an expression is always a thread that it starts itself.
+fn all_start(n *Node) -> bool {
+    if n == null or n.kind != K.Match {
+        return n != null and n.kind == K.Spawn
+    }
+    var arm = n.b
+    while arm != null and all_start(arm.b) {
+        arm = arm.next
+    }
+    return arm == null
+}
+
+// Whether a thread is one of those that such a value can be.
+fn one_start(value *Node, n *Node) -> bool => all_start(value) and starts_of(value, n)
+
+fn starts_of(value *Node, n *Node) -> bool {
+    if value.kind != K.Match {
+        return value == n
+    }
+    var arm = value.b
+    while arm != null and not starts_of(arm.b, n) {
+        arm = arm.next
+    }
+    return arm != null
+}
+
+// Whether a thread is an item of an array literal.
+fn listed(list *Node, n *Node) -> bool {
+    if list == null or (list.kind != K.Array and list.kind != K.Repeat) {
+        return false
+    }
+    var item = list.a
+    while item != null and item != n {
+        item = item.next
+    }
+    return item != null
+}
+
+// Remember which owned variables this return gives away on each of its paths.
+fn note_return(b *Body, n *Node) {
+    if not b.src.spawns or n.a == null {
+        return
+    }
+    var s = b.scope
+    while s != null {
+        for head in s.bindings {
+            var item = head
+            while item != null {
+                if item.release != null and gives(b, n.a, item) {
+                    let given = take(b.mem, sizeof(Handed)) as *Handed
+                    given.n = n
+                    given.item = item
+                    given.next = b.handed
+                    b.handed = given
+                }
+                item = item.next
+            }
+        }
+        s = s.prev
+    }
+}
+
+fn gives(b *Body, n *Node, item *Binding) -> bool {
+    if n.kind == K.Name {
+        return find_binding(b, n.name) == item
+    }
+    if n.kind == K.Default {
+        return gives(b, n.a, item) and gives(b, n.b, item)
+    }
+    if n.kind == K.Match {
+        var arm = n.b
+        while arm != null and gives(b, arm.b, item) {
+            arm = arm.next
+        }
+        return arm == null
+    }
+    var part = first_part(b, n)
+    while part != null and not gives(b, part_value(n, part), item) {
+        part = part.next
+    }
+    return part != null
+}
+
+// What a function does with each variable, found in one walk over all of it and kept with the
+// declaration. A name is what index_names bound it to, however it is spelled.
+fn use_of(p *Program, made *Node) -> *Use {
+    if name_use(p, made) == null {
+        note_use(p, made, null)
+    }
+    return name_use(p, made)
+}
+
+// The declaration that a name stands for, or null for one outside of the function.
+fn bound_to(p *Program, n *Node) -> *Node {
+    let use = name_use(p, n)
+    if use == null {
+        return null
+    }
+    return use.bound
+}
+
+fn study(b *Body) {
+    let outer = outer_of(b)
+    index_names(b.p, outer)
+    if outer.n.c == null or name_use(b.p, outer.n.c).studied {
+        return
+    }
+    name_use(b.p, outer.n.c).studied = true
+    study_nodes(b, outer.n.c, Around { block: outer.n.c, call: null, defers: false, step: null })
+}
+
+// Where an expression stands: the first statement of the block around it, the call that gets
+// its value, and whether the call that it is in is deferred.
+struct Around {
+    block *Node
+    call *Node
+    defers bool
+    step *Step
+}
+
+fn new_step(b *Body, n *Node, up *Step) -> *Step {
+    let step = take(b.p.mem, sizeof(Step)) as *Step
+    step.n = n
+    step.up = up
+    let k = n.kind
+    let leaves = k == K.Return or k == K.Break or k == K.Continue or (k == K.While and endless_loop(n)) or (k == K.Expr and never(b, n.a))
+    var x = step
+    while leaves and x != null and not x.leaves {
+        x.leaves = true
+        x = x.up
+    }
+    use_of(b.p, n).step = step
+    return step
+}
+
+// Whether only a break or a return ends this loop.
+fn endless_loop(n *Node) -> bool => n.kind == K.While and n.name == "" and n.a.kind == K.Bool and n.a.flag
+
+fn mention(b *Body, list **Mention, at *Step) {
+    let made = take(b.p.mem, sizeof(Mention)) as *Mention
+    made.at = at
+    made.next = *list
+    *list = made
+}
+
+// Look at every node there is. A name of a list may only stand where allowed_name says, and
+// each other place of it is kept as a stray one.
+fn study_nodes(b *Body, first *Node, at Around) {
+    var n = first
+    var step = at.step
+    while n != null {
+        let k = n.kind
+        if statement_kind(k) {
+            let last = step
+            step = new_step(b, n, at.step)
+            if last != at.step {
+                last.next = step
+            }
+        } else if k == K.Spawn {
+            use_of(b.p, n).step = step
+        }
+        let allowed = allowed_name(b, n)
+        if allowed != null and bound_to(b.p, allowed) != null {
+            mention(b, &use_of(b.p, bound_to(b.p, allowed)).named, step)
+        }
+        if k == K.Assign and n.a.kind == K.Index and n.a.a.kind == K.Name and bound_to(b.p, n.a.a) != null {
+            use_of(b.p, bound_to(b.p, n.a.a)).filled = true
+        }
+        if k == K.Name {
+            note_stray(b, n, at)
+        } else if k == K.Unary and n.name == "&" and n.a.kind == K.Name {
+            note_lent(b, n.a)
+        } else if (k == K.Unary and n.name == "&") or k == K.Method {
+            // Also a pointer to an item.
+            let base = base_of(n.a)
+            if base.kind == K.Name and base != n.a {
+                note_stray(b, base, at)
+            } else if k == K.Method and base.kind == K.Name {
+                note_lent(b, base)
+            }
+        } else if k == K.Assign and n.a.kind == K.Name and bound_to(b.p, n.a) != null {
+            let use = use_of(b.p, bound_to(b.p, n.a))
+            use.grows = use.grows or n.name == "+="
+            use.shrinks = use.shrinks or n.name == "-="
+            mention(b, &use.set, step)
+            if (n.name == "+=" or n.name == "-=") and n.b.kind == K.Int and n.b.number > 0 {
+                step.counts = bound_to(b.p, n.a)
+            }
+        }
+        if allowed != null and at.defers {
+            note_deferred(b, allowed, at)
+        }
+        var part = 0
+        for list in [n.a, n.b, n.c, n.d] {
+            part += 1
+            // The second name of a loop is no use of it.
+            if list != null and not (k == K.Each and part == 3) {
+                var inside = Around { block: at.block, call: null, defers: at.defers or k == K.Defer, step: step }
+                if statement_kind(list.kind) {
+                    inside.block = list
+                } else if k == K.Spawn or k == K.Method or (k == K.Call and not built_in(b, n)) {
+                    inside.call = n
+                } else if k == K.Slice or k == K.Cast or (k == K.Unary and n.name == "&") {
+                    inside.call = at.call
+                }
+                if allowed != null and part == 1 {
+                    study_beside(b, list, allowed, inside)
+                } else {
+                    study_nodes(b, list, inside)
+                }
+            }
+        }
+        if k == K.Let or k == K.Var {
+            let use = use_of(b.p, n)
+            use.block = at.block
+            mention(b, &use.set, step)
+        }
+        n = n.next
+    }
+}
+
+// The same for what stands beside the allowed name, which is the first here or in the first.
+fn study_beside(b *Body, first *Node, allowed *Node, at Around) {
+    if first == allowed {
+        study_nodes(b, first.next, at)
+        return
+    }
+    // The bounds of a slice that a loop goes over.
+    study_nodes(b, first.a.next, at)
+    study_nodes(b, first.b, at)
+    study_nodes(b, first.c, at)
+}
+
+fn statement_kind(k K) -> bool => match k {
+    K.Let, K.Var, K.Assign, K.Expr, K.Return, K.Defer, K.If, K.While, K.Switch, K.Range, K.Each, K.Arena, K.Break, K.Continue, K.Block => true,
+    _ => false
+}
+
+// The name of a list that a node only uses to store in an item, read one, add one, take one
+// out, go over them, ask for the length, free it or put a new list in the variable, or null.
+fn allowed_name(b *Body, n *Node) -> *Node {
+    let k = n.kind
+    let x = n.a
+    if x == null {
+        return null
+    }
+    if k == K.Each and x.a != null and x.a.kind == K.Name and (x.kind == K.Slice or (x.kind == K.Method and x.name == "view")) {
+        return x.a
+    }
+    if x.kind != K.Name {
+        return null
+    }
+    let fits = match k {
+        K.Index, K.Each => true,
+        K.Method => match n.name {
+            "push", "insert", "reserve", "pop", "last", "remove", "truncate", "clear", "free" => true,
+            _ => false
+        },
+        K.Call => (n.name == "len" or n.name == "free") and built_in(b, n),
+        K.Assign => n.name == "=" and new_list(b, n.b),
+        _ => false
+    }
+    if fits {
+        return x
+    }
+    return null
+}
+
+fn note_stray(b *Body, n *Node, at Around) {
+    let made = bound_to(b.p, n)
+    if made == null {
+        return
+    }
+    let use = use_of(b.p, made)
+    mention(b, &use.named, at.step)
+    if use.stray == null {
+        use.stray = n
+        use.given = at.call != null
+    }
+}
+
+// A deferred call runs at the end of its block. Only at the end of the block that declares the
+// list is that after each join.
+fn note_deferred(b *Body, n *Node, at Around) {
+    let made = bound_to(b.p, n)
+    if made == null {
+        return
+    }
+    let use = use_of(b.p, made)
+    if use.stray == null and use.block != at.block {
+        use.stray = n
+        use.early = true
+    }
+}
+
+fn note_lent(b *Body, n *Node) {
+    let made = bound_to(b.p, n)
+    if made != null {
+        use_of(b.p, made).lent = true
+    }
+}
+
+// Whether this is a list that nothing else has.
+fn new_list(b *Body, n *Node) -> bool {
+    if n == null {
+        return false
+    }
+    if n.kind == K.Alloc or n.kind == K.Array or n.kind == K.Repeat {
+        return true
+    }
+    if n.kind == K.Method {
+        return n.name == "new" and n.a.kind == K.Name and n.a.name == "List" and bound_to(b.p, n.a) == null
+    }
+    return n.kind == K.Call and n.name == "List.new"
+}
+
+// The variable at the start of a place.
+fn base_of(n *Node) -> *Node {
+    var x = n
+    while x.kind == K.Field or x.kind == K.Index or x.kind == K.Slice {
+        x = x.a
+    }
+    return x
+}
+
+// The ways that a program can take from the start of a block to its end, as far as they
+// matter to the threads of one variable. A Stage is what may be true where a way arrives.
+struct Stage {
+    // A set of the bits below, or 0 where nothing arrives.
+    bits int
+    // The running threads that a store put in the list, newest first. A push has no index.
+    live *Stored
+    // The first of those that run and have no index, and the first that a join can miss.
+    kept *Thread
+    dropped *Thread
+}
+
+// No thread runs. For a list this only says that something arrives.
+const free_bit = 1
+// One runs, and a join of the whole variable finds it.
+const kept_bit = 2
+// One runs, and no join can be sure to find it.
+const lost_bit = 4
+// One runs, and a defer joins it.
+const later_bit = 8
+
+// A store in the list of a thread that still runs. An index is different in each pass of the
+// loops in row and column, by the number of their current run, or as the counter changes.
+// moved is set once that has happened, so that the same store takes another place.
+struct Stored {
+    thread *Thread
+    slot *Node
+    row int
+    column int
+    counter *Node
+    moved bool
+    span Span
+    // All indexes from here on, if each is in a range of numbers.
+    all Numbers
+    next *Stored
+}
+
+// The first and the end of a range that an index is in, if they have the same value wherever
+// they stand.
+struct Span {
+    low *Node
+    high *Node
+    whole bool
+    known bool
+}
+
+struct Numbers {
+    low uint
+    high uint
+    known bool
+}
+
+struct Turning {
+    n *Node
+    run int
+    prev *Turning
+}
+
+// The threads of one variable that use something that this block frees.
+struct Company {
+    name str
+    made *Node
+    // Whether it is an array, slice or List of threads, and whether only this function, by this
+    // name, can store in it.
+    many bool
+    sole bool
+    first *Thread
+    last *Thread
+    items *Link
+    round int
+    next *Company
+}
+
+struct Flow {
+    b *Body
+    // The variable and its threads. The group is null in a loop that joins threads.
+    group *Company
+    name str
+    made *Node
+    many bool
+    // In a loop over the indexes of a list, the declaration of that list and the index.
+    list *Node
+    index str
+    // The loops around this and how many there were so far.
+    turning *Turning
+    runs int
+    // What arrives at the end of the innermost one by a break and by a continue, and the
+    // stores from before it.
+    broken Stage
+    continued Stage
+    base *Stored
+    // Whether some store has an index with a counter, or a range with a let.
+    counters bool
+    lets bool
+    // The first thread that may be left behind, and the first place that leaves it.
+    worst *Thread
+    leaves *Node
+    // The first thread that the last expression started.
+    seen *Thread
+    // The round of the statements that matter to the variable, or 0 to go through all, and
+    // the last counter that moved on, with the stores after that.
+    round int
+    counted *Node
+    counted_live *Stored
+}
+
+// Mark statements and those around them for this walk.
+fn ask_for(f *Flow, list *Mention) {
+    var item = list
+    while item != null {
+        ask_step(f, item.at)
+        item = item.next
+    }
+}
+
+fn ask_step(f *Flow, step *Step) {
+    var x = step
+    while x != null and x.round != f.round {
+        x.round = f.round
+        x = x.up
+    }
+}
+
+// Mark the statements that give a variable of an index another value.
+fn ask_set(f *Flow, made *Node) {
+    if f.round == 0 or made == null {
+        return
+    }
+    let use = use_of(f.b.p, made)
+    if use.round != f.round {
+        use.round = f.round
+        ask_for(f, use.set)
+    }
+}
+
+// Whether a statement changes nothing for the variable.
+fn passes(f *Flow, step *Step, state Stage) -> bool {
+    return f.round != 0 and not step.leaves and (step.round != f.round or (step.counts != null and step.counts == f.counted and state.live == f.counted_live))
+}
+
+fn no_stage() -> Stage => Stage { bits: 0, live: null, kept: null, dropped: null }
+
+fn new_flow(b *Body, name str, made *Node) -> Flow {
+    let nothing = no_stage()
+    return Flow {
+        b: b, group: null, name: name, made: made, many: false, list: null, index: "", turning: null, runs: 0,
+        broken: nothing, continued: nothing, base: null, counters: false, lets: false, worst: null, leaves: null, seen: null, round: 0, counted: null, counted_live: null
+    }
+}
+
+fn turn(state int, from int, to int) -> int {
+    if (state & from) == 0 {
+        return state
+    }
+    return (state & ~from) | to
+}
+
+fn contains(n *Node, goal *Node) -> bool {
+    if n == null or goal == null {
+        return false
+    }
+    if n == goal {
+        return true
+    }
+    for first in [n.a, n.b, n.c, n.d] {
+        var x = first
+        while x != null {
+            if contains(x, goal) {
+                return true
+            }
+            x = x.next
+        }
+    }
+    return false
+}
+
+fn first_of(x *Thread, y *Thread) -> *Thread {
+    if x == null or (y != null and y.n.at < x.n.at) {
+        return y
+    }
+    return x
+}
+
+// Whether two names stand for one variable or constant.
+fn same_name(b *Body, x *Node, y *Node) -> bool {
+    return x.name == y.name and bound_to(b.p, x) == bound_to(b.p, y) and name_use(b.p, x) != null and name_use(b.p, y) != null
+}
+
+fn same_index(b *Body, x *Node, y *Node) -> bool {
+    if x == null or y == null {
+        return x == y
+    }
+    if x.kind == K.Name and y.kind == K.Name {
+        return same_name(b, x, y)
+    }
+    return (x.kind == K.Int or x.kind == K.Binary) and x.kind == y.kind and x.name == y.name and x.number == y.number and same_index(b, x.a, y.a) and same_index(b, x.b, y.b)
+}
+
+// An index of a list of threads that is different whenever its variables are: a variable, one
+// plus or minus a number, or row * width + column. row is null for any other.
+struct Place {
+    row *Node
+    column *Node
+    width *Node
+}
+
+fn form_of(b *Body, n *Node) -> Place {
+    let other = Place { row: null, column: null, width: null }
+    if n.kind == K.Name {
+        return Place { row: n, column: null, width: null }
+    }
+    if n.kind != K.Binary or (n.name != "+" and n.name != "-") {
+        return other
+    }
+    if n.a.kind == K.Name and n.b.kind == K.Int {
+        return Place { row: n.a, column: null, width: null }
+    }
+    if n.name == "-" {
+        return other
+    }
+    if n.a.kind == K.Int and n.b.kind == K.Name {
+        return Place { row: n.b, column: null, width: null }
+    }
+    var product = n.a
+    var column = n.b
+    if column.kind == K.Binary {
+        product = n.b
+        column = n.a
+    }
+    if column.kind != K.Name or product.kind != K.Binary or product.name != "*" {
+        return other
+    }
+    // The width is the factor that the loop of the column goes up to.
+    let loop = index_loop(b, column)
+    if loop == null or loop.kind != K.Range or loop.flag or loop.c != null or loop.a.kind != K.Int or loop.a.number != 0 or not fixed_number(b, loop.b) {
+        return other
+    }
+    if product.a.kind == K.Name and same_index(b, product.b, loop.b) {
+        return Place { row: product.a, column: column, width: product.b }
+    }
+    if product.b.kind == K.Name and same_index(b, product.a, loop.b) {
+        return Place { row: product.b, column: column, width: product.a }
+    }
+    return other
+}
+
+// The loop that gives this name a number that is another one in each pass, or null.
+fn index_loop(b *Body, n *Node) -> *Node {
+    let loop = bound_to(b.p, n)
+    // The item of a loop over a collection can come twice, and number marks the key of a Map.
+    if loop == null or not (loop.kind == K.Range or (loop.kind == K.Each and loop.number == 0 and loop.c != null and loop.c.name == n.name)) {
+        return null
+    }
+    return loop
+}
+
+// Whether an expression is a number, a const, or a let or parameter, which nothing can change.
+fn fixed_number(b *Body, n *Node) -> bool {
+    if n.kind == K.Int {
+        return true
+    }
+    if n.kind != K.Name or name_use(b.p, n) == null {
+        return false
+    }
+    let made = bound_to(b.p, n)
+    if made != null {
+        return made.kind == K.Let or made.kind == K.Param
+    }
+    let d = find(b.p, n.src, n.name, null, -1)
+    return d != null and d.n.kind == K.Const
+}
+
+// The number of the current run of the loop that an index is of, or 0.
+fn run_of(f *Flow, n *Node) -> int {
+    let loop = index_loop(f.b, n)
+    var turning = f.turning
+    while turning != null and (loop == null or turning.n != loop) {
+        turning = turning.prev
+    }
+    if turning == null {
+        return 0
+    }
+    return turning.run
+}
+
+fn no_span() -> Span => Span { low: null, high: null, whole: false, known: false }
+
+// What is known of a place that a thread goes to.
+fn stored_at(f *Flow, slot *Node) -> Stored {
+    var item = Stored { thread: null, slot: slot, row: 0, column: 0, counter: null, moved: false, span: no_span(), all: Numbers { low: 0, high: 0, known: false }, next: null }
+    if slot.kind == K.Int {
+        item.span = Span { low: slot, high: slot, whole: true, known: true }
+        return item
+    }
+    let place = form_of(f.b, slot)
+    if place.row == null {
+        return item
+    }
+    item.row = run_of(f, place.row)
+    let made = bound_to(f.b.p, place.row)
+    if made == null {
+        // A const, which is no index of a loop.
+        return item
+    }
+    if place.column != null {
+        item.column = run_of(f, place.column)
+        // The width is another one in each pass if it is declared in the loop of the row.
+        if place.width.kind == K.Name and bound_to(f.b.p, place.width) != null and bound_to(f.b.p, place.width).at > made.at {
+            item.row = 0
+        }
+        return item
+    }
+    if slot.kind == K.Name and made.kind == K.Range and made.c == null and fixed_number(f.b, made.a) and fixed_number(f.b, made.b) {
+        item.span = Span { low: made.a, high: made.b, whole: made.flag, known: true }
+        f.lets = f.lets or made.a.kind == K.Name or made.b.kind == K.Name
+        ask_set(f, bound_to(f.b.p, made.a))
+        ask_set(f, bound_to(f.b.p, made.b))
+    }
+    if made.kind == K.Var {
+        let use = use_of(f.b.p, made)
+        if not use.lent and not (use.grows and use.shrinks) {
+            item.counter = made
+            f.counters = true
+            ask_set(f, made)
+        }
+    }
+    return item
+}
+
+fn numbers_of(span Span) -> Numbers {
+    if not span.known or span.low.kind != K.Int or span.high.kind != K.Int {
+        return Numbers { low: 0, high: 0, known: false }
+    }
+    return Numbers { low: span.low.number, high: span.high.number + (span.whole as uint), known: true }
+}
+
+fn add_stored(f *Flow, list *Stored, item Stored) -> *Stored {
+    let made = take(f.b.mem, sizeof(Stored)) as *Stored
+    *made = item
+    made.next = list
+    made.all = numbers_of(item.span)
+    if list != null {
+        made.all.known = made.all.known and list.all.known
+        if list.all.low < made.all.low {
+            made.all.low = list.all.low
+        }
+        if list.all.high > made.all.high {
+            made.all.high = list.all.high
+        }
+    }
+    return made
+}
+
+// Whether one range ends before another starts.
+fn ends_before(b *Body, x Span, y Span) -> bool {
+    if x.high.kind == K.Int and y.low.kind == K.Int {
+        return x.high.number + (x.whole as uint) <= y.low.number
+    }
+    return not x.whole and same_index(b, x.high, y.low)
+}
+
+// Whether a store surely takes another place than one that ran before it.
+fn beside(f *Flow, old *Stored, item *Stored) -> bool {
+    if old.moved and same_index(f.b, old.slot, item.slot) and ((old.row != 0 and old.row == item.row) or (old.column != 0 and old.column == item.column) or (old.counter != null and old.slot == item.slot)) {
+        return true
+    }
+    return old.span.known and item.span.known and (ends_before(f.b, old.span, item.span) or ends_before(f.b, item.span, old.span))
+}
+
+// The first thread whose place a store may take, or null.
+fn replaced_by(f *Flow, live *Stored, item *Stored) -> *Thread {
+    let numbers = numbers_of(item.span)
+    var found *Thread = null
+    var old = live
+    while old != null and not (numbers.known and old.all.known and (numbers.low >= old.all.high or numbers.high <= old.all.low)) {
+        if not beside(f, old, item) {
+            found = first_of(found, old.thread)
+        }
+        old = old.next
+    }
+    return found
+}
+
+// What happens to the stores in a list of them.
+enum Event {
+    // A pass of the loop ends, or its last one.
+    Pass,
+    Leave,
+    // The counter moves on, or gets some other value.
+    Step,
+    Set,
+    // A let gets a value again.
+    Again
+}
+
+fn altered(f *Flow, item Stored, event Event, run int, made *Node) -> Stored {
+    var out = item
+    let turns = run != 0 and (item.row == run or item.column == run)
+    let counts = made != null and item.counter == made
+    match event {
+        Event.Pass => out.moved = item.moved or turns,
+        Event.Leave => if turns {
+            out.moved = false
+            if item.row == run {
+                out.row = 0
+            }
+            if item.column == run {
+                out.column = 0
+            }
+        },
+        Event.Step => out.moved = item.moved or counts,
+        Event.Set => if counts {
+            out.moved = false
+            out.counter = null
+        },
+        Event.Again => for bound in [item.span.low, item.span.high] {
+            if bound != null and bound.kind == K.Name and bound_to(f.b.p, bound) == made {
+                out.span = no_span()
+            }
+        }
+    }
+    return out
+}
+
+fn same_stored(x *Stored, y *Stored) -> bool {
+    return x.thread == y.thread and x.slot == y.slot and x.moved == y.moved and x.row == y.row and x.column == y.column and x.counter == y.counter and x.span.known == y.span.known
+}
+
+// The stores after an event. Those from base on are older than the loop, and stay as they are.
+fn stores_after(f *Flow, live *Stored, base *Stored, event Event, run int, made *Node) -> *Stored {
+    var last *Stored = null
+    var item = live
+    while item != null and item != base {
+        var out = altered(f, *item, event, run, made)
+        if not same_stored(item, &out) {
+            last = item
+        }
+        item = item.next
+    }
+    if last == null {
+        return live
+    }
+    var list = last.next
+    item = live
+    while item != last.next {
+        list = add_stored(f, list, altered(f, *item, event, run, made))
+        item = item.next
+    }
+    return list
+}
+
+fn goes_to(list *Stored, base *Stored) -> bool {
+    var item = list
+    while item != null and item != base {
+        item = item.next
+    }
+    return item == base
+}
+
+// The stores of two ways that come together: x itself if it has all of them, so that a loop ends.
+// Both have those from the base on, unless a join was between.
+fn together(f *Flow, x *Stored, y *Stored, base *Stored) -> *Stored {
+    if x == y {
+        return x
+    }
+    var end = base
+    if not goes_to(x, base) or not goes_to(y, base) {
+        end = null
+    }
+    f.b.search += 1
+    var item = x
+    while item != end {
+        item.thread.mark = f.b.search
+        item.thread.item = item
+        item = item.next
+    }
+    var out = x
+    var other = y
+    while other != end {
+        var known = other.thread.mark == f.b.search
+        if known and not same_stored(other.thread.item, other) {
+            item = x
+            while item != end and not same_stored(item, other) {
+                item = item.next
+            }
+            known = item != end
+        }
+        if not known {
+            out = add_stored(f, out, *other)
+        }
+        other = other.next
+    }
+    return out
+}
+
+// What a pass of a loop added to the stores that its last pass began with, or those if it added
+// nothing. A store that was there before the loop is not new.
+fn after_pass(f *Flow, x *Stored, y *Stored, base *Stored) -> *Stored {
+    var item = y
+    while item != base and item != null and item.thread.since <= f.turning.run {
+        var old = base
+        while old != null and not same_stored(old, item) {
+            old = old.next
+        }
+        if old == null {
+            return together(f, x, y, base)
+        }
+        item = item.next
+    }
+    if item == base {
+        return x
+    }
+    return together(f, x, y, base)
+}
+
+fn both_ways(f *Flow, x Stage, y Stage, base *Stored) -> Stage {
+    if x.bits == 0 {
+        return y
+    }
+    if y.bits == 0 {
+        return x
+    }
+    return Stage { bits: x.bits | y.bits, live: together(f, x.live, y.live, base), kept: first_of(x.kept, y.kept), dropped: first_of(x.dropped, y.dropped) }
+}
+
+// Whether a thread of the variable runs that a join of it finds.
+fn runs_there(state Stage) -> bool => (state.bits & (kept_bit | later_bit)) != 0 or state.live != null
+
+fn first_running(state Stage) -> *Thread {
+    var found = state.kept
+    var item = state.live
+    while item != null {
+        found = first_of(found, item.thread)
+        item = item.next
+    }
+    return found
+}
+
+// The state once no join can be sure to find a thread. The rest of this way changes nothing.
+fn without(state Stage, thread *Thread) -> Stage {
+    return Stage { bits: lost_bit, live: null, kept: null, dropped: first_of(state.dropped, thread) }
+}
+
+// The state after something that may put another value in the variable, or take out an item.
+fn taken_at(state Stage, n *Node) -> Stage {
+    if not runs_there(state) {
+        return state
+    }
+    let thread = first_running(state)
+    if thread != null and thread.clash == null and thread.taken == null {
+        thread.taken = n
+    }
+    return without(state, thread)
+}
+
+fn after_join(state Stage) -> Stage {
+    return Stage { bits: turn(state.bits, kept_bit, free_bit), live: null, kept: null, dropped: state.dropped }
+}
+
+fn is_name(f *Flow, n *Node) -> bool => f.made != null and n != null and n.kind == K.Name and n.name == f.name and bound_to(f.b.p, n) == f.made
+
+fn starts_here(f *Flow, n *Node) -> *Thread {
+    if n.kind != K.Spawn or f.group == null {
+        return null
+    }
+    let thread = noted(f.b, n)
+    if thread == null or thread.group != f.group {
+        return null
+    }
+    return thread
+}
+
+// Whether a node could change the variable that keeps the thread. What a list may be used for
+// is known from study, and this is what may not stand between a store and the join.
+fn risky(f *Flow, n *Node) -> bool {
+    if n.kind == K.Unary and n.name == "&" {
+        return is_name(f, base_of(n.a))
+    }
+    if n.kind == K.Call and n.name == "free" and f.many {
+        return is_name(f, n.a)
+    }
+    return n.kind == K.Method and is_name(f, n.a) and not (f.many and match n.name {
+            "push", "reserve", "view", "last" => true,
+            _ => false
+        })
+}
+
+// The state after an expression that is not itself a start or a join.
+fn after(f *Flow, n *Node, start Stage) -> Stage {
+    if n == null or start.bits == 0 {
+        return start
+    }
+    var state = start
+    let thread = starts_here(f, n)
+    if thread != null {
+        state = without(state, thread)
+    }
+    if risky(f, n) {
+        state = taken_at(state, n)
+    }
+    return after_parts(f, n, state)
+}
+
+fn after_parts(f *Flow, n *Node, start Stage) -> Stage {
+    var state = start
+    for first in [n.a, n.b, n.c, n.d] {
+        var x = first
+        while x != null {
+            state = after(f, x, state)
+            x = x.next
+        }
+    }
+    return state
+}
+
+// The state after a value that starts a thread was found. The thread is not kept yet.
+fn after_start(f *Flow, value *Node, start Stage) -> Stage {
+    if value.kind != K.Match {
+        f.seen = first_of(f.seen, starts_here(f, value))
+        return after_parts(f, value, start)
+    }
+    var state = after(f, value.a, start)
+    var arm = value.b
+    while arm != null {
+        state = after_start(f, arm.b, after(f, arm.c, state))
+        arm = arm.next
+    }
+    return state
+}
+
+// Whether this joins the thread of the variable.
+fn joins(f *Flow, n *Node) -> bool {
+    if n.kind != K.Call or n.name != "join" or not built_in(f.b, n) {
+        return false
+    }
+    let x = n.a
+    if x.kind == K.Index and f.list != null and x.a.kind == K.Name and x.b.kind == K.Name {
+        return bound_to(f.b.p, x.a) == f.list and x.b.name == f.index and bound_to(f.b.p, x.b) == f.made
+    }
+    return not f.many and is_name(f, x)
+}
+
+// Whether a return gives this owned variable to the caller.
+fn handed_over(b *Body, n *Node, item *Binding) -> bool {
+    var given = b.handed
+    while given != null and (given.n != n or given.item != item) {
+        given = given.next
+    }
+    return given != null
+}
+
+// Leaving with a thread that still runs is a mistake if that releases what it uses.
+fn leave_at(f *Flow, n *Node, state Stage) {
+    if f.group == null or ((state.bits & (kept_bit | lost_bit)) == 0 and state.live == null) {
+        return
+    }
+    if n != null and n.kind == K.Return {
+        var item = f.group.items
+        while item != null and handed_over(f.b, n, item.to) {
+            item = item.next
+        }
+        if item == null {
+            return
+        }
+    }
+    let thread = first_of(first_running(state), state.dropped)
+    if f.worst == null or first_of(f.worst, thread) != f.worst {
+        f.worst = thread
+        f.leaves = n
+    }
+}
+
+// The state at the end of a block.
+fn flow(f *Flow, first *Node, start Stage) -> Stage {
+    let broken = f.broken
+    let continued = f.continued
+    f.broken = no_stage()
+    f.continued = no_stage()
+    var declared = false
+    var deferred = false
+    var state = start
+    var at *Step = null
+    if first != null {
+        at = use_of(f.b.p, first).step
+    }
+    while at != null and state.bits != 0 {
+        let n = at.n
+        if passes(f, at, state) {
+            at = at.next
+            continue
+        }
+        if n.kind == K.Defer and joins(f, n.a) {
+            deferred = true
+            state.bits = turn(state.bits, kept_bit, later_bit)
+        } else {
+            state = step(f, n, state)
+        }
+        declared = declared or n == f.made
+        at = at.next
+    }
+    state = at_end(state, declared, deferred)
+    f.broken = both_ways(f, at_end(f.broken, declared, deferred), broken, f.base)
+    f.continued = both_ways(f, at_end(f.continued, declared, deferred), continued, f.base)
+    return state
+}
+
+fn at_end(state Stage, declared bool, deferred bool) -> Stage {
+    var out = state
+    if deferred {
+        out.bits = turn(out.bits, later_bit, free_bit)
+    }
+    if declared and ((out.bits & kept_bit) != 0 or out.live != null) {
+        // Nothing can name the variable from here on.
+        out = without(out, first_running(out))
+    }
+    return out
+}
+
+fn step(f *Flow, n *Node, state Stage) -> Stage {
+    let k = n.kind
+    if k == K.Let or k == K.Var or k == K.Assign {
+        return step_value(f, n, state)
+    }
+    if k == K.Expr {
+        let call = n.a
+        if joins(f, call) {
+            return after_join(state)
+        }
+        if joins_start(f, call) {
+            return after_parts(f, call.a, state)
+        }
+        if f.many and call.kind == K.Method and (call.name == "push" or call.name == "insert") and is_name(f, call.a) and all_start(last_given(call)) {
+            return pushed(f, call, state)
+        }
+        if never(f.b, call) {
+            return no_stage()
+        }
+        return after(f, call, state)
+    }
+    if k == K.Defer {
+        // What it calls runs when the block ends, where only a join in the same call can follow.
+        // study found where such a call may name the list.
+        var thread *Thread = null
+        if not joins_start(f, n.a) {
+            thread = start_in(f, n.a)
+        }
+        if thread != null {
+            return without(state, thread)
+        }
+        return state
+    }
+    if k == K.Return {
+        leave_at(f, n, after(f, n.a, state))
+        return no_stage()
+    }
+    if k == K.Block or k == K.Arena {
+        return flow(f, n.b, state)
+    }
+    if k == K.If {
+        let ready = after(f, n.a, state)
+        let taken = flow(f, n.b, ready)
+        return both_ways(f, taken, flow(f, n.c, ready), ready.live)
+    }
+    if k == K.Switch {
+        let ready = after(f, n.a, state)
+        var out = no_stage()
+        var arm = n.b
+        while arm != null {
+            out = both_ways(f, out, flow(f, arm.b, ready), ready.live)
+            arm = arm.next
+        }
+        return out
+    }
+    if k == K.While or k == K.Range or k == K.Each {
+        return step_loop(f, n, state)
+    }
+    if k == K.Break or k == K.Continue {
+        if f.turning == null {
+            leave_at(f, n, state)
+        } else if k == K.Break {
+            f.broken = both_ways(f, f.broken, state, f.base)
+        } else {
+            f.continued = both_ways(f, f.continued, state, f.base)
+        }
+        return no_stage()
+    }
+    return after_parts(f, n, state)
+}
+
+fn joins_start(f *Flow, call *Node) -> bool => call.kind == K.Call and call.name == "join" and built_in(f.b, call) and starts_here(f, call.a) != null
+
+// The first thread of the variable that starts somewhere in an expression, or null.
+fn start_in(f *Flow, n *Node) -> *Thread {
+    var found = starts_here(f, n)
+    for first in [n.a, n.b, n.c, n.d] {
+        var x = first
+        while x != null {
+            found = first_of(found, start_in(f, x))
+            x = x.next
+        }
+    }
+    return found
+}
+
+// The state after a push or an insert of a new thread.
+fn pushed(f *Flow, call *Node, start Stage) -> Stage {
+    let value = last_given(call)
+    var state = start
+    var given = call.a.next
+    while given != value {
+        state = after(f, given, state)
+        given = given.next
+    }
+    f.seen = null
+    state = after_start(f, value, state)
+    if call.name == "insert" {
+        // This moves the items after it.
+        state = taken_at(state, call)
+    }
+    if f.seen != null and (state.bits & ~lost_bit) != 0 {
+        if not f.group.sole {
+            return without(state, f.seen)
+        }
+        state.bits |= kept_bit
+        state.kept = first_of(state.kept, f.seen)
+    }
+    return state
+}
+
+// The state after a new thread, or null for one that does not matter, went to a place in the
+// list.
+fn after_store(f *Flow, slot *Node, thread *Thread, start Stage) -> Stage {
+    if (start.bits & ~lost_bit) == 0 {
+        return start
+    }
+    if thread != null and not f.group.sole {
+        return without(start, thread)
+    }
+    var item = stored_at(f, slot)
+    item.thread = thread
+    let lost = first_of(replaced_by(f, start.live, &item), start.kept)
+    if lost != null {
+        if lost.clash == null and lost.taken == null {
+            lost.clash = slot
+        }
+        return without(start, lost)
+    }
+    var state = start
+    if thread != null {
+        if thread.since == 0 {
+            thread.since = f.runs + 1
+        }
+        state.live = add_stored(f, state.live, item)
+    }
+    return state
+}
+
+fn step_value(f *Flow, n *Node, start Stage) -> Stage {
+    if f.many and n.kind == K.Assign and n.name == "=" and n.a.kind == K.Index and is_name(f, n.a.a) {
+        var state = after(f, n.a.b, start)
+        if all_start(n.b) {
+            f.seen = null
+            state = after_start(f, n.b, state)
+            return after_store(f, n.a.b, f.seen, state)
+        }
+        state = after(f, n.b, state)
+        state = both_ways(f, state, flow(f, n.c, state), state.live)
+        if state.live != null or state.kept != null {
+            let thread = first_running(state)
+            if thread.clash == null and thread.taken == null {
+                thread.clash = n.a.b
+            }
+            return without(state, thread)
+        }
+        return state
+    }
+    if f.group != null and n == f.made and n.b != null {
+        if f.many and (n.b.kind == K.Array or n.b.kind == K.Repeat) {
+            return listed_starts(f, n.b, start)
+        }
+        if not f.many and n.b == f.group.first.n {
+            var state = after_parts(f, n.b, start)
+            if state.bits == 0 or state.bits == lost_bit {
+                return state
+            }
+            state.bits = turn(state.bits, later_bit, free_bit)
+            if (state.bits & kept_bit) != 0 {
+                return without(state, f.group.first)
+            }
+            state.bits = turn(state.bits, free_bit, kept_bit)
+            state.kept = f.group.first
+            return state
+        }
+    }
+    var state = after(f, n.b, start)
+    if n.kind == K.Assign {
+        state = after(f, n.a, state)
+    }
+    if n.c != null {
+        // The block after else leaves.
+        state = both_ways(f, state, flow(f, n.c, state), state.live)
+    }
+    if n.kind == K.Assign and is_name(f, base_of(n.a)) {
+        return taken_at(state, n)
+    }
+    if state.live == null or not (f.counters or f.lets) {
+        return state
+    }
+    var made = n
+    if n.kind == K.Assign {
+        if n.a.kind != K.Name {
+            return state
+        }
+        made = bound_to(f.b.p, n.a)
+    }
+    if made == null {
+        return state
+    }
+    if made.kind == K.Let {
+        if f.lets and f.turning != null {
+            state.live = stores_after(f, state.live, null, Event.Again, 0, made)
+        }
+    } else if f.counters {
+        // A variable that only grows, or only shrinks, does not come back to an index.
+        var event = Event.Set
+        if n.kind == K.Assign and (n.name == "+=" or n.name == "-=") and n.b.kind == K.Int and n.b.number > 0 {
+            event = Event.Step
+        }
+        state.live = stores_after(f, state.live, null, event, 0, made)
+        if event == Event.Step {
+            f.counted = made
+            f.counted_live = state.live
+        }
+    }
+    return state
+}
+
+// The state after an array literal with threads, whose places are known.
+fn listed_starts(f *Flow, list *Node, start Stage) -> Stage {
+    var state = start
+    var item = list.a
+    var index = 0
+    while item != null {
+        let thread = starts_here(f, item)
+        if thread == null {
+            state = after(f, item, state)
+        } else if list.kind == K.Repeat and list.number != 1 and not use_of(f.b.p, f.made).filled {
+            // Each place has the same thread, and none gets another.
+            state = without(after_parts(f, item, state), thread)
+        } else {
+            let slot = node(list.src, K.Int, item.at)
+            slot.number = index as uint
+            state = after_store(f, slot, thread, after_parts(f, item, state))
+        }
+        item = item.next
+        index += 1
+    }
+    return state
+}
+
+fn step_loop(f *Flow, n *Node, state Stage) -> Stage {
+    var body = n.b
+    var ready = after(f, n.a, state)
+    if n.kind == K.Range {
+        body = n.d
+        ready = after(f, n.c, after(f, n.b, ready))
+    }
+    if ready.bits == 0 {
+        return ready
+    }
+    // One that the loop starts itself can be left at its end.
+    let clears = f.many and joins_all(f, n) and not starts_in(f, body)
+    f.runs += 1
+    var turning = Turning { n: n, run: f.runs, prev: f.turning }
+    let broken = f.broken
+    let continued = f.continued
+    let base = f.base
+    f.turning = &turning
+    f.base = ready.live
+    var entry = ready
+    var out = no_stage()
+    while true {
+        f.broken = no_stage()
+        f.continued = no_stage()
+        var end = flow(f, body, entry)
+        end = both_ways(f, end, f.continued, ready.live)
+        out = both_ways(f, out, f.broken, ready.live)
+        if n.kind == K.While {
+            end = after(f, n.a, end)
+        }
+        end.live = stores_after(f, end.live, ready.live, Event.Pass, turning.run, null)
+        var next = both_ways(f, entry, Stage { bits: end.bits, live: entry.live, kept: end.kept, dropped: end.dropped }, ready.live)
+        if end.bits != 0 {
+            next.live = after_pass(f, entry.live, end.live, ready.live)
+        }
+        if next.bits == entry.bits and next.live == entry.live and next.kept == entry.kept and next.dropped == entry.dropped {
+            break
+        }
+        entry = next
+    }
+    f.broken = broken
+    f.continued = continued
+    f.base = base
+    f.turning = turning.prev
+    // The next run of this loop takes the same places, unless a loop around it changes them.
+    entry.live = stores_after(f, entry.live, ready.live, Event.Leave, turning.run, null)
+    out.live = stores_after(f, out.live, ready.live, Event.Leave, turning.run, null)
+    if endless_loop(n) {
+        return out
+    }
+    if clears {
+        entry = after_join(entry)
+    }
+    return both_ways(f, entry, out, ready.live)
+}
+
+fn starts_in(f *Flow, first *Node) -> bool {
+    var n = first
+    while n != null and start_in(f, n) == null {
+        n = n.next
+    }
+    return n != null
+}
+
+// Whether a loop goes over the whole list and each pass joins one item.
+fn joins_all(f *Flow, n *Node) -> bool {
+    var body = n.b
+    if n.kind == K.Range {
+        body = n.d
+        if n.a.kind != K.Int or n.a.number != 0 or n.c != null or n.flag or n.b.kind != K.Call or n.b.name != "len" or not built_in(f.b, n.b) or not is_name(f, n.b.a) {
+            return false
+        }
+    } else if n.kind != K.Each or not is_name(f, n.a) {
+        return false
+    }
+    // The answer is the same for each thread, because the loop itself names the list.
+    let use = use_of(f.b.p, n)
+    if not use.asked {
+        var g = new_flow(f.b, n.name, n)
+        var turning = Turning { n: n, run: 1, prev: null }
+        g.turning = &turning
+        g.list = f.made
+        if n.kind == K.Range {
+            g.index = n.name
+        } else if n.c != null {
+            g.index = n.c.name
+        }
+        let start = Stage { bits: kept_bit, live: null, kept: null, dropped: null }
+        let end = flow(&g, body, start)
+        use.asked = true
+        use.joins = ((end.bits | g.continued.bits) & (kept_bit | lost_bit)) == 0
+    }
+    return use.joins
+}
+
+// Reject the threads that a block started since then and that may still use what its end
+// releases.
+fn check_threads(b *Body, first *Node, since *Thread) {
+    let owned = ending_here(b)
+    if owned == null {
+        return
+    }
+    // A function gets one report about threads, and statements are missing after that.
+    if b.p.log.restarts > 0 and b.spoiled == 0 {
+        b.spoiled = 1 + had_error(b.p.log, b.src, first.at) as int
+    }
+    if b.spoiled == 2 {
+        return
+    }
+    study(b)
+    // From the first to the last, and those of one variable together.
+    var ordered *Thread = null
+    var thread = b.threads
+    while thread != since {
+        thread.later = ordered
+        ordered = thread
+        thread = thread.next
+    }
+    b.p.round += 1
+    let round = b.p.round
+    var groups *Company = null
+    var tail *Company = null
+    while ordered != null {
+        ordered.group = null
+        ordered.since = 0
+        let items = used_here(b, ordered, owned)
+        if items != null {
+            let made = group_of(b, ordered, items, round)
+            if made.first == ordered {
+                if tail == null {
+                    groups = made
+                } else {
+                    tail.next = made
+                }
+                tail = made
+            }
+        }
+        ordered = ordered.later
+    }
+    var worst *Thread = null
+    var leaves *Node = null
+    var group = groups
+    while group != null {
+        var f = new_flow(b, group.name, group.made)
+        f.group = group
+        f.many = group.many
+        ask_group(&f)
+        follow_threads(&f, statement_in(b, first, group.first.n))
+        if f.worst != null and first_of(worst, f.worst) != worst {
+            worst = f.worst
+            leaves = f.leaves
+        }
+        group = group.next
+    }
+    if worst != null {
+        reject_thread(b, worst, owned, leaves)
+    }
+}
+
+// The statement of a block that has this node in it.
+fn statement_in(b *Body, first *Node, n *Node) -> *Step {
+    let around = use_of(b.p, first).step.up
+    var step = use_of(b.p, n).step
+    while step.up != around {
+        step = step.up
+    }
+    return step
+}
+
+// Mark the statements that start a thread of the variable or name it.
+fn ask_group(f *Flow) {
+    f.b.p.round += 1
+    f.round = f.b.p.round
+    var thread = f.group.first
+    while thread != null {
+        if thread.group == f.group {
+            ask_step(f, use_of(f.b.p, thread.n).step)
+        }
+        thread = thread.mate
+    }
+    if f.made != null {
+        ask_for(f, use_of(f.b.p, f.made).named)
+        ask_set(f, f.made)
+    }
+}
+
+// Go from a statement of the block to its end, or until no thread of the variable is left.
+fn follow_threads(f *Flow, first *Step) {
+    var state = Stage { bits: free_bit, live: null, kept: null, dropped: null }
+    var deferred = false
+    var at = first
+    while at != null and state.bits != 0 {
+        let n = at.n
+        if state.bits == free_bit and state.live == null and n.at > f.group.last.n.at {
+            return
+        }
+        if n.kind == K.Defer and joins(f, n.a) {
+            deferred = true
+            state.bits = turn(state.bits, kept_bit, later_bit)
+        } else if not passes(f, at, state) {
+            state = step(f, n, state)
+        }
+        at = at.next
+    }
+    leave_at(f, null, at_end(state, false, deferred))
+}
+
+// What the end of this block releases, the last first, and the arena as the last.
+fn ending_here(b *Body) -> *Link {
+    var list *Link = null
+    for head in b.scope.bindings {
+        var item = head
+        while item != null {
+            if item.release != null {
+                add_link(b, &list, item, false)
+            }
+            item = item.next
+        }
+    }
+    if b.scope.owner != null {
+        var end = &list
+        while *end != null {
+            end = &(*end).next
+        }
+        add_link(b, end, b.scope.owner, false)
+    }
+    return list
+}
+
+// Which of those a thread may use, or null.
+fn used_here(b *Body, thread *Thread, owned *Link) -> *Link {
+    var list *Link = null
+    var link = owned
+    while link != null {
+        // The arena has no order.
+        if (link.to == b.scope.owner or link.to.order <= thread.order) and reaches(b, thread, link.to) {
+            add_link(b, &list, link.to, false)
+        }
+        link = link.next
+    }
+    return list
+}
+
+// The group of a thread, with what it uses. One without a variable has its own.
+fn group_of(b *Body, thread *Thread, items *Link, round int) -> *Company {
+    var group *Company = null
+    if thread.many and thread.made != null {
+        group = use_of(b.p, thread.made).group as *Company
+    }
+    if group == null or group.round != round {
+        group = take(b.p.mem, sizeof(Company)) as *Company
+        group.name = thread.name
+        group.made = thread.made
+        group.many = thread.many
+        group.first = thread
+        group.last = thread
+        group.items = items
+        group.round = round
+        if thread.many and thread.made != null {
+            let use = use_of(b.p, thread.made)
+            use.group = group as *byte
+            group.sole = use.stray == null and (thread.made.kind == K.Let or thread.made.kind == K.Var) and new_list(b, thread.made.b)
+        }
+        thread.group = group
+        thread.mate = null
+        return group
+    }
+    thread.group = group
+    thread.mate = group.first.mate
+    group.first.mate = thread
+    if thread.n.at > group.last.n.at {
+        group.last = thread
+    }
+    var item = items
+    while item != null {
+        var known = group.items
+        while known != null and known.to != item.to {
+            known = known.next
+        }
+        if known == null {
+            add_link(b, &group.items, item.to, false)
+        }
+        item = item.next
+    }
+    return group
+}
+
+fn reaches(b *Body, thread *Thread, item *Binding) -> bool {
+    b.search += 1
+    var link = thread.uses
+    while link != null {
+        if leads(b, link.to, link.inside, item) {
+            return true
+        }
+        link = link.next
+    }
+    return false
+}
+
+fn line_text(b *Body, at int) -> str => number(b.mem, location(b.src, at))
+
+// Why a join of the whole list may miss a thread, and what to write instead. The rest of the
+// message says this only once, so it is empty where a join is all that is missing.
+fn list_advice(b *Body, thread *Thread) -> str {
+    let m = b.mem
+    let name = thread.name
+    let made = thread.made
+    let each = cat3(m, "for t in ", name, " { join(t) }")
+    if not thread.group.sole {
+        var use *Use = null
+        if made != null {
+            use = use_of(b.p, made)
+        }
+        if use == null or use.stray == null {
+            return glue(m, ["Something else may store in ", name, ", because this function did not make it with alloc, List.new() or [ ]. Make the list and join its threads in the function that starts them"])
+        }
+        let line = line_text(b, use.stray.at)
+        if use.early {
+            return glue(m, ["The deferred call on line ", line, " uses ", name, " at the end of an inner block, which can be before the join. Write that defer in the block that declares ", name])
+        }
+        if use.given {
+            return glue(m, [name, " is given to a call on line ", line, ", which may store in it. Join the threads in the function that starts them, with ", each, ", and give ", name, " to no other"])
+        }
+        return glue(m, ["Something else may store in ", name, " through its use on line ", line, ". Only store threads in ", name, ", ask for its length, join them all with ", each, " and free it"])
+    }
+    if made.b.kind == K.Repeat and made.b.number != 1 and listed(made.b, thread.n) and not use_of(b.p, made).filled {
+        return glue(m, ["[spawn f(x); ", number(m, made.b.number as int), "] starts one thread and stores it ", number(m, made.b.number as int), " times. Write [spawn f(x)] for one, or start each with ", name, ".push(spawn f(x)) on a List"])
+    }
+    if thread.taken != null {
+        return glue(m, ["Line ", line_text(b, thread.taken.at), " may take it out of ", name, " or move it before it is joined. Do that after ", each])
+    }
+    if thread.clash == null {
+        return ""
+    }
+    var why = glue(m, ["The store on line ", line_text(b, thread.clash.at), " may take its place in ", name])
+    if thread.clash.at < thread.n.at and location(b.src, thread.clash.at) == location(b.src, thread.n.at) {
+        why = cat(m, "A later run of this line may store in the same place of ", name)
+    }
+    let twice = two_meanings(b, thread.clash)
+    if twice != "" {
+        why = glue(m, [why, ", because ", twice, " has two declarations and is another value there. Give one of them its own name"])
+    }
+    return glue(m, [why, ". Give each thread a place of its own: ", name, ".push(spawn f(x)) with var ", name, " List[thread] = List.new(), or ", name, "[i] = spawn f(x) with the variable of the for around it, or ", name, "[i * w + j] with for j in 0..w inside. Two such loops need ranges like 0..n and n..m, with numbers or let names, and three or more need numbers"])
+}
+
+// A name in the range or width of an index that also stands for something else in the
+// function, or "".
+fn two_meanings(b *Body, slot *Node) -> str {
+    if slot.kind == K.Name {
+        let loop = bound_to(b.p, slot)
+        if loop != null and loop.kind == K.Range {
+            for bound in [loop.a, loop.b] {
+                if bound.kind == K.Name and other_meaning(b, outer_of(b).n.c, bound) {
+                    return bound.name
+                }
+            }
+        }
+        return ""
+    }
+    for part in [slot.a, slot.b] {
+        if part != null {
+            if part.kind == K.Name and bound_to(b.p, part) != null and index_loop(b, part) == null and other_meaning(b, outer_of(b).n.c, part) {
+                return part.name
+            }
+            if part.kind == K.Binary {
+                let found = two_meanings(b, part)
+                if found != "" {
+                    return found
+                }
+            }
+        }
+    }
+    return ""
+}
+
+fn other_meaning(b *Body, first *Node, name *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Name and n.name == name.name and name_use(b.p, n) != null and bound_to(b.p, n) != bound_to(b.p, name) {
+            return true
+        }
+        for part in [n.a, n.b, n.c, n.d] {
+            if other_meaning(b, part, name) {
+                return true
+            }
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn reject_thread(b *Body, thread *Thread, owned *Link, leaves *Node) {
+    let m = b.mem
+    // The first that ends, but not one that this return gives to the caller.
+    var item = used_here(b, thread, owned)
+    var used *Binding = null
+    while item != null {
+        if used == null or not (leaves != null and leaves.kind == K.Return and handed_over(b, leaves, item.to)) {
+            used = sooner_of(used, item.to)
+        }
+        item = item.next
+    }
+    var what = "this thread uses memory of the arena, which is released when the block ends"
+    if used.name != "" {
+        what = cat3(m, "this thread uses '", used.name, "', which is freed at the end of its block")
+    }
+    if thread.many {
+        let advice = list_advice(b, thread)
+        if advice != "" {
+            // A join is no help here, and after it the thread can still run.
+            reject(b.src, thread.n.at, cat3(m, what, ". ", advice))
+        }
+    }
+    var way = ". "
+    if leaves != null and not contains(leaves, thread.n) {
+        way = cat3(m, ". The way out on line ", line_text(b, leaves.at), " has no join before it. ")
+    }
+    if thread.many {
+        reject(b.src, thread.n.at, glue(m, [what, way, "After the last spawn, write for t in ", thread.name, " { join(t) } before that on every way. No other form of join counts"]))
+    }
+    if thread.name == "" {
+        reject(b.src, thread.n.at, cat3(m, what, way, "Keep it, as in let t = spawn f(x), and write join(t) before that. No other form of join counts"))
+    }
+    var other = ""
+    if thread.taken == null {
+        other = ". Or allocate what the thread uses before the arena"
+        if used.name != "" {
+            other = glue(m, [". Or declare ", used.name, " with let, and free it only where ", thread.name, " has been joined"])
+        }
+    }
+    reject(b.src, thread.n.at, glue(m, [what, way, "Write join(", thread.name, ") before that on every way, or defer join(", thread.name, ") after this line. No other form of join counts", other]))
+}
+
+fn sooner_of(x *Binding, y *Binding) -> *Binding {
+    // The arena ends after each variable of the block.
+    if x == null or x.name == "" {
+        return y
+    }
+    if y.name == "" {
+        return x
+    }
+    return sooner(x, y)
+}

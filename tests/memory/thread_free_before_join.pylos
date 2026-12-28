@@ -1,0 +1,17 @@
+// MISTAKE: the creator frees a buffer before joining the thread that reads it. mistake-line=11 use-line=4
+fn read_later(xs []int) {
+    sleep(0.05)
+    println(xs[0])
+}
+
+fn main() {
+    let buf = alloc(int, 4)
+    buf[0] = 7
+    let t = spawn read_later(buf)
+    free(buf)
+    join(t)
+}
+
+test "run" {
+    main()
+}

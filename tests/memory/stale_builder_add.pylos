@@ -1,0 +1,17 @@
+// MISTAKE: b.view() is used after b.add grew the builder. mistake-line=10 use-line=12
+import "std/text"
+
+fn main() {
+    var b = Builder.new()
+    defer b.free()
+    b.add("head")
+    let title = b.view()
+    for i in 0..40 {
+        b.add(" row ", i)
+    }
+    println(title)
+}
+
+test "run" {
+    main()
+}

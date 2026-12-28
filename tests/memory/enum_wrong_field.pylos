@@ -1,0 +1,15 @@
+// MISTAKE: a field of another enum case is read. mistake-line=7 use-line=-
+enum Shape {
+    Circle(radius float),
+    Box(width float, height float)
+}
+
+fn area(s Shape) -> float => s.radius * s.radius
+
+fn main() {
+    println(area(Shape.Box(2.0, 3.0)))
+}
+
+test "run" {
+    main()
+}

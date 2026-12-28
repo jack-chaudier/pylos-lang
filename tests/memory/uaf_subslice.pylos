@@ -1,0 +1,13 @@
+// MISTAKE: a subslice of a str outlives the free of the whole str. mistake-line=5 use-line=8
+fn main() {
+    let line = concat("name=", "alice")
+    let value = line[5..]
+    if argc() == 0 { free(line) }
+    let other = concat("name=", "mally")
+    defer free(other)
+    println(value)
+}
+
+test "run" {
+    main()
+}

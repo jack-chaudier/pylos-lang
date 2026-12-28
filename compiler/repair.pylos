@@ -1,0 +1,331 @@
+// What check collects before it ends: the reports of one run, and the edits that make
+// the repairs they name.
+import "ast"
+import "core"
+import "families"
+import "fix"
+import "main"
+import "native"
+import "recover"
+import "types"
+
+// Text to put in place of what stands between two offsets.
+struct Edit {
+    from int
+    to int
+    text str
+    // Whether nothing else can be meant. check --fix makes no other.
+    sure bool
+}
+
+// The text of a part that was taken out.
+struct Broken {
+    text str
+    next *Broken
+}
+
+// A report. They print in the order of the text, file by file.
+struct Entry {
+    path str
+    at int
+    msg str
+    // The message as it is written, in either form.
+    text str
+    // Whether it was found before types were checked.
+    early bool
+    // The certain repair of an error in the program's own file, for check --fix.
+    fix *Edit
+    next *Entry
+}
+
+struct Log {
+    mem *Arena
+    json bool
+    // Set in a process of check --fix, which has the text of the program already.
+    fixing bool
+    entries *Entry
+    // The entry that came last.
+    latest *Entry
+    count int
+    // What to start again after an error in syntax, and the files read so far.
+    task *Task
+    files *Source
+    restarts int
+    lost *Lost
+    // The same names by their hash.
+    places [1024]*Lost
+    reserved *Lost
+    methods bool
+    refused *Refused
+    parts *Unit
+    rounds int
+    // How many errors the report had before the last round.
+    shown int
+    // The warnings of the first round, as they are written.
+    warnings str
+    // How many more there are than it shows.
+    unshown int
+    // Set when a broken part ended too early, so statements after it can belong to it.
+    unsure bool
+    // The parts that could not be parsed. They can declare a name that is missing.
+    taken *Broken
+    // Set when a declaration without its name was reported.
+    nameless bool
+    // Set in a check that looks for certain repairs alone and past what a report shows, and
+    // how many it found.
+    wide bool
+    sure int
+    // The unknown names that were reported.
+    unknown *Lost
+}
+
+fn new_log(mem *Arena, json bool) -> *Log {
+    let log = take(mem, sizeof(Log)) as *Log
+    log.mem = mem
+    log.json = json
+    return log
+}
+
+// Whether an edit would lose a comment or repeat a message that was cut.
+fn exact(src *Source, from int, to int, text str) -> bool =>
+from >= 0 and from <= to and to <= len(src.given) and not has_part(src.given[from..to], "//") and
+not has_part(src.given[from..to], "/*") and not has_part(text, "...")
+
+// Say how to make the repair that the next message names. It is a suggestion, which
+// nothing applies, until certain() says otherwise.
+fn offer(src *Source, from int, to int, text str) {
+    if not exact(src, from, to, text) {
+        src.fix = null
+        return
+    }
+    let edit = take(src.mem, sizeof(Edit)) as *Edit
+    edit.from = from
+    edit.to = to
+    edit.text = text
+    src.fix = edit
+}
+
+// Let check --fix make the repair. Only a rule that names what the program means in every
+// place where it fires may say this: the wrong text means one thing in each language that
+// has it, and what replaces it means the same. docs/tooling.md lists these rules.
+fn certain(src *Source) {
+    if src.fix != null {
+        src.fix.sure = true
+    }
+}
+
+// The same for one word that stands at an offset.
+fn offer_word(src *Source, at int, word str, text str) {
+    if at >= 0 and at + len(word) <= len(src.text) and src.text[at..at + len(word)] == word {
+        offer(src, at, at + len(word), text)
+    }
+}
+
+// The first character that is no space before an offset, and the word that it ends.
+fn left_of(s str, at int) -> str {
+    var end = at
+    while end > 0 and (s[end - 1] == ' ' or s[end - 1] == '\t') {
+        end -= 1
+    }
+    var from = end - 1
+    while from > 0 and wordy(s[from]) and wordy(s[from - 1]) {
+        from -= 1
+    }
+    return match end == 0 {
+        true => "",
+        false => s[from..end]
+    }
+}
+
+fn right_of(s str, at int) -> str {
+    var from = at
+    while from < len(s) and (s[from] == ' ' or s[from] == '\t') {
+        from += 1
+    }
+    if from == len(s) {
+        return ""
+    }
+    var end = from + 1
+    while end < len(s) and wordy(s[from]) and wordy(s[end]) {
+        end += 1
+    }
+    return s[from..end]
+}
+
+// How many characters a text has.
+fn letters(s str) -> int {
+    var count = 0
+    for c in s {
+        count += ((c & 0xc0) != 0x80) as int
+    }
+    return count
+}
+
+fn wordy(c byte) -> bool => c == '_' or (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+
+// Whether an expression of any precedence can stand between two offsets.
+fn alone(src *Source, from int, to int) -> bool {
+    let s = src.text
+    let left = left_of(s, from)
+    let right = right_of(s, to)
+    var before = from
+    while before > 0 and (s[before - 1] == ' ' or s[before - 1] == '\t') {
+        before -= 1
+    }
+    let pair = s[max_end(before - 2, 0)..before]
+    let opened = match left {
+        "", "\n", "(", "[", "{", ",", ";", ":", "return", "if", "while", "and", "or" => true,
+        "=" => pair != "==" and pair != "!=" and pair != "<=" and pair != ">=",
+        ">" => pair == "=>",
+        _ => false
+    }
+    let closed = match right {
+        "", "\n", "\r", ")", "]", "}", "{", ",", ";", "and", "or" => true,
+        _ => false
+    }
+    return opened and closed
+}
+
+// Whether what stands between two offsets is an argument of a call.
+fn whole_argument(src *Source, from int, to int) -> bool {
+    let left = left_of(src.text, from)
+    let right = right_of(src.text, to)
+    return (left == "(" or left == ",") and (right == "," or right == ")")
+}
+
+// Whether the text between two offsets is a whole statement.
+fn statement(src *Source, from int, to int) -> bool {
+    let left = left_of(src.text, from)
+    let right = right_of(src.text, to)
+    return (left == "" or left == "\n" or left == "{" or left == ";") and (right == "" or right == "\n" or right == "\r" or right == "}" or right == ";")
+}
+
+// Suggest a name that resembles another. Of two such names one can undo what the other
+// does, as lock and unlock, so this is never certain.
+fn suggest_name(src *Source, at int, word str, best str) {
+    if best != "" {
+        offer_word(src, at, word, best)
+    }
+}
+
+// Whether an edit replaces or touches text that a repair in the checked text has changed.
+// Its places are not those of the file then. Once that repair is made, the next check has it.
+fn in_mended_text(src *Source, edit *Edit) -> bool {
+    var from = edit.from
+    var to = edit.to
+    if from > 0 {
+        from -= 1
+    }
+    if to < len(src.given) {
+        to += 1
+    }
+    return to > len(src.given) or src.text[from..to] != src.given[from..to]
+}
+
+// Keep a report for the end of the run.
+fn record(log *Log, src *Source, at int, msg str) {
+    if src.fix != null and in_mended_text(src, src.fix) {
+        src.fix = null
+    }
+    let entry = take(log.mem, sizeof(Entry)) as *Entry
+    if log.fixing and src == log.files and src.fix != null and src.fix.sure {
+        entry.fix = take(log.mem, sizeof(Edit)) as *Edit
+        entry.fix.from = src.fix.from
+        entry.fix.to = src.fix.to
+        entry.fix.text = text_copy(log.mem, src.fix.text)
+        log.sure += 1
+    } else if not log.fixing and src == log.files and src.fix != null and src.fix.sure {
+        log.sure += 1
+    }
+    entry.msg = text_copy(log.mem, msg)
+    entry.path = src.path
+    entry.at = at
+    entry.early = src.program == null
+    if not log.wide {
+        entry.text = text_copy(log.mem, diagnostic(src, at, msg))
+    }
+    src.fix = null
+    var place = &log.entries
+    // Most errors come in the order of the text.
+    if log.latest != null and log.latest.path == entry.path and log.latest.at <= at {
+        place = &log.latest.next
+    }
+    log.latest = entry
+    while *place != null and (*place).path != entry.path {
+        place = &(*place).next
+    }
+    while *place != null and (*place).path == entry.path and (*place).at <= at {
+        place = &(*place).next
+    }
+    entry.next = *place
+    *place = entry
+    log.count += 1
+}
+
+fn text_copy(mem *Arena, s str) -> str {
+    var out = buffer(mem)
+    put(&out, s)
+    return content(&out)
+}
+
+fn joined_entries(mem *Arena, first *Entry, json bool) -> str {
+    var out = buffer(mem)
+    var item = first
+    while item != null {
+        put(&out, item.text)
+        if not json {
+            push_byte(&out, '\n')
+        } else if item.next != null {
+            push_byte(&out, ',')
+        }
+        item = item.next
+    }
+    return content(&out)
+}
+
+// The line that names check --fix, or "" when it would repair nothing.
+fn fix_line(log *Log) -> str {
+    let task = log.task
+    if task == null or task.cmd != "check" or log.sure == 0 or task.input == "-" or task.input == "-e" {
+        return ""
+    }
+    // A path for a shell. Quotes make a path with other characters one word.
+    var path = task.input
+    for i in 0..len(path) {
+        if not wordy(path[i]) and not has_part("./-+", path[i..i + 1]) {
+            path = cat3(log.mem, "'", task.input, "'")
+            break
+        }
+    }
+    if path != task.input and has_part(task.input, "'") {
+        return ""
+    }
+    let count = number(log.mem, log.sure)
+    let sure = match log.sure == log.count {
+        true => match log.count {
+            1 => "It has",
+            2 => "Both have",
+            _ => "All of them have"
+        },
+        false => cat4(log.mem, count, " of ", number(log.mem, log.count), match log.sure {
+            1 => " has",
+            _ => " have"
+        })
+    }
+    // One that gives or leaves an error is taken back, which only the run itself can tell.
+    return cat5(log.mem, "pylos check --fix ", path, " makes each certain repair that works. ", sure, " one\n")
+}
+
+// Write the reports and end the run.
+fn finish_log(log *Log) {
+    if log.fixing {
+        send_errors(log)
+    } else if log.json {
+        stdout(json_report(log.mem, false, joined_entries(log.mem, log.entries, true), log.warnings, log.unshown, ""))
+    } else {
+        stderr(joined_entries(log.mem, log.entries, false))
+        stderr(log.warnings)
+        stderr(fix_line(log))
+    }
+    exit(1)
+}

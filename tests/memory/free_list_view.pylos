@@ -1,0 +1,21 @@
+// MISTAKE: free is called on xs.view() and then on the list. mistake-line=6 use-line=12
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i in 0..3 {
+        xs.push(i)
+    }
+    let all = xs.view()
+    println(len(all))
+    drop(all)
+}
+
+test "run" {
+    main()
+}
+
+fn drop[T](x T) {
+    free(x)
+}

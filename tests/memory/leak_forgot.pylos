@@ -1,0 +1,9 @@
+// MISTAKE: an owned str is never freed. mistake-line=3 use-line=-
+fn main() {
+    let s = concat("hello ", 1)
+    println(s)
+}
+
+test "run" {
+    main()
+}

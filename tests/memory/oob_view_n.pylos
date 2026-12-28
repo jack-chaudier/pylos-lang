@@ -1,0 +1,18 @@
+// MISTAKE: view(p, n) is given a count that is too large. mistake-line=8 use-line=10
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    let secret = alloc(int, 4)
+    defer free(secret)
+    secret[0] = 4242
+    let v = view(data(a), 12)
+    var total = 0
+    for x in v {
+        total += x
+    }
+    println(total)
+}
+
+test "run" {
+    main()
+}

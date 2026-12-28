@@ -1,0 +1,18 @@
+// OK twin of leak_map_keys: the corrected program, no mistake.
+import "std/map"
+
+fn main() {
+    var m Map[str, int] = Map.new()
+    defer m.free()
+    for i in 0..3 {
+        m.set(concat("k", i), i)
+    }
+    println(len(m))
+    for e in m {
+        free(e.key)
+    }
+}
+
+test "run" {
+    main()
+}

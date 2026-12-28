@@ -1,0 +1,29 @@
+// OK twin of stale_map_line_key: the corrected program, no mistake.
+import "std/map"
+import "std/text"
+
+fn make_line(i int) -> str => concat("word", i, " rest")
+
+fn main() {
+    var count Map[str, int] = Map.new()
+    defer count.free()
+    for i in 0..4 {
+        let line = make_line(i)
+        defer free(line)
+        let word = line[0..5]
+        if not count.has(word) {
+            count.set(concat(word), 0)
+        }
+        *count.at(word) += 1
+    }
+    for e in count {
+        println(e.key, " ", e.value)
+    }
+    for e in count {
+        free(e.key)
+    }
+}
+
+test "run" {
+    main()
+}

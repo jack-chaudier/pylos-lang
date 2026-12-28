@@ -1,0 +1,17 @@
+// OK twin of ovf_alloc_i64: the corrected program, no mistake.
+fn total(count int, each int) -> int => count * each
+
+fn main() {
+    let n = total(250, 4)
+    let buf = alloc(byte, n)
+    defer free(buf)
+    let p = data(buf)
+    for i in 0..1000 {
+        p[i] = 1
+    }
+    println(len(buf))
+}
+
+test "run" {
+    main()
+}

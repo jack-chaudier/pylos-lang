@@ -1,0 +1,17 @@
+// MISTAKE: a signed count times size overflows int before alloc. mistake-line=2 use-line=10
+fn total(count int, each int) -> int => count * each
+
+fn main() {
+    let n = total(0x4000000000000001, 4)
+    let buf = alloc(byte, n)
+    defer free(buf)
+    let p = data(buf)
+    for i in 0..1000 {
+        p[i] = 1
+    }
+    println(len(buf))
+}
+
+test "run" {
+    main()
+}

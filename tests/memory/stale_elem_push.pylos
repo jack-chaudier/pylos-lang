@@ -1,0 +1,18 @@
+// MISTAKE: &xs[0] is used after a push grew the list. mistake-line=10 use-line=12
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.push(1)
+    let first = &xs[0]
+    for i in 0..20 {
+        xs.push(i)
+    }
+    *first = 100
+    println(xs[0])
+}
+
+test "run" {
+    main()
+}

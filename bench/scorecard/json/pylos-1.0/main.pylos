@@ -1,0 +1,220 @@
+import "std/io"
+import "std/json"
+import "std/list"
+import "std/map"
+import "std/sort"
+import "std/text"
+
+const top_count = 1000
+
+struct Top {
+    total int
+    id int
+    order Json
+}
+
+fn higher(a Top, b Top) -> bool {
+    if a.total != b.total {
+        return a.total > b.total
+    }
+    return a.id < b.id
+}
+
+fn frequent(a MapEntry[str, int], b MapEntry[str, int]) -> bool {
+    if a.value != b.value {
+        return a.value > b.value
+    }
+    return a.key < b.key
+}
+
+fn by_code(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.key < b.key
+
+fn by_key(a JsonEntry, b JsonEntry) -> bool => a.key < b.key
+
+fn order_total(order Json) -> int {
+    var total = 0
+    let items = order.get("items").to_array() else return 0
+    for item in items {
+        total += (item.get("qty").to_int() else 0) * (item.get("price").to_int() else 0)
+    }
+    return total
+}
+
+fn sorted_entries(entries []JsonEntry) -> []JsonEntry {
+    let copy = alloc(JsonEntry, len(entries))
+    for i in 0..len(entries) {
+        copy[i] = entries[i]
+    }
+    sort_by(copy, by_key)
+    return copy
+}
+
+// Write a value with the keys of every object in byte order.
+fn write_sorted(w *JsonWriter, v Json) {
+    if let entries = v.to_object() {
+        let sorted = sorted_entries(entries)
+        defer free(sorted)
+        w.object()
+        for e in sorted {
+            write_sorted(w.key(e.key), e.value)
+        }
+        w.end()
+    } else if let items = v.to_array() {
+        w.array()
+        for item in items {
+            write_sorted(w, item)
+        }
+        w.end()
+    } else {
+        w.add(v)
+    }
+}
+
+// The order without its tags and with its total, keys sorted.
+fn write_order(w *JsonWriter, order Json, total int) {
+    let entries = order.to_object() else return
+    let sorted = sorted_entries(entries)
+    defer free(sorted)
+    var written = false
+    w.object()
+    for e in sorted {
+        if e.key == "tags" {
+            continue
+        }
+        if not written and e.key > "total" {
+            w.key("total").add(total)
+            written = true
+        }
+        write_sorted(w.key(e.key), e.value)
+    }
+    if not written {
+        w.key("total").add(total)
+    }
+    w.end()
+}
+
+// With timing, say on stderr how long a phase took and start the next one.
+fn lap(timing bool, name str, start *float) {
+    if timing {
+        let now = time()
+        eprintln(name, " ", fixed(now - *start, 3))
+        *start = now
+    }
+}
+
+fn report(orders []Json, timing bool) {
+    var start = time()
+    var revenue = 0
+    var countries Map[str, int] = Map.new()
+    defer countries.free()
+    var tags Map[str, int] = Map.new()
+    defer tags.free()
+    var null_notes = 0
+    var top List[Top] = List.new()
+    defer top.free()
+    for order in orders {
+        let total = order_total(order)
+        revenue += total
+        let country = order.get("customer").get("country").to_str() else "??"
+        *countries.at(country) += total
+        if let list = order.get("tags").to_array() {
+            for tag in list {
+                if let name = tag.to_str() {
+                    *tags.at(name) += 1
+                }
+            }
+        }
+        if order.has("note") and order.get("note") == Json.Null {
+            null_notes += 1
+        }
+        top.push(Top { total: total, id: order.get("id").to_int() else 0, order: order })
+    }
+
+    println("orders ", len(orders))
+    println("revenue ", revenue)
+    let codes = countries.entries()
+    defer free(codes)
+    sort_by(codes, by_code)
+    for e in codes {
+        println("country ", e.key, " ", e.value)
+    }
+    let names = tags.entries()
+    defer free(names)
+    sort_by(names, frequent)
+    for i in 0..len(names) {
+        if i == 10 {
+            break
+        }
+        println("tag ", names[i].key, " ", names[i].value)
+    }
+    println("null_notes ", null_notes)
+
+    sort_by(top[..], higher)
+    if len(top) > top_count {
+        top.truncate(top_count)
+    }
+    lap(timing, "query", &start)
+    println("[")
+    for i in 0..len(top) {
+        var w = JsonWriter.new()
+        defer w.free()
+        write_order(&w, top[i].order, top[i].total)
+        if i + 1 < len(top) {
+            println(w.view(), ",")
+        } else {
+            println(w.view())
+        }
+    }
+    println("]")
+    lap(timing, "write", &start)
+}
+
+fn main() -> int {
+    if argc() < 1 {
+        eprintln("usage: orders FILE [parse|time]")
+        return 2
+    }
+    let mode = argc() > 1
+    let timing = mode and arg(1) == "time"
+    var start = time()
+    let source = io_read(arg(0)) else {
+        eprintln("cannot read ", arg(0))
+        return 1
+    }
+    lap(timing, "read", &start)
+    let doc = json_parse(source)
+    lap(timing, "parse", &start)
+    free(source)
+    defer doc.free()
+    if doc == JsonDoc.Error {
+        eprintln(arg(0), ":", doc.line, ":", doc.column, ": ", doc.message)
+        return 1
+    }
+    let orders = doc.root.to_array() else {
+        eprintln("expected an array")
+        return 1
+    }
+    if mode and arg(1) == "parse" {
+        println("orders ", len(orders))
+        return 0
+    }
+    report(orders, timing)
+    return 0
+}
+
+test "sorted keys, total in place, and the tree is freed" {
+    let doc = json_parse("{\"z\":[{\"b\":1,\"a\":null}],\"tags\":[\"x\"],\"id\":7,\"s\":\"<\\u00e9>\\n\"}")
+    defer doc.free()
+    assert(doc == JsonDoc.Ok)
+    var w = JsonWriter.new()
+    defer w.free()
+    write_order(&w, doc.root, 5)
+    assert(w.view() == "{\"id\":7,\"s\":\"<é>\\n\",\"total\":5,\"z\":[{\"a\":null,\"b\":1}]}")
+}
+
+test "report on a small array" {
+    let doc = json_parse("[{\"id\":1,\"customer\":{\"country\":\"SE\"},\"items\":[{\"qty\":2,\"price\":3}],\"tags\":[\"a\"],\"note\":null}]")
+    defer doc.free()
+    let orders = doc.root.to_array() else return
+    report(orders, false)
+}

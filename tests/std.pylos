@@ -1,4 +1,5 @@
 // Optionals, generics and the modules built on them.
+import "std/heap"
 import "std/io"
 import "std/json"
 import "std/list"
@@ -120,6 +121,34 @@ test "lists grow, shrink and hold any type" {
     assert(names[0] == "π")
     names.free()
     assert(len(names) == 0)
+}
+
+struct Entry {
+    at int,
+    name str,
+    next *Entry,
+    room [3]int
+}
+
+test "a list keeps its items when it grows" {
+    // Large enough that the storage comes straight from the system.
+    var xs List[Entry] = List.new()
+    defer xs.free()
+    var other List[Entry] = List.new()
+    defer other.free()
+    var last Entry = Entry { at: -1, name: "last", next: null, room: [0; 3] }
+    for i in 0..10000 {
+        xs.push(Entry { at: i, name: "entry"[..i % 6], next: &last, room: [i; 3] })
+        other.push(xs[i / 2])
+    }
+    xs.reserve(30000)
+    xs.push(xs[0])
+    assert(len(xs) == 10001 and xs[10000].at == 0)
+    for i in 0..10000 {
+        let e = xs[i]
+        assert(e.at == i and len(e.name) == i % 6 and e.next.name == "last" and e.room[2] == i)
+        assert(other[i].at == i / 2)
+    }
 }
 
 struct Town {
@@ -520,6 +549,65 @@ fn spiteful(a Rival, b Rival) -> bool {
     return a.ranks[a.id] < a.ranks[b.id]
 }
 
+struct ByTotal { totals Map[str, int] }
+
+fn ByTotal.before(order ByTotal, a str, b str) -> bool => (order.totals.get(a) else 0) > (order.totals.get(b) else 0)
+
+struct ByKey { keys []int, asked int }
+
+fn ByKey.before(order *ByKey, a int, b int) -> bool {
+    order.asked += 1
+    return order.keys[a] < order.keys[b]
+}
+
+enum Way { Up, Down }
+
+fn Way.before[T](way Way, a T, b T) -> bool => match way {
+    Way.Up => a < b,
+    Way.Down => b < a
+}
+
+test "sort_with asks a record with what the comparison needs" {
+    own totals Map[str, int] = Map.new()
+    totals.set("ada", 3)
+    totals.set("bjørn", 9)
+    totals.set("cy", 3)
+    var names = ["ada", "bjørn", "cy", "dee"]
+    sort_with(names[..], ByTotal { totals })
+    assert(names[0] == "bjørn" and names[1] == "ada" and names[2] == "cy" and names[3] == "dee")
+    own list = List.from(["cy", "bjørn"])
+    arena {
+        sort_with(list[..], ByTotal { totals })
+    }
+    assert(list[0] == "bjørn" and list[1] == "cy")
+    var nothing []int = []
+    sort_with(nothing, Way.Up)
+    var one = [1]
+    sort_with(one[..], Way.Down)
+    assert(one[0] == 1)
+}
+
+test "sort_with is stable at every length and takes a pointer" {
+    for n in [2, 19, 21, 300, 5000] {
+        own keys = alloc(int, n)
+        own xs = alloc(int, n)
+        for i in 0..n {
+            keys[i] = (hash_of(i) % 40) as int
+            xs[i] = i
+        }
+        var order = ByKey { keys, asked: 0 }
+        sort_with(xs, &order)
+        for i in 1..n {
+            assert(keys[xs[i - 1]] < keys[xs[i]] or (keys[xs[i - 1]] == keys[xs[i]] and xs[i - 1] < xs[i]))
+        }
+        assert(order.asked >= n - 1)
+        sort_with(xs, Way.Down)
+        assert(xs[0] == n - 1 and xs[n - 1] == 0)
+        sort_with(xs, Way.Up)
+        assert(xs[0] == 0 and xs[n - 1] == n - 1)
+    }
+}
+
 test "sorting survives bad pivots" {
     let ranks = alloc(int, 3000)
     defer free(ranks)
@@ -534,6 +622,72 @@ test "sorting survives bad pivots" {
     sort_by(rivals, spiteful)
     for i in 1..len(ranks) {
         assert(not spiteful(rivals[i], rivals[i - 1]))
+    }
+}
+
+struct Counted {
+    key int
+    place int
+    calls *int
+}
+
+fn counted(a Counted, b Counted) -> bool {
+    *a.calls += 1
+    return a.key < b.key
+}
+
+// Orders that a simple choice of pivots does badly on. The first four repeat themselves.
+const shapes = 14
+
+fn shaped(shape int, i int, n int) -> int => match shape {
+    0 => i % (n / 8), // eight sorted runs
+    1 => i % (n / 16),
+    2 => i % 64,
+    3 => n - i % (n / 8),
+    4 => i,
+    5 => n - i,
+    6 => 5,
+    7 => i * 7 % 13 % 2,
+    8 => min(i, n - i), // an organ pipe
+    9 => max(i, n - i),
+    10 => i / 2 * (i % 2 * 2 - 1),
+    11 => i + (i % (n / 5) == 7) as int * n, // sorted but for a few
+    12 => i / 2 + i % 2 * (n / 2), // against a median of three
+    _ => (hash_of(i) >> 1) as int % n
+}
+
+// Sort n items of a shape and return the number of comparisons for each.
+fn sort_shape(shape int, n int) -> int {
+    var calls = 0
+    let xs = alloc(Counted, n)
+    defer free(xs)
+    let keys = alloc(int, n)
+    defer free(keys)
+    for i in 0..n {
+        keys[i] = shaped(shape, i, n)
+        xs[i] = Counted { key: keys[i], place: i, calls: &calls }
+    }
+    sort_by(xs, counted)
+    sort(keys)
+    for i in 0..n {
+        assert(xs[i].key == keys[i] and keys[i] == shaped(shape, xs[i].place, n))
+        assert(i == 0 or keys[i - 1] < keys[i] or (keys[i - 1] == keys[i] and xs[i - 1].place < xs[i].place))
+    }
+    return calls / n
+}
+
+test "sorting copes with every shape" {
+    for shape in 0..shapes {
+        for n in [16, 64, 150, 1000, 1024, 4000] {
+            sort_shape(shape, n)
+        }
+    }
+}
+
+test "sorted runs put end to end sort as fast as shuffled items" {
+    // Pivots that are no better than the smallest item take 50 and more.
+    for shape in 0..shapes {
+        assert(sort_shape(shape, 16000) < 25)
     }
 }
 
@@ -792,6 +946,343 @@ test "math works on any ordered type" {
     assert(xs[0] == 3 and xs[1] == 2 and xs[2] == 1)
 }
 
+test "sum adds up any kind of number" {
+    var bytes = [200 as byte, 100]
+    var floats = [0.5 as f32, 0.25]
+    var xs List[int] = List.new()
+    defer xs.free()
+    assert(sum(xs[..]) == 0 and sum(floats[..0]) == 0.0)
+    for i in 1..=10 {
+        xs.push(i)
+    }
+    assert(sum(xs[..]) == 55 and sum(xs[8..]) == 19 and sum([-1, 1, -5]) == -5)
+    assert(sum(bytes[..]) as int == 44 and sum(floats[..]) == 0.75 and sum([0 as uint - 1, 2]) == 1)
+    // From left to right, so the small number is lost before the large ones cancel.
+    assert(sum([1.0, 1e100, -1e100]) == 0.0 and sum([1e100, -1e100, 1.0]) == 1.0)
+}
+
+test "fill and clone take slices of any type" {
+    var xs List[str] = List.new()
+    defer xs.free()
+    let empty = clone(xs[..])
+    defer free(empty)
+    fill(xs[..], "x")
+    assert(len(empty) == 0 and len(xs) == 0)
+    for word in ["a", "b", "c"] {
+        xs.push(word)
+    }
+    let copy = clone(xs[..])
+    defer free(copy)
+    fill(xs[1..], "z")
+    assert(xs[0] == "a" and xs[1] == "z" and xs[2] == "z")
+    assert(len(copy) == 3 and copy[0] == "a" and copy[1] == "b" and copy[2] == "c")
+    var grid [3][2]int = [[0; 2]; 3]
+    fill(grid[..2], [1, 2])
+    let rows = clone(grid[1..])
+    defer free(rows)
+    grid[1][0] = 9
+    assert(len(rows) == 2 and rows[0][0] == 1 and rows[0][1] == 2 and rows[1][1] == 0)
+}
+
+struct Wide { a int, b str, c [3]float }
+
+test "a list from a slice has a copy of its items" {
+    own xs = List.from([1, 2, 3])
+    assert(len(xs) == 3 and xs[2] == 3)
+    xs.push(4)
+    assert(len(xs) == 4 and xs.last() == 4 and xs.pop() == 4 and xs.last() == 3)
+    own copy = List.from(xs[1..])
+    copy[0] = 9
+    assert(xs[1] == 2 and copy[0] == 9 and len(copy) == 2)
+    own none_at_all List[str] = List.from([])
+    assert(len(none_at_all) == 0 and none_at_all.last() == none)
+    none_at_all.push("é")
+    assert((none_at_all.last() else "") == "é")
+    own bytes = List.from(['a', 'b'])
+    assert(text(bytes[..]) == "ab")
+    own wide = List.from([Wide { a: 1, b: "x", c: [1.0; 3] }, Wide { a: 2, b: "y", c: [2.5; 3] }])
+    let end = wide.last() else panic("empty")
+    assert(end.a == 2 and end.b == "y" and end.c[2] == 2.5 and wide[0].b == "x")
+    own names = List.from([concat("n", 1), concat("n", 2)])
+    defer free_all(names[..])
+    let p = &names
+    assert((p.last() else "") == "n2")
+    var total = 0
+    arena {
+        for i in 0..100 {
+            var some = List.from([i, i + 1])
+            some.push(i + 2)
+            total += some.last() else 0
+        }
+        xs.push(total)
+    }
+    assert(xs.last() == 5150)
+}
+
+test "str.count counts without overlap" {
+    assert("a b  c".count(" ") == 3 and "".count("x") == 0 and "abc".count("d") == 0 and "ab".count("abc") == 0)
+    assert("aaa".count("aa") == 1 and "aaaa".count("aa") == 2 and "ababa".count("aba") == 1 and "abab".count("abab") == 1)
+    assert("h\xc3\xa9 \xc3\xa9".count("\xc3\xa9") == 2 and "a\0b\0".count("\0") == 2)
+    own many = concat(pad("", 1000, 'a'), "b", pad("", 1000, 'a'))
+    // Also for needles that the search treats in other ways.
+    for size in [1, 2, 7, 16, 17, 40, 999] {
+        own needle = concat(pad("", size, 'a'))
+        own marked = many.replace(needle, "")
+        assert(many.count(needle) == 1000 / size * 2 and many.count(needle) == (len(many) - len(marked)) / size)
+    }
+    // The function for slices has the same name.
+    var bytes = ['a', 'b', 'a']
+    assert(count(bytes[..], 'a') == "aba".count("a"))
+}
+
+test "fields split on any of the given bytes" {
+    let s = " a\tb \x0bc\r"
+    own fields = s.fields(" \t\r").to_list()
+    assert(fields[..] == ["a", "b", "\x0bc"])
+    own words = s.words().to_list()
+    assert(words[..] == ["a", "b", "c"])
+    for text in ["", " ", " \t \t"] {
+        for field in text.fields("\t ") { panic(field) }
+    }
+    own whole = " a b ".fields("").to_list()
+    own none_there = "a b".fields(",;").to_list()
+    own zeros = "a\0b\0".fields("\0").to_list()
+    assert(whole[..] == [" a b "] and none_there[..] == ["a b"] and zeros[..] == ["a", "b"])
+    var it = "k = v;w".fields("=; ")
+    assert(it.next() == "k")
+    own rest = it.to_list()
+    assert(rest[..] == ["v", "w"] and it.next() == "v" and it.next() == "w" and it.next() == none and it.next() == none)
+}
+
+test "char_count counts code points and utf8_error finds the first fault" {
+    assert("".char_count() == 0 and "abc".char_count() == 3 and "h\xc3\xa9llo".char_count() == 5)
+    assert("\xf0\x9f\x98\x80\xe2\x82\xac\0".char_count() == 3 and "e\xcc\x81".char_count() == 2)
+    // What pad counts, also in text that is not valid.
+    for s in ["\xff", "\x80", "a\xc3", "\xc3\xa9\xa9", "\xed\xa0\x80"] {
+        own wide = concat(pad(s, 10))
+        assert(len(wide) - len(s) == 10 - s.char_count(), s)
+    }
+    for good in ["", "abc", "\xc2\x80\xdf\xbf", "\xe0\xa0\x80\xed\x9f\xbf\xee\x80\x80\xef\xbf\xbf", "\xf0\x90\x80\x80\xf4\x8f\xbf\xbf", "\0"] {
+        assert(good.utf8_error() == none, good)
+    }
+    let faults = ["\x80", "\xbf", "\xc0\x80", "\xc1\xbf", "\xc3", "\xc3a", "\xe0\x9f\xbf", "\xe2\x82", "\xe2\x82a", "\xed\xa0\x80", "\xed\xbf\xbf", "\xf0\x8f\xbf\xbf", "\xf0\x9f\x98", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xf8\x88\x80\x80\x80", "\xfe", "\xff"]
+    // The text is tested in blocks, so put the fault at every place in one.
+    for fault in faults {
+        for before in 0..70 {
+            own s = concat(pad("", before, 'x'), fault, "\xff yes")
+            assert(s.utf8_error() == before, fault)
+            own t = concat("\xc3\xa9", s)
+            assert(t.utf8_error() == before + 2, fault)
+        }
+    }
+}
+
+test "pieces, words and lines collect into a list" {
+    own fields = "a,,b,".split(",").to_list()
+    assert(len(fields) == 4 and fields[0] == "a" and fields[1] == "" and fields[2] == "b" and fields[3] == "")
+    own one = "a".split(",").to_list()
+    own empty = "".split(",").to_list()
+    assert(len(one) == 1 and one[0] == "a" and len(empty) == 1 and empty[0] == "")
+    own words = "  red green\n".words().to_list()
+    own no_words = " \n".words().to_list()
+    assert(len(words) == 2 and words[1] == "green" and len(no_words) == 0)
+    own lines = "x\r\n\ny".lines().to_list()
+    own no_lines = "".lines().to_list()
+    assert(len(lines) == 3 and lines[0] == "x" and lines[1] == "" and lines[2] == "y" and len(no_lines) == 0)
+    var it = "a b c".words()
+    let _ = it.next()
+    own rest = it.to_list()
+    assert(len(rest) == 2 and rest[0] == "b" and it.next() == "b")
+    rest.push("d")
+    assert(rest[2] == "d")
+}
+
+struct Cell { row int, col int }
+
+test "count finds equal items" {
+    var bytes = ['a', 'b', 'a']
+    assert(count(bytes[..], 'a') == 2 and count(bytes[..], 'c') == 0 and count(bytes[..0], 'a') == 0)
+    assert(count([7], 7) == 1 and count(["x", "", "x"], "x") == 2 and count([true, false], false) == 1)
+    assert(count([0.0 / 0.0, -0.0], 0.0) == 1)
+    let two ?int = 2
+    assert(count([two, none, two], two) == 2 and count([[1], [2]], [2]) == 1)
+    let cell = Cell { row: 1, col: 2 }
+    own cells List[Cell] = List.new()
+    assert(count(cells[..], cell) == 0)
+    cells.push(cell)
+    cells.push(Cell { row: 2, col: 1 })
+    assert(count(cells[..], cell) == 1)
+}
+
+test "map entries come in order of their keys or values" {
+    own counts Map[str, int] = Map.new()
+    own none_by_key = counts.entries_by_key()
+    own none_by_value = counts.entries_by_value()
+    assert(len(none_by_key) == 0 and len(none_by_value) == 0)
+    for word in ["pear", "fig", "Zoo", "fig", "apple", "gone", "pear", "kiwi"] {
+        *counts.at(word) += 1
+    }
+    let _ = counts.remove("gone")
+    own by_key = counts.entries_by_key()
+    let keys = ["Zoo", "apple", "fig", "kiwi", "pear"]
+    own by_value = counts.entries_by_value()
+    let ranked = ["fig", "pear", "Zoo", "apple", "kiwi"]
+    assert(len(by_key) == 5 and len(by_value) == 5)
+    for i in 0..5 {
+        assert(by_key[i].key == keys[i] and by_value[i].key == ranked[i], i)
+        assert(by_value[i].value == counts.get(ranked[i]))
+    }
+    // The values need no order when the keys decide.
+    own lists Map[int, List[int]] = Map.new()
+    lists.at(-1).push(4)
+    own one = lists.entries_by_key()
+    assert(len(one) == 1 and one[0].key == -1 and one[0].value[0] == 4)
+    lists.at(-1).free()
+}
+
+struct Label {
+    name str
+    marks List[int]
+}
+
+fn Label.free(x *Label) {
+    free(x.name)
+    x.marks.free()
+}
+
+test "free_all and free_values free what own would" {
+    own words List[str] = List.new()
+    defer free_all(words[..])
+    free_all(words[..])
+    words.push(concat("one"))
+    own labels = alloc(Label, 3)
+    defer free_all(labels)
+    for i, _ in labels {
+        labels[i].name = concat("label ", i)
+        labels[i].marks.push(i)
+    }
+    own rows List[[]int] = List.new()
+    rows.push(alloc(int, 2))
+    rows.push([])
+    free_all(rows[..])
+    let maybe ?str = concat("some")
+    free_all([maybe, none])
+    var nodes = [data(alloc(int, 1))]
+    free_all(nodes[..])
+
+    own groups Map[str, List[int]] = Map.new()
+    defer groups.free_values()
+    groups.free_values()
+    groups.at("a").push(1)
+    groups.at("b").push(2)
+    groups.at("c").push(3)
+    if own gone = groups.remove("b") { assert(gone[0] == 2) }
+    own names Map[int, str] = Map.new()
+    names.set(1, concat("x"))
+    names.free_values()
+}
+
+test "to_lower copies a str" {
+    own s = "HeLLo, \xc3\x89 Z[@".to_lower()
+    own empty = "".to_lower()
+    own one = "A".to_lower()
+    assert(s == "hello, \xc3\x89 z[@" and empty == "" and one == "a")
+    let same = "abc"
+    own copy = same.to_lower()
+    assert(copy == same and data(copy) != data(same))
+}
+
+test "to_upper copies a str" {
+    own s = "HeLLo, \xc3\xa9 z{`".to_upper()
+    own empty = "".to_upper()
+    own one = "a".to_upper()
+    assert(s == "HELLO, \xc3\xa9 Z{`" and empty == "" and one == "A")
+    let same = "ABC"
+    own copy = same.to_upper()
+    assert(copy == same and data(copy) != data(same))
+}
+
+test "join puts a separator between the parts" {
+    own none_at_all = join([], ", ")
+    own one = join(["a"], ", ")
+    own blank = join(["", "", ""], "-")
+    own plain = join(["π", "é", "z"], "")
+    assert(none_at_all == "" and one == "a" and blank == "--" and plain == "πéz")
+    own words = " red  green ".words().to_list()
+    own s = join(words[..], " → ")
+    own back = s.split(" → ").to_list()
+    assert(s == "red → green" and len(back) == 2 and back[1] == "green")
+    var parts = ["x", one]
+    own copy = join(parts[..], "")
+    assert(copy == "xa" and data(copy) != data(one))
+    var kept = Builder.new()
+    defer kept.free()
+    arena {
+        kept.add(join(words[1..], ","), "|".to_upper(), join(words[..], ",").to_upper())
+    }
+    assert(kept.view() == "green|RED,GREEN")
+}
+
+enum Level { Low, Middle, High }
+
+test "sorted copies of a map take every type of key" {
+    own by_level Map[Level, int] = Map.new()
+    by_level.set(Level.High, 1)
+    by_level.set(Level.Low, 1)
+    by_level.set(Level.Middle, 2)
+    own levels = by_level.entries_by_key()
+    assert(levels[0].key == Level.Low and levels[1].key == Level.Middle and levels[2].key == Level.High)
+    own top = by_level.entries_by_value()
+    assert(top[0].key == Level.Middle and top[1].key == Level.Low and top[2].key == Level.High)
+    own by_bool Map[bool, bool] = Map.new()
+    by_bool.set(true, false)
+    by_bool.set(false, true)
+    own keys = by_bool.entries_by_key()
+    own values = by_bool.entries_by_value()
+    assert(not keys[0].key and keys[1].key and values[0].value and not values[1].value)
+    own by_byte Map[byte, Level] = Map.new()
+    by_byte.set(2, Level.Low)
+    by_byte.set(1, Level.High)
+    own bytes = by_byte.entries_by_key()
+    own ranked = by_byte.entries_by_value()
+    assert(bytes[0].key == 1 and ranked[0].value == Level.High)
+}
+
+test "entries_by_value puts NaN after every number" {
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    // Every way to start the same entries, so that each NaN meets each neighbor.
+    let values = [1.0, 2.0, nan, 3.0, 9.0, nan, -inf, -0.0, nan, inf, 0.0, 2.0]
+    let order = [9, 4, 3, 1, 11, 0, 7, 10, 6, 2, 5, 8]
+    for shift in 0..12 {
+        own m Map[int, float] = Map.new()
+        for i in 0..12 {
+            let key = (i * 5 + shift) % 12
+            m.set(key, values[key])
+        }
+        own entries = m.entries_by_value()
+        for i, entry in entries { assert(entry.key == order[i], shift, " ", i) }
+    }
+    // More than the sort handles by insertion.
+    own many Map[int, float] = Map.new()
+    for i in 0..500 {
+        let key = i * 37 % 500
+        var value = (key * 91 % 101) as float
+        if key % 7 == 0 { value = nan }
+        many.set(key, value)
+    }
+    own sorted = many.entries_by_value()
+    for i in 1..len(sorted) {
+        let a = sorted[i - 1]
+        let b = sorted[i]
+        if b.key % 7 == 0 {
+            assert(a.key % 7 != 0 or a.key < b.key)
+        } else {
+            assert(a.key % 7 != 0 and (a.value > b.value or (a.value == b.value and a.key < b.key)))
+        }
+    }
+}
+
 test "text answers questions about its bytes" {
     assert("pylos".starts_with("py") and "pylos".ends_with("os") and "py".starts_with(""))
     assert(not "py".contains("pylos") and "abc".contains(""))
@@ -882,6 +1373,44 @@ test "failed file access is a value" {
     assert(not io_write("/no/such/file", "x"))
     assert(io_flush())
     assert(io_env("PYLOS_SURELY_UNSET") == none and io_env("PATH") != none)
+}
+
+fn _delete(path str) {
+    let _ = io_remove(path)
+}
+
+test "a file is read line by line" {
+    own path = concat("/tmp/pylos-lines-", (time() * 1e6) as int)
+    defer _delete(path)
+    own long = Builder.new()
+    for i in 0..200_000 { long.add_byte('a' + (i % 26) as byte) }
+    own around = concat("ab\n", long.view(), "\r\n\n", long.view(), "z")
+    for s in ["", "\n", "a", "a\n", "a\n\n", "\r\n", "\r", "a\rb\r\r\nc\r", "a\0b\n\xff", around] {
+        assert(io_write(path, s))
+        own lines = io_lines(path) else panic("no file")
+        var kept = s.lines()
+        var count = 0
+        for line in lines {
+            assert(line == (kept.next() else "none"))
+            count += 1
+        }
+        assert(kept.next() == none and lines.next() == none and not lines.failed(), count)
+    }
+    // It can stop early, go on after a break and be free twice.
+    assert(io_write(path, "a\nb\nc\n"))
+    var lines = io_lines(path) else panic("no file")
+    for line in lines {
+        assert(line == "a")
+        break
+    }
+    assert((lines.next() else "") == "b")
+    lines.free()
+    lines.free()
+    assert(lines.next() == none and not lines.failed())
+}
+
+test "a file of lines that cannot be opened is none" {
+    for path in ["", "/", "a\0b", "/no/such/file"] { assert(io_lines(path) == none) }
 }
 
 test "file calls that cannot work give false" {
@@ -1032,26 +1561,63 @@ test "malformed JSON says where and why" {
     }
 }
 
-test "JSON nests 256 levels and not one more" {
+test "JSON nests as deeply as memory allows" {
+    for levels in [1, 257, 100000] {
+        own b = Builder.new()
+        for i in 0..levels {
+            b.add(if i % 3 == 0 { "[true,{\"k\":" } else { "[" })
+        }
+        b.add("[]")
+        for i in levels - 1..=0 by -1 {
+            b.add(if i % 3 == 0 { "},\"a\"]" } else { "]" })
+        }
+        own deep = json_parse(b.view())
+        assert(deep == JsonDoc.Ok)
+        own w = JsonWriter.new()
+        w.add(deep.root)
+        assert(w.view() == b.view())
+        // One closing bracket is missing, and one is too many.
+        let short = json_parse(b.view()[..len(b) - 1])
+        assert(short == JsonDoc.Error and short.column == len(b) and short.message == "the text ends too early")
+        b.add("]")
+        let long = json_parse(b.view())
+        assert(long == JsonDoc.Error and long.column == len(b) and long.message == "expected nothing after the value")
+    }
+}
+
+test "a JSON writer lays out what pylos doc says" {
+    own doc = json_parse("{\"a\":[],\"b\":{},\"c\":[1,{\"d\":[[2]]}],\"e\":\"\"}")
+    if doc == JsonDoc.Error { panic(doc.message) }
+    own w = JsonWriter.pretty()
+    w.add(doc.root)
+    assert(w.view() == "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    {\n      \"d\": [\n        [\n          2\n        ]\n      ]\n    }\n  ],\n  \"e\": \"\"\n}")
+    own q = JsonWriter.new()
+    q.add("\"\\/\x08\x0c\n\r\t\0\x1f\x7f \xc3\xa9\xc3\xf0\x9f\x98\x80\xed\xa0\x80\xff")
+    let bad = "\xef\xbf\xbd"
+    own want = concat("\"\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\\u001f\x7f \xc3\xa9", bad, "\xf0\x9f\x98\x80", bad, bad, bad, bad, "\"")
+    assert(q.view() == want)
+}
+
+test "JSON strings full of punctuation leave room for the values around them" {
+    // Long enough that the reader counts again without what is in strings.
     var b = Builder.new()
     defer b.free()
-    for i in 0..256 {
-        b.add("[")
+    b.add("[{\"\\\\\": [1, 2], \"\\\":[,\": \"")
+    for _ in 0..5000 {
+        b.add(":::[[,,\\\"")
     }
-    for i in 0..256 {
-        b.add("]")
-    }
-    let deep = json_parse(b.view())
-    defer deep.free()
-    assert(deep == JsonDoc.Ok)
-    var w = JsonWriter.new()
-    defer w.free()
-    w.array()
-    w.add(deep.root)
-    w.end()
-    assert(len(w.view()) == 514)
-    let deeper = json_parse(w.view())
-    assert(deeper == JsonDoc.Error and deeper.column == 257)
+    let end = len(b)
+    b.add("\", \"c\": {\"d\": [[], 3]}}, 4]")
+    let doc = json_parse(b.view())
+    defer doc.free()
+    let first = doc.root.at(0)
+    let long = first.get("\":[,").to_str() else ""
+    assert(len(long) == 40000 and long.starts_with(":::[[,,\":::") and long.ends_with(",\""))
+    assert(first.get("\\").at(1).to_int() == 2 and first.get("c").get("d").at(1).to_int() == 3)
+    assert(doc.root.at(1).to_int() == 4)
+    // The string has no end here.
+    let cut = json_parse(b.view()[..end])
+    assert(cut == JsonDoc.Error and cut.column == end + 1)
 }
 
 test "JSON lookup finds the last of repeated keys and what replaced it" {
@@ -1099,6 +1665,121 @@ test "JSON is written compact and indented" {
     assert(p.view() == "{\n  \"a\\\"\\\\\\n\\u0001\": \"\xc3\xa9\xef\xbf\xbd\x7f/\",\n  \"list\": [\n    18446744073709551615,\n    -7,\n    true,\n    null,\n    null,\n    null\n  ],\n  \"none\": [],\n  \"empty\": {}\n}")
 }
 
+test "JSON keys are sorted at every depth" {
+    let doc = json_parse("{\"z\": [{\"b\": 1, \"a\": null}, 2], \"y\": {\"d\": {\"f\": [], \"e\": {}}, \"c\": \"x\"}}")
+    defer doc.free()
+    var w = JsonWriter.new()
+    w.sort_keys()
+    for _ in 0..2 {
+        w.object()
+        w.key("m").object()
+        w.key("2").add(2)
+        w.key("10").add(10)
+        w.end()
+        w.key("k").add(doc.root)
+        w.key("l").array()
+        w.object()
+        w.end()
+        w.end()
+        w.key("").add(true)
+        w.end()
+        // The writer still sorts after take.
+        let s = w.take()
+        defer free(s)
+        assert(s == "{\"\":true,\"k\":{\"y\":{\"c\":\"x\",\"d\":{\"e\":{},\"f\":[]}},\"z\":[{\"a\":null,\"b\":1},2]},\"l\":[{}],\"m\":{\"10\":10,\"2\":2}}")
+    }
+    var p = JsonWriter.pretty()
+    defer p.free()
+    p.sort_keys()
+    p.add(doc.root.get("z"))
+    assert(p.view() == "[\n  {\n    \"a\": null,\n    \"b\": 1\n  },\n  2\n]")
+    p.free()
+    p.add(doc.root.get("y"))
+    assert(p.view() == "{\n  \"c\": \"x\",\n  \"d\": {\n    \"e\": {},\n    \"f\": []\n  }\n}")
+}
+
+test "JSON keys are sorted by their bytes, not by how they are written" {
+    let names = ["a", "", "a\xf0\x9f\x98\x80", "a\xff", "b", "a\\", "a\"", "a\n", "a\x1f", "a\x01", "a!", "a#", "a[", "a]", "a", "a\x0a!", "\n", "a\x7f", "\xc3\xa9", "a\0", "a\x10"]
+    let order = [1, 16, 0, 14, 19, 9, 7, 15, 20, 8, 10, 6, 11, 12, 5, 13, 17, 3, 2, 4, 18]
+    // In the order above, then in every rotation of it.
+    for shift in 0..len(names) {
+        var w = JsonWriter.new()
+        defer w.free()
+        w.sort_keys()
+        w.object()
+        for i in 0..len(names) {
+            let at = (i + shift) % len(names)
+            // Both of the repeated keys stay, in the order they were added.
+            w.key(names[at]).add(at)
+        }
+        w.end()
+        let doc = json_parse(w.view())
+        defer doc.free()
+        let entries = doc.root.to_object() else return
+        assert(len(entries) == len(names))
+        for i in 0..len(entries) {
+            var expected = order[i]
+            if shift > 0 and shift <= 14 and expected % 14 == 0 {
+                expected = 14 - expected
+            }
+            assert(entries[i].value.to_int() == expected, "shift ", shift, " place ", i)
+        }
+    }
+}
+
+test "JSON keys that are not UTF-8 sort as what is written for them" {
+    var w = JsonWriter.new()
+    defer w.free()
+    w.sort_keys()
+    w.object()
+    w.key("\x80").add(1)
+    w.key("\xf0\x9f\x98\x80").add(2)
+    w.key("\xff").add(3)
+    w.key("\xc3\xa9").add(4)
+    w.end()
+    assert(w.view() == "{\"\xc3\xa9\":4,\"\xef\xbf\xbd\":1,\"\xef\xbf\xbd\":3,\"\xf0\x9f\x98\x80\":2}")
+}
+
+test "sorting JSON keys changes nothing else" {
+    var seed = 1 as uint
+    for count in 0..60 {
+        var plain = JsonWriter.pretty()
+        defer plain.free()
+        var w = JsonWriter.pretty()
+        defer w.free()
+        w.sort_keys()
+        let start = seed
+        for writer in [&plain, &w] {
+            seed = start
+            writer.object()
+            for i in 0..count {
+                seed = seed * 6364136223846793005 + 1442695040888963407
+                let name = concat(seed >> 58)
+                defer free(name)
+                writer.key(name).array()
+                for j in 0..(seed >> 40 & 3) as int {
+                    writer.add(i * j)
+                }
+                writer.end()
+            }
+            writer.end()
+        }
+        assert(len(plain.view()) == len(w.view()))
+        let before = json_parse(plain.view())
+        defer before.free()
+        let after = json_parse(w.view())
+        defer after.free()
+        let entries = after.root.to_object() else return
+        assert(len(entries) == count)
+        for i in 1..count {
+            assert(entries[i - 1].key <= entries[i].key)
+        }
+        for e in entries {
+            assert((before.root.get(e.key).at(1).to_int() else -1) == (after.root.get(e.key).at(1).to_int() else -1))
+        }
+    }
+}
+
 test "JSON floats read back as the same value" {
     var w = JsonWriter.new()
     defer w.free()
@@ -1125,6 +1806,174 @@ test "find tries again after a first byte that leads nowhere" {
     assert("ab".find("abc") == none and "".find("a") == none and "\xff\xfe".find("\xfe") == 1)
 }
 
+// Where needle first is in s, found by looking everywhere.
+fn first_place(s str, needle str) -> int {
+    for at in 0..=len(s) - len(needle) {
+        if s[at..at + len(needle)] == needle {
+            return at
+        }
+    }
+    return -1
+}
+
+test "find agrees with looking everywhere in texts that repeat themselves" {
+    var letters = [0 as byte; 120]
+    var part = [0 as byte; 120]
+    for period in 1..24 {
+        for round in 0..40 {
+            for i in 0..len(letters) {
+                letters[i] = match i < period {
+                    true => (hash_of(1000 * round + i) % 3) as byte,
+                    false => letters[i - period]
+                }
+            }
+            letters[60 + round] = 2
+            let from = round * 7 % 50
+            for size in [1, 2, 15, 16, 17, 18, 33, 50, 70] {
+                for i in 0..size {
+                    part[i] = letters[from + i]
+                }
+                for odd in [0, size / 2, size - 1] {
+                    let s = text(letters[..])
+                    let needle = text(part[..size])
+                    assert((s.find(needle) else -1) == first_place(s, needle))
+                    part[odd] = (part[odd] + 1) % 3
+                }
+            }
+        }
+    }
+}
+
+test "find takes needles of any length" {
+    let long = "0123456789abcdef\0\0z"
+    assert("".find("") == 0 and "ab".find("") == 0 and "".find(long) == none)
+    assert(long.find(long) == 0 and long[1..].find(long) == none and long[..18].find(long) == none)
+    assert("0123456789abcdef0123456789abcdef\0\0z".find(long) == 16)
+    assert("0123456789abcdef\0y0123456789abcdef\0\0y".find(long) == none)
+}
+
+test "find and replace take linear time in repetitive text" {
+    let same = alloc(byte, 200000)
+    defer free(same)
+    for i in 0..len(same) {
+        same[i] = 'a'
+    }
+    let s = text(same)
+    let needle = concat(s[..len(s) / 2], "b")
+    defer free(needle)
+    // Trying the needle at every place takes most of a second for these two.
+    let copy = s.replace(needle, "")
+    defer free(copy)
+    assert(copy == s and not s.contains(needle))
+}
+
+struct Visit { cost int, node int }
+
+fn Visit.before(a Visit, b Visit) -> bool => a.cost < b.cost or (a.cost == b.cost and a.node < b.node)
+
+enum Rank { Low, High }
+
+fn Rank.before(a Rank, b Rank) -> bool => a as int > b as int
+
+struct Both[A, B] { left A, right B }
+
+fn Both.before[A, B](a Both[A, B], b Both[A, B]) -> bool => a.left < b.left
+
+test "sort, min, max and clamp ask the method before" {
+    var visits = [Visit { cost: 3, node: 1 }, Visit { cost: 1, node: 2 }, Visit { cost: 3, node: 0 }]
+    sort(visits[..])
+    assert(visits[0].node == 2 and visits[1].node == 0 and visits[2].node == 1)
+    assert(min(visits[0], visits[1]) == visits[0] and max(visits[0], visits[1]) == visits[1])
+    assert(clamp(visits[2], visits[0], visits[1]) == visits[1])
+    var levels = [Rank.Low, Rank.High, Rank.Low]
+    sort(levels[..])
+    assert(levels[0] == Rank.High and levels[1] == Rank.Low and max(levels[0], levels[1]) == Rank.Low)
+    // Equal items keep their order, with a generic record too.
+    own pairs List[Both[str, int]] = List.new()
+    for i in 0..500 { pairs.push(Both { left: "é→a"[i % 6..i % 6 + 1], right: i }) }
+    sort(pairs[..])
+    for i in 1..len(pairs) {
+        let a = pairs[i - 1]
+        let b = pairs[i]
+        assert(a.left < b.left or (a.left == b.left and a.right < b.right))
+    }
+    var pointers = [&visits[2], &visits[0]]
+    sort_by(pointers[..], nearer)
+    var none_at_all []Visit = []
+    sort(none_at_all)
+    sort(visits[..1])
+    assert(pointers[0].node == 2 and visits[0].node == 2)
+}
+
+fn nearer(a *Visit, b *Visit) -> bool => a.cost < b.cost
+
+struct Queue { waiting Heap[Visit], names Heap[str] }
+
+test "a heap gives back its items in order" {
+    own h Heap[Visit] = Heap.new()
+    assert(len(h) == 0 and h.pop() == none and h.peek() == none)
+    h.push(Visit { cost: 3, node: 1 })
+    assert((h.peek() else panic("empty")).node == 1 and len(h) == 1)
+    assert((h.pop() else panic("empty")).cost == 3 and len(h) == 0 and h.pop() == none)
+    for n in [2, 3, 4, 7, 8, 9, 100, 1000] {
+        var model List[Visit] = List.new()
+        defer model.free()
+        for i in 0..n {
+            let v = Visit { cost: (hash_of(i) % 50) as int, node: i }
+            h.push(v)
+            model.push(v)
+        }
+        sort_by(model[..], Visit.before)
+        for v in model {
+            let first = h.peek() else panic("empty")
+            let next = h.pop() else panic("empty")
+            assert(first == v and next == v)
+        }
+        assert(len(h) == 0)
+    }
+}
+
+test "a heap agrees with a sorted list when pushes and pops mix" {
+    own h Heap[int] = Heap.new()
+    own model List[int] = List.new()
+    for i in 0..3000 {
+        if hash_of(i) % 5 < 3 {
+            h.push((hash_of(i) % 90) as int)
+            model.push((hash_of(i) % 90) as int)
+            sort(model[..])
+        } else if len(model) > 0 {
+            let next = model.remove(0)
+            assert((h.peek() else -1) == next and (h.pop() else -1) == next)
+        } else {
+            assert(h.peek() == none and h.pop() == none)
+        }
+        assert(len(h) == len(model))
+    }
+}
+
+test "a heap of text, in a record and in arenas" {
+    var q = Queue { .. }
+    defer q.waiting.free()
+    defer q.names.free()
+    arena {
+        for i in 0..100 { q.waiting.push(Visit { cost: -i, node: i }) }
+    }
+    assert(len(q.waiting) == 100 and (q.waiting.pop() else panic("empty")).node == 99)
+    for word in "é z a → b".words() { q.names.push(concat(word)) }
+    var all = Builder.new()
+    defer all.free()
+    while own word = q.names.pop() { all.add(word) }
+    assert(all.view() == "abzé→")
+    q.names.free()
+    q.names.push("again")
+    assert(q.names.pop() == "again")
+    arena {
+        var inner Heap[int] = Heap.new()
+        for i in 0..100 { inner.push(i) }
+        assert(inner.pop() == 0)
+    }
+}
+
 test "insert and remove move records at both ends" {
     var xs List[MapEntry[str, int]] = List.new()
     defer xs.free()
@@ -1135,6 +1984,19 @@ test "insert and remove move records at both ends" {
     assert(xs[0].value == 19 and xs[19].value == 0 and xs[20].key == "end")
     assert(xs.remove(20).value == 20 and xs.remove(0).value == 19 and xs.remove(9).value == 9)
     assert(len(xs) == 18 and xs[8].value == 10 and xs[9].value == 8 and xs[17].value == 0)
+}
+
+test "reserving a little more each time seldom moves the items" {
+    var xs List[int] = List.new()
+    defer xs.free()
+    var moves = 0
+    for i in 0..5000 {
+        let before = data(xs.view())
+        xs.reserve(len(xs) + 1)
+        moves += (data(xs.view()) != before) as int
+        xs.push(i)
+    }
+    assert(moves < 20 and len(xs) == 5000 and xs[0] == 0 and xs[4999] == 4999)
 }
 
 test "split takes a separator of any length" {
@@ -1183,4 +2045,506 @@ test "a zeroed collection is an empty one" {
     p.seen.free()
     p.out.free()
     free(pages)
+}
+
+struct Gathered {
+    names List[str],
+    counts Map[int, List[int]],
+    out Builder,
+    json JsonWriter
+}
+
+fn gather(g *Gathered, from int) {
+    for i in from..from + 200 {
+        g.names.push("name")
+        g.counts.at(i % 50).push(i)
+        g.out.add(i, " ")
+    }
+    g.json.add(from)
+}
+
+fn check_gathered(g *Gathered, until int) {
+    assert(len(g.names) == until and g.names[until - 1] == "name")
+    assert(len(g.counts) == 50)
+    var sum = 0
+    for entry in g.counts {
+        for i in entry.value {
+            sum += i
+        }
+    }
+    assert(sum == until * (until - 1) / 2)
+    arena {
+        assert(g.out.view().starts_with("0 1 2 ") and g.out.view().ends_with(concat(until - 1, " ")))
+    }
+}
+
+test "a collection made outside an arena grows outside" {
+    var g = Gathered { names: List.new(), counts: Map.new(), out: Builder.new(), json: JsonWriter.new() }
+    defer free_gathered(&g)
+    g.json.array()
+    for pass in 0..5 {
+        arena {
+            gather(&g, 200 * pass)
+            arena {
+                g.names.reserve(1000 * pass)
+                check_gathered(&g, 200 * pass + 200)
+            }
+        }
+    }
+    g.json.end()
+    check_gathered(&g, 1000)
+    assert(g.json.view() == "[0,200,400,600,800]")
+}
+
+fn free_gathered(g *Gathered) {
+    for entry in g.counts {
+        var items = entry.value
+        items.free()
+    }
+    g.names.free()
+    g.counts.free()
+    g.out.free()
+    g.json.free()
+}
+
+fn new_list() -> List[int] => List.new()
+
+test "a collection made in an arena needs no free" {
+    var outer List[int] = List.new()
+    defer outer.free()
+    for pass in 0..3 {
+        arena {
+            var g = Gathered { names: List.new(), counts: Map.new(), out: Builder.new(), json: JsonWriter.new() }
+            g.json.array()
+            gather(&g, 0)
+            var kept = new_list()
+            arena {
+                // The home of these is the block around this one.
+                gather(&g, 200)
+                for i in 0..100 {
+                    kept.push(i)
+                    outer.push(i)
+                }
+            }
+            check_gathered(&g, 400)
+            assert(len(kept) == 100 and kept[99] == 99)
+            kept.free()
+            arena {
+                kept.push(1)
+            }
+            assert(kept[0] == 1)
+        }
+    }
+    assert(len(outer) == 300 and outer[299] == 99)
+}
+
+struct Room {
+    name str,
+    lists [2]List[int],
+    inner Gathered
+}
+
+enum Shelf {
+    Books(count int, titles List[str]),
+    Notes(titles List[str], notes Builder),
+    Empty
+}
+
+fn new_room(name str) -> Room => Room { name, .. }
+
+fn fill_room(r *Room, n int) {
+    r.lists[0].push(n)
+    r.lists[1].push(-n)
+    r.inner.json.array()
+    gather(&r.inner, 200 * n)
+    r.inner.json.end()
+    free(r.inner.json.take())
+}
+
+fn check_room(r *Room, until int) {
+    assert(len(r.lists[0]) == until and r.lists[0][until - 1] == until - 1 and r.lists[1][until - 1] == 1 - until)
+    check_gathered(&r.inner, 200 * until)
+}
+
+fn free_room(r *Room) {
+    r.lists[0].free()
+    r.lists[1].free()
+    free_gathered(&r.inner)
+}
+
+// Use the memory that the last arena left.
+fn scribble() {
+    arena {
+        for size in [10, 1000, 100000] {
+            fill(alloc(int, size), -1)
+        }
+    }
+}
+
+test "a collection in memory keeps its storage where that memory is" {
+    var rooms List[Room] = List.new()
+    let more = data(alloc(Room, 1))
+    var by_name Map[str, Room] = Map.new()
+    var one = new_room("one")
+    var fixed_rooms = [new_room("a"); 2]
+    for pass in 0..3 {
+        arena {
+            if pass == 0 {
+                let made = new_room("made")
+                rooms.push(made)
+                // This one was in a variable of the block, without storage so far.
+                var other = new_room("other")
+                other.name = "changed"
+                rooms.push(other)
+                *more = new_room("more")
+                by_name.set("set", new_room("set"))
+            }
+            for i in 0..2 {
+                fill_room(&rooms[i], pass)
+                fill_room(&fixed_rooms[i], pass)
+            }
+            fill_room(more, pass)
+            fill_room(by_name.at("set"), pass)
+            fill_room(by_name.at("zero"), pass)
+            fill_room(&one, pass)
+            // A list in memory of this arena goes with it.
+            let short = data(alloc(Room, 1))
+            arena {
+                fill_room(short, 0)
+            }
+            scribble()
+            check_room(short, 1)
+        }
+        scribble()
+    }
+    assert(rooms[1].name == "changed")
+    for i in 0..2 {
+        check_room(&rooms[i], 3)
+        free_room(&rooms[i])
+        check_room(&fixed_rooms[i], 3)
+        free_room(&fixed_rooms[i])
+    }
+    check_room(more, 3)
+    free_room(more)
+    free(more)
+    for name in ["set", "zero"] {
+        check_room(by_name.at(name), 3)
+        free_room(by_name.at(name))
+    }
+    check_room(&one, 3)
+    free_room(&one)
+    rooms.free()
+    by_name.free()
+}
+
+fn start_over(r *Room, xs *List[int]) {
+    *r = new_room("again")
+    r.inner.out = Builder.new()
+    *xs = List.new()
+}
+
+test "a new collection in a variable takes the place of the old one" {
+    var room = new_room("outside")
+    var xs List[int] = List.new()
+    var shelf = Shelf.Empty
+    var nested [2][2]List[int] = [[List.new(); 2]; 2]
+    arena {
+        room = new_room("inside")
+        xs = List.new()
+        shelf = Shelf.Notes(List.new(), Builder.new())
+        nested[1] = [List.new(); 2]
+        nested[0][1] = List.new()
+        start_over(&room, &xs)
+        fill_room(&room, 0)
+        xs.push(5)
+        nested[1][1].push(6)
+        nested[0][1].push(7)
+        match shelf {
+            Shelf.Notes => {
+                shelf.titles.push("title")
+                shelf.notes.add("note")
+            }
+            _ => {}
+        }
+        var mine = new_room("mine")
+        var given = Shelf.Books(1, List.new())
+        arena {
+            mine = new_room("deeper")
+            start_over(&mine, &mine.lists[1])
+            fill_room(&mine, 0)
+            given = Shelf.Books(2, List.new())
+            given.titles.push("kept")
+        }
+        scribble()
+        check_room(&mine, 1)
+        assert(given.titles[0] == "kept")
+    }
+    scribble()
+    check_room(&room, 1)
+    free_room(&room)
+    assert(xs[0] == 5 and nested[1][1][0] == 6 and nested[0][1][0] == 7)
+    assert(shelf.titles[0] == "title" and shelf.notes.view() == "note")
+    xs.free()
+    nested[1][1].free()
+    nested[0][1].free()
+    shelf.titles.free()
+    shelf.notes.free()
+}
+
+fn some_list(n int) -> ?List[int] {
+    if n == 0 { return none }
+    return List.new()
+}
+
+test "a collection that if own takes belongs to its block" {
+    arena {
+        if own xs = some_list(1) {
+            for i in 0..100 { xs.push(i) }
+            arena {
+                for i in 100..200 { xs.push(i) }
+                let junk = alloc(int, 1000)
+                for i in 0..1000 { junk[i] = -1 }
+            }
+            assert(len(xs) == 200 and xs[150] == 150)
+        }
+    }
+}
+
+test "a freed collection still belongs where it was" {
+    let lists = alloc(List[int], 1)
+    let builders = alloc(Builder, 1)
+    var xs List[int] = List.new()
+    arena {
+        lists[0].push(1)
+        lists[0].free()
+        xs.push(1)
+        xs.free()
+        builders[0].add("one")
+        free(builders[0].take())
+        arena {
+            lists[0].push(2)
+            xs.push(2)
+            builders[0].add("two")
+        }
+    }
+    scribble()
+    assert(lists[0][0] == 2 and xs[0] == 2 and builders[0].view() == "two")
+    lists[0].free()
+    builders[0].free()
+    xs.free()
+    free(lists)
+    free(builders)
+}
+
+test "what a builder gives away belongs where the builder does" {
+    var b = Builder.new()
+    defer b.free()
+    var s = ""
+    arena {
+        for i in 0..100 {
+            b.add(i)
+        }
+        s = b.take()
+        b.add("more")
+    }
+    assert(s.ends_with("9899") and b.view() == "more")
+    free(s)
+    arena {
+        // Without this free, the run reports a leak.
+        free(b.take())
+    }
+}
+
+test "the rest of the library works in an arena" {
+    arena {
+        let xs = alloc(int, 1000)
+        for i in 0..1000 {
+            xs[i] = 7919 * i % 1000
+        }
+        sort(xs)
+        assert(xs[0] == 0 and xs[999] == 999)
+        let doc = json_parse("{\"a\": [1, 2, {\"b\": \"text\"}]}")
+        assert((doc.root.get("a").at(2).get("b").to_str() else "") == "text")
+        doc.free()
+        let again = json_parse("[true]")
+        assert(again.root.at(0) == Json.Bool)
+        assert("a,b".replace(",", "--") == "a--b")
+        var counts Map[str, int] = Map.new()
+        for word in "b a b c a b".words() {
+            *counts.at(word) += 1
+        }
+        let entries = counts.entries()
+        assert(len(entries) == 3 and entries[0].value == 3)
+        assert(io_read("/nonexistent/file") == none)
+    }
+}
+
+fn thread_push(xs *List[int]) {
+    for i in 0..1000 {
+        xs.push(i)
+    }
+}
+
+test "a thread grows a collection from outside every arena" {
+    var xs List[int] = List.new()
+    defer xs.free()
+    arena {
+        join(spawn thread_push(&xs))
+    }
+    assert(len(xs) == 1000 and xs[999] == 999)
+}
+
+fn grow_all(xs []List[int], bs []Builder, size int) {
+    for i in 0..len(xs) {
+        for j in 0..size {
+            xs[i].push(i * j)
+        }
+        bs[i].add("ab")
+        while len(bs[i]) < size {
+            // The text to add lies in the storage that the builder is about to leave.
+            bs[i].add(bs[i].view())
+        }
+    }
+}
+
+test "storage that a collection outgrew in an arena is used again safely" {
+    for size in [10, 100, 1000, 70000] {
+        arena {
+            let xs = alloc(List[int], 12)
+            let bs = alloc(Builder, 12)
+            grow_all(xs, bs, size)
+            var m Map[int, int] = Map.new()
+            for i in 0..size {
+                *m.at(i % 5000) += i
+                if i % 100 == 0 {
+                    // What alloc gives is zero, also where a collection was before.
+                    let fresh = alloc(int, i % 900)
+                    for x in fresh {
+                        assert(x == 0)
+                    }
+                    fill(fresh, -1)
+                    arena {
+                        xs[i % 12].push(xs[i % 12][0])
+                        let inner = alloc(List[int], 2)
+                        grow_all(inner, alloc(Builder, 2), 50)
+                        assert(inner[1][49] == 49)
+                    }
+                }
+            }
+            var sum = 0
+            for e in m {
+                sum += e.value
+            }
+            assert(sum == size * (size - 1) / 2)
+            for i in 0..12 {
+                for j in 0..size {
+                    assert(xs[i][j] == i * j)
+                }
+                assert(len(bs[i]) >= size)
+                for j, c in bs[i].view() {
+                    assert(c == 'a' + (j % 2) as byte)
+                }
+            }
+        }
+    }
+}
+
+struct Stamp {
+    name str
+    at int
+}
+
+fn made_text(n int) -> ?str {
+    if n == 0 { return none }
+    return concat("made ", n)
+}
+
+fn arena_result(n int) -> str {
+    arena {
+        own s = made_text(n) else concat("none ", n)
+        own t = made_text(n) else ""
+        own u = match n {
+            0 => "",
+            1 => concat("one"),
+            _ => concat(s, "!")
+        }
+        assert(len(s) == 6 and (t == s or t == ""))
+        return match len(u) {
+            0 => "empty",
+            3 => "one",
+            _ => "more"
+        }
+    }
+}
+
+fn blocks_and_arenas(log *List[int], n int) -> int {
+    var sum = 0
+    for i in 0..n {
+        {
+            defer log.push(i)
+            arena {
+                own s = concat("x", i)
+                defer log.push(100 + len(s))
+                {
+                    let t = alloc(int, 100)
+                    for j in 0..100 { t[j] = i }
+                    if i == 1 { continue }
+                    if i == 3 { return sum + t[99] }
+                    sum += t[50]
+                }
+                log.push(200)
+            }
+            log.push(300)
+        }
+    }
+    return sum
+}
+
+test "arenas and plain blocks nest in each other" {
+    own log List[int] = List.new()
+    assert(blocks_and_arenas(&log, 5) == 5)
+    var all Builder = Builder.new()
+    for x in log { all.add(x, " ") }
+    own text = all.take()
+    assert(text == "200 102 300 0 102 1 200 102 300 2 102 3 ")
+}
+
+test "own takes fallbacks and arms in an arena" {
+    assert(arena_result(0) == "empty" and arena_result(1) == "one" and arena_result(2) == "more")
+    if own x = made_text(3) {
+        arena {
+            let y = concat(x, " in arena")
+            assert(y == "made 3 in arena")
+        }
+        assert(x == "made 3")
+    }
+    arena {
+        own all List[str] = List.new()
+        for i in 1..4 {
+            if own x = made_text(i) {
+                arena {
+                    assert(concat(x, "!") == concat("made ", i, "!"))
+                }
+                all.push(concat(x))
+            }
+        }
+        var count = 0
+        while own s = all.pop() { count += len(s) }
+        assert(count == 18 and len(all) == 0)
+    }
+}
+
+test "records in an arena compare by their text" {
+    arena {
+        let xs = alloc(Stamp, 2)
+        xs[0] = Stamp { name: concat("ab", 1), at: 1 }
+        assert(xs[0] != xs[1])
+        xs[1] = Stamp { name: concat("a", "b1"), at: 1 }
+        assert(xs[0] == xs[1] and xs[0] == Stamp { name: "ab1", at: 1 })
+        assert(match xs[0] {
+            Stamp { name: "x", at: 1 } => 1,
+            Stamp { name: "ab1", at: 1 } => 2,
+            _ => 3
+        } == 2)
+    }
 }

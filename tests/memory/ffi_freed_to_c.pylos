@@ -1,0 +1,14 @@
+// MISTAKE: a freed buffer is passed to a C function. mistake-line=6 use-line=9
+extern fn puts(s *byte) -> i32
+
+fn main() {
+    let msg = concat("hello\0")
+    if argc() == 0 { free(msg) }
+    let other = concat("WRONG\0")
+    defer free(other)
+    puts(data(msg))
+}
+
+test "run" {
+    main()
+}

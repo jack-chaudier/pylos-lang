@@ -1,0 +1,12 @@
+// OK twin of free_subslice: the corrected program, no mistake.
+fn main() {
+    let a = alloc(int, 8)
+    defer free(a)
+    let tail = a[2..]
+    tail[0] = 3
+    println(tail[0])
+}
+
+test "run" {
+    main()
+}

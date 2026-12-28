@@ -1,0 +1,24 @@
+// MISTAKE: a struct holding a slice of a local array is returned. mistake-line=8 use-line=19
+struct Row {
+    cells []int
+}
+
+fn row() -> Row {
+    var a [4]int = [1, 2, 3, 4]
+    return Row { cells: a[..] }
+}
+
+fn noise() -> int {
+    var b [4]int = [7; 4]
+    return b[1] + b[2]
+}
+
+fn main() {
+    let r = row()
+    let n = noise()
+    println(r.cells[2], " ", n)
+}
+
+test "run" {
+    main()
+}

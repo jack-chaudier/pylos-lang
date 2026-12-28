@@ -1,0 +1,16 @@
+// MISTAKE: a list walk steps past the last node and reads null. mistake-line=7 use-line=-
+struct Node {
+    value int,
+    next *Node
+}
+
+fn second(n *Node) -> int => n.next.value
+
+fn main() {
+    var one = Node { value: 1, next: null }
+    println(second(&one))
+}
+
+test "run" {
+    main()
+}

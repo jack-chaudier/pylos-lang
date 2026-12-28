@@ -1,0 +1,16 @@
+// OK twin of free_middle_ptr: the corrected program, no mistake.
+struct Node {
+    value int
+}
+
+fn main() {
+    let nodes = data(alloc(Node, 4))
+    defer free(nodes)
+    let third = &nodes[2]
+    third.value = 9
+    println(third.value)
+}
+
+test "run" {
+    main()
+}

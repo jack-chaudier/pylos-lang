@@ -1,0 +1,17 @@
+// OK twin of stale_builder_add: the corrected program, no mistake.
+import "std/text"
+
+fn main() {
+    var b = Builder.new()
+    defer b.free()
+    b.add("head")
+    for i in 0..40 {
+        b.add(" row ", i)
+    }
+    let title = b.view()[0..4]
+    println(title)
+}
+
+test "run" {
+    main()
+}

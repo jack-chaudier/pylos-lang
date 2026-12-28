@@ -1,0 +1,17 @@
+// OK twin of stale_map_at: the corrected program, no mistake.
+import "std/map"
+
+fn main() {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    m.set(0, 0)
+    for i in 1..40 {
+        m.set(i, i)
+    }
+    *m.at(0) += 1
+    println(m.get(0) else -1)
+}
+
+test "run" {
+    main()
+}

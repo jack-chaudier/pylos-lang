@@ -1,0 +1,12 @@
+// MISTAKE: a pointer is indexed with -1. mistake-line=2 use-line=-
+fn last(p *int, n int) -> int => p[n - 1]
+
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    println(last(data(a), 0))
+}
+
+test "run" {
+    main()
+}

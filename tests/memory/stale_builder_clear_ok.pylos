@@ -1,0 +1,17 @@
+// OK twin of stale_builder_clear: the corrected program, no mistake.
+import "std/text"
+
+fn main() {
+    var b = Builder.new()
+    defer b.free()
+    b.add("first")
+    let saved = concat(b.view())
+    defer free(saved)
+    b.clear()
+    b.add("other")
+    println(saved)
+}
+
+test "run" {
+    main()
+}

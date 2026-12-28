@@ -1,0 +1,172 @@
+// The family of an error, which check --json gives as its code. A tool can rely on the
+// names here. The messages can change, and the words that decide are in one place.
+import "core"
+
+fn begins(s str, prefix str) -> bool => len(s) >= len(prefix) and s[..len(prefix)] == prefix
+
+fn has_part(s str, part str) -> bool {
+    for i in 0..len(s) - len(part) + 1 {
+        if s[i] == part[0] and s[i..i + len(part)] == part {
+            return true
+        }
+    }
+    return false
+}
+
+fn begins_any(s str, prefixes []str) -> bool {
+    for prefix in prefixes {
+        if begins(s, prefix) {
+            return true
+        }
+    }
+    return false
+}
+
+fn has_any(s str, parts []str) -> bool {
+    for part in parts {
+        if has_part(s, part) {
+            return true
+        }
+    }
+    return false
+}
+
+// The message without what stands in quotes, because names and texts of the program
+// say nothing about the kind of the error.
+fn without_quotes(mem *Arena, msg str) -> str {
+    var out = buffer(mem)
+    var inside = false
+    for i in 0..len(msg) {
+        let c = msg[i]
+        // An apostrophe follows a letter, and a quotation does not.
+        let after_letter = i > 0 and ((msg[i - 1] >= 'a' and msg[i - 1] <= 'z') or (msg[i - 1] >= 'A' and msg[i - 1] <= 'Z'))
+        if c == '\'' and (inside or not after_letter) {
+            inside = not inside
+            push_byte(&out, c)
+        } else if not inside {
+            push_byte(&out, c)
+        }
+    }
+    return content(&out)
+}
+
+// syntax is true before types are checked.
+fn family(mem *Arena, full str, syntax bool) -> str {
+    let msg = without_quotes(mem, full)
+    if has_any(msg, [". Add import \"", "is in both ", "and stays there, because"]) {
+        return "not-imported"
+    }
+    if begins(msg, "unknown standard module") or begins_any(msg, ["cannot import ", "cannot read ", "could not read ", "import nesting", "imported files may only", "expected a module name", "expected a quoted import path", "write import \"", "the path of an import"]) or has_part(msg, "so no file can import it") {
+        return "import"
+    }
+    if begins(msg, "own needs a name") {
+        return "syntax"
+    }
+    if begins(msg, "unknown name") {
+        return "unknown-name"
+    }
+    if begins(msg, "unknown function") {
+        return "unknown-function"
+    }
+    if begins(msg, "unknown type") or begins(msg, "unknown struct") {
+        return "unknown-type"
+    }
+    if begins(msg, "unknown case") {
+        return "unknown-case"
+    }
+    if has_part(msg, " has no method ") {
+        return "unknown-method"
+    }
+    if has_part(msg, " has no field ") {
+        return "unknown-field"
+    }
+    if begins(msg, "missing field") {
+        return "missing-field"
+    }
+    if begins_any(msg, ["unexpected character", "quotes are straight", "names use ASCII"]) {
+        return "character"
+    }
+    if has_part(msg, "is never closed") or begins(msg, "unterminated") or begins(msg, "expected '' to close block") {
+        return "unclosed"
+    }
+    if begins_any(msg, ["duplicate match pattern", "non-exhaustive match", "unreachable arm", "empty match", "no arm of this match", "patterns cannot be joined", "a pattern is", "duplicate case"]) {
+        return "match"
+    }
+    if begins(msg, "duplicate ") or begins(msg, "both names of this loop") or has_any(msg, ["is a built-in name", "is declared elsewhere", "also declared"]) {
+        return "duplicate-name"
+    }
+    if has_part(msg, "is a character or a number") or has_part(msg, " is a byte, because a for") {
+        return "print-byte"
+    }
+    if begins(msg, "cannot print ") or begins(msg, "there are no placeholders") or has_part(msg, "describes how to write a value") {
+        return "print-value"
+    }
+    if has_part(msg, "may be none") or begins_any(msg, ["none is for optionals", "none needs an optional", "null needs a pointer", "only an optional", "expected an optional", "an optional cannot hold", "or takes two bools", "arg gives a str", "an index gives a value"]) {
+        return "optional"
+    }
+    if has_any(msg, [" arguments, got ", " argument, got ", " takes variable arguments", " has no fields. Write it without"]) or begins_any(msg, ["get takes only the key", "'' expects "]) {
+        return "argument-count"
+    }
+    if has_part(msg, "on every path") or begins(msg, "expected a return value") {
+        return "return"
+    }
+    if begins_any(msg, ["unreachable statement", "loop control outside"]) {
+        return "control-flow"
+    }
+    if has_part(msg, "requires a mutable place") or has_part(msg, " is read-only") {
+        return "immutable"
+    }
+    if begins_any(msg, ["nothing uses", "nothing would use", "expected a call or assignment"]) or has_any(msg, ["which this drops", "needs a use for the value"]) {
+        return "unused-value"
+    }
+    if has_any(msg, [" thread", "spawn expects"]) {
+        return "thread"
+    }
+    if has_part(msg, " arena") {
+        return "arena"
+    }
+    if begins(msg, "own ") or has_any(msg, [" freed ", " frees ", " refers to ", " changed on line ", "while this loop reads it", "stores a reference to ", "already frees", "is freed", "this refers to ", "local storage", "cannot free", "borrowed", "keeps its first value", "frees with", " after it was taken, in ", "the deferred call on line ", "outlive", "nothing to free", "nothing to do, because"]) {
+        return "ownership"
+    }
+    if has_any(msg, ["literal out of range", "literal is out of range", "out of range for", "array length must", "exit status", "a constant "]) or begins(msg, "a range step") and has_part(msg, " 0") {
+        return "out-of-range"
+    }
+    if has_any(msg, ["nests more than", "nesting exceeds", "nest more than", "excessively nested", "is needed for more than", "keeps creating larger", "too large"]) {
+        return "limit"
+    }
+    if has_any(msg, ["type parameters of", "type arguments", "is not a generic", "type parameter"]) {
+        return "type-arguments"
+    }
+    if has_part(msg, "constant") {
+        return "constant"
+    }
+    if begins(msg, "main ") or begins(msg, "choose top-level statements") {
+        return "main"
+    }
+    if begins(msg, "operator ") or begins_any(msg, ["str has no *", "cannot compare", "cannot apply", "cannot index", "cannot iterate"]) or has_any(msg, [" needs values that have an order", " has no index", "there is no **", "there is no ++", "there is no --"]) {
+        return "wrong-operator"
+    }
+    if syntax {
+        return "syntax"
+    }
+    if begins(msg, "expected ") or has_any(msg, [", found ", "cannot mix", "needs a known slice type", "sort_by needs", "is not a list", " takes a "]) {
+        return "wrong-type"
+    }
+    if has_any(msg, ["functions are not values", " is a file. Write its names alone"]) {
+        return "unknown-name"
+    }
+    return "other"
+}
+
+test "a name in quotes does not decide the family" {
+    var mem = arena()
+    defer drop_arena(&mem)
+    assert(family(&mem, "unknown name 'thread'", false) == "unknown-name")
+    assert(family(&mem, "expected int, found str", false) == "wrong-type")
+    for msg in ["'s' was freed on line 2. Move the free after the last use", "'v' refers to 'xs', which List.push changed on line 5", "List.push changes 'xs' while this loop reads it", "the defer on line 3 frees 's' again. Remove it or this free", "this stores a reference to 'x', local storage", "cannot free borrowed storage"] {
+        assert(family(&mem, msg, false) == "ownership")
+    }
+    assert(family(&mem, "the thread refers to 'x', local storage that ends with the function", false) == "thread")
+    assert(family(&mem, "expected ',' or ')'", true) == "syntax")
+    assert(family(&mem, "this '(' is never closed", true) == "unclosed")
+}

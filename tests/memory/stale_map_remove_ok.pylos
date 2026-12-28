@@ -1,0 +1,16 @@
+// OK twin of stale_map_remove: the corrected program, no mistake.
+import "std/map"
+
+fn main() {
+    var m Map[str, int] = Map.new()
+    defer m.free()
+    m.set("a", 1)
+    m.set("b", 2)
+    let a = *m.at("a")
+    m.remove("a")
+    println(a)
+}
+
+test "run" {
+    main()
+}

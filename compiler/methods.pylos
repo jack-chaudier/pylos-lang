@@ -6,9 +6,16 @@ import "calls"
 import "core"
 import "enums"
 import "expr"
+import "families"
+import "habits"
+import "library"
 import "load"
+import "parse"
 import "program"
+import "repair"
+import "threads"
 import "types"
+import "warn"
 
 fn owner_name(ty *Type) -> str {
     if ty.generic != null {
@@ -75,8 +82,20 @@ fn find_method(b *Body, n *Node) -> *Node {
     if pointed {
         ty = ty.inner
     }
+    if ty.kind == T.Function and n.name == "before" {
+        // The function that sort_by was given is its own order.
+        call.name = ty.decl.n.name
+        call.target = ty.decl as *byte
+        call.a = receiver.next
+        return call
+    }
     call.name = cat3(b.src.mem, owner_name(ty), ".", n.name)
-    let d = use(b.p, b.src, call.name, type_decl(ty), n.at)
+    var src = n.src
+    if n.name == "before" and standard(src) {
+        // The program that calls the library says how to order what it passes.
+        src = b.viewer
+    }
+    let d = use(b.p, src, call.name, type_decl(ty), n.at, false)
     if d == null {
         return null
     }
@@ -86,36 +105,23 @@ fn find_method(b *Body, n *Node) -> *Node {
         return call
     }
     call.a = receiver
+    // The receiver leads the arguments, and a message does not count it.
+    call.number = 1
+    call.end = n.end
     let first = d.n.a
     if first != null {
         // Pass an address or a value, whichever the method declares.
         let wants = first.a.kind == K.Ptr
         if wants and not pointed {
             call.a = wrap(b, "&", receiver)
+            if warns(b) and collection(ty) {
+                note_resized(b, n, ty)
+            }
         } else if pointed and not wants {
             call.a = wrap(b, "*", receiver)
         }
     }
     return call
-}
-
-// Find the standard module that declares a name for programs, unless some file
-// already imports it.
-fn module_with(p *Program, kind str, name str) -> str {
-    for module in standard_modules {
-        if not underscored(name) and declares(standard_source(module), cat(p.mem, kind, name)) and not imported(p, module) {
-            return module
-        }
-    }
-    return ""
-}
-
-fn module_with_type(p *Program, name str) -> str {
-    let module = module_with(p, "\nstruct ", name)
-    return match module {
-        "" => module_with(p, "\nenum ", name),
-        _ => module
-    }
 }
 
 fn imported(p *Program, module str) -> bool {
@@ -150,44 +156,95 @@ fn type_habit(name str) -> str => match name {
     "long", "int64", "usize" => "int",
     "boolean" => "bool",
     "Entry" => "MapEntry",
+    "PriorityQueue", "BinaryHeap" => "Heap",
     _ => ""
 }
 
 fn unknown_type(p *Program, src *Source, n *Node, at int) {
     let msg = cat3(p.mem, "unknown type '", n.name, "'")
+    if n.name == "number" or n.name == "Number" {
+        reject(src, at, cat(p.mem, msg, ". Write int for a whole number or float for one with a fraction"))
+    }
     let known = type_habit(n.name)
     if known != "" {
+        offer_word(src, at, n.name, known)
+        let same = match n.name {
+            "string", "String", "double", "float64", "int64", "boolean" => true,
+            _ => false
+        }
+        if same {
+            certain(src)
+        }
         reject(src, at, cat3(p.mem, msg, ". Write ", known))
     }
-    let module = module_with_type(p, n.name)
-    if module != "" {
-        reject(src, at, cat4(p.mem, msg, ". Add import \"", module, "\""))
+    let before = left_of(src.text, at)
+    if scalar_name(before) and before != "text" {
+        var from = at - 1
+        while src.text[from] == ' ' {
+            from -= 1
+        }
+        let whole = cat3(p.mem, n.name, " ", before)
+        offer(src, from + 1 - len(before), at + len(n.name), whole)
+        reject(src, at, cat3(p.mem, msg, ". The type follows the name. Write ", whole))
     }
     reject(src, at, msg)
 }
 
 // What to write for a method that other languages have on a type, or "".
 fn method_habit(owner str, name str) -> str => match owner {
+    "_Split", "_Words", "_Fields", "_Lines" => match name {
+        "collect", "to_array", "list" => "Use to_list",
+        _ => ""
+    },
     "Builder" => match name {
         "push", "append", "write" => "Use add, or add_byte for a character",
-        "to_str", "to_string", "build" => "Use view, or take for an owned str",
+        "to_str", "to_string", "build" => "Use view, or own s = b.take() to keep the text",
         _ => ""
     },
     "List" => match name {
+        "length", "size" => "Write len(xs)",
         "append", "add" => "Use push",
-        "get" => "Write xs[i]",
+        "peek", "top", "back" => "Use last",
+        "get", "at" => "Write xs[i]",
+        "contains", "includes", "has" => "Write count(xs[..], x) > 0",
+        _ => ""
+    },
+    "Heap" => match name {
+        "add", "insert", "append", "enqueue" => "Use push",
+        "dequeue", "remove" => "Use pop",
+        "top", "first", "last" => "Use peek",
+        "length", "size" => "Write len(h)",
+        _ => ""
+    },
+    "Map" => match name {
+        "length", "size" => "Write len(m)",
+        "contains", "contains_key", "containsKey", "includes" => "Use has",
+        "put" => "Use set",
+        "insert", "add" => "Write m.set(key, value), which replaces the value of a key that is there. To count, write *m.at(key) += 1",
         _ => ""
     },
     "str" => match name {
-        "index_of" => "Use find",
+        "length", "size" => "Write len(s)",
+        "index_of", "indexOf", "index" => "Use find",
+        "includes" => "Use contains",
+        "count_matches", "occurrences" => "Use count",
+        "strip" => "Use trim",
+        "startsWith", "startswith", "hasPrefix" => "Use starts_with",
+        "endsWith", "endswith", "hasSuffix" => "Use ends_with",
+        "charAt", "char_at", "at" => "Write s[i], which is a byte",
         "substring", "slice" => "Write s[start..end]",
-        "upper", "lower", "to_upper", "to_lower" => "A byte has to_upper and to_lower. Write each to a Builder",
+        "runes", "codepoints", "code_points", "graphemes", "char_len", "rune_count" => "Use char_count",
+        "is_utf8", "valid_utf8", "is_valid_utf8", "isValid", "decode" => "Use utf8_error",
+        "split_any", "split_words", "split_whitespace" => "Write s.fields(\" \\t\") for the pieces between any of those bytes, or s.words()",
+        "lower", "toLowerCase" => "Write own t = s.to_lower()",
+        "upper", "toUpperCase" => "Write own t = s.to_upper()",
         _ => ""
     },
     _ => ""
 }
 
 fn unknown_method(b *Body, n *Node) {
+    reject_point(b, n)
     let m = b.mem
     var ty = named_type(b, n.a)
     if ty == null {
@@ -197,9 +254,21 @@ fn unknown_method(b *Body, n *Node) {
             ty = ty.inner
         }
         if ty.kind == T.Option {
-            reject(b.src, n.at, cat(m, ty.name, " may be none. Unwrap it first, as in if let x = value { ... }"))
+            var known = optional_method(b, n)
+            if known == "" and printed(b, n) {
+                known = method_anywhere(b, n, ty)
+            }
+            if known != "" {
+                reject(b.src, n.at, cat3(m, ty.name, " may be none. ", known))
+            }
+            let call = source_between(b, n.a.end, n.end)
+            reject(b.src, n.at, cat5(m, ty.name, " may be none. Unwrap it first, as in if let x = ", source_of(b, n.a), " { ... x", cat3(m, call, " ... }", or_own(b, n.a, ty.inner))))
         }
     } else if type_decl(ty) != null and type_decl(ty).n.kind == K.Enum and find_variant(type_decl(ty).n.a, n.name) != null {
+        if n.a.next == null {
+            rewrite(b, n, cat3(m, n.a.name, ".", n.name))
+            certain(b.src)
+        }
         reject(b.src, n.at, cat4(m, "'", n.a.name, ".", cat(m, n.name, "' has no fields. Write it without parentheses")))
     }
     let owner = owner_name(ty)
@@ -208,40 +277,146 @@ fn unknown_method(b *Body, n *Node) {
         reject(b.src, n.at, cat(m, "w.add takes a str, number, bool or Json, not ", label))
     }
     let msg = cat4(m, label, " has no method '", n.name, "'")
+    let anywhere = method_anywhere(b, n, ty)
+    if anywhere != "" {
+        reject(b.src, n.at, cat3(m, msg, ". ", anywhere))
+    }
     let home = type_decl(ty)
-    let module = module_with(b.p, "fn ", cat3(m, owner, ".", n.name))
-    if module != "" and (home == null or standard(home.src)) {
-        reject(b.src, n.at, cat4(m, msg, ". Add import \"", module, "\""))
+    // A type of the program can have the name of one of the library.
+    let library = home == null or standard(home.src)
+    var known = ""
+    if library {
+        known = method_elsewhere(b, n, ty)
+    }
+    if known != "" {
+        reject(b.src, n.at, cat3(m, msg, ". ", known))
     }
     let other = method_habit(owner, n.name)
-    if other != "" {
-        reject(b.src, n.at, cat3(m, msg, ". ", other))
+    if library and other != "" {
+        reject(b.src, n.at, cat3(m, msg, ". ", undecided(m, offer_use(b, n, owner, other))))
+    }
+    if n.name == "last" and (ty.kind == T.Slice or ty.kind == T.Array) {
+        let one = operand(b, n.a)
+        reject(b.src, n.at, cat5(m, msg, ". Write ", one, "[len(", cat(m, one, ") - 1], which stops the program when it is empty")))
     }
     let instead = advice(n.name)
-    if owner == "Builder" and instead != "" {
-        reject(b.src, n.at, cat3(m, msg, ". ", instead))
+    if library and owner == "Builder" and instead != "" {
+        reject(b.src, n.at, cat3(m, msg, ". ", undecided(m, instead)))
     }
     if (n.name == "append" or n.name == "push") and ty.kind == T.Array {
-        reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List, with import \"std/list\""))
+        reject(b.src, n.at, cat(m, msg, ". An array keeps its size. Use a List"))
     }
     let free_fn = find(b.p, b.src, n.name, null, -1)
-    if n.name == "join" and owner != "thread" and free_fn == null {
-        reject(b.src, n.at, cat(m, msg, ". std has no join. Add the pieces to a Builder from std/text"))
+    if free_fn == null and not in_program(b.p, n.name) {
+        library_advise(b.p, b.src, n.name, false)
+    }
+    if n.name == "join" and owner != "thread" and (free_fn == null or standard(free_fn.src)) {
+        // Python writes ", ".join(parts), and others parts.join(", ").
+        var parts = n.a
+        var separator = n.a.next
+        if owner == "str" {
+            parts = separator
+            separator = n.a
+        }
+        if parts != null {
+            let ty = probe(b, parts).ty
+            var how = Spread { before: "", given: operand(b, parts), unsure: false }
+            var item *Type = null
+            if ty != null and method(b, ty, "to_list") != null {
+                let name = free_name(b, parts.at, "parts")
+                how = Spread { before: cat5(m, "own ", name, " = ", source_of(b, parts), ".to_list() and "), given: cat(m, name, "[..]"), unsure: false }
+                item = b.p.str_ty
+            } else if ty != null and (owner_name(ty) == "List" or ty.kind == T.Array or ty.kind == T.Slice) {
+                how = as_items(b, parts, ty)
+                item = ty.inner
+                if owner_name(ty) == "List" and ty.args != null {
+                    item = ty.args.ty
+                }
+            }
+            if item == null {
+                reject(b.src, n.at, cat(m, msg, ". join(parts, separator) takes a slice of str"))
+            }
+            if item != b.p.str_ty {
+                reject(b.src, n.at, cat4(m, msg, ". join(parts, separator) takes only str items, and these are ", item.name, ". Add them to a Builder in a loop"))
+            }
+            if how.unsure {
+                reject(b.src, n.at, cat3(m, msg, ". ", named_first(b, parts, "join(parts, separator)")))
+            }
+            var between = "\", \""
+            if separator != null {
+                between = source_of(b, separator)
+                if separator.kind == K.Int and between[0] == '\'' and between != "'\"'" {
+                    between = cat3(m, "\"", between[1..len(between) - 1], "\"")
+                }
+            }
+            let call = cat5(m, "join(", how.given, ", ", between, ")")
+            reject(b.src, n.at, cat3(m, msg, ". ", write_owned(b, n, how.before, call, "line")))
+        }
+    }
+    let of_library = free_fn == null or standard(free_fn.src)
+    if n.name == "free_all" and owner == "Map" and library and of_library {
+        reject(b.src, n.at, cat4(m, msg, ". For the values, write ", written(b, n.a), ".free_values()"))
     }
     // These built-ins take nothing that could be the receiver.
-    let applies = n.name != "time" and n.name != "argc" and n.name != "stdin" and n.name != "arg"
-    if (intrinsic(n.name) and applies) or (free_fn != null and free_fn.n.kind == K.Fn) {
+    let applies = n.name != "time" and n.name != "argc" and n.name != "stdin" and n.name != "arg" and (n.name != "join" or owner == "thread")
+    var takes = free_fn != null and free_fn.n.kind == K.Fn
+    if takes and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
+        // Name a function for slices only where the receiver is one or gives one.
+        let whole = elements(b, ty)
+        takes = ty.kind == T.Slice or ty.kind == T.Array or (whole.method != null and whole.result.kind == T.Slice)
+    }
+    if (intrinsic(n.name) and applies) or takes {
         var rest = ")"
         if n.a.next != null {
             rest = ", ...)"
         }
         var given = written(b, n.a)
-        let known = probe(b, n.a).ty
-        let plain_receiver = known != null and known.kind != T.Ptr
-        if owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
+        let from = probe(b, n.a).ty
+        if from != null and from.kind == T.Slice {
+            given = operand(b, n.a)
+        }
+        if given == "value" and source_of(b, n.a) != "" {
+            given = operand(b, n.a)
+        }
+        let has_name = given != "value" or n.a.kind == K.Name
+        let plain_receiver = from != null and from.kind != T.Ptr
+        if library and owner == "List" and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
+            given = cat(m, given, "[..]")
+        } else if ty.kind == T.Array and plain_receiver and takes and free_fn.n.a != null and free_fn.n.a.a.kind == K.SliceType {
             given = cat(m, given, "[..]")
         } else if plain_receiver and free_fn != null and free_fn.n.a != null and free_fn.n.a.a.kind == K.Ptr {
             given = cat(m, "&", given)
+        }
+        let more = arguments(b, n.a.next)
+        var fits = true
+        if takes and expr_count(free_fn.n.a) != expr_count(n.a) {
+            fits = false
+            if (n.name == "min" or n.name == "max") and standard(free_fn.src) and n.a.next == null {
+                reject(b.src, n.at, cat5(m, msg, ". For a whole slice, start with var best = ", written(b, n.a), "[0] and write best = ", cat(m, n.name, "(best, x) in a loop")))
+            }
+        }
+        if ty.kind == T.Array and takes and has_part(given, "[..]") and not has_place(b, n.a) {
+            reject(b.src, n.at, cat5(m, msg, ". Only an array in a var can be sliced. Declare one named xs, then call the function as ", n.name, "(xs[..]", rest))
+        }
+        if n.name == "concat" and owner != "str" and intrinsic(n.name) {
+            reject(b.src, n.at, cat(m, msg, ". concat makes a str. To join items, push each of them into a List"))
+        }
+        // These give memory that has to be freed.
+        if fits and ((n.name == "clone" and standard(free_fn.src)) or (n.name == "concat" and intrinsic(n.name))) {
+            var all = given
+            if more != "" {
+                all = cat3(m, given, ", ", more)
+            }
+            reject(b.src, n.at, cat3(m, msg, ". ", owned_value(b, n, cat4(m, n.name, "(", all, ")"), "copy")))
+        }
+        let known_place = has_name and fits
+        if known_place and more == "" {
+            rewrite(b, n, cat4(m, n.name, "(", given, ")"))
+        } else if known_place {
+            rewrite(b, n, cat5(m, n.name, "(", given, ", ", cat(m, more, ")")))
+        }
+        if known_place and more != "" {
+            rest = cat3(m, ", ", more, ")")
         }
         reject(b.src, n.at, cat5(m, msg, ". Call the function as ", n.name, "(", cat(m, given, rest)))
     }
@@ -254,5 +429,9 @@ fn unknown_method(b *Body, n *Node) {
         }
         d = d.next
     }
+    if library {
+        library_consider(b.p, &g, owner)
+    }
+    suggest_name(b.src, member_at(b, n), n.name, g.best)
     reject(b.src, n.at, cat(m, msg, did_you_mean(m, &g)))
 }

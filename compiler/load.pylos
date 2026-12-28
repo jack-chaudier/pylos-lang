@@ -3,6 +3,7 @@
 import "ast"
 import "core"
 import "parse"
+import "repair"
 import "../target/bootstrap/embedded"
 
 extern fn access(path *byte, mode i32) -> i32
@@ -63,17 +64,25 @@ fn join_path(mem *Arena, base str, file str) -> str {
 fn load_reason(mem *Arena, path str) -> str {
     let name = cstr(mem, path)
     if access(name, 0) != 0 {
-        return "No such file or directory (os error 2)"
+        return "No such file. Check the path"
     }
     if access(name, 4) != 0 {
-        return "Permission denied (os error 13)"
+        return "You have no permission to read this file"
     }
     let dir = opendir(name)
     if dir != null {
         closedir(dir)
-        return "Is a directory (os error 21)"
+        return "This is a directory. Name a file in it"
     }
     return "could not read source file"
+}
+
+// What to write for a module of another language, or "".
+fn foreign_import(name str) -> str => match name {
+    "io", "fs", "os", "bufio", "sys", "pathlib" => "Remove the import. io_read, io_write, arg(i), print and die need none",
+    "fmt", "stdio", "stdio.h", "console" => "Remove the import. print, println and concat are built in",
+    "math", "json", "list", "map", "sort", "text", "time", "strings", "string", "strconv", "bytes", "collections" => "Remove the import. Names of the library need none",
+    _ => ""
 }
 
 fn load_error(mem *Arena, path str, json bool, importer *Source, at int, why str) {
@@ -85,6 +94,12 @@ fn load_error(mem *Arena, path str, json bool, importer *Source, at int, why str
         fatal(json, why)
     }
     fatal(json, cat3(mem, path, ": ", why))
+}
+
+fn load_valid(mem *Arena, path str, code str, json bool, importer *Source, at int) {
+    if not valid_utf8(code) {
+        load_error(mem, path, json, importer, at, "stream did not contain valid UTF-8")
+    }
 }
 
 // Read into arena storage directly. Streams and files with an inaccurate
@@ -125,9 +140,7 @@ fn load_read(mem *Arena, path str, id str, json bool, importer *Source, at int) 
         }
     }
     let code = content(&out)
-    if not valid_utf8(code) {
-        load_error(mem, path, json, importer, at, "stream did not contain valid UTF-8")
-    }
+    load_valid(mem, path, code, json, importer, at)
     return code
 }
 
@@ -142,7 +155,7 @@ fn stem(path str) -> str {
 }
 
 fn load_path(src *Source, item *Node) -> str {
-    let mem = src.mem
+    let mem = saved(src)
     var name = item.name
     while len(name) > 2 and name[len(name) - 2..] == "/." {
         name = name[..len(name) - 2]
@@ -161,12 +174,18 @@ fn load_path(src *Source, item *Node) -> str {
         }
     }
     if access(cstr(mem, path), 0) != 0 {
-        fail(src, item.at, cat(mem, cat3(mem, "cannot import '", name, "': there is no "), path))
+        var rest = path
+        let instead = foreign_import(name)
+        if instead != "" {
+            rest = cat3(mem, path, ". ", instead)
+        }
+        fail(src, item.at, cat(mem, cat3(mem, "cannot import '", name, "': there is no "), rest))
     }
     return path
 }
 
-const standard_modules = ["std/io", "std/json", "std/list", "std/map", "std/math", "std/sort", "std/text", "std/time"]
+// In the order of the guide, the commonest first. pylos doc answers in it.
+const standard_modules = ["std/text", "std/list", "std/map", "std/sort", "std/heap", "std/io", "std/json", "std/time", "std/math"]
 
 // The names of the library in 1.0. A program that also declares one gets an
 // error. Names added later give way to it, so no release breaks a program.
@@ -174,6 +193,7 @@ const first_names = " io_read io_read_line io_write io_append io_rename io_remov
 
 fn standard_source(name str) -> str {
     return match name {
+        "std/heap" => std_heap,
         "std/io" => std_io,
         "std/json" => std_json,
         "std/list" => std_list,
@@ -186,13 +206,36 @@ fn standard_source(name str) -> str {
     }
 }
 
+// A standard module that a file uses without an import.
+struct Need {
+    file str
+    module str
+    next *Need
+}
+
 struct Loader {
     first *Source,
-    last *Source
+    last *Source,
+    needs *Need,
+    // The files as they were read before, when the program is loaded again.
+    before *Source
+}
+
+fn file_id(src *Source) -> str => match src.id {
+    "" => src.path,
+    _ => src.id
+}
+
+// The memory for the names and texts of files, which another load of the program keeps.
+fn saved(src *Source) -> *Arena {
+    if src.log == null {
+        return src.mem
+    }
+    return src.log.mem
 }
 
 fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
-    let mem = src.mem
+    let mem = saved(src)
     if depth >= 128 {
         fail(src, item.at, "import nesting exceeds 128 files")
     }
@@ -204,7 +247,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
     if builtin {
         code = standard_source(name)
         if code == "" {
-            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/io, std/json, std/list, std/map, std/math, std/sort, std/text and std/time"))
+            fail(src, item.at, cat3(mem, "unknown standard module '", name, "'. The modules are std/heap, std/io, std/json, std/list, std/map, std/math, std/sort, std/text and std/time"))
         }
         path = cat3(mem, "<", name, ">")
         id = path
@@ -223,6 +266,7 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
             fail(src, item.at, cat(mem, prefix, load_reason(mem, path)))
         }
     }
+    var earlier *Source = null
     var seen = loader.first
     while seen != null {
         if seen.id == id {
@@ -233,9 +277,21 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
         seen = seen.next
     }
     if not builtin {
-        code = load_read(mem, path, id, src.json, src, item.at)
+        var before = loader.before
+        while before != null and before.id != id {
+            before = before.next
+        }
+        code = match before == null {
+            true => load_read(mem, path, id, src.json, src, item.at),
+            false => before.text
+        }
+        if before != null {
+            earlier = before
+        }
     }
-    let child = source(mem, path, code, src.json)
+    let child = source(src.mem, path, code, src.json)
+    child.log = src.log
+    keep_broken(child, earlier)
     child.id = id
     loader.last.next = child
     loader.last = child
@@ -243,11 +299,23 @@ fn load_import(loader *Loader, src *Source, item *Node, depth int) -> *Source {
     return child
 }
 
+// A program that is loaded again keeps what errors in syntax took out of it.
+fn keep_broken(src *Source, before *Source) {
+    if before != null {
+        src.given = before.given
+        src.skipped = before.skipped
+        src.blind = before.blind
+        src.claims = before.claims
+        src.named = before.named
+    }
+}
+
 fn only_declares(src *Source) {
     var item = src.root
     while item != null {
         let k = item.kind
         if k != K.Import and k != K.Struct and k != K.Enum and k != K.Fn and k != K.Const and k != K.Test {
+            src.unit = -2
             fail(src, item.at, "imported files may only contain declarations and tests")
         }
         item = item.next
@@ -262,18 +330,48 @@ fn load_visit(loader *Loader, src *Source, depth int) {
     var item = src.root
     while item != null {
         if item.kind == K.Import {
-            add_import(src, load_import(loader, src, item, depth))
+            add_import(src, load_import(loader, src, item, depth), false)
         }
         item = item.next
     }
+    for module in standard_modules {
+        var need = loader.needs
+        while need != null and (need.module != module or need.file != file_id(src)) {
+            need = need.next
+        }
+        if need != null {
+            let line = node(src, K.Import, 0)
+            line.name = module
+            add_import(src, load_import(loader, src, line, depth), true)
+        }
+    }
 }
 
-fn load(mem *Arena, path str, json bool) -> *Source {
-    let root = source(mem, path, read_source(mem, path, json), json)
-    if path != "-" {
-        root.id = canonical(mem, path)
+// The path '-e' stands for the code that the command line holds, and check --fix has the
+// text already.
+fn load(mem *Arena, path str, given str, json bool, needs *Need, before *Source, log *Log) -> *Source {
+    var keep = mem
+    if log != null {
+        keep = log.mem
     }
-    var loader = Loader { first: root, last: root }
+    var code = given
+    if before != null {
+        code = before.text
+    } else if path == "-e" {
+        load_valid(keep, path, code, json, null, 0)
+    } else if log == null or not log.fixing {
+        code = read_source(keep, path, json)
+    }
+    let root = source(mem, path, code, json)
+    root.log = log
+    keep_broken(root, before)
+    if log != null {
+        log.files = root
+    }
+    if path != "-" and path != "-e" {
+        root.id = canonical(keep, path)
+    }
+    var loader = Loader { first: root, last: root, needs: needs, before: before }
     load_visit(&loader, root, 1)
     return root
 }

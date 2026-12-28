@@ -1,0 +1,13 @@
+// OK twin of uaf_subslice: the corrected program, no mistake.
+fn main() {
+    let line = concat("name=", "alice")
+    defer free(line)
+    let value = line[5..]
+    let other = concat("name=", "mally")
+    defer free(other)
+    println(value)
+}
+
+test "run" {
+    main()
+}

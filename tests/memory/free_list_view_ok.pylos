@@ -1,0 +1,16 @@
+// OK twin of free_list_view: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i in 0..3 {
+        xs.push(i)
+    }
+    let all = xs.view()
+    println(len(all))
+}
+
+test "run" {
+    main()
+}

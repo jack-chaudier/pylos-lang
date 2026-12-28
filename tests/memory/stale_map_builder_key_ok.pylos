@@ -1,0 +1,21 @@
+// OK twin of stale_map_builder_key: the corrected program, no mistake.
+import "std/map"
+import "std/text"
+
+fn main() {
+    var seen Map[str, int] = Map.new()
+    defer seen.free()
+    for i in 0..4 {
+        seen.set(concat("id", i), i)
+    }
+    for e in seen {
+        println(e.key, "=", e.value)
+    }
+    for e in seen {
+        free(e.key)
+    }
+}
+
+test "run" {
+    main()
+}

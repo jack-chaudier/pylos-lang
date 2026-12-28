@@ -63,7 +63,11 @@ first: Thu
 
 The first `match` produces a value, so its arms must agree on a type. The second stands alone as a statement, and each arm is one statement or a block. `match` must cover every variant. Add a variant and `check` fails until each `match` decides what it means. A final `_ => ...` covers the rest when one fallback suits them all.
 
+An `if` also produces a value when each branch is one value: `let label = if r.steps < 5000 { "keep going" } else { "goal reached" }`. It always needs the `else`.
+
 `first_reached` returns `?str`. Return a plain value when you find one and `none` when you do not. `week` is a `var` because `week[..]` takes a slice of it.
+
+A field that takes a variable of its own name needs no colon. With `let day = "Mon"`, `Reading { day, steps: 5000 }` means `Reading { day: day, steps: 5000 }`. End a record with `..` when the other fields start at zero, as in `Reading { day, .. }`.
 
 ## Give a case its own data
 
@@ -146,20 +150,18 @@ println(week.average())
 Go back to the first listing. Move `Reading`, `Goal`, `classify` and the test into a new file beside `try.pylos` called `goals.pylos`. Put `import "goals"` at the top of `try.pylos`.
 
 ```sh
-./pylos check try.pylos
-./pylos test try.pylos
-./pylos try.pylos
+pylos check try.pylos
+pylos test try.pylos
+pylos try.pylos
 ```
 
 The checker follows imports, and `test` runs imported tests too. An imported file holds declarations and tests, not statements. A file sees the names of the files it imports, but not what those import. Start a name with `_` to keep it in its file.
 
 ## Use a standard module
 
-The standard modules are built into the compiler. Import what you need. `std/time` handles calendar dates.
+The standard modules are built into the compiler, and their names need no import. `std/time` handles calendar dates.
 
 ```pylos
-import "std/time"
-
 let due = "2026-03-01".to_date() else {
     panic("not a date")
 }

@@ -1,0 +1,14 @@
+// OK twin of leak_overwrite: the corrected program, no mistake.
+fn main() {
+    var label = concat("start")
+    for i in 0..3 {
+        free(label)
+        label = concat("step ", i)
+    }
+    println(label)
+    free(label)
+}
+
+test "run" {
+    main()
+}

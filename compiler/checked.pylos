@@ -3,7 +3,15 @@
 import "ast"
 import "body"
 import "core"
+import "decl"
+import "enums"
 import "expr"
+import "lex"
+import "lifetime"
+import "methods"
+import "show"
+import "stmt"
+import "threads"
 import "types"
 import "../target/bootstrap/embedded"
 
@@ -24,12 +32,156 @@ fn heap_code(mem *Arena, code str) -> str {
     return cat4(mem, "#define PY_HEAP\n", threads, checked_header, heap_source)
 }
 
+// The heaps there are: one for programs with threads and one for the others.
+fn heap_codes(mem *Arena) -> [2]str {
+    let end = "                                "
+    return [heap_code(mem, cat(mem, checked_program, end)), heap_code(mem, cat3(mem, checked_program, checked_threads, end))]
+}
+
 // Stop unless the memory at an address is in use.
 fn check_live(b *Body, code str, at int) {
     if b.p.checked and b.emit {
         b.check_start = b.out.size
-        line(b, cat5(b.mem, "py_live(", code, ", ", loc(b, at), ");"))
+        line(b, cat5(b.mem, check_named(b, "py_live"), code, ", ", loc(b, at), ");"))
         b.check_end = b.out.size
+    }
+}
+
+// The start of a call of a check. An optimized program has the check in its own code, as a
+// macro that needs a constant place. A function that belongs to a type is given its place,
+// so it calls the function of the heap, which the parentheses stand for.
+fn check_named(b *Body, name str) -> str => match b.where {
+    "" => cat(b.mem, name, "("),
+    _ => cat3(b.mem, "(", name, ")(")
+}
+
+// The same for a place in memory that the program is about to use. The result is the place
+// for it to use, and says whether the address is outside of the heap, where the check cannot
+// know if there is memory. In an optimized program the place is behind a pointer of its own:
+// the check then makes sure that a report of the access names this line, see PY_FOLLOW.
+fn follow_place(b *Body, v Value, at int) -> Value {
+    if not sited(b.p) or not b.emit or b.where != "" {
+        check_live(b, cat3(b.mem, "&(", v.code, ")"), at)
+        return v
+    }
+    return check_site(b, v, "", "", at)
+}
+
+// slice and seen are those of check_item, or empty.
+fn check_site(b *Body, given Value, slice str, seen str, at int) -> Value {
+    let m = b.mem
+    let lead = fresh(b)
+    var v = given
+    v.code = cat3(m, "(*", lead, ")")
+    v.far = fresh(b)
+    line(b, cat5(m, "__auto_type ", lead, " = &(", given.code, ");"))
+    line(b, cat3(m, "bool ", v.far, " = false;"))
+    b.check_start = b.out.size
+    if slice == "" {
+        line(b, cat5(m, "py_live_far(", lead, ", ", v.far, cat3(m, ", ", site_of(b, at), ");")))
+    } else {
+        line(b, cat5(m, "py_live_item(", lead, ", ", slice, cat5(m, ", ", seen, ", ", v.far, cat3(m, ", ", site_of(b, at), ");"))))
+    }
+    b.check_end = b.out.size
+    return v
+}
+
+// The C compiler leaves out a read whose value it does not need. A program without
+// optimization has that read and stops at a wild pointer. So read there for certain, where
+// the program reads this place.
+fn touch(b *Body, v Value) {
+    if v.storage == Storage.Indirect or v.storage == Storage.Local {
+        touch_at(b, v.far, v.code)
+    }
+}
+
+fn touch_at(b *Body, far str, code str) {
+    if far != "" {
+        line(b, cat5(b.mem, "if (", far, ") PY_TOUCH(&", code, ");"))
+        b.check_end = -1
+    }
+}
+
+// Say where the program is before a function that belongs to a type follows its pointers.
+fn note_place(b *Body, at int) {
+    if sited(b.p) and b.emit and b.where == "" {
+        line(b, cat3(b.mem, "py_note_site(", site_of(b, at), ");"))
+    }
+}
+
+// Stop unless an element of a slice is in use. If the slice stays the same in a loop, an
+// optimized program can look at all of it now and then, and in between only at whether
+// anything was freed since. The slice is in a variable of C that is set once, or in a
+// field of one. Loops over text and the slots of a map are mostly too short for this, so
+// in the library only lists and sorting do it. The result is that of follow_place.
+fn check_item(b *Body, v Value, slice str, at int) -> Value {
+    let m = b.mem
+    let long = not standard(b.src) or b.src.path == "<std/list>" or b.src.path == "<std/sort>"
+    if not sited(b.p) or not b.emit or not long {
+        return follow_place(b, v, at)
+    }
+    let age = age_of(slice)
+    var loop *Scope = null
+    var s = b.scope
+    while s != null {
+        if s.loop and age <= s.older {
+            loop = s
+        }
+        s = s.prev
+    }
+    if loop == null {
+        return follow_place(b, v, at)
+    }
+    var seen = loop.seen
+    while seen != null and seen.slice != slice {
+        seen = seen.next
+    }
+    if seen == null {
+        seen = take(m, sizeof(Seen)) as *Seen
+        *seen = Seen { slice: slice, name: fresh(b), next: loop.seen }
+        loop.seen = seen
+    }
+    return check_site(b, v, slice, seen.name, at)
+}
+
+const ageless = 1 << 62
+
+// The number of the variable in code such as (v5).f_items. A parameter counts as 0. Code
+// that is not a variable or a field of one gets the highest number, because what it stands
+// for could change.
+fn age_of(code str) -> int {
+    var age = ageless
+    var i = 0
+    while i < len(code) and code[i] == '(' {
+        i += 1
+    }
+    let kind = code[i..]
+    if len(kind) > 1 and (kind[0] == 'a' or kind[0] == 'v') and lex_decimal(kind[1]) {
+        age = 0
+        i += 1
+        while i < len(code) and lex_decimal(code[i]) {
+            age = age * 10 + code[i] as int - '0' as int
+            i += 1
+        }
+        if kind[0] == 'a' {
+            age = 0
+        }
+    }
+    while i < len(code) {
+        if code[i] != ')' and code[i] != '.' and code[i] != '_' and not lex_alpha(code[i]) and not lex_decimal(code[i]) {
+            return ageless
+        }
+        i += 1
+    }
+    return age
+}
+
+// The loop ends. Declare what check_item needs before its statement.
+fn declare_seen(b *Body) {
+    var seen = b.scope.seen
+    while seen != null {
+        put(&b.storage, cat3(b.mem, "py_seen ", seen.name, " = {0, 8};\n"))
+        seen = seen.next
     }
 }
 
@@ -56,11 +208,19 @@ fn keep(b *Body, place *Node) {
     }
 }
 
-// Check text before the runtime reads it. A literal needs no check.
-fn check_text(b *Body, v Value, at int) {
-    if b.p.checked and v.ty.kind == T.Str and not (len(v.code) > 10 and v.code[..10] == "((py_str){") {
-        line(b, cat5(b.mem, "py_live_text(", v.code, ", ", loc(b, at), ");"))
+// Check text before the runtime reads it. A literal needs no check. The result is the text to
+// use, as for follow_place.
+fn check_text(b *Body, v Value, at int) -> Value {
+    if not b.p.checked or v.ty.kind != T.Str or (len(v.code) > 10 and v.code[..10] == "((py_str){") {
+        return v
     }
+    var held = v
+    if sited(b.p) and b.where == "" {
+        held.code = fresh(b)
+        line(b, cat5(b.mem, "py_str ", held.code, " = ", v.code, ";"))
+    }
+    line(b, cat5(b.mem, check_named(b, "py_live_text"), held.code, ", ", site_of(b, at), ");"))
+    return held
 }
 
 // Note that the program took a view of this slice or string. Collections renew
@@ -80,7 +240,7 @@ fn renew(b *Body, n *Node) {
     let m = b.mem
     let place = freeze(b, value(b, n.a, null))
     let size = cat5(m, "(int64_t)sizeof(*(", place.code, ")->data) * (", place.code, ")->len")
-    line(b, cat5(m, "py_renew(&(", place.code, ")->data, ", size, cat3(m, ", ", loc(b, n.at), ");")))
+    line(b, cat5(m, "py_renew(&(", place.code, ")->data, ", size, cat3(m, ", ", site_of(b, n.at), ");")))
 }
 
 // _expire(entry) in the library tells a checked run that a part of its storage has no
@@ -92,15 +252,341 @@ fn expire(b *Body, n *Node) {
     }
 }
 
+// _note_count(items, count) in the library keeps a number that each change of a collection
+// makes another with its storage, and _check_count(items, count) stops a checked run when
+// that is not the number of this one. Then the program changed a copy that shares the storage.
+fn shared_count(b *Body, n *Node) {
+    if b.p.checked {
+        let m = b.mem
+        var items = value(b, n.a, null)
+        if n.a.kind != K.Field {
+            items = freeze(b, items)
+        }
+        let count = value(b, n.a.next, b.p.int_ty).code
+        let place = site_of(b, n.at)
+        line(b, cat5(m, cat3(m, "py", n.name, "(("), items.code, ").data, ", count, cat3(m, ", ", place, ");")))
+    }
+}
+
+// The same check for a map that the compiler reads by itself.
+fn check_map(b *Body, map str) {
+    if b.p.checked {
+        let m = b.mem
+        line(b, cat5(m, check_named(b, "py_check_count"), changes_of(m, map, "Map"), ", ", site_of(b, 0), ");"))
+    }
+}
+
+// The storage of a Map or Heap and the number that its library file notes with it.
+fn changes_of(m *Arena, code str, name str) -> str {
+    if name == "Heap" {
+        return cat4(m, code, ".f__items.f__items.data, ", code, ".f__changes")
+    }
+    return cat4(m, code, ".f__entries.data, ", code, ".f__changes")
+}
+
+// A Map or Heap that an expression took by value while a later part of it is still to run.
+struct Taken {
+    // What changes_of gives, and the variable of C that says whether they agreed.
+    changes str
+    same str
+    next *Taken
+}
+
+// Note the collections in a value that is in a variable of C. If a later argument changes
+// one, the value of the program's variable is not what the call gets, and a report should
+// say so. A copy that the program made looks the same at run time.
+fn take_shared(b *Body, v Value, list **Taken) {
+    let m = b.mem
+    let ty = v.ty
+    if not b.p.checked or not b.emit or standard(b.src) or ty.kind != T.Record or not shares_items(ty) {
+        return
+    }
+    let code = cat3(m, "(", v.code, ")")
+    let name = owner_name(ty)
+    if not collection(ty) {
+        var f = ty.fields
+        while f != null {
+            take_shared(b, plain(f.ty, cat3(m, code, ".f_", f.name)), list)
+            f = f.next
+        }
+        return
+    }
+    if name == "Map" or name == "Heap" {
+        take_stamp(b, changes_of(m, code, name), list)
+    }
+    if name == "Map" {
+        // A loop looks at the slots.
+        take_stamp(b, cat5(m, code, ".f__slots.data, ", code, ".f__changes - (", cat5(m, code, ".f__end - ", code, ".f__count", ")")), list)
+    }
+}
+
+fn take_stamp(b *Body, changes str, list **Taken) {
+    let same = fresh(b)
+    line(b, cat5(b.mem, "bool ", same, " = py_same_count(", changes, ");"))
+    let taken = take(b.mem, sizeof(Taken)) as *Taken
+    *taken = Taken { changes: changes, same: same, next: *list }
+    *list = taken
+}
+
+// A later part of the expression has run, which name could stand for in a line before it.
+fn note_taken(b *Body, list *Taken, part *Node, name str) {
+    if list == null or inert(b, part) {
+        return
+    }
+    let m = b.mem
+    line(b, cat5(m, "{ static const py_place site = {", c_quote(m, earlier_line(b, null, part, name)), ", ", loc(b, part.at), "};"))
+    var taken = list
+    while taken != null {
+        line(b, cat5(m, "py_note_taken(", taken.changes, ", &", taken.same, ", &site);"))
+        taken = taken.next
+    }
+    line(b, "}")
+}
+
+// _enter(&xs._home) and _leave(was) in the library send new memory to the arena that a
+// collection belongs to, or for null to none. _outgrown(items) before the _leave frees old storage, which
+// that arena can then use again.
+fn home(b *Body, n *Node) -> Value {
+    let p = b.p
+    let m = b.mem
+    if n.name == "_leave" {
+        if p.arenas {
+            line(b, cat3(m, "py_home_leave(", value(b, n.a, p.int_ty).code, ");"))
+        }
+        return plain(p.void_ty, "")
+    }
+    if n.name == "_outgrown" {
+        let items = freeze(b, value(b, n.a, null)).code
+        if p.checked or not p.arenas {
+            line(b, cat(m, freeing(b, cat3(m, "(void *)(", items, ").data"), n.at), ";"))
+        } else {
+            line(b, cat5(m, "py_arena_outgrown((uint8_t *)(", items, ").data, sizeof(*(", items, cat3(m, ").data) * (size_t)(", items, ").len);")))
+        }
+        return plain(p.void_ty, "")
+    }
+    if not p.arenas {
+        // It counts as a variable, so that the unused one leaves no trace in the program.
+        return temporary(p.int_ty, "INT64_C(0)")
+    }
+    if n.a.kind == K.Null {
+        return temp(b, p.int_ty, cat3(m, "py_home_enter(&(int64_t){1}, ", loc(b, n.at), ")"))
+    }
+    return temp(b, p.int_ty, cat5(m, "py_home_enter(", value(b, n.a, null).code, ", ", loc(b, n.at), ")"))
+}
+
+// Whether a value of this type has a collection of the library in it. A program without
+// arenas does not need to know.
+fn collects(b *Body, ty *Type) -> bool {
+    if ty.kind == T.Array {
+        return collects(b, ty.inner)
+    }
+    if not b.p.arenas or (ty.kind != T.Record and ty.kind != T.Tagged) or ty.fields == null {
+        return false
+    }
+    if ty.collect == 0 {
+        var field = ty.fields
+        while field != null and not (field.name == "_home" and standard(type_decl(ty).src)) and not collects(b, field.ty) {
+            field = field.next
+        }
+        ty.collect = 1 + (field != null) as int
+    }
+    return ty.collect == 2
+}
+
+// A collection that is read out of memory without storage does not say where its storage
+// belongs. This copies one, or a value that has some in it, and writes that down.
+fn carried(b *Body, v Value) -> Value {
+    if v.storage != Storage.Indirect or not collects(b, v.ty) {
+        return v
+    }
+    var copy = temp(b, v.ty, v.code)
+    copy.origin = v.origin
+    give_home(b, v.ty, copy.code, read_from, v.code)
+    return copy
+}
+
+const read_from = "from"
+
+// The storage of a collection belongs where the collection is. After a value was stored in
+// a place, this gives each collection in it the home of the place, or that which was there
+// before if old names a copy of the previous value. With read_from as the home, old
+// names the memory that the value was read from, and that then decides.
+fn give_home(b *Body, ty *Type, place str, home str, old str) {
+    if not collects(b, ty) {
+        return
+    }
+    let m = b.mem
+    if ty.kind == T.Array {
+        let i = fresh(b)
+        line(b, cat5(m, "for (int64_t ", i, " = 0; ", i, cat5(m, " < ", number(m, ty.count), "; ++", i, ") {")))
+        give_home(b, ty.inner, cat4(m, place, ".data[", i, "]"), home, part_of(b, old, cat3(m, ".data[", i, "]")))
+        line(b, "}")
+        return
+    }
+    if ty.kind == T.Record and member(ty, "_home") != null and standard(type_decl(ty).src) {
+        var where = home
+        if home == read_from {
+            line(b, cat5(m, "py_home_from(&", place, ".f__home, &", old, ".f__home);"))
+            return
+        }
+        if old != "" {
+            where = cat3(m, "py_home_kept(", old, ".f__home)")
+        }
+        line(b, cat5(m, "py_home_set(&", place, ".f__home, ", place, cat5(m, ".f_", ty.fields.name, ".len, ", where, ");")))
+        return
+    }
+    if parts(ty) <= some_parts {
+        give_homes(b, ty, place, home, old)
+    } else if b.emit {
+        home_large(b, ty, place, home, old)
+    }
+}
+
+// The same through a function for the type.
+fn home_large(b *Body, ty *Type, place str, home str, old str) {
+    let p = b.p
+    var work = "home"
+    var from = home
+    var second = "int64_t home"
+    if old != "" {
+        work = match home {
+            read_from => "from",
+            _ => "kept"
+        }
+        from = cat(b.mem, "&", old)
+        second = cat3(b.mem, "const ", ty.c, " *old")
+    }
+    let found = helper(b, work, ty)
+    line(b, cat5(b.mem, found.name, "(&", place, ", ", cat(b.mem, from, ");")))
+    if not found.fresh {
+        return
+    }
+    var mem = arena()
+    let m = &mem
+    let h = body_for(m, b, "\"\", 0")
+    if work == "home" {
+        give_homes(h, ty, "(*to)", "home", "")
+    } else if work == "from" {
+        give_homes(h, ty, "(*to)", read_from, "(*old)")
+    } else {
+        give_homes(h, ty, "(*to)", "", "(*old)")
+    }
+    finish_helper(p, found.name, cat5(m, "static void ", found.name, "(", ty.c, cat3(m, " *to, ", second, ")")), h)
+    drop_arena(&mem)
+}
+
+// Give each field its home.
+fn give_homes(b *Body, ty *Type, place str, home str, old str) {
+    let m = b.mem
+    var field = ty.fields
+    while field != null {
+        let name = cat(m, ".f_", field.name)
+        if collects(b, field.ty) and ty.kind == T.Record {
+            give_home(b, field.ty, cat(m, place, name), home, part_of(b, old, name))
+        } else if collects(b, field.ty) {
+            // Only some cases of an enum have the field, and the old value may have had another.
+            line(b, cat3(m, "switch (", place, ".tag) {"))
+            var variant = ty.variants
+            var tag = 0
+            while variant != null {
+                if find_field(variant, field.name) != null {
+                    line(b, cat3(m, "case ", number(m, tag), ":"))
+                }
+                tag += 1
+                variant = variant.next
+            }
+            var given = home
+            var other = ""
+            if home == read_from {
+                other = cat(m, old, name)
+            } else if old != "" {
+                given = "0"
+            }
+            give_home(b, field.ty, cat(m, place, name), given, other)
+            line(b, "}")
+        }
+        field = field.next
+    }
+}
+
+fn part_of(b *Body, old str, part str) -> str {
+    if old == "" {
+        return ""
+    }
+    return cat(b.mem, old, part)
+}
+
+// The code for the home of a place that an assignment changes. A variable has that of the
+// arena that ran where it was declared. Memory has 0, so that the first growth decides. It
+// is "" behind a pointer, which can lead to either: only what is there tells.
+fn home_of(b *Body, place *Node) -> str {
+    var n = place
+    while n.kind == K.Field or n.kind == K.Index {
+        let ty = probe(b, n.a).ty
+        if ty == null or ty.kind == T.Ptr {
+            return ""
+        }
+        if n.kind == K.Index and ty.kind != T.Array {
+            return "0"
+        }
+        n = n.a
+    }
+    var s = b.scope
+    while s != null and n.kind == K.Name {
+        if local(s, n.name) != null {
+            return cat3(b.mem, "-py_home_out(", number(b.mem, b.scope.arena - s.arena), ")")
+        }
+        s = s.prev
+    }
+    return ""
+}
+
 // Reports from the library name the program's own call.
 fn enter_library(b *Body, n *Node, d *Decl) {
     var by = c_quote(b.mem, d.n.name)
     if replaced(b.p, d) {
         by = "NULL"
-    } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag {
+    } else if not b.p.checked or not standard(d.src) or standard(b.src) or d.n.flag or b.where != "" {
         return
     }
-    line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", loc(b, n.at), "}; py_here = &site; }"))
+    let place = loc(b, n.at)
+    if not b.p.checked {
+        line(b, cat5(b.mem, "{ static const py_place site = {", by, ", ", place, "}; py_here = &site; }"))
+        return
+    }
+    // The second is the line that the statement starts on, see site_of.
+    var start = place
+    if b.where == "" and b.starts_on != 0 {
+        start = cat3(b.mem, source_name(b), ", ", number(b.mem, b.starts_on))
+    }
+    line(b, cat5(b.mem, "{ static const py_place site[2] = {{", by, ", ", place, cat3(b.mem, "}, {NULL, ", start, "}}; py_here = site; }")))
+}
+
+// The library calls a function of the program, such as the order of a sort, or C. The
+// function can call the library itself, so keep the call that the program is in now. The
+// result is the name of a variable for return_library. A program with a table of its lines
+// finds that call by its frames instead.
+fn leave_library(b *Body, d *Decl, at int) -> str {
+    let m = b.mem
+    if not sited(b.p) {
+        return ""
+    }
+    if d.n.flag and not math_builtin(b.p, d) {
+        // C can stop at what it gets. Such a signal does not say where the program was.
+        line(b, cat3(m, "py_note_site(", site_of(b, at), ");"))
+    }
+    if not standard(b.src) or (standard(d.src) and not replaced(b.p, d)) {
+        return ""
+    }
+    let here = fresh(b)
+    line(b, cat3(m, "const py_place *", here, " = py_here;"))
+    return here
+}
+
+fn return_library(b *Body, here str) {
+    if here != "" {
+        line(b, cat3(b.mem, "py_here = ", here, ";"))
+    }
 }
 
 // A pointer, view or iterator from the library reaches into what it was called on.
@@ -120,14 +606,20 @@ fn lend_result(b *Body, d *Decl, v Value) {
 
 fn freeing(b *Body, code str, at int) -> str {
     if b.p.checked {
+        if sited(b.p) and b.emit and b.where == "" and b.starts_on != 0 and b.starts_on != location(b.src, at) {
+            note_place(b, at)
+        }
         return cat5(b.mem, "py_free(", code, ", ", loc(b, at), ")")
+    }
+    if b.p.arenas {
+        return cat3(b.mem, "py_free(", code, ", \"\", 0)")
     }
     return cat3(b.mem, "free(", code, ")")
 }
 
-// C's own free and realloc cannot handle memory from a checked alloc, so a
-// declaration of either one gets py_c_free or py_c_realloc.
+// C's own free and realloc cannot handle memory from a checked alloc or an arena, so
+// a declaration of either one gets py_c_free or py_c_realloc.
 fn replaced(p *Program, d *Decl) -> bool {
     let name = d.n.name[method_dot(d.n.name) + 1..]
-    return p.checked and d.n.flag and (name == "free" or name == "realloc")
+    return (p.checked or p.arenas) and d.n.flag and (name == "free" or name == "realloc")
 }

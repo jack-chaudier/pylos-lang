@@ -1,0 +1,13 @@
+// MISTAKE: a str without a terminating zero is passed to C strlen. mistake-line=8 use-line=-
+extern fn strlen(s *byte) -> uint
+
+fn main() {
+    let line = concat("abcdef")
+    defer free(line)
+    let word = line[0..3]
+    println(strlen(data(word)))
+}
+
+test "run" {
+    main()
+}

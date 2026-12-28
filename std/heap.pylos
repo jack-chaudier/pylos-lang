@@ -1,0 +1,90 @@
+// A priority queue, whose items say which of two comes out first.
+
+import "std/list"
+
+// A priority queue that owns its storage, so release it with free.
+// The smallest number or str comes out first. Other items need a method before, such as
+// fn Task.before(a Task, b Task) -> bool => a.cost < b.cost, which says whether a comes out
+// before b. It must be false for equal items. For the largest first, put the item in a
+// struct whose method compares the other way, as in
+// fn Largest.before(a Largest, b Largest) -> bool => a.n > b.n.
+// A copy shares the items, and a change of one spoils the other. So change a heap through
+// one variable or a pointer, as in fn add(h *Heap[int]).
+struct Heap[T] {
+    // No item comes before the one at half its index, counted from one.
+    _items List[T]
+    // How many times an item was added or taken out. See _check_count.
+    _changes int
+}
+
+// An empty heap, which allocates nothing until an item is added.
+// Release it with free.
+fn Heap.new[T]() -> Heap[T] => Heap { _items: List.new(), .. }
+
+// Add an item.
+// The heap copies the item, so a str or slice in it still borrows its bytes. The time grows
+// with the logarithm of the number of items.
+fn Heap.push[T](h *Heap[T], item T) {
+    _check_count(h._items[..], h._changes)
+    h._items.push(item)
+    _changed(h._changes)
+    _note_count(h._items[..], h._changes)
+    let xs = h._items[..]
+    var at = len(xs) - 1
+    while at > 0 {
+        let above = (at - 1) / 2
+        if not (item < xs[above]) { break }
+        xs[at] = xs[above]
+        at = above
+    }
+    xs[at] = item
+}
+
+// Take out and return the item that comes before the others, or none when the heap is empty.
+// Of items where neither comes before the other, any can be first, so compare a number that
+// counts up too when their order matters. Nothing is freed, so what the item owns is now
+// yours. The time grows with the logarithm of the number of items.
+fn Heap.pop[T](h *Heap[T]) -> ?T {
+    _check_count(h._items[..], h._changes)
+    let last = h._items.pop() else return none
+    _changed(h._changes)
+    _note_count(h._items[..], h._changes)
+    let xs = h._items[..]
+    if len(xs) == 0 { return last }
+    let first = xs[0]
+    var at = 0
+    while 2 * at + 1 < len(xs) {
+        var below = 2 * at + 1
+        if below + 1 < len(xs) and xs[below + 1] < xs[below] { below += 1 }
+        if not (xs[below] < last) { break }
+        xs[at] = xs[below]
+        at = below
+    }
+    xs[at] = last
+    return first
+}
+
+// A copy of the item that pop would take out, or none when the heap is empty.
+// The item stays in the heap, so a str, slice or pointer in it is still borrowed.
+fn Heap.peek[T](h Heap[T]) -> ?T {
+    _check_count(h._items[..], h._changes)
+    if len(h._items) == 0 { return none }
+    return h._items[0]
+}
+
+// The number of items. len(h) calls it.
+fn Heap.len[T](h Heap[T]) -> int => len(h._items)
+
+// Release the storage and leave an empty heap that can be used again.
+// It does not free what the items own. Do that first, as in while own x = h.pop() {}.
+fn Heap.free[T](h *Heap[T]) {
+    h._items.free()
+}
+
+// Internal. A checked run keeps the number of changes with the storage, and stops when a
+// copy of the heap has another one. Other builds leave the calls out.
+fn _note_count[T](items []T, count int) {}
+fn _check_count[T](items []T, count int) {}
+
+// Internal. Add one to that number, which only a checked run reads.
+fn _changed(changes int) {}

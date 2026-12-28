@@ -1,0 +1,15 @@
+// MISTAKE: a helper frees the slice it got, which the caller made from a local array. mistake-line=4 use-line=9
+fn consume(xs []int) {
+    println(xs[0] + xs[1])
+    free(xs)
+}
+
+fn main() {
+    var a [2]int = [3, 4]
+    consume(a[..])
+    println("done")
+}
+
+test "run" {
+    main()
+}

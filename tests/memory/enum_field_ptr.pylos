@@ -1,0 +1,19 @@
+// MISTAKE: a pointer to an enum field is used after the value changed case. mistake-line=10 use-line=11
+enum Value {
+    Num(n int),
+    Name(text str)
+}
+
+fn main() {
+    var v = Value.Num(5)
+    let p = &v.n
+    v = Value.Name("hi")
+    *p = 1234
+    if v == Value.Name {
+        println(len(v.text), " ", v.text)
+    }
+}
+
+test "run" {
+    main()
+}

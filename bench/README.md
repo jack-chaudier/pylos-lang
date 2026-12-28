@@ -1,6 +1,8 @@
 # Performance
 
-Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93. Lower is faster. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc. It measures again and updates the samples, these tables and the front pages.
+Medians in milliseconds on one Apple M1 Pro with Apple Clang and rustc 1.93, measured with Pylos 1.0.0. Lower is faster. On Linux with GCC 13, version 1.1.0 runs each of the nine programs below within 0.2% of the instructions of 1.0.1 or in fewer: printing takes 48% fewer and the matrices 66%. Each run includes process launch, and every pair must print identical output. `make bench` needs rustc. It measures again and updates the samples, these tables and the front pages.
+
+Four larger programs, each also written in Go and Rust, are in [the scorecard](scorecard/README.md).
 
 ## Pylos and Rust
 
@@ -20,7 +22,7 @@ Both sides use safe indexing and the standard library of the language. Rust uses
 | [Binary search tree](tree.pylos) | 59.7 | 60.5 | 0.99× | 102 | 160 |
 <!-- end -->
 
-Rust is well ahead on five-body gravity, and the same loop in C is as slow as Pylos. The difference is a limit in Clang, which stops just short of unrolling the loop over five bodies completely. Raising it with `-mllvm -unroll-threshold=320` brings Pylos within a few percent. Rust stays fast without its aliasing guarantees, so overlapping pointers are not the cause. The last three programs were added after tuning on the first six, to check that the gains carry over.
+Rust is well ahead on five-body gravity. The difference is a limit in Clang, which stops just short of unrolling the loop over five bodies completely. Building with `CC="cc -mllvm -unroll-threshold=320"` brings Pylos within a few percent. The last three programs were added after tuning on the first six, to check that the gains carry over.
 
 Sorting uses random integers. Rust's library also recognizes partly sorted input, which this does not measure. Rust's default hash resists crafted keys and the Pylos hash does not. Rust proves memory safety, and Pylos does not.
 

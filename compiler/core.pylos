@@ -21,10 +21,18 @@ fn take(mem *Arena, size int) -> *byte {
     if page == null or rounded > len(page.bytes) - page.used {
         page = data(alloc(Page, 1))
         page.previous = mem.head
-        page.bytes = alloc(byte, match rounded > 65536 {
-                true => rounded,
+        // Clearing a page takes longer than checking a short function, so start small.
+        var room = 4096
+        if page.previous != null {
+            room = match len(page.previous.bytes) < 32768 {
+                true => len(page.previous.bytes) * 2,
                 false => 65536,
-            })
+            }
+        }
+        if rounded > room {
+            room = rounded
+        }
+        page.bytes = alloc(byte, room)
         mem.head = page
     }
     let offset = page.used
@@ -215,7 +223,7 @@ fn fatal(json bool, msg str) {
         var result = buffer(&mem)
         put(&result, "{\"ok\":false,\"diagnostics\":[{\"file\":null,\"line\":null,\"column\":null,\"message\":")
         json_string(&result, msg)
-        put(&result, "}]}\n")
+        put(&result, ",\"code\":\"tool\",\"end_line\":null,\"end_column\":null}],\"warnings\":[]}\n")
         stdout(content(&result))
     } else {
         stderr(display_text(&mem, msg))
@@ -257,6 +265,10 @@ fn utf8_width(s str, i int) -> int {
 fn valid_utf8(s str) -> bool {
     var i = 0
     while i < len(s) {
+        if s[i] < 0x80 {
+            i += 1
+            continue
+        }
         let width = utf8_width(s, i)
         if width < 0 {
             return false

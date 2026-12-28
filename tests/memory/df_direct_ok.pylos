@@ -1,0 +1,15 @@
+// OK twin of df_direct: the corrected program, no mistake.
+fn main() {
+    let s = concat("x", 1)
+    println(s)
+    free(s)
+    let a = concat("y", 2)
+    let b = concat("z", 3)
+    println(a, b)
+    free(a)
+    free(b)
+}
+
+test "run" {
+    main()
+}

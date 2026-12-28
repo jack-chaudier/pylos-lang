@@ -1,0 +1,20 @@
+// OK twin of race_counter: the corrected program, no mistake.
+fn bump(n *int) {
+    for i in 0..3000000 {
+        *n += 1
+    }
+}
+
+fn main() {
+    var x = 0
+    var y = 0
+    let a = spawn bump(&x)
+    let b = spawn bump(&y)
+    join(a)
+    join(b)
+    println(x + y)
+}
+
+test "run" {
+    main()
+}

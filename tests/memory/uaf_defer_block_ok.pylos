@@ -1,0 +1,16 @@
+// OK twin of uaf_defer_block: the corrected program, no mistake.
+fn main() {
+    var first = ""
+    let s = concat("alpha,", "beta")
+    defer free(s)
+    if argc() == 0 {
+        first = s[0..5]
+    }
+    let t = concat("omega,", "zeta")
+    defer free(t)
+    println(first)
+}
+
+test "run" {
+    main()
+}

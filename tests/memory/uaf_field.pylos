@@ -1,0 +1,21 @@
+// MISTAKE: a helper frees a struct field and the caller still prints it. mistake-line=8 use-line=16
+struct User {
+    name str,
+    age int
+}
+
+fn drop_user(u *User) {
+    free(u.name)
+}
+
+fn main() {
+    var u = User { name: concat("ada", 1), age: 36 }
+    drop_user(&u)
+    let other = concat("eve", 2)
+    defer free(other)
+    println(u.name, " ", u.age)
+}
+
+test "run" {
+    main()
+}

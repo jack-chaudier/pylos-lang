@@ -1,0 +1,15 @@
+// MISTAKE: a read of one byte past a 5-byte block (documented as not found). mistake-line=8 use-line=-
+fn main() {
+    let a = alloc(byte, 5)
+    defer free(a)
+    let p = data(a)
+    var total = 0
+    for i in 0..=5 {
+        total += p[i] as int
+    }
+    println(total)
+}
+
+test "run" {
+    main()
+}

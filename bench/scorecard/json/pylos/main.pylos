@@ -1,0 +1,139 @@
+const top_count = 1000
+
+struct Top {
+    total int
+    id int
+    order Json
+}
+
+fn higher(a Top, b Top) -> bool {
+    if a.total != b.total { return a.total > b.total }
+    return a.id < b.id
+}
+
+fn frequent(a MapEntry[str, int], b MapEntry[str, int]) -> bool {
+    if a.value != b.value { return a.value > b.value }
+    return a.key < b.key
+}
+
+fn by_code(a MapEntry[str, int], b MapEntry[str, int]) -> bool => a.key < b.key
+
+fn order_total(order Json) -> int {
+    var total = 0
+    let items = order.get("items").to_array() else return 0
+    for item in items {
+        total += (item.get("qty").to_int() else 0) * (item.get("price").to_int() else 0)
+    }
+    return total
+}
+
+// The order without its tags and with its total, the keys of every object in byte order.
+fn write_order(w *JsonWriter, order Json, total int) {
+    let entries = order.to_object() else return
+    w.sort_keys()
+    w.object()
+    for e in entries {
+        if e.key != "tags" { w.key(e.key).add(e.value) }
+    }
+    w.key("total").add(total)
+    w.end()
+}
+
+// With timing, say on stderr how long a phase took and start the next one.
+fn lap(timing bool, name str, start *float) {
+    if timing {
+        let now = time()
+        eprintln(name, " ", fixed(now - *start, 3))
+        *start = now
+    }
+}
+
+fn report(orders []Json, timing bool) {
+    var start = time()
+    var revenue = 0
+    own countries Map[str, int] = Map.new()
+    own tags Map[str, int] = Map.new()
+    var null_notes = 0
+    own top List[Top] = List.new()
+    for order in orders {
+        let total = order_total(order)
+        revenue += total
+        let country = order.get("customer").get("country").to_str() else "??"
+        *countries.at(country) += total
+        if let list = order.get("tags").to_array() {
+            for tag in list {
+                if let name = tag.to_str() { *tags.at(name) += 1 }
+            }
+        }
+        if order.has("note") and order.get("note") == Json.Null { null_notes += 1 }
+        top.push(Top { total, id: order.get("id").to_int() else 0, order })
+    }
+
+    println("orders ", len(orders))
+    println("revenue ", revenue)
+    own codes = countries.entries()
+    sort_by(codes, by_code)
+    for e in codes {
+        println("country ", e.key, " ", e.value)
+    }
+    own names = tags.entries()
+    sort_by(names, frequent)
+    for i, e in names {
+        if i == 10 { break }
+        println("tag ", e.key, " ", e.value)
+    }
+    println("null_notes ", null_notes)
+
+    sort_by(top[..], higher)
+    if len(top) > top_count { top.truncate(top_count) }
+    lap(timing, "query", &start)
+    println("[")
+    for i, t in top {
+        own w = JsonWriter.new()
+        write_order(&w, t.order, t.total)
+        if i + 1 < len(top) {
+            println(w.view(), ",")
+        } else {
+            println(w.view())
+        }
+    }
+    println("]")
+    lap(timing, "write", &start)
+}
+
+fn main() -> int {
+    if argc() < 1 {
+        eprintln("usage: orders FILE [parse|time]")
+        return 2
+    }
+    let mode = argc() > 1
+    let timing = mode and arg(1) == "time"
+    var start = time()
+    let source = io_read(arg(0)) else die("cannot read ", arg(0)) // freed before the report
+    lap(timing, "read", &start)
+    own doc = json_parse(source)
+    lap(timing, "parse", &start)
+    free(source)
+    if doc == JsonDoc.Error { die(arg(0), ":", doc.line, ":", doc.column, ": ", doc.message) }
+    let orders = doc.root.to_array() else die("expected an array")
+    if mode and arg(1) == "parse" {
+        println("orders ", len(orders))
+        return 0
+    }
+    report(orders, timing)
+    return 0
+}
+
+test "sorted keys, total in place, and the tree is freed" {
+    own doc = json_parse("{\"z\":[{\"b\":1,\"a\":null}],\"tags\":[\"x\"],\"id\":7,\"s\":\"<\\u00e9>\\n\"}")
+    assert(doc == JsonDoc.Ok)
+    own w = JsonWriter.new()
+    write_order(&w, doc.root, 5)
+    assert(w.view() == "{\"id\":7,\"s\":\"<é>\\n\",\"total\":5,\"z\":[{\"a\":null,\"b\":1}]}")
+}
+
+test "report on a small array" {
+    own doc = json_parse("[{\"id\":1,\"customer\":{\"country\":\"SE\"},\"items\":[{\"qty\":2,\"price\":3}],\"tags\":[\"a\"],\"note\":null}]")
+    let orders = doc.root.to_array() else return
+    report(orders, false)
+}

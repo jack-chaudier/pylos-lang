@@ -1,0 +1,10 @@
+// MISTAKE: data() of an empty string is null and is indexed. mistake-line=2 use-line=-
+fn first(s str) -> byte => data(s)[0]
+
+fn main() {
+    println(first("") as int)
+}
+
+test "run" {
+    main()
+}

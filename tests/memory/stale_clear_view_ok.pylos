@@ -1,0 +1,16 @@
+// OK twin of stale_clear_view: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.push(1)
+    xs.push(2)
+    let old = xs[0..2]
+    println(old[0] + old[1])
+    xs.clear()
+}
+
+test "run" {
+    main()
+}

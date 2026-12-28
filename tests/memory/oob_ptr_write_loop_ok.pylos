@@ -1,0 +1,13 @@
+// OK twin of oob_ptr_write_loop: the corrected program, no mistake.
+fn main() {
+    let p = data(alloc(int, 4))
+    defer free(p)
+    for i in 0..4 {
+        p[i] = i + 1
+    }
+    println(p[0] + p[3])
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,17 @@
+// OK twin of stale_remove_shift: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i in 0..4 {
+        xs.push(i * 10)
+    }
+    let _ = xs.remove(0)
+    let ten = &xs[0]
+    println(*ten)
+}
+
+test "run" {
+    main()
+}

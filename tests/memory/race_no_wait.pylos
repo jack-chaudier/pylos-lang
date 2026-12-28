@@ -1,0 +1,16 @@
+// MISTAKE: the result is read before join. mistake-line=10 use-line=-
+fn work(out *int) {
+    sleep(0.05)
+    *out = 42
+}
+
+fn main() {
+    var result = 0
+    let t = spawn work(&result)
+    println(result)
+    join(t)
+}
+
+test "run" {
+    main()
+}

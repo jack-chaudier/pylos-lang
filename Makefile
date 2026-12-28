@@ -1,5 +1,6 @@
-# Apple's sanitizer cannot look for leaks.
-ifeq ($(shell uname),Linux)
+# Apple's sanitizer cannot look for leaks. On 64-bit Arm the search takes
+# seconds at the end of every process, so leave it to x86, which runs the same tests.
+ifeq ($(shell uname -sm),Linux x86_64)
 check-std sanitize: export ASAN_OPTIONS := detect_leaks=1
 endif
 
@@ -48,11 +49,16 @@ $(B)/embed: bootstrap/embed.pylos $(SEED)
 $(B)/embedded.pylos: $(B)/embed $(ASSETS)
 	$< > $@.tmp && mv $@.tmp $@
 
+# Stage 1 only builds stage 2, so optimizing it would cost more than it saves.
 $(B)/stage1: $(SOURCES) $(B)/embedded.pylos $(SEED)
-	"$(SEED)" build $(MAIN) -o $@
+	"$(SEED)" build --debug $(MAIN) -o $@
 
 $(B)/stage2: $(B)/stage1
-	$< build $(MAIN) -o $@
+	$< build $(MAIN) -o $@.new
+ifeq ($(shell uname),Linux)
+	$< --pack-heap $@.new
+endif
+	mv $@.new $@
 
 # Stage 2 was built from the first of these files. When the second is equal,
 # building again would give the same compiler.
@@ -79,7 +85,8 @@ check-examples: $(B)/stage2
 
 check-std: $(B)/stage2
 	$< test tests/std.pylos
-	$< test --sanitize --timeout 60 tests/std.pylos
+	@# A sanitized program is several times slower on arm64, where the deepest test needs a minute.
+	$< test --sanitize --timeout 300 tests/std.pylos
 	$< test --release tests/std.pylos
 
 check-compiler: $(B)/stage2

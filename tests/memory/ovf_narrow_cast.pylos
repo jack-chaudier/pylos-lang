@@ -1,0 +1,16 @@
+// MISTAKE: a length is cast to u16 before alloc and the loop uses the full length. mistake-line=4 use-line=8
+fn main() {
+    let n = 70000
+    let size = n as u16
+    let buf = alloc(byte, size as int)
+    let p = data(buf)
+    for i in 0..n {
+        p[i] = 'a'
+    }
+    println(len(buf))
+    free(buf)
+}
+
+test "run" {
+    main()
+}

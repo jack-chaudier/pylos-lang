@@ -1,0 +1,19 @@
+// OK twin of uaf_ptr: the corrected program, no mistake.
+struct Node {
+    value int,
+    next *Node
+}
+
+fn main() {
+    let p = data(alloc(Node, 1))
+    defer free(p)
+    p.value = 5
+    let q = data(alloc(Node, 1))
+    defer free(q)
+    q.value = 1000
+    println(p.value)
+}
+
+test "run" {
+    main()
+}

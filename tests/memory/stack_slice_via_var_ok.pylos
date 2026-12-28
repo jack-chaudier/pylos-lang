@@ -1,0 +1,24 @@
+// OK twin of stack_slice_via_var: the corrected program, no mistake.
+fn squares(n int) -> []int {
+    let a = alloc(int, n)
+    for i in 0..n {
+        a[i] = i * i
+    }
+    return a
+}
+
+fn noise() -> int {
+    var b [4]int = [7; 4]
+    return b[1] + b[2]
+}
+
+fn main() {
+    let s = squares(3)
+    defer free(s)
+    let n = noise()
+    println(s[2], " ", n)
+}
+
+test "run" {
+    main()
+}

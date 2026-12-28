@@ -1,0 +1,22 @@
+// MISTAKE: n - 1 on a uint count of zero sizes a pointer loop. mistake-line=4 use-line=6
+fn fill(p *int, n uint) {
+    var i uint = 0
+    let last = n - 1
+    while i <= last and i < 100 {
+        p[i as int] = 1
+        i += 1
+    }
+}
+
+fn main() {
+    let a = alloc(int, 4)
+    defer free(a)
+    let b = alloc(int, 4)
+    defer free(b)
+    fill(data(a), 0)
+    println(b[0])
+}
+
+test "run" {
+    main()
+}

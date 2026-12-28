@@ -44,21 +44,19 @@ fn add(values []int, out *int) {
     *out = sum
 }
 
-let numbers = alloc(int, 1000)
-defer free(numbers)
+own numbers = alloc(int, 1000)
 for i in 0..len(numbers) {
     numbers[i] = i + 1
 }
-let workers = alloc(thread, 4)
-defer free(workers)
+own workers = alloc(thread, 4)
 var parts = [0; 4]
 let size = len(numbers) / len(parts)
 for i in 0..len(parts) {
     workers[i] = spawn add(numbers[i * size..(i + 1) * size], &parts[i])
 }
 var total = 0
-for i in 0..len(parts) {
-    join(workers[i])
+for i, worker in workers {
+    join(worker)
     total += parts[i]
 }
 println(total)
@@ -74,6 +72,6 @@ The length here divides evenly. For any length, make the last worker's slice end
 
 In the first listing, if the right slice starts at `mid - 1`, both workers write the same element. That is a data race even if both write the same value. Bounds and memory checks cannot see the overlap. The standard library has no locks or channels, so design the parts not to overlap.
 
-The compiler also cannot prove that every path joins every worker. Keep `spawn` and `join` close together and review early returns.
+The compiler looks for a missing `join` only where a worker uses an `own` value or memory of an `arena`. There it accepts `join(t)` of the variable that keeps the thread, or a loop over all of them as above, on every way out. Elsewhere, keep `spawn` and `join` close together and review early returns.
 
 [← Lists, maps and generics](06-collections.md) · [Book](README.md) · [Next · Check, test and debug →](08-debugging.md)

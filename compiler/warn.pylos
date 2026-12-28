@@ -1,0 +1,1553 @@
+// What check says about code that is legal and probably not what was meant. A warning
+// is only worth its place if it is nearly always right, and its message names the form
+// that ends it.
+import "ast"
+import "body"
+import "calls"
+import "core"
+import "enums"
+import "expr"
+import "habits"
+import "methods"
+import "parse"
+import "repair"
+import "stmt"
+import "threads"
+import "types"
+
+// How many a run shows, as with errors.
+const most_warnings = 20
+
+struct Warning {
+    src *Source
+    at int
+    end int
+    code str
+    msg str
+    // What was probably meant, if that is one text, or null.
+    suggest *Edit
+    next *Warning
+}
+
+// Keep a warning about the source from one offset to another. Lowering can visit an
+// expression more than once, also in each instance of a generic function.
+fn warn_at(p *Program, src *Source, at int, end int, code str, msg str, suggest *Edit) {
+    var place = &p.warnings
+    let last = p.last_warning
+    if last != null and last.src == src and last.at < at {
+        // Most come in the order of the lines.
+        place = &last.next
+        if last.next == null or last.next.src != src {
+            add_warning(p, place, src, at, end, code, msg, suggest)
+            return
+        }
+    }
+    while *place != null and ((*place).src != src or (*place).at <= at) {
+        let other = *place
+        if other.src == src and other.at == at and other.code == code {
+            return
+        }
+        // Those of one file stay together, in the order of its lines.
+        if other.src == src and (other.next == null or other.next.src != src) {
+            place = &other.next
+            break
+        }
+        place = &other.next
+    }
+    add_warning(p, place, src, at, end, code, msg, suggest)
+}
+
+fn add_warning(p *Program, place **Warning, src *Source, at int, end int, code str, msg str, suggest *Edit) {
+    let item = take(p.mem, sizeof(Warning)) as *Warning
+    // The message was made in the memory of a function.
+    *item = Warning { src: src, at: at, end: end, code: code, msg: cat(p.mem, msg, ""), suggest: suggest, next: *place }
+    *place = item
+    p.last_warning = item
+}
+
+// Whether to look for mistakes here. The library is not the program's to change, and code
+// that never runs makes none.
+fn warns(b *Body) -> bool => b.dead == 0 and b.p.warns and not standard(b.src)
+
+// What constants make of a number, a bool as 0 or 1, or the case of an enum without fields.
+// Nothing is lowered, and a let counts only if it is a plain number or bool.
+fn constant_of(b *Body, n *Node) -> ?int {
+    if n.kind == K.Int {
+        if n.number > 0x7fff_ffff_ffff_ffff {
+            return none
+        }
+        return n.number as int
+    }
+    if n.kind == K.Bool {
+        return n.flag as int
+    }
+    if n.kind == K.Unary {
+        let x = constant_of(b, n.a) else {
+            return none
+        }
+        return match n.name {
+            "!" => 1 - x,
+            "-" => within(b, n, 0 - x),
+            _ => none
+        }
+    }
+    if n.kind == K.Name {
+        return constant_name(b, n)
+    }
+    let ty = probe(b, n).ty
+    if n.kind == K.Field {
+        if ty == null or ty.kind != T.Enum or n.a.kind != K.Name or find_binding(b, n.a.name) != null or member(ty, n.name) == null {
+            return none
+        }
+        return member(ty, n.name).index
+    }
+    if n.kind == K.Cast {
+        let x = constant_of(b, n.a) else {
+            return none
+        }
+        if integer(ty) and integer(probe(b, n.a).ty) {
+            return fitting(ty, x)
+        }
+        return none
+    }
+    if n.kind == K.Call and n.name == "len" and built_in(b, n) and n.a != null {
+        let items = probe(b, n.a).ty
+        if items != null and items.kind == T.Array {
+            return items.count
+        }
+    }
+    if n.kind != K.Binary {
+        return none
+    }
+    let op = n.name
+    let left = constant_of(b, n.a)
+    if op == "&&" or op == "||" {
+        let ends = (op == "||") as int
+        let right = constant_of(b, n.b)
+        if left == ends or right == ends {
+            return ends
+        }
+        if left == none or right == none {
+            return none
+        }
+        return 1 - ends
+    }
+    let x = left else {
+        return none
+    }
+    let y = constant_of(b, n.b) else {
+        return none
+    }
+    let from = probe(b, n.a).ty
+    if from == null or from.kind == T.Float or probe(b, n.b).ty == null or probe(b, n.b).ty.kind == T.Float {
+        return none
+    }
+    if expr_compare(op) {
+        let holds = match op {
+            "==" => x == y,
+            "!=" => x != y,
+            "<" => x < y,
+            "<=" => x <= y,
+            ">" => x > y,
+            _ => x >= y
+        }
+        return holds as int
+    }
+    let most = 0x7fff_ffff
+    if x < -most or x > most or y < -most or y > most or ((op == "/" or op == "%") and y == 0) or (shifts(op) and (x < 0 or y < 0 or y > 31)) {
+        return none
+    }
+    return within(b, n, match op {
+        "+" => x + y,
+        "-" => x - y,
+        "*" => x * y,
+        "/" => x / y,
+        "%" => x % y,
+        "&" => x & y,
+        "|" => x | y,
+        "^" => x ^ y,
+        "<<" => x << y,
+        _ => x >> y
+    })
+}
+
+fn constant_name(b *Body, n *Node) -> ?int {
+    let item = find_binding(b, n.name)
+    if item != null {
+        let made = item.made
+        if made == null or made.kind != K.Let or made.flag {
+            return none
+        }
+        let plain_number = made.b.kind == K.Int or made.b.kind == K.Bool or (made.b.kind == K.Unary and made.b.a.kind == K.Int)
+        if not plain_number {
+            return none
+        }
+        return constant_of(b, made.b)
+    }
+    let d = global(b.p, n)
+    if d == null or d.n.kind != K.Const or d.ty == null {
+        return none
+    }
+    if d.ty.kind != T.Bool and d.ty.kind != T.Enum {
+        return d.exact
+    }
+    let there = new_body(b.mem, b.p, d.src, b.p.void_ty)
+    there.constant = true
+    return constant_of(there, d.n.b)
+}
+
+// A result as the type of its expression keeps it. A signed one that does not fit is an
+// error elsewhere.
+fn within(b *Body, n *Node, x int) -> ?int {
+    let ty = probe(b, n).ty
+    if not integer(ty) {
+        return none
+    }
+    return fitting(ty, x)
+}
+
+fn fitting(ty *Type, x int) -> ?int {
+    let kept = narrowed(x, ty)
+    if (ty.kind == T.Signed and kept != x) or (ty.kind == T.Unsigned and kept < 0) {
+        return none
+    }
+    return kept
+}
+
+// Which arms of a match on constants never run.
+struct Arms {
+    subject ?int
+    // How many dead conditions are around the match, and whether an arm before took it.
+    around int
+    taken bool
+}
+
+fn first_arm(b *Body, n *Node) -> Arms {
+    var arms = Arms { subject: none, around: b.dead, taken: false }
+    if warns(b) {
+        arms.subject = constant_of(b, n.a)
+    }
+    return arms
+}
+
+// Called before the condition of an arm, and again for the arm itself.
+fn next_arm(b *Body, arms *Arms, arm *Node) {
+    b.dead = arms.around + arms.taken as int
+    if arm.c != null and warns(b) {
+        // Written as an else if.
+        arms.subject = constant_of(b, arm.c)
+    }
+}
+
+fn begin_arm(b *Body, arms *Arms, arm *Node, ty *Type) {
+    if not warns(b) {
+        return
+    }
+    if arm.a == null {
+        arms.taken = true
+        return
+    }
+    let subject = arms.subject else {
+        return
+    }
+    var sure = true
+    var x = arm.a
+    while x != null {
+        var found ?int = none
+        if x.kind == K.Name and ty.kind == T.Enum and find_binding(b, x.name) == null and member(ty, x.name) != null {
+            found = member(ty, x.name).index
+        } else {
+            found = constant_of(b, x)
+        }
+        if found == subject {
+            arms.taken = true
+            return
+        }
+        sure = sure and found != none
+        x = x.next
+    }
+    b.dead += sure as int
+}
+
+fn warn(b *Body, n *Node, code str, msg str) {
+    warn_at(b.p, b.src, n.at, n.end, code, msg, null)
+}
+
+// A mistake with memory that happens only if a run gets there. See blame.
+fn warn_skipped(b *Body, n *Node, msg str) {
+    warn_at(b.p, b.src, n.at, token_end(b.src.text, n.at), "skipped-path", msg, null)
+}
+
+// A collection passed by value that a later argument may change. See check_passed.
+fn warn_passed(b *Body, item *Node, msg str) {
+    warn(b, item, "stale-argument", msg)
+}
+
+// The repair for a warning, if it is one text. It changes what the program does, so
+// check --fix leaves it alone.
+fn repair_of(b *Body, from int, to int, text str) -> *Edit {
+    offer(b.src, from, to, cat(b.p.mem, text, ""))
+    let edit = b.src.fix
+    b.src.fix = null
+    return edit
+}
+
+// What pylos doc says about the code of a warning, or "".
+fn warning_doc(code str) -> str => match code {
+    "unused-result" => "// A warning of pylos check: a call as a statement whose result is lost, although the call does nothing else, or although its bool says that a file was not written.\ns.trim()                  // s stays as it was\nlet short = s.trim()\nown big = s.to_upper()    // a result that has to be freed\nif not save(path) { println(\"not saved\") }\nlet _ = save(path)        // ignores what it returns\n",
+    "collection-copy" => "// A warning of pylos check: a change through a copy of a List, Map, Heap or Builder, while the original is still used. A copy has a length of its own but the same items. Growing the copy can move them away from the original.\nvar ys = xs\nys.push(1)                // len(xs) stays as it was\nlet zs = &xs\nzs.push(1)                // changes xs\nvar found = m.get(k) else List.new()\nfound.push(1)             // m does not get it\nm.at(k).push(1)           // m gets it\n",
+    "spawn-dropped" => "// A warning of pylos check: a thread that nothing joins, alone or in a list. The end of the program stops it, finished or not.\nspawn work(1)             // may never get to run\nlet t = spawn work(1)\njoin(t)                   // waits until it is done\nfor t in ts { join(t) }   // waits for several\nlet _ = spawn work(1)     // may be stopped, and says so\n",
+    "empty-range" => "// A warning of pylos check: a loop that is meant to count down. A range counts up, so it runs no times, or once.\nfor i in 5..0 {}                    // never runs\nfor i in 5..0 by -1 {}              // 5 4 3 2 1\nfor i in len(xs) - 1..=0 by -1 {}   // from the last index to 0\n",
+    "const-index" => "// A warning of pylos check: an index that stops the program whatever the items are. Indexes count from 0.\nlet xs = [1, 2, 3]\nxs[3]                     // the last index is 2\nxs[len(xs)]               // the same mistake\nxs[-1]                    // does not count from the end\nxs[len(xs) - 1]           // the last item\n",
+    "const-overflow" => "// A warning of pylos check: a calculation with constants whose result does not fit its unsigned type, so it wraps.\nlet b byte = 200 + 100              // 44\nlet n int = 200 + 100\nlet c byte = (200 + 100) as byte    // wraps, and says so\n",
+    "byte-widen" => "// A warning of pylos check: a sum, product or shift of bytes, which wraps at 256, right inside a conversion to a wider type.\n(a + b) as int            // at most 255\na as int + b as int       // the whole sum\n(a + b) as byte as int    // wraps, and says so\n",
+    "loop-change" => "// A warning of pylos check: a change of a list under a condition, in the loop over that list. A loop reads the list as it was when it started. Without a condition this is an error.\nfor x in xs {\n    if x > 9 { xs.push(x - 9) }   // the next pass can read freed memory\n}\nfor i in 0..len(xs) {\n    if xs[i] > 9 { xs.push(xs[i] - 9) }\n}\n",
+    "skipped-path" => "// A warning of pylos check: a mistake with memory in a place that a run may skip. It happens whenever the place runs. This version makes it an error instead.\nfree(s)\nif c { println(s) }       // reads freed memory whenever c is true\n",
+    "stale-argument" => "// A warning of pylos check: a List, Map or Heap that is passed by value, although a later argument can change it. The first argument was read before that.\nids.get(intern(&ids, name))   // looks in ids as it was before intern\nlet key = intern(&ids, name)\nids.get(key)                  // looks in ids as it is now\n",
+    _ => ""
+}
+
+// Write down the warnings, if this is the round that looks for them. The report has them
+// after the errors.
+fn keep_warnings(p *Program) {
+    if not p.warns {
+        return
+    }
+    var all = buffer(p.log.mem)
+    var item = p.warnings
+    var count = 0
+    while item != null {
+        count += 1
+        if count > most_warnings {
+            item = item.next
+            continue
+        }
+        if p.files.json and all.size > 0 {
+            push_byte(&all, ',')
+        }
+        item.src.fix = item.suggest
+        put(&all, describe(item.src, item.at, item.end, "warning", item.code, item.msg))
+        item.src.fix = null
+        if not p.files.json {
+            push_byte(&all, '\n')
+        }
+        item = item.next
+    }
+    if count > most_warnings {
+        p.log.unshown = count - most_warnings
+        if not p.files.json {
+            let more = match p.log.unshown {
+                1 => " more warning is not shown\n",
+                _ => " more warnings are not shown\n"
+            }
+            put(&all, cat(p.mem, number(p.mem, p.log.unshown), more))
+        }
+    }
+    p.log.warnings = content(&all)
+}
+
+// A function that is looked through for what it does besides returning a value.
+struct Effects {
+    p *Program
+    // Its declaration and its first statement.
+    n *Node
+    first *Node
+    fuel int
+}
+
+// Whether calling a function of the program only makes its result, so that a call as a
+// statement does nothing. False when that is not certain.
+fn only_calculates(p *Program, d *Decl) -> bool => effect_known(p, d, 1)
+
+// Whether the bool of a function of the program tells that a file could not be written.
+fn tells_failure(p *Program, d *Decl) -> bool => d.n.b != null and d.n.b.name == "bool" and effect_known(p, d, 4)
+
+fn effect_known(p *Program, d *Decl, bit int) -> bool {
+    if d.n.flag or d.n.b == null {
+        return false
+    }
+    if (d.effects & bit) == 0 {
+        // A recursive call finds no answer here yet, which counts as no.
+        d.effects |= bit
+        let first = body_of(d.n)
+        var e = Effects { p: p, n: d.n, first: first, fuel: 1000 }
+        let known = match bit {
+            1 => harmless(&e, first),
+            _ => gives_failure(&e, first)
+        }
+        if known {
+            d.effects |= bit * 2
+        }
+    }
+    return (d.effects & bit * 2) != 0
+}
+
+// Whether what these statements return is the bool of a call that writes to a file, or
+// false after such a call failed.
+fn gives_failure(e *Effects, first *Node) -> bool {
+    var n = first
+    while n != null and e.fuel > 0 {
+        e.fuel -= 1
+        if n.kind == K.Return and n.a != null and writes_file(e, n.a) {
+            return true
+        }
+        if n.kind == K.If and n.a != null and n.a.kind == K.Unary and writes_file(e, n.a) and gives_false(n.b) {
+            return true
+        }
+        if n.kind != K.Expr and (gives_failure(e, n.a) or gives_failure(e, n.b) or gives_failure(e, n.c) or gives_failure(e, n.d)) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn gives_false(first *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.Return {
+            return n.a != null and n.a.kind == K.Bool and not n.a.flag
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether a condition is the bool of a call that writes to a file, alone, negated or
+// joined with others.
+fn writes_file(e *Effects, n *Node) -> bool {
+    if n.kind == K.Unary {
+        return writes_file(e, n.a)
+    }
+    if n.kind == K.Binary {
+        return (n.name == "&&" or n.name == "||") and (writes_file(e, n.a) or writes_file(e, n.b))
+    }
+    if n.kind == K.Name {
+        let made = declared(e, n.name, false)
+        return made != null and made.b.kind == K.Call and writes_file(e, made.b)
+    }
+    if n.kind != K.Call or n.name == "io_exists" {
+        return false
+    }
+    let d = find(e.p, n.src, n.name, null, -1)
+    if d == null or d.n.kind != K.Fn {
+        return false
+    }
+    if standard(d.src) {
+        return d.src.id == "<std/io>" and d.n.b != null and d.n.b.name == "bool"
+    }
+    return tells_failure(e.p, d)
+}
+
+fn harmless(e *Effects, first *Node) -> bool {
+    var n = first
+    while n != null {
+        e.fuel -= 1
+        if e.fuel < 0 or n.kind == K.Spawn {
+            return false
+        }
+        if n.kind == K.Assign and not own_place(e, n.a) {
+            return false
+        }
+        if (n.kind == K.Call and not harmless_call(e, n)) or (n.kind == K.Method and not harmless_method(e, n)) {
+            return false
+        }
+        if not (harmless(e, n.a) and harmless(e, n.b) and harmless(e, n.c) and harmless(e, n.d)) {
+            return false
+        }
+        n = n.next
+    }
+    return true
+}
+
+// What the statements of a function say about a name.
+struct NameUse {
+    name str
+    // The let or var that declares it, and how many there are.
+    made *Node
+    count int
+    // How often it is the name of something else, such as an item of a loop, and whether
+    // it gets another value.
+    other int
+    assigned bool
+    // The loop with an item of that name.
+    loop *Node
+}
+
+fn count_uses(e *Effects, u *NameUse, first *Node) {
+    var n = first
+    while n != null {
+        e.fuel -= 1
+        if e.fuel < 0 {
+            u.other = 2
+            u.loop = null
+            return
+        }
+        let k = n.kind
+        if n.name == u.name {
+            if k == K.Let or k == K.Var {
+                u.made = n
+                u.count += 1
+            } else if k == K.Param or k == K.Range or k == K.Each or k == K.If or k == K.While or k == K.Arm or k == K.Case or k == K.Variant or k == K.Match or k == K.Switch {
+                u.other += 1
+                if k == K.Each {
+                    u.loop = n
+                }
+            }
+        }
+        if (k == K.Each and n.c != null and n.c.name == u.name) or ((k == K.Arm or k == K.Case) and occurs(n.a, u.name)) {
+            u.other += 1
+        }
+        if k == K.Assign and n.name == "=" and n.a.kind == K.Name and n.a.name == u.name {
+            u.assigned = true
+        }
+        count_uses(e, u, n.a)
+        count_uses(e, u, n.b)
+        count_uses(e, u, n.c)
+        count_uses(e, u, n.d)
+        n = n.next
+    }
+}
+
+// Whether a name occurs among these expressions or statements.
+fn occurs(first *Node, name str) -> bool {
+    var n = first
+    while n != null {
+        if n.name == name or occurs(n.a, name) or occurs(n.b, name) or occurs(n.c, name) or occurs(n.d, name) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn uses_of(e *Effects, name str) -> NameUse {
+    var u = NameUse { name: name, made: null, count: 0, other: 0, assigned: false, loop: null }
+    count_uses(e, &u, e.n.a)
+    count_uses(e, &u, e.first)
+    return u
+}
+
+// What the item of a loop stands for, as an index into what the loop is over, or null.
+fn item_place(e *Effects, name str) -> *Node {
+    let u = uses_of(e, name)
+    e.fuel -= 1
+    if u.loop == null or u.other != 1 or u.count > 0 or e.fuel < 0 {
+        return null
+    }
+    let place = node(u.loop.src, K.Index, u.loop.at)
+    place.a = u.loop.a
+    return place
+}
+
+// The let or var that alone declares a name in the function and gives it its only value,
+// or null. With any, one of several will do, and later values too.
+fn declared(e *Effects, name str, any bool) -> *Node {
+    let u = uses_of(e, name)
+    if u.other > 0 or (not any and (u.count != 1 or u.assigned or u.made.flag)) {
+        return null
+    }
+    return u.made
+}
+
+// The literal or allocation that made the place, where that is certain, or null. What an
+// item or a field got from somewhere else can belong to the caller. For an item of an
+// allocation it is the type.
+fn origin(e *Effects, x *Node) -> *Node {
+    if x.kind == K.Name {
+        let made = declared(e, x.name, false)
+        if made == null {
+            let item = item_place(e, x.name)
+            if item == null {
+                return null
+            }
+            return origin(e, item)
+        }
+        return made.b
+    }
+    if x.kind != K.Index and x.kind != K.Field {
+        return null
+    }
+    let whole = origin(e, x.a)
+    if whole == null {
+        return null
+    }
+    if x.kind == K.Index {
+        if (whole.kind == K.Alloc and x.a.kind == K.Name) or whole.kind == K.Array or whole.kind == K.Repeat {
+            return whole.a
+        }
+        return null
+    }
+    var field = whole.a
+    while whole.kind == K.Record and field != null {
+        if field.name == x.name {
+            return field.a
+        }
+        field = field.next
+    }
+    return null
+}
+
+// Whether an assignment changes only a variable of the function or memory that it made.
+fn own_place(e *Effects, place *Node) -> bool {
+    if place.kind == K.Name {
+        let item = item_place(e, place.name)
+        return declared(e, place.name, true) != null or (item != null and own_place(e, item))
+    }
+    if place.kind == K.Unary and place.name == "*" and place.a.kind == K.Method and place.a.name == "at" {
+        return own_collection(e, place.a.a)
+    }
+    if place.kind != K.Index and place.kind != K.Field {
+        return false
+    }
+    if place.kind == K.Index and own_collection(e, place.a) {
+        return true
+    }
+    let whole = origin(e, place.a)
+    if whole == null {
+        return false
+    }
+    if place.kind == K.Field {
+        return whole.kind == K.Record or whole.kind == K.Named
+    }
+    return ((whole.kind == K.Alloc or cloned(whole)) and place.a.kind == K.Name) or whole.kind == K.Array or whole.kind == K.Repeat
+}
+
+fn cloned(n *Node) -> bool => n.kind == K.Call and n.name == "clone"
+
+// Whether an argument is a variable with memory that the function allocated.
+fn own_memory(e *Effects, n *Node) -> bool {
+    if n == null or n.kind != K.Name {
+        return false
+    }
+    let made = origin(e, n)
+    return made != null and (made.kind == K.Alloc or cloned(made))
+}
+
+// Whether a receiver is a collection that the function made and gives no other value.
+fn own_collection(e *Effects, receiver *Node) -> bool {
+    if receiver == null or receiver.kind != K.Name {
+        return false
+    }
+    let made = declared(e, receiver.name, false)
+    if made == null or made.b.kind != K.Method or made.b.a.kind != K.Name {
+        return false
+    }
+    let makes = match made.b.name {
+        "new", "from", "pretty" => true,
+        _ => false
+    }
+    return makes and match made.b.a.name {
+        "List", "Map", "Heap", "Builder", "JsonWriter" => true,
+        _ => false
+    }
+}
+
+fn harmless_call(e *Effects, n *Node) -> bool {
+    let d = find(e.p, n.src, n.name, null, -1)
+    if d == null or (standard(d.src) and intrinsic(n.name)) {
+        return match n.name {
+            "len", "argc", "arg", "concat", "data", "view", "text", "hash_of", "char", "time", "fixed", "pad" => true,
+            "free" => own_memory(e, n.a),
+            _ => false
+        }
+    }
+    if standard(d.src) and d.n.b == null {
+        // These change the slice that they get.
+        return (n.name == "fill" or n.name == "sort" or n.name == "reverse") and own_memory(e, n.a)
+    }
+    return harmless_decl(e, d, null)
+}
+
+// The type of the receiver is not known here, so every method of that name has to do.
+fn harmless_method(e *Effects, n *Node) -> bool {
+    var some = false
+    var d = e.p.first
+    while d != null {
+        if d.n.kind == K.Fn and d.args == null {
+            let dot = method_dot(d.n.name)
+            if dot > 0 and d.n.name[dot + 1..] == n.name {
+                some = true
+                if not harmless_decl(e, d, n.a) {
+                    return false
+                }
+            }
+        }
+        d = d.next
+    }
+    return some
+}
+
+fn harmless_decl(e *Effects, d *Decl, receiver *Node) -> bool {
+    if d.n.kind != K.Fn or constructed(d.n) != null {
+        return true
+    }
+    if not standard(d.src) {
+        return only_calculates(e.p, d)
+    }
+    return calculates(d) or (d.n.a != null and d.n.a.a.kind == K.Ptr and own_collection(e, receiver))
+}
+
+// Whether a function of the library only makes its result. One without a result changes
+// what it is given, and one with a pointer can.
+fn calculates(d *Decl) -> bool {
+    if d.src.id == "<std/io>" or d.src.id == "<std/sort>" or d.n.b == null {
+        return false
+    }
+    var given = d.n.a
+    while given != null {
+        if given.a.kind == K.Ptr {
+            return false
+        }
+        given = given.next
+    }
+    return true
+}
+
+// Whether a value of this type is or holds a collection of the library.
+fn has_collection(ty *Type) -> bool {
+    if collection(ty) {
+        return true
+    }
+    if ty.kind != T.Record or ty.fields == null {
+        return false
+    }
+    if ty.holds == 0 {
+        var field = ty.fields
+        while field != null and not has_collection(field.ty) {
+            field = field.next
+        }
+        ty.holds = 1 + (field != null) as int
+    }
+    return ty.holds == 2
+}
+
+fn larger(a int, b int) -> int {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+// Whether something is still there after a loop over it. The result of a call or a literal
+// is not, unless a pointer leads to it.
+fn lasting(b *Body, n *Node) -> bool {
+    var x = n
+    while true {
+        let ty = probe(b, x).ty
+        if x.kind == K.Name or (ty != null and ty.kind == T.Ptr) or (x.kind == K.Unary and x.name == "*") {
+            return true
+        }
+        if x.kind != K.Field and x.kind != K.Index and x.kind != K.Slice {
+            return false
+        }
+        x = x.a
+    }
+    return false
+}
+
+// The item of a loop, which is a copy. What is copied from it is part of what the
+// loop is over, which is there for longer than the item.
+fn note_item(b *Body, n *Node, elem *Type, element Original) {
+    let item = local(b.scope, n.name)
+    if warns(b) and item != null and has_collection(elem) and lasting(b, n.a) {
+        item.part = true
+        item.original = element
+    }
+}
+
+// The text with another one for a name in it.
+fn exchanged(mem *Arena, text str, name str, new str) -> str {
+    var result = ""
+    var from = 0
+    var i = 0
+    while i + len(name) <= len(text) {
+        let starts = i == 0 or not (wordy(text[i - 1]) or text[i - 1] == '.')
+        let end = i + len(name)
+        if starts and text[i..end] == name and (end == len(text) or not wordy(text[end])) {
+            result = cat3(mem, result, text[from..i], new)
+            from = end
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    return cat(mem, result, text[from..])
+}
+
+// The let that a place is part of, so that nothing can change it, or "".
+fn let_around(b *Body, n *Node) -> str {
+    var place = n
+    while place.kind == K.Field or place.kind == K.Index {
+        let kind = probe(b, place.a).ty.kind
+        if kind == T.Ptr or (place.kind == K.Index and kind != T.Array) {
+            return ""
+        }
+        place = place.a
+    }
+    if place.kind != K.Name {
+        return ""
+    }
+    let root = find_binding(b, place.name)
+    if root == null {
+        return ""
+    }
+    if root.made != null and root.made.kind == K.Let {
+        return root.name
+    }
+    return ""
+}
+
+// Remember a var that starts as a copy of a place with a collection.
+fn note_copy(b *Body, n *Node, item *Binding) {
+    if not has_collection(item.v.ty) {
+        return
+    }
+    var from = n.b
+    if from.kind == K.Default {
+        from = from.a
+    }
+    var place = from
+    var reached = false
+    while true {
+        if place.kind == K.Method and (place.name == "get" or place.name == "at" or place.name == "last") and collection(pointee(probe(b, place.a).ty)) {
+            reached = place.name == "last"
+        } else if place.kind == K.Index or (place.kind == K.Unary and place.name == "*") {
+            reached = true
+        } else if place.kind != K.Field {
+            break
+        }
+        place = place.a
+        reached = reached or probe(b, place).ty.kind == T.Ptr
+    }
+    if place.kind != K.Name {
+        return
+    }
+    var again = false
+    var s = b.scope
+    while s != null and local(s, place.name) == null {
+        again = again or s.loop
+        s = s.prev
+    }
+    if s == null {
+        return
+    }
+    let root = local(s, place.name)
+    root.copied = true
+    again = again or root.part
+    let param = s.prev == null and root.made == null
+    let copy = take(b.mem, sizeof(Copy)) as *Copy
+    *copy = Copy { item: item, root: root, from: from, param: param, inside: param and not reached, again: again, fixed: let_around(b, from), resized: null, ty: null, next: b.copies }
+    item.copy = copy
+    b.copies = copy
+}
+
+// Whether a method of a collection changes something that a copy has of its own, such as
+// its length, or items that it shares. A copy of a list can lose its last items.
+fn unshares(ty *Type, method str) -> bool => match type_decl(ty).n.name {
+    "List" => method == "push" or method == "insert" or method == "remove",
+    "Map" => method == "set" or method == "at" or method == "remove" or method == "clear",
+    "Heap" => method == "push" or method == "pop",
+    _ => method == "add" or method == "add_byte"
+}
+
+// A method of a collection that takes a pointer. What it is called on may be such a copy.
+fn note_resized(b *Body, n *Node, ty *Type) {
+    if b.copies == null or not unshares(ty, n.name) {
+        return
+    }
+    var place = n.a
+    while place.kind == K.Field {
+        place = place.a
+        // Behind a pointer lies the original.
+        if probe(b, place).ty.kind == T.Ptr {
+            return
+        }
+    }
+    if place.kind == K.Name {
+        let item = find_binding(b, place.name)
+        if item != null and item.copy != null and item.copy.resized == null {
+            item.copy.resized = n
+            item.copy.ty = ty
+        }
+    }
+}
+
+// Whether these statements may hand the copy on or replace the original: the copy is
+// stored, returned or passed whole, or freed or emptied by a function that got the
+// collection as a parameter.
+fn settles(copy *Copy, first *Node) -> bool {
+    let name = copy.item.name
+    var n = first
+    while n != null {
+        if n.kind == K.Name and n.name == name {
+            return true
+        }
+        if n.kind == K.Assign and n.name == "=" and n.a.kind == K.Name and n.a.name == copy.root.name {
+            return true
+        }
+        if copy.param and n.kind == K.Method and starts_with(n.a, name) and (n.name == "free" or n.name == "take") {
+            return true
+        }
+        // These only look at the copy, or change something in it.
+        let shows = n.kind == K.Call and (n.name == "len" or n.name == "print" or n.name == "println" or n.name == "assert")
+        let looks = shows or n.kind == K.Method or n.kind == K.Index or n.kind == K.Each or (n.kind == K.Assign and n.a.kind == K.Field)
+        var part = n.a
+        while looks and part != null and starts_with(part, name) {
+            part = part.next
+        }
+        if settles(copy, part) or settles(copy, n.b) or settles(copy, n.c) or settles(copy, n.d) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// Whether a place is the variable of this name or a field of it.
+fn starts_with(place *Node, name str) -> bool {
+    var x = place
+    while x.kind == K.Field {
+        x = x.a
+    }
+    return x.kind == K.Name and x.name == name
+}
+
+fn warn_copies(b *Body) {
+    var copy = b.copies
+    while copy != null {
+        let n = copy.resized
+        let root = copy.root
+        // An owned one is freed later, by which time the copy may have moved the items.
+        let used = copy.param or copy.again or root.keeper == root
+        if n != null and (used or root.last > n.at) and not settles(copy, copy.item.made.next) {
+            warn(b, n, "collection-copy", cat3(b.mem, copied_fault(b, copy), ". ", named_items(b, n.at, copied_remedy(b, copy))))
+        }
+        copy = copy.next
+    }
+}
+
+fn copied_fault(b *Body, copy *Copy) -> str {
+    let m = b.mem
+    let from = source_of(b, copy.from)
+    let head = cat3(m, copy.item.name, " is a copy of ", from)
+    let method = copy.resized.name
+    if type_decl(copy.ty).n.name == "Heap" or method == "remove" or method == "clear" {
+        let shared = match type_decl(copy.ty).n.name == "Map" {
+            true => " that shares its entries, so this ",
+            false => " that shares its items, so this "
+        }
+        return cat4(m, head, shared, method, " changes them and leaves the length of the original as it was")
+    }
+    if method == "set" or method == "at" {
+        return cat4(m, head, " that shares its entries. If this ", method, " adds a key, the original does not count it")
+    }
+    return cat5(m, head, " with a length of its own, so the original does not get what this ", method, " adds", "")
+}
+
+fn copied_remedy(b *Body, copy *Copy) -> str {
+    let m = b.mem
+    let name = copy.item.name
+    let from = copy.from
+    let text = source_of(b, from)
+    var place = cat(m, "&", text)
+    var back = ""
+    if from.kind == K.Method {
+        let base = source_of(b, from.a)
+        if from.name == "last" {
+            place = cat5(m, "&", base, "[len(", base, ") - 1]")
+        } else {
+            let key = source_of(b, from.a.next)
+            place = cat4(m, base, ".at(", key, ")")
+            back = cat5(m, base, ".set(", key, ", ", cat(m, name, ")"))
+        }
+    } else if from.kind == K.Unary {
+        place = source_of(b, from.a)
+        back = cat3(m, text, " = ", name)
+    } else if from.kind == K.Index {
+        back = cat3(m, text, " = ", name)
+    }
+    var separate = ""
+    if back == "" and from.kind != K.Method and copy.item.v.ty == copy.ty and type_decl(copy.ty).n.name == "List" {
+        separate = cat5(m, ". For a list of its own, write ", name, " = List.from(", text, cat(m, "[..])", either_var))
+    }
+    if copy.inside {
+        let root = copy.root
+        let head = cat5(m, "To change what the caller has, declare ", root.name, cat3(m, " *", root.v.ty.name, " and pass &"), root.name, "")
+        if from.kind == K.Name {
+            return cat5(m, head, ", and use ", root.name, " itself here", separate)
+        }
+        return cat5(m, head, ", and write let ", name, " = ", cat3(m, place, " here", separate))
+    }
+    let root = copy.root
+    let source = root.original
+    if root.part and source.place == "" {
+        // The original is in the item of a loop around this one, which is a copy too.
+        return cat(m, "Change the original where it is stored", separate)
+    }
+    if root.part {
+        // The item of a loop is a copy already.
+        let entry = owner_name(root.v.ty) == "MapEntry" and standard(type_decl(root.v.ty).src)
+        if entry and from.kind == K.Name {
+            return cat3(m, "To change the original, use what ", source.place, " points to here")
+        }
+        var whole = root.name
+        if entry {
+            whole = cat(m, whole, ".value")
+        }
+        place = exchanged(m, place, whole, source.place)
+        if text == whole and source.place[len(source.place) - 1] == ')' {
+            // This is a pointer.
+            place = source.place
+        }
+        var way = "To change the original, "
+        if source.first != "" {
+            way = cat3(m, way, source.first, ", then ")
+        }
+        if source.loop != "" {
+            way = cat4(m, way, "loop with ", source.loop, " and ")
+        }
+        return cat5(m, way, "write let ", name, " = ", cat(m, place, separate))
+    }
+    var first = "write"
+    if copy.fixed != "" {
+        first = cat3(m, "declare ", copy.fixed, " with var, then write")
+    }
+    let head = cat5(m, "To change the original, ", first, " let ", name, cat(m, " = ", place))
+    if back != "" {
+        return cat3(m, head, ", or store the copy back with ", back)
+    }
+    return cat(m, head, separate)
+}
+
+// A call as a statement whose result is lost, where making the result is all that the
+// call does or where the result says that it failed.
+fn warn_dropped(b *Body, n *Node, ty *Type) {
+    if ty.kind == T.Void or ty.kind == T.Thread {
+        return
+    }
+    let m = b.mem
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return
+    }
+    let text = source_of(b, n)
+    let pure = match standard(d.src) {
+        true => calculates(d),
+        false => only_calculates(b.p, d)
+    }
+    if pure {
+        let name = free_name(b, n.at, "result")
+        var remedy = cat5(m, "let ", name, " = ", text, cat5(m, " and use ", name, ", or let _ = ", text, " if losing it is meant"))
+        // Losing what own would free leaks it.
+        if (allocation(ty) or free_in(b.p, b.viewer, ty) != null) and borrowed_part(b, n) == null {
+            remedy = glue(m, [name, " = ", text, " and use ", name, ", or leave the call out", either])
+        }
+        warn(b, n, "unused-result", cat4(m, "nothing uses the ", ty.name, " that this returns, and it does nothing else. Write ", remedy))
+    } else if not standard(d.src) and tells_failure(b.p, d) {
+        warn(b, n, "unused-result", cat5(m, "nothing uses the bool that tells whether this worked. Write if not ", text, cat3(m, " { ... }, or let _ = ", text, " to ignore it"), "", ""))
+    }
+}
+
+// A thread that starts as a statement, so that nothing can join it.
+fn warn_spawn(b *Body, n *Node) {
+    if detached(b.first, n) {
+        return
+    }
+    let text = source_of(b, n)
+    warn(b, n, "spawn-dropped", cat5(b.mem, "nothing joins this thread, so the end of the program stops it, finished or not. Write let t = ", text, " and later join(t), or let _ = ", text, " if it may be stopped"))
+}
+
+// Whether a variable of this type keeps one thread or several.
+fn keeps_threads(ty *Type) -> bool =>
+ty.kind == T.Thread or ((ty.kind == T.Array or ty.kind == T.Slice) and ty.inner.kind == T.Thread) or ty.name == "List[thread]"
+
+// What only the end of a function decides.
+fn warn_ending(b *Body) {
+    let m = b.mem
+    // A thread that got a name which nothing uses, or a list or array of threads that
+    // only takes them.
+    var kept = b.begun
+    while kept != null {
+        if kept.v.ty.kind == T.Thread {
+            if not kept.used {
+                warn_at(b.p, b.src, kept.made.at, kept.made.b.end, "spawn-dropped", cat5(m, "nothing joins this thread, so the end of the program stops it, finished or not. Write join(", kept.name, "), or let _ = ", source_of(b, kept.made.b), " if it may be stopped"), null)
+            }
+        } else {
+            var puts = Puts { name: kept.name, put: null, used: false }
+            study(b)
+            let use = use_of(b.p, kept.made)
+            for list in [use.set, use.named] {
+                var at = list
+                while at != null and not puts.used {
+                    thread_use(&puts, at.at.n)
+                    at = at.next
+                }
+            }
+            if puts.put != null and not puts.used {
+                let text = cat3(m, "for t in ", kept.name, " { join(t) }")
+                warn(b, puts.put, "spawn-dropped", cat5(m, "nothing joins the threads in ", kept.name, ", so the end of the program stops them, finished or not. Write ", text, cat3(m, ", or let _ = ", source_of(b, puts.put), " for one that may be stopped")))
+            }
+        }
+        kept = kept.also
+    }
+}
+
+// How the statements of a function use a list or array of threads.
+struct Puts {
+    name str
+    // The first spawn that is put into it.
+    put *Node
+    // Whether they do more than put threads into it, count them and free it.
+    used bool
+}
+
+fn thread_uses(puts *Puts, first *Node) {
+    var n = first
+    while n != null and not puts.used {
+        thread_use(puts, n)
+        n = n.next
+    }
+}
+
+fn thread_use(puts *Puts, n *Node) {
+    let k = n.kind
+    var place = n.a
+    var given *Node = null
+    if (k == K.Let or k == K.Var) and n.name == puts.name {
+        if n.b.kind == K.Array {
+            given = n.b.a
+        } else if n.b.kind == K.Repeat {
+            puts.used = true
+        }
+    } else if k == K.Assign and n.name == "=" and place.kind == K.Index and place.a.kind == K.Name and place.a.name == puts.name {
+        given = n.b
+        thread_uses(puts, place.b)
+        place = null
+    } else if place != null and place.kind == K.Name and place.name == puts.name {
+        if k == K.Method and (n.name == "push" or n.name == "insert") {
+            given = place.next
+            place = place.next
+        } else if (k == K.Method and (n.name == "free" or n.name == "reserve")) or (k == K.Call and (n.name == "free" or n.name == "len")) {
+            place = place.next
+        }
+    }
+    while given != null {
+        if given.kind == K.Spawn and (puts.put == null or given.at < puts.put.at) {
+            puts.put = given
+        }
+        given = given.next
+    }
+    if k == K.Name and n.name == puts.name {
+        puts.used = true
+    }
+    thread_uses(puts, place)
+    thread_uses(puts, n.b)
+    thread_uses(puts, n.c)
+    thread_uses(puts, n.d)
+}
+
+// Whether a loop that never ends starts the thread, or one that the program sleeps after,
+// as a server does. Then letting the thread run on its own is meant.
+fn detached(first *Node, thread *Node) -> bool {
+    var n = first
+    while n != null {
+        if n.kind == K.While or n.kind == K.Range or n.kind == K.Each {
+            let body = match n.kind {
+                K.Range => n.d,
+                _ => n.b
+            }
+            if starts_thread(body, thread) {
+                return (n.kind == K.While and n.a.kind == K.Bool and n.a.flag) or occurs(n.next, "sleep") or detached(body, thread)
+            }
+        } else if detached(n.a, thread) or detached(n.b, thread) or detached(n.c, thread) or detached(n.d, thread) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+fn starts_thread(first *Node, thread *Node) -> bool {
+    var n = first
+    while n != null {
+        if n == thread or starts_thread(n.a, thread) or starts_thread(n.b, thread) or starts_thread(n.c, thread) or starts_thread(n.d, thread) {
+            return true
+        }
+        n = n.next
+    }
+    return false
+}
+
+// The number that an expression always has, also through a let with a plain number.
+fn known(b *Body, n *Node, v Value) -> ?int {
+    if v.exact == none and n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        if item != null and item.made != null and item.made.kind == K.Let and not item.made.flag and item.made.b.kind == K.Int {
+            return item.made.b.number as int
+        }
+    }
+    return v.exact
+}
+
+// Whether an expression is len(xs), or len(xs) with a number added or taken away.
+fn length_based(b *Body, n *Node) -> bool {
+    if n.kind == K.Binary and (n.name == "+" or n.name == "-") and n.b.kind == K.Int {
+        return length_based(b, n.a)
+    }
+    return n.kind == K.Call and n.name == "len" and built_in(b, n)
+}
+
+// See doubt_change. An index loop would run past the end of a list that shrinks.
+fn warn_loop_change(b *Body, n *Node, call str, name str) {
+    var remedy = "Collect the changes and make them after the loop, or leave the loop right after this"
+    if call == "List.push" {
+        remedy = cat3(b.mem, "Collect the new items and add them after the loop, leave the loop right after this, or write for i in 0..len(", name, ")")
+    }
+    warn(b, n, "loop-change", cat5(b.mem, call, " changes ", name, " while this loop reads it, so the next pass can read the list as it was. ", remedy))
+}
+
+fn warn_range(b *Body, n *Node, lo Value, hi Value) {
+    // An end with a name can be a setting that is 0 today.
+    let high = hi.exact else {
+        return
+    }
+    if n.c != null or not only_literals(n.b) {
+        return
+    }
+    let m = b.mem
+    // An expression ends before the parentheses around it.
+    let source = b.src.text
+    var start_at = n.a.at
+    while source[start_at - 1] == '(' {
+        start_at -= 1
+    }
+    var end = n.b.end
+    while end < len(source) and source[end] == ')' {
+        end += 1
+    }
+    var dots = ".."
+    if n.flag {
+        dots = "..="
+    }
+    if let low = known(b, n.a, lo) {
+        if low > high {
+            let text = cat3(m, source_of(b, n.a), dots, source_of(b, n.b))
+            warn_at(b.p, b.src, n.a.at, n.b.end, "empty-range", cat3(m, "this loop never runs, because a range counts up. To count down, write ", text, " by -1"), repair_of(b, end, end, " by -1"))
+        }
+        return
+    }
+    // From a length or a number that cannot be negative, so there is nothing to count up.
+    let counts = length_based(b, n.a)
+    if high != 0 or not (counts or lo.ty.kind == T.Unsigned) {
+        return
+    }
+    var start = source_of(b, n.a)
+    if counts {
+        // From the last index to the first.
+        dots = "..="
+        if n.a.kind == K.Call {
+            start = cat(m, start, " - 1")
+        }
+    }
+    let text = cat4(m, start, dots, "0", " by -1")
+    warn_at(b.p, b.src, n.a.at, n.b.end, "empty-range", cat(m, "a range counts up, so this one does not count down to 0. Write ", text), repair_of(b, start_at, end, text))
+}
+
+// An index, or a slice of an array, that is wrong whatever the program does. The flag
+// says that a type of the program has the items, whose len can be anything.
+fn warn_index(b *Body, n *Node, ty *Type, index Value, foreign_items bool) {
+    let m = b.mem
+    let text = source_of(b, n.a)
+    let i = known(b, n.b, index) else {
+        // xs[len(xs)]
+        if not foreign_items and n.b.kind == K.Call and length_based(b, n.b) and (n.a.kind == K.Name or n.a.kind == K.Field) and alike(n.a, n.b.a) {
+            let last = cat3(m, "len(", text, ") - 1")
+            warn_at(b.p, b.src, n.b.at, n.b.end, "const-index", cat5(m, "indexes count from 0, so ", text, cat3(m, " has none at its length, and this one stops the program. Write ", text, "["), last, "] for the last item"), repair_of(b, n.b.at, n.b.end, last))
+        }
+        return
+    }
+    if i < 0 {
+        if i < -1000 {
+            // No count from the end is this large.
+            return
+        }
+        let from_end = cat4(m, "len(", text, ") - ", number(m, 0 - i))
+        warn_at(b.p, b.src, n.b.at, n.b.end, "const-index", cat5(m, "indexes count from 0, so a negative one stops the program. Write ", text, "[", from_end, "] to count from the end"), repair_of(b, n.b.at, n.b.end, from_end))
+        return
+    }
+    if ty.kind != T.Array or i < ty.count {
+        return
+    }
+    var has = " is empty"
+    if ty.count > 0 {
+        has = cat(m, " has the indexes 0 to ", number(m, ty.count - 1))
+    }
+    warn(b, n.b, "const-index", cat3(m, text, has, ", so this one stops the program"))
+}
+
+// The end of a slice of an array.
+fn warn_slice(b *Body, n *Node, ty *Type, end Value) {
+    let i = known(b, n.c, end) else {
+        return
+    }
+    if ty.kind == T.Array and i > ty.count {
+        warn(b, n.c, "const-index", cat5(b.mem, source_of(b, n.a), " has a length of ", number(b.mem, ty.count), ", so a slice to ", cat(b.mem, number(b.mem, i), " stops the program")))
+    }
+}
+
+// A sum or product of two constants in an unsigned type, which wraps. A difference is
+// left alone, because adding 'A' - 'a' to a byte is how a letter changes case.
+fn warn_overflow(b *Body, n *Node, left Value, right Value) {
+    let x = left.exact else {
+        return
+    }
+    let y = right.exact else {
+        return
+    }
+    let ty = left.ty
+    if ty.kind != T.Unsigned or ty.bits == 64 or x < 0 or y < 0 or (n.name != "+" and n.name != "*") {
+        return
+    }
+    // Both are less than 2^32, so a uint holds the result.
+    let whole = match n.name {
+        "+" => x as uint + y as uint,
+        _ => x as uint * y as uint
+    }
+    let wrapped = whole & (((1 as uint) << ty.bits as uint) - 1)
+    if whole == wrapped {
+        return
+    }
+    let m = b.mem
+    var first = source_of(b, n.a)
+    var second = source_of(b, n.b)
+    if not only_literals(n.a) or not only_literals(n.b) {
+        first = cat(m, operand(b, n.a), " as uint")
+        second = cat(m, operand(b, n.b), " as uint")
+    }
+    let sum = cat5(m, cat5(m, "(", first, " ", n.name, " "), second, ") as ", ty.name, "")
+    // It can be more than an int holds.
+    let shown = concat(whole)
+    defer free(shown)
+    warn(b, n, "const-overflow", cat5(m, cat5(m, ty.name, " cannot hold the result ", shown, ", so it wraps to ", number(m, wrapped as int)), ". Use a wider type, or write ", sum, " if it has to wrap", ""))
+}
+
+fn capped(n int) -> int {
+    if n > 256 {
+        return 256
+    }
+    return n
+}
+
+// A number that constants make up here, or none for one that a let has.
+fn constant_part(b *Body, n *Node) -> ?int {
+    if n.kind == K.Name and find_binding(b, n.name) != null {
+        return none
+    }
+    if n.kind == K.Binary and (constant_part(b, n.a) == none or constant_part(b, n.b) == none) {
+        return none
+    }
+    return constant_of(b, n)
+}
+
+// The most that a calculation with bytes can give, if bytes minus '0' are digits and
+// bytes minus 'a' are letters.
+fn byte_most(b *Body, n *Node, depth int) -> int {
+    if let x = constant_part(b, n) {
+        // A negative one is a letter that becomes a capital.
+        return match x < 0 or x > 255 {
+            true => 255,
+            false => x
+        }
+    }
+    if n.kind == K.Name {
+        let item = find_binding(b, n.name)
+        if item != null and item.made != null and item.made.kind == K.Let and not item.made.flag and depth < 4 {
+            return byte_most(b, item.made.b, depth + 1)
+        }
+        return 255
+    }
+    if n.kind == K.Call or n.kind == K.Method {
+        // Such as the value of a digit, which the function knows and this does not.
+        return 0
+    }
+    if n.kind == K.Cast and n.a.kind == K.Binary and (n.a.name == "&" or n.a.name == "%") {
+        return byte_most(b, n.a, depth)
+    }
+    if n.kind != K.Binary {
+        return 255
+    }
+    let left = byte_most(b, n.a, depth)
+    let right = byte_most(b, n.b, depth)
+    if n.name == "+" {
+        // One more, or the distance from a small letter to its capital.
+        if (left == 255 and constant_part(b, n.b) != none) or (right == 255 and constant_part(b, n.a) != none) {
+            return 255
+        }
+        return capped(left + right)
+    }
+    if n.name == "*" {
+        return capped(left * right)
+    }
+    if n.name == "-" {
+        if n.b.kind == K.Int and quoted(b, n.b) {
+            if n.b.number == '0' {
+                return 9
+            }
+            if n.b.number == 'a' or n.b.number == 'A' {
+                return 25
+            }
+        }
+        return left
+    }
+    if n.name == "%" and right > 0 and right < left {
+        return right - 1
+    }
+    if n.name == "&" and right < left {
+        return right
+    }
+    if n.name == "|" or n.name == "^" {
+        return larger(left, right)
+    }
+    if n.name == "/" and right > 0 {
+        return left / right
+    }
+    if n.name == ">>" and right < 8 {
+        return left >> right
+    }
+    if n.name == "<<" and n.b.kind == K.Int and right < 8 {
+        return capped(left << right)
+    }
+    return left
+}
+
+// Whether converting each byte of a calculation first gives what it means. Bits that a
+// shift moves out before | or ^ are meant to go, as in a rotation. A calculation inside an
+// if or behind a ~ is not taken apart.
+fn widens(b *Body, n *Node, bits bool) -> bool {
+    if n.kind == K.Binary {
+        if n.name == "<<" {
+            return not bits and widens(b, n.a, false)
+        }
+        let mixes = bits or n.name == "|" or n.name == "^"
+        return widens(b, n.a, mixes) and widens(b, n.b, mixes)
+    }
+    if n.kind == K.Unary and n.name != "*" and n.name != "&" {
+        return (n.name == "-" or n.a.kind != K.Binary) and widens(b, n.a, bits)
+    }
+    if n.kind == K.Default {
+        return n.a.kind != K.Binary and n.b.kind != K.Binary and widens(b, n.b, bits)
+    }
+    if n.kind == K.Match {
+        var arm = n.b
+        while arm != null {
+            if arm.b.kind == K.Binary or not widens(b, arm.b, bits) {
+                return false
+            }
+            arm = arm.next
+        }
+    }
+    return true
+}
+
+// The most that a calculation can give if no part of it wraps, up to 2^62, or that much if
+// a part of it has to be right before the rest, as what / divides has to be.
+fn whole_most(b *Body, n *Node) -> int {
+    let limit = 1 << 62
+    if n.kind != K.Binary {
+        return 255
+    }
+    if n.name != "+" and n.name != "*" and n.name != "<<" and n.name != "&" {
+        return limit
+    }
+    let left = whole_most(b, n.a)
+    if n.name == "<<" {
+        return match left < 1 << 54 {
+            true => left << 7,
+            false => limit
+        }
+    }
+    let right = whole_most(b, n.b)
+    if left >= limit or right >= limit or (n.name == "*" and left > limit / right) or (n.name == "+" and left > limit - right) {
+        return limit
+    }
+    return match n.name {
+        "+" => left + right,
+        "*" => left * right,
+        _ => larger(left, right)
+    }
+}
+
+// n converts a sum, product or shift of bytes to a type that could have held all of it.
+fn warn_wide(b *Body, n *Node, ty *Type) {
+    let m = b.mem
+    let x = n.a
+    if x.kind != K.Binary or (x.name != "+" and x.name != "*" and x.name != "<<") or byte_most(b, x, 0) <= 255 or not widens(b, x, false) {
+        return
+    }
+    var wide = ty.name
+    var after = ""
+    if ty.kind == T.Float or (ty.bits < 64 and whole_most(b, x) >= 1 << (ty.bits - 1)) or (ty.kind == T.Unsigned and whole_most(b, x) == 1 << 62) {
+        wide = "int"
+        after = cat(m, " as ", ty.name)
+    }
+    let text = widened(b, x, wide)
+    var remedy = text
+    if after != "" {
+        remedy = cat4(m, "(", text, ")", after)
+    }
+    let kept = cat4(m, "(", source_of(b, x), ") as byte as ", ty.name)
+    let msg = cat5(m, "this calculates in bytes, which wraps at 256, and converts only the result. Convert first, as in ", remedy, ", or write ", kept, " if it has to wrap")
+    // The conversion that stays around the new text changes nothing or goes to another type.
+    warn_at(b.p, b.src, x.at, x.end, "byte-widen", msg, repair_of(b, x.at, x.end, text))
+}
+
+// Whether a calculation can stand beside this operator without parentheses.
+fn stands(n *Node, op str, right bool) -> bool {
+    if n.kind != K.Binary {
+        return true
+    }
+    let product = n.name == "*" or n.name == "/" or n.name == "%"
+    if op == "+" or op == "-" {
+        return product or (not right and (n.name == "+" or n.name == "-"))
+    }
+    return op == "*" and n.name == "*" and not right
+}
+
+// A calculation with each of its bytes converted before it.
+fn widened(b *Body, n *Node, wide str) -> str {
+    let m = b.mem
+    if n.kind == K.Int and not quoted(b, n) {
+        return source_of(b, n)
+    }
+    if n.kind == K.Unary and n.name == "-" {
+        return cat3(m, "-(", widened(b, n.a, wide), ")")
+    }
+    if n.kind != K.Binary {
+        return cat3(m, operand(b, n), " as ", wide)
+    }
+    var left = widened(b, n.a, wide)
+    if not stands(n.a, n.name, false) {
+        left = cat3(m, "(", left, ")")
+    }
+    var right = operand(b, n.b)
+    if not shifts(n.name) or (n.b.kind == K.Binary and probe(b, n.b).ty == b.p.byte_ty) {
+        right = widened(b, n.b, wide)
+        if not stands(n.b, n.name, true) {
+            right = cat3(m, "(", right, ")")
+        }
+    }
+    return cat5(m, left, " ", n.name, " ", right)
+}
+
+// Whether two expressions are written alike.
+fn alike(x *Node, y *Node) -> bool {
+    if x == null or y == null {
+        return x == y
+    }
+    return x.kind == y.kind and x.name == y.name and x.number == y.number and alike(x.a, y.a) and alike(x.b, y.b) and alike(x.c, y.c) and alike(x.next, y.next)
+}

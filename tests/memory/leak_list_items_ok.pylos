@@ -1,0 +1,18 @@
+// OK twin of leak_list_items: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var names List[str] = List.new()
+    defer names.free()
+    for i in 0..3 {
+        names.push(concat("user", i))
+    }
+    println(len(names), " ", names[2])
+    for s in names {
+        free(s)
+    }
+}
+
+test "run" {
+    main()
+}

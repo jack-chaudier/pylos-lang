@@ -1,0 +1,18 @@
+// OK twin of ovf_i32_alloc: the corrected program, no mistake.
+fn area(w i32, h i32) -> int => w as int * h as int
+
+fn main() {
+    let w i32 = 640
+    let h i32 = 480
+    let pixels = alloc(byte, area(w, h))
+    defer free(pixels)
+    let p = data(pixels)
+    for i in 0..200000 {
+        p[i] = 1
+    }
+    println("filled ", len(pixels))
+}
+
+test "run" {
+    main()
+}

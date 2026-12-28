@@ -1,0 +1,16 @@
+// MISTAKE: b.view() is kept across b.clear and reuse. mistake-line=9 use-line=11
+import "std/text"
+
+fn main() {
+    var b = Builder.new()
+    defer b.free()
+    b.add("first")
+    let saved = b.view()
+    b.clear()
+    if argc() == 0 { b.add("other") }
+    println(saved)
+}
+
+test "run" {
+    main()
+}

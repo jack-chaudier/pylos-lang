@@ -8,9 +8,19 @@ import "core"
 import "decl"
 import "enums"
 import "expr"
+import "families"
+import "lifetime"
+import "load"
+import "main"
 import "methods"
+import "parse"
+import "reach"
+import "recover"
+import "repair"
 import "stmt"
+import "threads"
 import "types"
+import "warn"
 import "../target/bootstrap/embedded"
 
 // Leave out each line entry that repeats the one before it. Only the finished
@@ -40,6 +50,8 @@ fn without_repeats(mem *Arena, code str) -> str {
 // Write a finished body. The symbol is its name in C. The label, a C literal or
 // NULL, is what a list of callers calls it.
 fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
+    warn_ending(b)
+    warn_copies(b)
     if b.emit {
         let p = b.p
         let m = b.mem
@@ -47,6 +59,7 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
         if p.traced {
             code = without_repeats(m, code)
         }
+        part(out, symbol)
         if p.lines {
             put(out, line_directive(b, at))
             code = joined(m, code)
@@ -57,8 +70,12 @@ fn emit_body(out *Buf, header str, b *Body, at int, symbol str, label str) {
         put(out, header)
         put(out, " {\n")
         if p.traced {
-            p.function_count += 1
-            put(out, cat5(m, "PY_FUNCTION(\"", symbol, "\", ", number(m, p.function_count), ");\n"))
+            put(out, cat3(m, "PY_FUNCTION(\"", symbol, "\", "))
+            push_byte(out, part_index)
+            put(out, ");\n")
+        }
+        if p.traced or p.checked {
+            part(&p.functions, symbol)
             put(&p.functions, cat5(m, "{", label, ", ", loc(b, at), "},\n"))
         }
         put(out, code)
@@ -72,6 +89,10 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
     let n = d.n
     p.args = d.args
     let b = new_body(&mem, p, d.src, d.ty)
+    if d.viewer != null {
+        b.viewer = d.viewer
+    }
+    b.nests = b.nests and (n.kind == K.Test or n.number == 1)
     var symbol = cat(&mem, "pyf_", d.symbol)
     var label = c_quote(&mem, n.name)
     if n.kind == K.Test {
@@ -90,13 +111,31 @@ fn function_body(p *Program, d *Decl, bodies *Buf, entry *Buf, test_id int) {
         var advice = "a parameter. Copy it into a var"
         if f.ty.kind != T.Ptr {
             advice = cat3(&mem, "a parameter. Take a *", f.ty.name, " to change the caller's value, or copy it into a var")
+            if shares_items(f.ty) {
+                advice = cat3(&mem, "a parameter. Take a *", f.ty.name, " to change the caller's value. A copy would share its items")
+            }
         }
         bind_fixed(b, f.name, v, advice)
+        if b.nests {
+            give_home(b, f.ty, v.code, "-py_home_out(0)", "")
+        }
         f = f.next
     }
-    let exits = statements(b, n.c)
+    b.first = body_of(n)
+    b.never = n.kind == K.Fn and b.emit and is_final(p, d)
+    let exits = statements(b, b.first)
     if not exits and d.ty != p.void_ty {
         reject(d.src, n.at, cat5(&mem, "'", n.name, "' must return ", d.ty.name, " on every path"))
+    }
+    if b.never {
+        // So the C compiler expects no result after a call.
+        part(p.prototypes, symbol)
+        put(p.prototypes, cat3(p.mem, "_Noreturn ", d.signature, ";\n"))
+        var last = b.first
+        while last.next != null {
+            last = last.next
+        }
+        leave_function(b, last.at, "")
     }
     emit_body(bodies, d.signature, b, n.at, symbol, label)
 }
@@ -109,10 +148,12 @@ fn lower_from(p *Program, first *Decl) {
         while d != null {
             p.current = d
             let k = d.n.kind
-            if k == K.Test {
+            // The library is tested, so a check only needs what depends on types of the program.
+            let tested = p.checking and standard(d.src) and d.args == null
+            if k == K.Test and not skipped(d.src, d.n.at) {
                 p.test_id += 1
                 function_body(p, d, p.bodies, p.entry, p.test_id - 1)
-            } else if k == K.Fn and not d.n.flag and constructed(d.n) == null and (d.n.d == null or d.args != null) {
+            } else if k == K.Fn and not d.n.flag and not tested and not skipped(d.src, d.n.at) and constructed(d.n) == null and (d.n.d == null or d.args != null) {
                 function_body(p, d, p.bodies, p.entry, 0)
             }
             d = d.next
@@ -129,7 +170,8 @@ fn lower_from(p *Program, first *Decl) {
         let b = new_body(&mem, p, p.files, p.void_ty)
         b.script = true
         b.emit = b.emit and not p.tests
-        statements(b, p.script)
+        b.first = p.script
+        statements(b, b.first)
         p.scripting = false
         emit_body(p.bodies, "static void py_script(void)", b, p.script.at, "py_script", "NULL")
         drop_arena(&mem)
@@ -142,10 +184,7 @@ fn lower_from(p *Program, first *Decl) {
 }
 
 fn finish_errors(p *Program) {
-    if p.files.json {
-        stdout(json_report(p.mem, content(&p.reports)))
-    }
-    exit(1)
+    finish_log(p.log)
 }
 
 // Report an error, then check the declarations after the current one before
@@ -153,8 +192,47 @@ fn finish_errors(p *Program) {
 // and a broken body cannot cause errors in the next.
 fn reject(src *Source, at int, msg str) {
     report(src, at, msg)
-    resume(src.program as *Program)
+    let p = src.program as *Program
+    if p.current == null and not p.scripting {
+        // An error in a header or a type: go on without this declaration.
+        recover(src, at, true)
+    }
+    resume(p)
 }
+
+// Whether an error about an unknown name repeats one. A mistake in a declaration can
+// leave its name unknown in many places.
+fn reported_name(log *Log, msg str) -> bool {
+    if not begins(family(log.mem, msg, false), "unknown-") {
+        return false
+    }
+    // unknown type 'T' without what follows, or the whole of T has no field 'x'.
+    var end = len(msg)
+    if begins(msg, "unknown ") {
+        for i in 1..len(msg) {
+            if msg[i] == '\'' and msg[i - 1] != ' ' {
+                end = min_end(end, i)
+            }
+        }
+    }
+    var item = log.unknown
+    while item != null {
+        if item.name == msg[..end] {
+            return true
+        }
+        item = item.next
+    }
+    item = take(log.mem, sizeof(Lost)) as *Lost
+    item.name = text_copy(log.mem, msg[..end])
+    item.next = log.unknown
+    log.unknown = item
+    return false
+}
+
+// Whether a certain memory mistake is an error also where a run may never get to it, as in
+// the block of an if, the condition of an else if or the right side of and. Pylos 1.0
+// accepted such programs. With false, check warns about them with the code skipped-path.
+const skipped_path_is_error = true
 
 fn report(source *Source, position int, msg str) {
     var src = source
@@ -173,45 +251,72 @@ fn report(source *Source, position int, msg str) {
         src = user.site
         at = user.site_at
     }
+    // An instance of library code can hold a place in the library's text.
+    if at > len(src.given) and generic {
+        at = user.site_at
+    }
+    let quiet = follows(p.log, src, at, msg)
+    refuse(p.log, src, at, msg, quiet)
+    if quiet {
+        source.fix = null
+        return
+    }
     var seen = p.reported
-    while seen != null and (seen.src != src or seen.at != at) {
+    // A program that is loaded again repeats its errors too.
+    while seen != null and (seen.at != at or seen.file != file_id(src)) {
         seen = seen.next
     }
     // Every instance of a generic function repeats its errors.
-    if seen == null {
-        let item = take(p.mem, sizeof(Report)) as *Report
-        item.src = src
+    let repairs = p.log.wide and source.fix != null and source.fix.sure and not generic
+    if seen == null and reported_name(p.log, msg) and not repairs {
+        source.fix = null
+    } else if seen == null {
+        let item = take(p.log.mem, sizeof(Report)) as *Report
+        item.file = file_id(src)
         item.at = at
         item.next = p.reported
         p.reported = item
         var full = msg
-        if generic {
+        user = public_caller(user)
+        // A message about a library function can name it itself.
+        if generic and not (standard(user.src) and starts(msg, cat(p.mem, user.n.name, " "))) {
             full = cat5(p.mem, msg, ", in ", user.n.name, "[", cat(p.mem, type_list(p, user.args), "]"))
             if src == source {
                 full = cat5(p.mem, full, " needed at ", display_text(p.mem, user.site.path), ":", number(p.mem, location(user.site, user.site_at)))
             }
         }
-        let report = diagnostic(src, at, full)
-        if src.json {
-            if p.errors > 0 {
-                push_byte(&p.reports, ',')
-            }
-            put(&p.reports, report)
-        } else {
-            stderr(cat(p.mem, report, "\n"))
+        // A repair in a generic function can depend on the types it was called with.
+        if generic {
+            source.fix = null
         }
+        record(p.log, src, at, full)
         p.errors += 1
     }
 }
+
+// The library function that the program called, when user is a private one behind it.
+fn public_caller(user *Decl) -> *Decl {
+    var at = user
+    while at != null and standard(at.src) and underscored(at.n.name) and at.within != null and standard(at.within.src) {
+        at = at.within
+    }
+    return at
+}
+
+fn public_name(p *Program) -> str => public_caller(p.current).n.name
+
+fn starts(s str, prefix str) -> bool => len(s) >= len(prefix) and s[..len(prefix)] == prefix
 
 fn resume(p *Program) {
     p.checking = true
     p.making = null
     p.scripting = false
     p.attempts += 1
-    if p.current != null and p.errors < 20 and p.attempts < 200 {
+    if p.current != null and (p.log.wide or p.errors < 20 and p.attempts < most_attempts) and not enough(p.log) {
         lower_from(p, p.current.next)
     }
+    keep_warnings(p)
+    go_on(p.log)
     finish_errors(p)
 }
 
@@ -235,8 +340,11 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
     p.files = files
     p.bodies = bodies
     p.entry = entry
+    reject_endless(p, null)
     lower_from(p, p.first)
     if p.errors > 0 {
+        keep_warnings(p)
+        go_on(p.log)
         finish_errors(p)
     }
     if p.checking or p.tests {
@@ -255,8 +363,8 @@ fn functions(p *Program, files *Source, bodies *Buf, entry *Buf) {
 }
 
 fn finishing(p *Program, status str) -> str {
-    if p.leaks {
-        return cat3(p.mem, "py_check_leaks(", status, ")")
+    if p.checked {
+        return cat3(p.mem, "py_end_checked(", status, ")")
     }
     return status
 }
@@ -269,8 +377,7 @@ struct Extras {
     traced bool
     // Check its use of memory.
     checked bool
-    // Look for leaks at the end of a checked run.
-    leaks bool
+    task *Task
 }
 
 fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) -> str {
@@ -282,7 +389,7 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
         size += expr_count(src.root)
         src = src.next
     }
-    let p = new_program(mem, size, tests, checking)
+    let p = new_program(mem, size, tests, checking or files.log.count > 0)
     var prototypes = buffer(mem)
     var globals = buffer(mem)
     var init = buffer(mem)
@@ -292,12 +399,20 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     p.lines = lines
     p.traced = traced
     p.functions = buffer(mem)
+    p.helper_heads = buffer(mem)
+    p.helper_code = buffer(mem)
     p.checked = extras.checked
-    p.leaks = extras.leaks
-    p.reports = buffer(mem)
+    p.task = extras.task
+    p.log = p.task.log
+    p.reported = p.task.reported
+    p.errors = p.log.count
+    // Later rounds check what is left of the program without its errors.
+    p.warns = p.task.cmd == "check" and p.log.restarts == 0
+    p.skipped_fails = skipped_path_is_error
     src = files
     while src != null {
         src.program = p as *byte
+        p.arenas = p.arenas or src.arenas
         src = src.next
     }
     signatures(p, files, &prototypes)
@@ -305,16 +420,20 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     functions(p, files, &bodies, &entry)
 
     var out = buffer(mem)
+    var made = buffer(mem)
     if checking {
-        definitions(p, &out)
+        definitions(p, &made)
+        keep_warnings(p)
+        if not p.files.json and not p.log.fixing {
+            stderr(p.log.warnings)
+        }
         return ""
     }
     var d = p.first
     while d != null and not d.spawned {
         d = d.next
     }
-    let headers = len(runtime_header) + len(trace_header) + len(test_header) + len(checked_header)
-    reserve(&out, headers + bodies.size + prototypes.size + globals.size + init.size + entry.size + 1024)
+    reserve(&made, bodies.size + prototypes.size + globals.size + init.size + entry.size + p.helper_code.size + 1024)
     // Reports can also name the runtime and the code around the program's own.
     let generated = "#line 1 \"<generated>\"\n"
     if p.checked {
@@ -326,11 +445,17 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     if lines {
         put(&out, "#line 1 \"pylos.h\"\n")
     }
-    if traced {
+    if traced or p.checked {
         put(&out, "#define PY_TRACED 1\n")
+    }
+    if sited(p) {
+        put(&out, "#define PY_SITES 1\n")
     }
     if tests {
         put(&out, "#define PY_TESTS 1\n")
+    }
+    if p.arenas and not p.checked {
+        put(&out, "#define PY_ARENAS 1\n")
     }
     if imported(p, "std/io") {
         put(&out, "#define PY_FOLDERS 1\n")
@@ -338,48 +463,80 @@ fn lower(mem *Arena, files *Source, tests bool, checking bool, extras Extras) ->
     put(&out, runtime_header)
     if p.checked {
         put(&out, checked_header)
+    } else if p.arenas {
+        put(&out, arena_header)
     }
     push_byte(&out, '\n')
-    if traced {
+    if traced or p.checked {
         put(&out, trace_header)
     }
     if lines {
         put(&out, generated)
     }
-    definitions(p, &out)
-    put(&out, content(&globals))
-    put(&out, content(&prototypes))
+    definitions(p, &made)
+    put(&made, content(&globals))
+    put(&made, content(&prototypes))
     d = p.first
     while d != null {
         if d.spawned {
-            wrapper(p, d, &out)
+            part(&made, cat(mem, "pyspawn_", d.symbol))
+            wrapper(p, d, &made)
         }
         if d.shown {
-            case_names(p, d, &out)
+            part(&made, cat(mem, "pycase_", d.symbol))
+            case_names(p, d, &made)
         }
         d = d.next
     }
-    put(&out, content(&bodies))
-    if lines {
-        put(&out, generated)
+    part(&made, "py_telling")
+    put(&made, tell_header)
+    if p.helpers != null {
+        // What shows a value names this type, so a program that only compares has no more.
+        part(&made, "py_around")
+        put(&made, show_header)
+        part(&made, "py_deep")
+        put(&made, deep_header)
+        put(&made, content(&p.helper_heads))
+        put(&made, content(&p.helper_code))
     }
-    if traced {
-        put(&out, cat3(mem, "const py_function py_functions[] = {{0},\n", content(&p.functions), "};\n"))
+    put(&made, content(&bodies))
+    part(&made, "")
+    if lines {
+        put(&made, generated)
+    }
+    if traced or p.checked {
+        put(&made, "const py_function py_functions[] = {{0},\n")
+        put(&made, content(&p.functions))
+        part(&made, "")
+        put(&made, "{0}};\n")
     }
     if tests {
         // Each test starts in a process of its own, so that is where the
         // constants get their values.
-        put(&out, test_header)
-        put(&out, cat3(mem, "static const py_test py_tests[] = {\n", content(&entry), "};\n"))
-        put(&out, cat3(mem, "static void py_constants(void) {\n", content(&init), "}\n"))
-        outermost(p, &out, "main", "int ", "(int argc, char **argv)")
-        put(&out, cat3(mem, "return py_run_tests(py_tests, ", number(mem, p.test_id), ", py_constants, argc, argv);\n}\n"))
+        put(&made, test_header)
+        put(&made, cat3(mem, "static const py_test py_tests[] = {\n", content(&entry), "};\n"))
+        put(&made, "static void py_constants(void) {\n")
+        put(&made, content(&init))
+        part(&made, "")
+        put(&made, "}\n")
+        outermost(p, &made, "main", "int ", "(int argc, char **argv)")
+        put(&made, cat3(mem, "return py_run_tests(py_tests, ", number(mem, p.test_id), ", py_constants, argc, argv);\n}\n"))
+        put(&out, reached(mem, content(&made)))
         return content(&out)
     }
-    outermost(p, &out, "main", "int ", "(int argc, char **argv)")
-    put(&out, "py_start(argc, argv);\n")
-    put(&out, content(&init))
-    put(&out, content(&entry))
-    put(&out, cat3(mem, "return py_finish(", finishing(p, "0"), ");\n}\n"))
+    outermost(p, &made, "main", "int ", "(int argc, char **argv)")
+    put(&made, "py_start(argc, argv);\n")
+    if p.checked {
+        put(&made, "py_start_checked();\n")
+    }
+    put(&made, content(&init))
+    part(&made, "")
+    put(&made, content(&entry))
+    var status = "0"
+    if p.script_status {
+        status = "py_script_status"
+    }
+    put(&made, cat3(mem, "return py_finish(", finishing(p, status), ");\n}\n"))
+    put(&out, reached(mem, content(&made)))
     return content(&out)
 }

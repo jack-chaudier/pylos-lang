@@ -1,0 +1,15 @@
+// OK twin of ovf_mul_index: the corrected program, no mistake.
+fn main() {
+    let a = alloc(int, 8)
+    defer free(a)
+    let p = data(a)
+    let row i32 = 1
+    let stride i32 = 4
+    let at = row * stride + 3
+    p[at as int] = 9
+    println(a[3])
+}
+
+test "run" {
+    main()
+}

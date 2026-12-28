@@ -1,0 +1,16 @@
+// MISTAKE: a slice of a list is read after xs.clear (documented as not found). mistake-line=10 use-line=11
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    xs.push(1)
+    xs.push(2)
+    let old = xs[0..2]
+    xs.clear()
+    println(old[0] + old[1])
+}
+
+test "run" {
+    main()
+}

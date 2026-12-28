@@ -1,0 +1,17 @@
+// MISTAKE: &xs[1] is kept across xs.remove(0) and now names another item. mistake-line=11 use-line=12
+import "std/list"
+
+fn main() {
+    var xs List[int] = List.new()
+    defer xs.free()
+    for i in 0..4 {
+        xs.push(i * 10)
+    }
+    let ten = &xs[1]
+    if argc() == 0 { xs.remove(0) }
+    println(*ten)
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,14 @@
+// OK twin of free_stack: the corrected program, no mistake.
+fn consume(xs []int) {
+    println(xs[0] + xs[1])
+}
+
+fn main() {
+    var a [2]int = [3, 4]
+    consume(a[..])
+    println("done")
+}
+
+test "run" {
+    main()
+}

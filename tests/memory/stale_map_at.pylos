@@ -1,0 +1,17 @@
+// MISTAKE: a pointer from m.at is used after new keys grew the map. mistake-line=9 use-line=11
+import "std/map"
+
+fn main() {
+    var m Map[int, int] = Map.new()
+    defer m.free()
+    let zero = m.at(0)
+    for i in 1..40 {
+        m.set(i, i)
+    }
+    *zero += 1
+    println(m.get(0) else -1)
+}
+
+test "run" {
+    main()
+}

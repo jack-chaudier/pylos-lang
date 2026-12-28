@@ -1,0 +1,19 @@
+// MISTAKE: a slice of a local array is pushed into a list that outlives the function. mistake-line=6 use-line=14
+import "std/list"
+
+fn add_row(rows *List[[]int], n int) {
+    var a [3]int = [n, n + 1, n + 2]
+    rows.push(a[..])
+}
+
+fn main() {
+    var rows List[[]int] = List.new()
+    defer rows.free()
+    add_row(&rows, 10)
+    add_row(&rows, 20)
+    println(rows[0][0], " ", rows[1][0])
+}
+
+test "run" {
+    main()
+}

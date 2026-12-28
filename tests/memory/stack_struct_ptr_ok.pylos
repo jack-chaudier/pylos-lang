@@ -1,0 +1,26 @@
+// OK twin of stack_struct_ptr: the corrected program, no mistake.
+struct Ref {
+    p *int
+}
+
+fn make(x *int, n int) -> Ref {
+    *x = n * 2
+    return Ref { p: x }
+}
+
+fn noise(n int) -> int {
+    var y = n + 1000
+    y += 1
+    return y
+}
+
+fn main() {
+    var x = 0
+    let r = make(&x, 21)
+    let n = noise(1)
+    println(*r.p, " ", n)
+}
+
+test "run" {
+    main()
+}

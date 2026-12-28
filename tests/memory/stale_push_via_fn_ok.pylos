@@ -1,0 +1,29 @@
+// OK twin of stale_push_via_fn: the corrected program, no mistake.
+import "std/list"
+
+struct Account {
+    balance int
+}
+
+struct Bank {
+    accounts List[Account]
+}
+
+fn open(b *Bank, start int) {
+    b.accounts.push(Account { balance: start })
+}
+
+fn main() {
+    var bank = Bank { accounts: List.new() }
+    defer bank.accounts.free()
+    open(&bank, 10)
+    for i in 0..20 {
+        open(&bank, i)
+    }
+    bank.accounts[0].balance += 5
+    println(bank.accounts[0].balance)
+}
+
+test "run" {
+    main()
+}

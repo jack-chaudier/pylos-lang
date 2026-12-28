@@ -1,0 +1,22 @@
+// OK twin of stale_for_push: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var queue List[int] = List.new()
+    defer queue.free()
+    queue.push(1)
+    queue.push(2)
+    var i = 0
+    while i < len(queue) {
+        let x = queue[i]
+        if x < 6 {
+            queue.push(x + 2)
+        }
+        i += 1
+    }
+    println(len(queue))
+}
+
+test "run" {
+    main()
+}

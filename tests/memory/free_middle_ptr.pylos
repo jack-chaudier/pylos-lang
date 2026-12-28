@@ -1,0 +1,20 @@
+// MISTAKE: free of a pointer into the middle of a block. mistake-line=11 use-line=-
+struct Node {
+    value int
+}
+
+fn main() {
+    let nodes = data(alloc(Node, 4))
+    let third = &nodes[2]
+    third.value = 9
+    println(third.value)
+    drop(third)
+}
+
+test "run" {
+    main()
+}
+
+fn drop[T](x T) {
+    free(x)
+}

@@ -1,25 +1,72 @@
 // Evaluate arguments before the call, in source order. Printing likewise
 // captures every argument before acquiring the stream lock.
+import "arena"
 import "ast"
 import "body"
 import "checked"
 import "core"
+import "doc"
 import "enums"
 import "explain"
 import "expr"
+import "habits"
 import "lex"
+import "library"
 import "methods"
 import "parse"
 import "program"
+import "repair"
+import "show"
 import "stmt"
+import "lifetime"
+import "threads"
 import "trace"
 import "types"
 
-const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of"]
+const intrinsics = ["print", "println", "eprint", "eprintln", "assert", "panic", "len", "argc", "arg", "join", "free", "stdin", "concat", "time", "sleep", "data", "view", "text", "hash_of", "die", "exit", "char"]
 
-// Whether a call means a built-in function. A program may have its own join.
-fn built_in(b *Body, name str) -> bool {
-    return intrinsic(name) and (name != "join" or find(b.p, b.src, name, null, -1) == null)
+// Built-in functions that are newer than 1.0 give way to any declaration of the
+// same name, so that they do not break a program that has one.
+fn gives_way(name str) -> bool => name == "die" or name == "exit" or name == "char"
+
+// Whether a call means a built-in function. A program may have its own join, and the
+// library's join(parts, separator) takes more than a thread.
+fn built_in(b *Body, call *Node) -> bool {
+    let name = call.name
+    if not intrinsic(name) {
+        return false
+    }
+    if name != "join" and not gives_way(name) {
+        return true
+    }
+    if name == "join" and expr_count(call.a) > 1 {
+        return false
+    }
+    let d = find(b.p, b.src, name, null, -1)
+    return d == null or standard(d.src)
+}
+
+fn is_die(b *Body, n *Node) -> bool => n.kind == K.Call and (n.name == "die" or n.name == "exit") and built_in(b, n)
+
+// Whether a call of a built-in function ends the program.
+fn never(b *Body, n *Node) -> bool => (n.kind == K.Call and n.name == "panic") or is_die(b, n)
+
+// Whether a call ends the program, so that no value is needed from it. It can also be of a
+// function of the program that never returns. 1.0 did not know those, so a statement may
+// follow one, and what the function does before counts as done.
+fn no_return(b *Body, n *Node) -> bool {
+    if never(b, n) {
+        return true
+    }
+    var call = n
+    if n.kind == K.Method and may_be_final(b.p, n.name) {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call or built_in(b, call) {
+        return false
+    }
+    let d = global(b.p, call)
+    return d != null and d.n.kind == K.Fn and is_final(b.p, d)
 }
 
 fn intrinsic(name str) -> bool {
@@ -43,6 +90,9 @@ fn call_arity(b *Body, n *Node, want int) {
     let got = expr_count(n.a)
     if got != want {
         let m = b.mem
+        if n.name == "arg" {
+            reject(b.src, n.at, cat3(m, "'arg' expects 1 or 2 arguments, got ", cat(m, number(m, got), ". Write arg(i), or arg(i, default)"), ""))
+        }
         let unit = match want {
             1 => " argument, got ",
             _ => " arguments, got "
@@ -65,29 +115,71 @@ fn takes_owner(n *Node, owner str) -> bool {
 
 // What to write for a name that programs expect to find, or "".
 fn advice(name str) -> str => match name {
+    "exit" => "Write exit(status), or die(\"reason\") for status 1 with a message",
     "add_int" => "Write b.add(n)",
     "add_float" => "Write b.add(fixed(x, places))",
-    "format_int" => "Write concat(n), which returns an owned str",
-    "format_float" => "Write concat(fixed(x, places)), which returns an owned str",
-    "read_file" => "Write let s = io_read(path) else { ... } with import \"std/io\"",
-    "write_file" => "Write if not io_write(path, s) { ... } with import \"std/io\"",
+    "format_int" => "Write own s = concat(n). print takes a number as it is",
+    "format_float" => "Write own s = concat(fixed(x, places)). print takes fixed(x, places) as it is",
+    "input", "readline", "readLine", "read_line" => "Write own line = io_read_line() else { ... }",
+    "read_file" => "Write own s = io_read(path) else { ... }",
+    "write_file" => "Write if not io_write(path, s) { ... }",
     "printf" => "Write print(\"n = \", n), which takes the values in order and no placeholders",
-    "format", "sprintf" => "Write concat(\"n = \", n), which returns an owned str",
-    "str" => "print and concat take numbers as they are. For an owned str, write concat(x)",
-    "int", "float" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str, with import \"std/text\"",
+    "format", "sprintf" => "Write own s = concat(\"n = \", n)",
+    "str", "string", "String" => "print and concat take any value as it is. For a str, write own s = concat(x)",
+    "int", "float", "int64", "float64" => "Write x as int or x as float for a number, and s.to_int() or s.to_float() for a str",
+    "chr" => "Write char(c), where c is a byte",
+    "ord" => "Write s[0] as int, or 'a' as int for a character",
+    "repeat" => "For a character n times, write pad(\"\", n, '-') in print or concat",
     "range" => "Write for i in 0..n",
+    "enumerate" => "Write for i, x in xs",
     "rename", "remove", "exists" => "std/io has io_rename, io_remove and io_exists",
     "mkdir", "makedirs", "listdir", "read_dir" => "std/io has io_make_dir and io_list",
-    "parse_int" => "Write let n = s.to_int() else { ... } with import \"std/text\"",
+    "parse_int", "parseInt" => "Write let n = s.to_int() else { ... }",
+    "parse_float", "parseFloat" => "Write let x = s.to_float() else { ... }",
     _ => ""
+}
+
+// How to write a number as a float, where it is one already or an int.
+fn as_float(b *Body, n *Node, receiver bool) -> str {
+    let ty = probe(b, n).ty
+    if ty == null or not integer(ty) {
+        return match receiver {
+            true => operand(b, n),
+            false => source_of(b, n)
+        }
+    }
+    let text = converted(b, n, b.p.float_ty)
+    return match receiver {
+        true => cat3(b.mem, "(", text, ")"),
+        false => text
+    }
+}
+
+fn float_arguments(b *Body, first *Node) -> str {
+    var given = buffer(b.mem)
+    var item = first
+    while item != null {
+        if given.size > 0 {
+            put(&given, ", ")
+        }
+        put(&given, as_float(b, item, false))
+        item = item.next
+    }
+    return content(&given)
 }
 
 fn unknown_function(b *Body, n *Node) {
     let m = b.mem
     let prefix = cat3(m, "unknown function '", n.name, "'")
-    if n.name == "exit" {
-        reject(b.src, n.at, cat(m, prefix, ". Return a status from fn main() -> int, or declare extern fn exit(status i32)"))
+    let named = find(b.p, b.src, n.name, null, -1)
+    if named != null and (named.n.kind == K.Struct or named.n.kind == K.Enum) {
+        called_type(b, n, named)
     }
+    let given = called_elsewhere(b, n)
+    if given != "" {
+        reject(b.src, n.at, cat3(m, prefix, ". ", given))
+    }
+    called_method(b, n, prefix)
     var method = b.p.first
     while method != null {
         let dot = method_dot(method.n.name)
@@ -99,20 +191,33 @@ fn unknown_function(b *Body, n *Node) {
             var receiver = owner
             if takes_owner(method.n, owner) {
                 receiver = "value"
+                let ty = match n.a {
+                    null => null,
+                    _ => probe(b, n.a).ty
+                }
+                if ty != null and owner == "float" and numeric(ty) and library_name(b.p, cat(m, "float.", n.name), false) != null {
+                    let whole = rewrite(b, n, cat5(m, as_float(b, n.a, true), ".", n.name, "(", cat(m, float_arguments(b, n.a.next), ")")))
+                    reject(b.src, n.at, cat4(m, prefix, ", it is a method of float. Write ", whole, ""))
+                }
+                // The receiver can be missing, as in push(1).
+                if n.a != null and (ty == null or owner_name(pointee(ty)) == owner) {
+                    rewrite(b, n, cat5(m, operand(b, n.a), ".", n.name, "(", cat(m, arguments(b, n.a.next), ")")))
+                }
             }
             reject(b.src, n.at, cat5(m, prefix, ", it is a method of ", owner, ". Call it as ", cat4(m, receiver, ".", n.name, "(...)")))
         }
         method = method.next
     }
+    library_advise(b.p, b.src, n.name, true)
     let instead = advice(n.name)
     if instead != "" {
-        reject(b.src, n.at, cat3(m, prefix, ". ", instead))
+        reject(b.src, n.at, cat3(m, prefix, ". ", undecided(m, instead)))
     }
-    let module = module_with(b.p, "\nfn ", n.name)
-    if module != "" {
-        reject(b.src, n.at, cat5(m, prefix, ". Add import \"", module, "\"", ""))
+    let elsewhere_name = doc_foreign(doc_small(m, n.name))
+    if elsewhere_name != "" {
+        reject(b.src, n.at, cat3(m, prefix, ". ", undecided(m, elsewhere_name)))
     }
-    let habit = foreign(n.name)
+    let habit = undecided(m, foreign(n.name))
     if habit != "" {
         reject(b.src, n.at, cat3(m, prefix, ", ", habit))
     }
@@ -129,9 +234,11 @@ fn unknown_function(b *Body, n *Node) {
         }
         d = d.next
     }
+    library_consider(b.p, &g, "")
     if n.name == "fixed" or n.name == "pad" {
         reject(b.src, n.at, cat3(m, "'", n.name, "' describes how to write a value, so it works only as an argument of print, concat or Builder.add. For a string you own, write concat(fixed(x, 2)) or concat(pad(n, 8))"))
     }
+    suggest_name(b.src, n.at, n.name, g.best)
     reject(b.src, n.at, cat(m, prefix, did_you_mean(m, &g)))
 }
 
@@ -196,6 +303,542 @@ fn pass_order(b *Body, n *Node, sort_by *Decl) -> *Decl {
     return instantiate_at(b, n.at, sort_by, args)
 }
 
+// The library orders items by <, or by their method before. sort_with(xs, order) asks
+// that of the order. Report a method that is missing or does not fit where the program calls
+// the library.
+fn check_order(b *Body, n *Node, d *Decl) {
+    let name = d.n.name
+    let sorts = name == "sort_with"
+    let heap = name == "Heap.push" or name == "Heap.pop"
+    if not standard(d.src) or not (sorts or heap or name == "sort" or name == "min" or name == "max" or name == "clamp") {
+        return
+    }
+    let m = b.mem
+    if sorts and n.a != null and n.a.next != null and n.a.next.kind == K.Name and lookup(b, n.a.next).ty == null {
+        let f = global(b.p, n.a.next)
+        if f != null and f.n.kind == K.Fn and expr_count(f.n.a) != 2 {
+            reject(b.src, n.a.next.at, "sort_with takes a record with a method before, not a function. Declare the method, as in fn ByTotal.before(order ByTotal, a str, b str) -> bool, and pass the record")
+        }
+        if f != null and f.n.kind == K.Fn {
+            reject(b.src, n.a.next.at, cat5(m, "sort_with takes a record with a method before. To sort by a function, write sort_by(", source_of(b, n.a), ", ", f.n.name, ")"))
+        }
+    }
+    let args = infer(b, n, d, null).args
+    if args == null {
+        return
+    }
+    let item = type_argument(args, "T").ty
+    var owner = item
+    if sorts {
+        owner = type_argument(args, "O").ty
+    }
+    let kind = pointee(owner).kind
+    let less = not sorts and has_less(item)
+    if less and (not heap or method_in(b.p, b.viewer, item, "before") == null) {
+        return
+    }
+    if less {
+        reject(b.src, n.at, cat5(m, "a Heap orders ", item.name, " by <, and does not ask ", item.name, ".before. For another order, put the item in a struct that has the method"))
+    }
+    if kind == T.Slice or kind == T.Array or kind == T.Option or kind == T.Ptr or (sorts and kind != T.Record and kind != T.Enum and kind != T.Tagged) {
+        if sorts {
+            reject(b.src, n.at, cat(m, "sort_with takes a record with a method before, as in struct ByTotal { totals Map[str, int] }, found ", owner.name))
+        }
+        reject(b.src, n.at, cat4(m, name, " needs items that have an order, and ", item.name, " cannot have one. Put it in a struct with a method before"))
+    }
+    let title = cat(m, owner_name(pointee(owner)), ".before")
+    var shape = cat5(m, title, "(a ", item.name, ", b ", cat(m, item.name, ") -> bool"))
+    if sorts {
+        shape = cat5(m, title, "(order ", owner.name, ", a ", cat4(m, item.name, ", b ", item.name, ") -> bool"))
+    }
+    var f = method_in(b.p, b.viewer, owner, "before")
+    if f == null and not standard(b.src) {
+        // Name the import when another file declares it.
+        f = use(b.p, b.src, title, type_decl(pointee(owner)), n.at, false)
+    }
+    let twice = two_methods(b.p, b.viewer, owner, "before")
+    if twice != "" {
+        reject(b.src, n.at, twice)
+    }
+    if f == null {
+        shape = cat3(m, "Declare fn ", shape, ", which says whether a comes before b")
+        if sorts {
+            reject(b.src, n.at, cat4(m, name, " needs an order, and ", title, cat(m, " is not declared. ", shape)))
+        }
+        if name == "sort" {
+            shape = cat(m, shape, ", or write sort_by(xs, first)")
+        }
+        reject(b.src, n.at, cat5(m, name, " needs items that have an order, and ", item.name, " has none. ", shape))
+    }
+    if f.n.kind == K.Fn and f.n.d != null {
+        var found *TypeArg = null
+        var param = f.n.a
+        for i in 0..expr_count(f.n.a) {
+            var ty = item
+            if i == 0 {
+                ty = owner
+                if param.a.kind != K.Ptr {
+                    ty = pointee(ty)
+                }
+            }
+            found = unify(b, f, found, param.a, ty)
+            param = param.next
+        }
+        found = type_arguments(b, f, found)
+        if found != null {
+            f = instantiate_at(b, n.at, f, found)
+        }
+    }
+    var a = f.params
+    var fits = f.ty == b.p.bool_ty and a != null and (a.ty == owner or a.ty == pointee(owner))
+    if fits and sorts {
+        a = a.next
+        fits = a != null and a.ty == item
+    }
+    if not fits or a.next == null or a.next.ty != item or a.next.next != null {
+        if sorts and changes_order(b, f, owner, item) {
+            let given = n.a.next
+            let what = cat3(m, title, " changes its order, so it takes a pointer. Write ", "")
+            if has_place(b, given) {
+                let place = rewrite(b, given, cat(m, "&", operand(b, given)))
+                reject(b.src, given.at, cat5(m, what, "sort_with(", source_of(b, n.a), ", ", cat(m, place, ")")))
+            }
+            let order = free_name(b, given.at, "order")
+            reject(b.src, given.at, cat5(m, what, "var ", order, cat3(m, " = ", source_of(b, given), " and "), cat5(m, "sort_with(", source_of(b, n.a), ", &", order, ")")))
+        }
+        reject(b.src, n.at, cat4(m, name, " needs ", title, cat(m, " in the form fn ", shape)))
+    }
+}
+
+// Whether a method before has the right form but for a pointer to its order.
+fn changes_order(b *Body, f *Decl, owner *Type, item *Type) -> bool {
+    let a = f.params
+    if f.ty != b.p.bool_ty or a == null or a.ty.kind != T.Ptr or a.ty.inner != owner {
+        return false
+    }
+    return a.next != null and a.next.ty == item and a.next.next != null and a.next.next.ty == item and a.next.next.next == null
+}
+
+// The library finds a key by its hash. Say so where the program uses the map.
+fn check_key(b *Body, n *Node, d *Decl) {
+    let found = probe(b, n.a).ty
+    if d.n.a == null or d.n.a.next == null or d.n.a.next.name != "key" or found == null {
+        return
+    }
+    let key = type_argument(pointee(found).args, "K")
+    if key != null and not hashable(key.ty) {
+        reject(b.src, n.at, cat(b.mem, "a Map key must be a string, integer, bool or enum, found ", key.ty.name))
+    }
+}
+
+fn hashable(ty *Type) -> bool => ty.kind == T.Str or integer(ty) or ty.kind == T.Bool or ty.kind == T.Enum
+
+fn reject_free(b *Body, n *Node, item *Binding) {
+    let block = cat3(b.mem, "' at the end of its block", whenever(b, item.at), ". Remove this call, or declare ")
+    reject(b.src, n.at, cat5(b.mem, "own already frees '", item.name, block, item.name, " with let and free it yourself wherever the function can end"))
+}
+
+// The place whose address or value an argument is.
+fn argument_place(n *Node) -> *Node {
+    if n != null and n.kind == K.Unary and n.name == "&" {
+        return n.a
+    }
+    return n
+}
+
+// Reject x.free() for a name that own frees by the same call.
+fn check_free(b *Body, n *Node, d *Decl) {
+    var place = argument_place(n.a)
+    if place == null {
+        return
+    }
+    if place.kind == K.Unary and place.name == "*" {
+        place = place.a
+    }
+    let item = owned(b, place)
+    if item == null or item.v.ty.kind == T.Option {
+        return
+    }
+    if d == free_method(b, pointee(item.v.ty)) {
+        reject_free(b, n, item)
+    }
+}
+
+// Whether a library function gives a view of the collection it is called on, and that
+// is a name that own declared or a let of one.
+fn reaches_into(b *Body, d *Decl, n *Node) -> bool {
+    let place = argument_place(n)
+    let item = match place.kind {
+        K.Name => find_binding(b, place.name),
+        _ => null
+    }
+    return item != null and item.keeper != null and standard(d.src) and match d.n.name {
+        "List.view", "Builder.view", "JsonWriter.view", "Map.at" => true,
+        _ => false
+    }
+}
+
+// The variable that surely contains a place, or null. A pointer or slice in between
+// can lead elsewhere.
+fn root_of(b *Body, place *Node) -> *Binding {
+    var x = place
+    while x.kind == K.Field or x.kind == K.Index {
+        let ty = probe(b, x.a).ty
+        if ty == null or (x.a.kind != K.Name and (ty.kind == T.Ptr or ty.kind == T.Slice)) {
+            return null
+        }
+        if x.kind == K.Index and ty.kind == T.Record and not standard(type_decl(ty).src) {
+            return null
+        }
+        x = x.a
+    }
+    if x.kind != K.Name {
+        return null
+    }
+    return find_binding(b, x.name)
+}
+
+// The C names of parameters start with an a and all others with a v.
+fn is_parameter(item *Binding) -> bool => item.v.code[0] == 'a'
+
+// Whether a variable refers to storage that may die before it does.
+fn is_reference(item *Binding) -> bool => item.keeper != item and (item.v.ty.kind == T.Ptr or item.v.ty.kind == T.Slice)
+
+// Whether a variable surely lasts longer than an owned name.
+fn outlives(root *Binding, item *Binding) -> bool => is_parameter(root) or (root.order < item.order and not is_reference(root))
+
+// The next value that a record or an enum case takes, or null.
+fn first_part(b *Body, n *Node) -> *Node {
+    if n.kind == K.Record or n.kind == K.Array or n.kind == K.Repeat {
+        return n.a
+    }
+    var call = n
+    if n.kind == K.Method {
+        call = method_call(b, n)
+    }
+    if call != null and call.kind == K.Call and not built_in(b, call) {
+        let d = global(b.p, call)
+        if d != null and constructed(d.n) != null {
+            return call.a
+        }
+    }
+    return null
+}
+
+fn part_value(n *Node, part *Node) -> *Node {
+    if n.kind == K.Record {
+        return part.a
+    }
+    return part
+}
+
+// The owned name that an expression refers to, directly or through a let. Null also
+// when it may refer to a local variable instead, such as an array.
+fn refers_to(b *Body, n *Node) -> *Binding {
+    var found *Binding = null
+    if not only_owned(b, n, &found) {
+        return null
+    }
+    if found == null {
+        return keeper_in(b, n)
+    }
+    return found
+}
+
+// Follow the parts of an expression that its result can refer to. False means that
+// one of them is local storage which nothing owns.
+fn only_owned(b *Body, n *Node, found **Binding) -> bool {
+    let k = n.kind
+    if k == K.Name {
+        let item = find_binding(b, n.name)
+        if item == null {
+            return true
+        }
+        if item.keeper != null {
+            *found = item.keeper
+            return true
+        }
+        return item.v.origin != Origin.Local and item.v.ty.kind != T.Array
+    }
+    if k == K.Array or k == K.Repeat {
+        return false
+    }
+    if k == K.Unary and n.name == "&" {
+        let root = root_of(b, n.a)
+        if root != null and root.keeper == null and not is_reference(root) {
+            return false
+        }
+    }
+    if k == K.Slice or k == K.Index or k == K.Field or k == K.Unary or k == K.Cast {
+        return only_owned(b, n.a, found)
+    }
+    if k == K.Default {
+        return only_owned(b, n.a, found) and only_owned(b, n.b, found)
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null and only_owned(b, arm.b, found) {
+            arm = arm.next
+        }
+        return arm == null
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return true
+    }
+    if call.name == "view" or call.name == "text" or call.name == "data" {
+        return call.a == null or only_owned(b, call.a, found)
+    }
+    if call.name == "arg" and expr_count(call.a) > 1 {
+        return only_owned(b, call.a.next, found)
+    }
+    if built_in(b, call) {
+        return true
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return true
+    }
+    var item = call.a
+    var index = 0
+    while item != null {
+        if (returns_parameter(b.p, d, index) or reaches_into(b, d, item)) and not only_owned(b, item, found) {
+            return false
+        }
+        item = item.next
+        index += 1
+    }
+    return true
+}
+
+// The owned value that an expression refers to or takes along, or null. A return that
+// hands the value to the caller too is right.
+fn stored(b *Body, n *Node) -> *Binding {
+    let k = n.kind
+    if k == K.Name {
+        let item = find_binding(b, n.name)
+        if item == null {
+            return null
+        }
+        if item.keeper != null and not item.keeper.release.skip {
+            return item.keeper
+        }
+        if item.holds != null and not item.holds.of.release.skip {
+            return item.holds.of
+        }
+        return null
+    }
+    if k == K.Default {
+        let found = stored(b, n.a)
+        if found != null {
+            return found
+        }
+        return stored(b, n.b)
+    }
+    if k == K.Match {
+        var arm = n.b
+        while arm != null {
+            let found = stored(b, arm.b)
+            if found != null {
+                return found
+            }
+            arm = arm.next
+        }
+        return null
+    }
+    var part = first_part(b, n)
+    if part != null {
+        while part != null {
+            let found = stored(b, part_value(n, part))
+            if found != null {
+                return found
+            }
+            part = part.next
+        }
+        return null
+    }
+    let ty = probe(b, n).ty
+    if ty != null and not refers(ty) {
+        return null
+    }
+    if k == K.Unary and n.name == "&" {
+        let root = root_of(b, n.a)
+        if root == null or root.keeper == null or root.keeper.release.skip {
+            return null
+        }
+        return root.keeper
+    }
+    if k == K.Field {
+        // What a collection or a document of the library holds dies with it.
+        let base = probe(b, n.a).ty
+        if base == null or (base.kind != T.Record and base.kind != T.Tagged) or not standard(type_decl(base).src) {
+            return null
+        }
+        return stored(b, n.a)
+    }
+    if k == K.Slice or k == K.Cast {
+        return stored(b, n.a)
+    }
+    var call = n
+    if k == K.Method {
+        call = method_call(b, n)
+    }
+    if call == null or call.kind != K.Call {
+        return null
+    }
+    if call.name == "view" or call.name == "text" or call.name == "data" {
+        return stored(b, call.a)
+    }
+    if call.name == "arg" and expr_count(call.a) > 1 {
+        return stored(b, call.a.next)
+    }
+    if built_in(b, call) {
+        return null
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.kind != K.Fn {
+        return null
+    }
+    var item = call.a
+    var index = 0
+    while item != null {
+        if returns_parameter(b.p, d, index) or reaches_into(b, d, item) {
+            let found = stored(b, item)
+            if found != null {
+                return found
+            }
+        }
+        item = item.next
+        index += 1
+    }
+    return null
+}
+
+// Reject keeping an owned value in a place that lasts longer.
+fn reject_store(b *Body, n *Node, item *Binding, place *Node, root *Binding) {
+    let m = b.mem
+    var what = cat3(m, "'", item.name, "' is freed")
+    if n.kind != K.Name or n.name != item.name {
+        what = cat3(m, "this refers to '", item.name, "', which is freed")
+    }
+    var repair = " lasts longer. Store a copy"
+    if not is_parameter(root) {
+        repair = cat5(m, repair, ", declare ", root.name, " after ", item.name)
+    }
+    repair = cat4(m, repair, ", or declare ", item.name, " with let and free it yourself")
+    reject(b.src, n.at, cat4(m, what, " at the end of its block, and ", source_of(b, place), repair))
+}
+
+// Whether a library function leaves alone what its receiver holds.
+fn only_adds(d *Decl) -> bool => standard(d.src) and match d.n.name {
+    "List.push", "List.insert", "List.reserve", "Heap.push", "Map.set" => true,
+    _ => false
+}
+
+// The library's m.at(key) in *m.at(key), m.at(key).push(x) and the like, or null.
+fn entry_call(b *Body, place *Node) -> *Node {
+    var x = place
+    while x.kind == K.Field or (x.kind == K.Unary and x.name == "*") {
+        x = x.a
+    }
+    if x.kind != K.Method and x.kind != K.Call {
+        return null
+    }
+    var call = x
+    if x.kind == K.Method {
+        call = method_call(b, x)
+    }
+    if call == null or call.kind != K.Call or built_in(b, call) {
+        return null
+    }
+    let d = global(b.p, call)
+    if d == null or d.n.name != "Map.at" or not standard(d.src) {
+        return null
+    }
+    return call
+}
+
+// The variable that surely keeps what is stored in a place, or null.
+fn store_root(b *Body, place *Node) -> *Binding {
+    let entry = entry_call(b, place)
+    if entry != null {
+        return root_of(b, argument_place(entry.a))
+    }
+    return root_of(b, place)
+}
+
+// Record what a call stores in its receiver.
+fn check_store(b *Body, n *Node, d *Decl) {
+    let finds = d.n.name == "Map.at" and standard(d.src)
+    if not only_adds(d) and not finds {
+        return
+    }
+    let place = argument_place(n.a)
+    let root = store_root(b, place)
+    let ty = probe(b, place).ty
+    let entry = place.kind == K.Method or place.kind == K.Call
+    if root == null or (place.kind != K.Name and not entry and (ty == null or ty.kind == T.Ptr)) {
+        return
+    }
+    var found = false
+    var x = n.a.next
+    while x != null {
+        let item = stored(b, x)
+        if item != null {
+            if outlives(root, item) {
+                reject_store(b, x, item, place, root)
+            }
+            if not is_reference(root) {
+                hold_value(b, root, item, finds or (d.n.name == "Map.set" and x == n.a.next))
+            }
+            found = true
+        }
+        x = x.next
+    }
+    // The same key may lose the value it had.
+    if not found and d.n.name == "Map.set" and root.holds != null and not root.holds.keyed {
+        forget(b, root)
+    }
+}
+
+fn hold_value(b *Body, root *Binding, item *Binding, keyed bool) {
+    let now = take(b.mem, sizeof(Hold)) as *Hold
+    now.of = item
+    now.keyed = keyed
+    set_hold(b, root, now)
+}
+
+// Record what an assignment stores. from is null for a value that cannot be told.
+fn store(b *Body, place *Node, ty *Type, from *Node) {
+    let root = store_root(b, place)
+    if root == null or not refers(ty) {
+        return
+    }
+    var item *Binding = null
+    if from != null {
+        item = stored(b, from)
+    }
+    if item != null and outlives(root, item) {
+        reject_store(b, from, item, place, root)
+    }
+    var x = place
+    while x.kind == K.Field {
+        x = x.a
+    }
+    if x.kind == K.Name {
+        set_hold(b, root, null)
+    } else {
+        // Copies of a collection share its items.
+        forget(b, root)
+    }
+    if item != null and not is_reference(root) {
+        hold_value(b, root, item, false)
+    }
+}
+
 fn call_named(b *Body, n *Node, hint *Type) -> Value {
     let brief = b.brief
     b.brief = false
@@ -212,7 +855,14 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     if constructed(d.n) != null {
         check_maker(b, n, d)
     }
-    call_arity(b, n, expr_count(d.n.a))
+    if expr_count(n.a) != expr_count(d.n.a) {
+        wrong_count(b, n, d)
+    }
+    if d.src.id == "<std/map>" {
+        check_key(b, n, d)
+    }
+    check_free(b, n, d)
+    check_order(b, n, d)
     if d.n.name == "sort_by" and standard(d.src) {
         d = pass_order(b, n, d)
     } else {
@@ -236,26 +886,61 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
     var param = d.params
     var arg_node = n.a
     var declared = d.n.a
+    var taken *Taken = null
+    var passed *Passed = null
     // Only this call's own arguments count, not those of calls inside them.
     var witness = b.witness
     b.witness = null
     while param != null {
         var v = plain(null, "")
+        let place = argument_place(arg_node)
+        var held *Hold = null
+        var exposed = false
+        let root = root_of(b, place)
+        if root != null {
+            held = root.holds
+            exposed = root.exposed
+        }
         // The library does not keep the address of a receiver.
         let receiver = param == d.params and arg_node.kind == K.Unary and arg_node.name == "&" and standard(d.src)
+        check_passed(b, passed, arg_node, declared)
         if moved(b, n, arg_node) {
-            let place = settle(b, arg_node)
+            let steady = settle(b, arg_node)
             b.brief = receiver
-            v = lower_late(b, place, param.ty, &late)
+            v = lower_late(b, steady, param.ty, &late)
+            if arg_node.kind == K.Unary and arg_node.name == "&" {
+                forget(b, root)
+            }
         } else {
             b.brief = receiver
             v = argument(b, n, arg_node, declared.a, param.ty)
+            note_taken(b, taken, arg_node, declared.name)
+            if n.kind != K.Spawn and not all_inert(b, arg_node.next) {
+                take_shared(b, v, &taken)
+            }
+        }
+        if arg_node.next != null and param.ty.kind == T.Record {
+            passed = note_passed(b, passed, n, arg_node, param.ty)
         }
         b.brief = false
-        if b.p.checked and d.n.flag and not replaced(b.p, d) and param.ty.kind == T.Ptr {
-            put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", loc(b, arg_node.at), ");\n"))
+        if arg_node.kind == K.Unary and arg_node.name == "&" {
+            // A function rarely keeps the address of an argument, but it may change it.
+            if root != null {
+                root.exposed = exposed
+                if only_adds(d) {
+                    set_hold(b, root, held)
+                }
+            }
         }
-        if refers and v.origin == Origin.Local and returns_parameter(b.p, d, param.index) {
+        if b.p.checked and d.n.flag and not replaced(b.p, d) and param.ty.kind == T.Ptr {
+            if sited(b.p) {
+                let lead = fresh(b)
+                put(&late, cat5(b.mem, "__auto_type ", lead, " = ", v.code, ";\n"))
+                v.code = lead
+            }
+            put(&late, cat5(b.mem, "py_live_for_c(", v.code, ", ", site_of(b, arg_node.at), ");\n"))
+        }
+        if refers and v.origin == Origin.Local and (returns_parameter(b.p, d, param.index) or reaches_into(b, d, arg_node)) {
             origin = Origin.Local
         }
         if param != d.params {
@@ -265,15 +950,30 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         if witness != null {
             witness.next = take(b.mem, sizeof(Witness)) as *Witness
             witness = witness.next
-            *witness = Witness { n: arg_node, v: v, next: null }
+            *witness = Witness { n: arg_node, v: v, read: part_read(d, param), next: null }
         }
         param = param.next
         arg_node = arg_node.next
         declared = declared.next
     }
+    drop_passed(passed)
+    check_store(b, n, d)
+    check_kept(b, n, d)
+    link_call(b, n, d)
+    if n.kind == K.Spawn {
+        if d.params != null {
+            put(&out, ", ")
+        }
+        put(&out, loc(b, n.at))
+    }
     put(&out, ")")
     put(&b.out, content(&late))
     enter_library(b, n, d)
+    if not standard(d.src) or exchanges(b, n, d) {
+        b.epoch += 1
+    } else if not calm(d.n.name) {
+        b.stirs += 1
+    }
     if n.kind == K.Spawn {
         if d.ty.kind != T.Void {
             reject(b.src, n.at, "spawn expects a function returning void")
@@ -281,7 +981,13 @@ fn call_named(b *Body, n *Node, hint *Type) -> Value {
         d.spawned = true
         return temp(b, b.p.thread_ty, content(&out))
     }
-    var value = call_invoke(b, d.ty, content(&out))
+    let here = leave_library(b, d, n.at)
+    var code = content(&out)
+    if sited(b.p) and d.n.flag and d.ty.kind == T.Ptr {
+        code = cat3(b.mem, "PY_APART(", code, ")")
+    }
+    var value = call_invoke(b, d.ty, code)
+    return_library(b, here)
     if not brief {
         lend_result(b, d, value)
     }
@@ -358,15 +1064,65 @@ struct Piece {
 // A program may have its own function named fixed or pad.
 fn formats(b *Body, n *Node, name str) -> bool => n.kind == K.Call and n.name == name and find(b.p, b.src, name, null, -1) == null
 
+fn has_own(b *Body, name str) -> bool {
+    let d = find(b.p, b.src, name, null, -1)
+    return find_binding(b, name) != null or (d != null and not standard(d.src))
+}
+
+// How to write a byte n as its character where the expression place stands. The program's
+// own char or pad comes before the built-in one. Then a byte of a str is still a slice of
+// it, which needs no memory, but any other needs a place that frees its text. The result is
+// "" where there is none. pad works only among values to write.
+fn character_of(b *Body, n *Node, place *Node, among bool) -> str {
+    let m = b.mem
+    var shown = source_of(b, n)
+    let s = b.src.text
+    var viewed = ""
+    if n.kind != K.Int and probe(b, n).ty != b.p.byte_ty {
+        // chr of other languages takes a number.
+        shown = cat(m, operand(b, n), " as byte")
+    }
+    if not has_own(b, "char") {
+        viewed = cat3(m, "char(", shown, ")")
+    } else if n.kind == K.Index and probe(b, n.a).ty == b.p.str_ty and inert(b, n.b) {
+        let from = source_of(b, n.b)
+        var to = cat(m, operand(b, n.b), " + 1")
+        if n.b.kind == K.Int {
+            to = decimal(m, n.b.number + 1)
+        }
+        viewed = cat5(m, operand(b, n.a), "[", from, "..", cat(m, to, "]"))
+    }
+    if viewed != "" {
+        // An own variable takes only a copy.
+        if not among and owned_there(b, place.at) {
+            viewed = cat3(m, "concat(", viewed, ")")
+        }
+        return rewrite(b, place, viewed)
+    }
+    if has_own(b, "pad") {
+        return ""
+    }
+    let filled = cat3(m, "pad(\"\", 1, ", shown, ")")
+    if among {
+        return rewrite(b, place, filled)
+    }
+    return owned_form(b, place, "", cat3(m, "concat(", filled, ")"), "letter")
+}
+
 // A lone byte could mean a character or a number, so show how to write each.
-fn reject_byte(b *Body, n *Node, padded bool) {
+fn reject_byte(b *Body, n *Node) {
     let m = b.mem
     let shown = source_of(b, n)
-    var character = cat3(m, "pad(\"\", 1, ", shown, ")")
-    if padded {
-        character = cat3(m, "let t = concat(", character, "), pad t and free(t)")
+    let loop = byte_loop(b, n)
+    if loop != "" {
+        reject(b.src, n.at, loop)
     }
-    reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write ", character, " for the character, or ", cat(m, operand(b, n), " as int for the number")))
+    var character = character_of(b, n, n, true)
+    b.src.fix = null
+    if character != "" {
+        character = cat(m, character, " for the character, or ")
+    }
+    reject(b.src, n.at, cat5(m, shown, " is a character or a number. Write ", character, operand(b, n), " as int for the number"))
 }
 
 // Lower the values to write, in order.
@@ -377,8 +1133,11 @@ fn pieces(b *Body, first *Node) -> []Piece {
         reject(b.src, first.at, "there are no placeholders. Write each value in its place, as in println(\"n = \", n, \" of \", total). To write a {} or % itself, split the text, as in \"{\", \"}\"")
     }
     var x = first
+    var taken *Taken = null
+    var passed *Passed = null
     for i in 0..count {
         let item = &items[i]
+        check_passed(b, passed, x, null)
         var n = x
         if formats(b, x, "pad") {
             n = x.a
@@ -403,20 +1162,20 @@ fn pieces(b *Body, first *Node) -> []Piece {
             item.v = freeze(b, value(b, n, null))
         }
         let ty = item.v.ty
-        if printer(ty) == "" {
-            let whole = elements(b, ty)
-            var repair = ". Print its parts"
-            if ty.kind == T.Option {
-                repair = ", which may be none. Unwrap it first, as in if let x = value { ... }"
-            } else if ty.kind == T.Tagged {
-                repair = ". Match on it and print its fields"
-            } else if whole.method != null and whole.result.kind == T.Str {
-                repair = cat3(b.mem, ". Print ", written(b, n), ".view()")
+        if ty.kind == T.Record and x.next != null {
+            passed = note_passed(b, passed, first, n, ty)
+        }
+        if whole(b, ty) {
+            let reason = unshown(b, ty)
+            if reason != "" {
+                reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, reason))
             }
-            reject(b.src, n.at, cat3(b.mem, "cannot print ", ty.name, repair))
         }
         if ty == b.p.byte_ty {
-            reject_byte(b, n, n != x)
+            reject_byte(b, n)
+        }
+        if ty.kind == T.Option and ty.inner == b.p.byte_ty {
+            reject(b.src, n.at, "a byte is a character or a number, and this one may be none. Unwrap it first, as in if let c = value { ... }")
         }
         if n != x {
             item.width = freeze(b, value(b, n.next, b.p.int_ty)).code
@@ -425,11 +1184,16 @@ fn pieces(b *Body, first *Node) -> []Piece {
                 item.fill = freeze(b, value(b, n.next.next, b.p.byte_ty)).code
             }
         }
+        note_taken(b, taken, x, "value")
+        if not all_inert(b, x.next) {
+            take_shared(b, item.v, &taken)
+        }
         x = x.next
     }
+    drop_passed(passed)
     // Check before the print call locks its stream, which a report needs.
-    for item in items {
-        check_text(b, item.v, first.at)
+    for i in 0..len(items) {
+        items[i].v = check_text(b, items[i].v, first.at)
     }
     return items
 }
@@ -485,6 +1249,8 @@ fn write_piece(b *Body, out str, item Piece, at int) {
         write_line(b, cat5(m, "py_out_pad(&", out, ", &", inner, cat5(m, ", ", item.width, ", ", item.fill, ");\n}")))
     } else if item.places != "" {
         write_line(b, cat5(m, "py_out_fixed(&", out, ", ", item.v.code, cat5(m, ", ", item.places, ", ", loc(b, at), ");")))
+    } else if whole(b, item.v.ty) {
+        print_whole(b, out, item.v, at)
     } else {
         print_value(b, out, item.v)
     }
@@ -494,20 +1260,51 @@ fn call_print(b *Body, n *Node) -> Value {
     let m = b.mem
     let args = pieces(b, n.a)
     var file = "stdout"
-    if n.name[0] == 'e' {
+    if n.name != "print" and n.name != "println" {
         file = "stderr"
     }
     // The braces end the buffer's life, so the next print can use its stack.
     line(b, "{")
-    let out = print_start(b, file)
+    // Whole values are read while they are written, and a report of a mistake there
+    // needs the stream.
+    var parts = args
+    var inner = ""
     for item in args {
+        if whole(b, item.v.ty) and inner == "" {
+            inner = collect_text(b, args, n.at)
+            parts = args[..0]
+        }
+    }
+    let out = print_start(b, file)
+    for item in parts {
         write_piece(b, out, item, n.at)
     }
-    if n.name == "println" or n.name == "eprintln" {
+    if inner != "" {
+        line(b, cat5(m, "py_out_str(&", out, ", py_out_text(&", inner, "));"))
+        line(b, cat(m, freeing(b, cat(m, inner, ".spill"), n.at), ";"))
+    }
+    if n.name == "println" or n.name == "eprintln" or n.name == "die" {
         write_line(b, cat3(m, "py_out_byte(&", out, ", '\\n');"))
     }
     write_line(b, cat3(m, "py_out_end(&", out, ");"))
     line(b, "}")
+    return plain(b.p.void_ty, "")
+}
+
+// exit(status) ends the program as a return from main does, but skips what is deferred.
+fn call_exit(b *Body, n *Node) -> Value {
+    if n.a == null {
+        rewrite(b, n, "exit(0)")
+        reject(b.src, n.at, "'exit' expects a status. Write exit(0) when all went well")
+    }
+    call_arity(b, n, 1)
+    if probe(b, n.a).ty == b.p.str_ty {
+        let whole = rewrite(b, n, cat3(b.mem, "die(", source_of(b, n.a), ")"))
+        reject(b.src, n.a.at, cat4(b.mem, "exit takes a status from 0 to 255. Write ", whole, " for status 1 with a message", ""))
+    }
+    let status = freeze(b, value(b, n.a, b.p.int_ty))
+    check_status(b, n, status)
+    line(b, cat3(b.mem, "exit(py_finish((int)", status.code, "));"))
     return plain(b.p.void_ty, "")
 }
 
@@ -540,6 +1337,7 @@ fn call_add(b *Body, n *Node, d *Decl) -> Value {
     let items = pieces(b, n.a.next)
     if len(items) == 1 and plain_int(items[0]) {
         put(&b.out, content(&late))
+        enter_library(b, n, d)
         let digits = fresh(b)
         b.writes += 1
         line(b, cat3(b.mem, "{\nchar ", digits, "[24];"))
@@ -565,7 +1363,21 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
         expire(b, n)
         return plain(b.p.void_ty, "")
     }
-    if not built_in(b, name) {
+    if (name == "_note_count" or name == "_check_count") and standard(b.src) {
+        shared_count(b, n)
+        return plain(b.p.void_ty, "")
+    }
+    if name == "_changed" and standard(b.src) {
+        // Only a checked run reads the number of changes.
+        if b.p.checked {
+            line(b, cat3(b.mem, "++(", value(b, n.a, b.p.int_ty).code, ");"))
+        }
+        return plain(b.p.void_ty, "")
+    }
+    if (name == "_enter" or name == "_leave" or name == "_outgrown") and standard(b.src) {
+        return home(b, n)
+    }
+    if not built_in(b, n) {
         return call_named(b, n, hint)
     }
     b.brief = false
@@ -574,6 +1386,14 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     }
     if name == "print" or name == "println" or name == "eprint" or name == "eprintln" {
         return call_print(b, n)
+    }
+    if name == "die" {
+        let done = call_print(b, n)
+        line(b, "exit(1);")
+        return done
+    }
+    if name == "exit" {
+        return call_exit(b, n)
     }
     if name == "concat" {
         if n.a == null {
@@ -598,6 +1418,19 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "assert" {
         return call_assert(b, n)
     }
+    if name == "panic" {
+        if n.a == null {
+            reject(b.src, n.at, "'panic' expects at least one value, as in panic(\"no room for \", name)")
+        }
+        let items = pieces(b, n.a)
+        if len(items) == 1 and plain_string(b, items[0]) {
+            line(b, cat5(b.mem, "py_panic(", items[0].v.code, ", ", loc(b, n.at), ");"))
+        } else {
+            let out = collect_text(b, items, n.at)
+            line(b, cat5(b.mem, "py_panic(py_out_text(&", out, "), ", loc(b, n.at), ");"))
+        }
+        return plain(b.p.void_ty, "")
+    }
     let p = b.p
     let m = b.mem
     let where = loc(b, n.at)
@@ -616,17 +1449,24 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "arg" {
         first = p.int_ty
     }
-    if name == "panic" {
-        first = p.str_ty
-    }
     if name == "sleep" {
         first = p.float_ty
     }
     if name == "join" {
         first = p.thread_ty
     }
+    if name == "char" {
+        first = p.byte_ty
+    }
+    if name == "join" or name == "sleep" {
+        // A thread may have changed anything by then.
+        b.epoch += 1
+    }
     if name == "view" {
         second = p.int_ty
+    }
+    if name == "arg" and expr_count(n.a) > 1 {
+        second = p.str_ty
     }
     if name == "text" {
         first = slice_type(p, p.byte_ty)
@@ -639,7 +1479,14 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "len" {
         use_once(b, n.a)
     }
+    if name == "free" and owned(b, n.a) != null {
+        reject_free(b, n, owned(b, n.a))
+    }
+    b.placing = name == "len"
     var input = value(b, n.a, first)
+    if input.ty.kind == T.Slice or input.ty.kind == T.Str {
+        touch(b, input)
+    }
     if name == "len" {
         let own = accessor(b, input.ty, "len")
         // In that method itself, len of its parameter, a0, counts the view.
@@ -657,35 +1504,55 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
     if name == "len" and ty.kind == T.Array {
         return plain(p.int_ty, cat3(m, "INT64_C(", number(m, ty.count), ")"))
     }
-    let a = freeze(b, input).code
+    var a = freeze(b, input).code
     var c = ""
+    var origin = Origin.Unknown
     if second != null {
         let other = freeze(b, value(b, n.a.next, second))
-        c = other.code
-        check_text(b, other, n.at)
+        c = check_text(b, other, n.at).code
+        origin = other.origin
     }
-    if name == "hash_of" or name == "panic" {
-        check_text(b, plain(ty, a), n.at)
+    if name == "hash_of" {
+        a = check_text(b, plain(ty, a), n.at).code
     }
     if (name == "data" or name == "text") and ty.kind == T.Slice {
         lend(b, a)
     }
     if name == "free" and input.origin != Origin.Unknown {
+        // Pylos 1.0 rejected these too, wherever they stand.
+        let fails = b.p.skipped_fails
+        b.p.skipped_fails = true
+        check_borrowed(b, n.a)
+        b.p.skipped_fails = fails
         var repair = "free the original allocation"
+        if n.a.kind == K.Str or (n.a.kind == K.Call and n.a.name == "arg") {
+            repair = cat3(m, "it was never allocated", whenever(b, -1), ". Remove this free")
+        }
         if n.a.kind == K.Call and n.a.name == "view" and n.a.a.kind == K.Name {
             repair = cat3(m, "write free(", n.a.a.name, ")")
         }
         reject(b.src, n.a.at, cat(m, "cannot free borrowed storage, ", repair))
     }
+    if name == "free" {
+        check_borrowed(b, n.a)
+    }
     var ret = p.void_ty
     var code = ""
-    var origin = Origin.Unknown
-    if name == "arg" or name == "panic" or name == "sleep" or name == "join" {
+    if name == "char" {
+        ret = p.str_ty
+        origin = Origin.View
+        code = cat3(m, "py_char(", a, ")")
+    } else if name == "arg" or name == "sleep" or name == "join" {
         if name == "arg" {
             ret = p.str_ty
+        }
+        if name == "arg" and origin != Origin.Local and (second == null or origin != Origin.Unknown) {
             origin = Origin.View
         }
         code = cat5(m, "py_", name, "(", a, cat3(m, ", ", where, ")"))
+        if c != "" {
+            code = cat5(m, "py_arg_or(", a, ", ", c, ")")
+        }
     } else if name == "len" and (ty.kind == T.Str or ty.kind == T.Slice) {
         ret = p.int_ty
         code = cat3(m, "(", a, ").len")
@@ -711,6 +1578,9 @@ fn expr_call(b *Body, n *Node, hint *Type) -> Value {
             // Read-only by convention, for passing text to C.
             ret = pointer(p, p.byte_ty)
             code = cat3(m, "(uint8_t *)(", a, ").data")
+            if sited(p) {
+                code = cat3(m, "PY_APART(", code, ")")
+            }
         } else {
             reject(b.src, n.at, cat(m, "data expects a slice or str, found ", ty.name))
         }

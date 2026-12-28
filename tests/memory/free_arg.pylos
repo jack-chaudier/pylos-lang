@@ -1,0 +1,14 @@
+// MISTAKE: a default from arg(i) or concat is freed either way. mistake-line=9 use-line=6
+fn main() {
+    var name = concat("world")
+    if argc() == 0 {
+        free(name)
+        name = "nobody"
+    }
+    println(name)
+    free(name)
+}
+
+test "run" {
+    main()
+}

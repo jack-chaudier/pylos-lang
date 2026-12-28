@@ -56,9 +56,13 @@ function activate(context) {
             const output = await compile(document, ["check", "--json", document.fileName]);
             if (!current()) return;
             const report = JSON.parse(output);
-            if (report.ok) return;
             const found = new Map();
-            for (const { file, line, column, message } of report.diagnostics) {
+            const { Error: failure, Warning: warning } = vscode.DiagnosticSeverity;
+            const entries = [
+                ...report.diagnostics.map((item) => ({ ...item, severity: failure })),
+                ...(report.warnings ?? []).map((item) => ({ ...item, severity: warning })),
+            ];
+            for (const { file, line, column, message, severity } of entries) {
                 if (!file || file.startsWith("<std/")) {
                     vscode.window.showErrorMessage(message);
                     continue;
@@ -73,7 +77,7 @@ function activate(context) {
                 const start = new vscode.Position(line - 1, offset);
                 const width = text.codePointAt(offset) > 0xffff ? 2 : 1;
                 const diagnostic = new vscode.Diagnostic(new vscode.Range(start, start.translate(0, width)),
-                    message, vscode.DiagnosticSeverity.Error);
+                    message, severity);
                 diagnostic.source = "pylos";
                 const entry = found.get(uri.toString()) ?? { uri, items: [] };
                 entry.items.push(diagnostic);

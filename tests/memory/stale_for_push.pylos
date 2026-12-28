@@ -1,0 +1,19 @@
+// MISTAKE: a push inside for x in xs, with a pointer to an element. mistake-line=11 use-line=-
+import "std/list"
+
+fn main() {
+    var queue List[int] = List.new()
+    defer queue.free()
+    queue.push(1)
+    queue.push(2)
+    for x in queue {
+        if x < 6 {
+            queue.push(x + 2)
+        }
+    }
+    println(len(queue))
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,15 @@
+// OK twin of thread_no_join: the corrected program, no mistake.
+fn save(n int) {
+    sleep(0.05)
+    println("saved ", n)
+}
+
+fn main() {
+    let t = spawn save(1)
+    println("ok")
+    join(t)
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,14 @@
+// OK twin of oob_one_byte_write: the corrected program, no mistake.
+fn main() {
+    let a = alloc(byte, 5)
+    let p = data(a)
+    for i in 0..5 {
+        p[i] = 'x'
+    }
+    println(text(a))
+    free(a)
+}
+
+test "run" {
+    main()
+}

@@ -1,0 +1,30 @@
+// MISTAKE: a helper pushes through *List while the caller holds a pointer into it. mistake-line=13 use-line=24
+import "std/list"
+
+struct Account {
+    balance int
+}
+
+struct Bank {
+    accounts List[Account]
+}
+
+fn open(b *Bank, start int) {
+    b.accounts.push(Account { balance: start })
+}
+
+fn main() {
+    var bank = Bank { accounts: List.new() }
+    defer bank.accounts.free()
+    open(&bank, 10)
+    let mine = &bank.accounts[0]
+    for i in 0..20 {
+        open(&bank, i)
+    }
+    mine.balance += 5
+    println(bank.accounts[0].balance)
+}
+
+test "run" {
+    main()
+}

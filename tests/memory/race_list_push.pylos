@@ -1,0 +1,22 @@
+// MISTAKE: two threads push to one List. mistake-line=6 use-line=-
+import "std/list"
+
+fn fill(xs *List[int]) {
+    for i in 0..200000 {
+        xs.push(i)
+    }
+}
+
+fn main() {
+    var xs List[int] = List.new()
+    let a = spawn fill(&xs)
+    let b = spawn fill(&xs)
+    join(a)
+    join(b)
+    println(len(xs))
+    xs.free()
+}
+
+test "run" {
+    main()
+}

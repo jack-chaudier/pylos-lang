@@ -1,0 +1,24 @@
+// MISTAKE: a slice of a local array is returned through a var. mistake-line=8 use-line=19
+fn squares(n int) -> []int {
+    var a [4]int = [0, 1, 4, 9]
+    var out = a[..]
+    if n < 4 {
+        out = a[..n]
+    }
+    return out
+}
+
+fn noise() -> int {
+    var b [4]int = [7; 4]
+    return b[1] + b[2]
+}
+
+fn main() {
+    let s = squares(3)
+    let n = noise()
+    println(s[2], " ", n)
+}
+
+test "run" {
+    main()
+}

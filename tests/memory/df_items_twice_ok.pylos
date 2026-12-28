@@ -1,0 +1,24 @@
+// OK twin of df_items_twice: the corrected program, no mistake.
+import "std/list"
+
+fn main() {
+    var all List[str] = List.new()
+    var picked List[str] = List.new()
+    for i in 0..3 {
+        let s = concat("n", i)
+        all.push(s)
+        if i == 1 {
+            picked.push(s)
+        }
+    }
+    println(len(all), " ", len(picked))
+    for s in all {
+        free(s)
+    }
+    all.free()
+    picked.free()
+}
+
+test "run" {
+    main()
+}
