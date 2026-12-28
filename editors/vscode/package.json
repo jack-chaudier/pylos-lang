@@ -1,7 +1,7 @@
 {
   "name": "pylos-language-support",
   "displayName": "Pylos Language Support",
-  "description": "Highlighting, snippets, errors on save and formatting for Pylos.",
+  "description": "Highlighting, snippets, errors and warnings on save and formatting for Pylos.",
   "version": "1.1.0",
   "publisher": "pylos-lang",
   "license": "MIT",

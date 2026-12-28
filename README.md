@@ -87,7 +87,7 @@ sudo make install   # optional, copies it to /usr/local/bin
 | `pylos fmt [--check] FILE...` | Format source |
 | `pylos emit-c FILE [-o PATH]` | Write self-contained C11 |
 | `pylos guide` | Print the language on one page |
-| `pylos doc [NAME]` | Say what a function, type or built-in does |
+| `pylos doc [NAME]` | Say what a function, type, built-in or word of the language does. `pylos doc FILE` lists what a file declares |
 
 `pylos help COMMAND` lists a command's options, and `pylos help run` covers running scripts.
 

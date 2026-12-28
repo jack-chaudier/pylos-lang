@@ -3,7 +3,7 @@
 Work from the cheapest check to the most thorough.
 
 ```sh
-pylos check try.pylos           # types and imports, no C compiler
+pylos check try.pylos           # errors and warnings, no C compiler
 pylos test try.pylos            # run the test blocks and look for leaks
 pylos try.pylos                 # run it
 pylos build try.pylos           # optimized executable, without memory checks
@@ -32,10 +32,50 @@ echo 'let x = name' | pylos check --json -
 ```
 
 ```json
-{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'"}],"warnings":[]}
+{"ok":false,"diagnostics":[{"file":"-","line":1,"column":9,"message":"unknown name 'name'","code":"unknown-name","end_line":1,"end_column":13}],"warnings":[]}
 ```
 
 The [tooling guide](../tooling.md) describes the fields.
+
+## Warnings and repairs
+
+A warning is about code that is legal and probably not what you meant. The program still runs.
+
+```pylos
+let name = "  Ada "
+name.trim()
+println("[", name, "]")
+```
+
+```text
+[  Ada ]
+```
+
+`pylos check try.pylos` says why the spaces are still there.
+
+```text
+try.pylos:2:1: warning: nothing uses the str that this returns, and it does nothing else. Write let result = name.trim() and use result, or let _ = name.trim() if losing it is meant
+  |
+2 | name.trim()
+  | ^
+```
+
+`pylos check --strict` exits with status 1 when there is a warning, which suits a script that guards a commit. `pylos doc unused-result` explains the code of a warning, and the [tooling guide](../tooling.md#warnings) lists them all.
+
+Some errors can only be meant one way. `pylos check --fix` repairs those in the file and prints each change. Write a function the way another language would.
+
+```sh
+printf 'fn sign(n int) int {\n    if n < 0 {\n        return -1\n    } elif n == 0 {\n        return 0\n    }\n    return 1\n}\n' > try.pylos
+pylos check --fix try.pylos
+```
+
+```text
+try.pylos:1: fn sign(n int) int { -> fn sign(n int) -> int {
+try.pylos:4: elif -> else if
+repaired 2 errors in try.pylos
+```
+
+Every other repair that a message names is a suggestion, and the choice is yours.
 
 ## Common compile errors
 

@@ -28,11 +28,13 @@ MODES = {"run": ["run"], "leaks": ["run", "--leaks"], "test": ["test"]}
 # Two threads that race end differently each time. Memory of a stack is never checked, so
 # what is left there after a function returned depends on the optimizer. enum_field_ptr
 # follows a wrong pointer and stops at the same line, but in C code only without optimization.
+# free_stack hands a local array to the C library's free, which stops at the same line either
+# by itself or with a fault, as the bytes that the optimizer left in front of the array decide.
 UNCERTAIN = {
     "race_counter": "race", "race_list_push": "race", "race_no_wait": "race",
     "stack_list_store": "stack", "stack_slice_return": "stack", "stack_slice_via_var": "stack",
     "stack_spawn": "stack", "stack_struct_ptr": "stack", "stack_struct_slice": "stack",
-    "enum_field_ptr": "enum",
+    "enum_field_ptr": "enum", "free_stack": "stack",
 }
 
 
